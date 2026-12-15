@@ -19,6 +19,7 @@
 //! next.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
@@ -133,6 +134,37 @@ pub enum Unfit {
     Refused(#[from] Refusal),
 }
 
+/// A wait for the leaders of a round.
+///
+/// A wait that runs out makes the next one longer: leaders that are
+/// slow, not silent, are then waited for long enough, and their slots
+/// commit again. A slot that commits makes the waits that ran out
+/// before it count no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    round: Round,
+    /// How many waits ran out for rounds after the last a slot of
+    /// which committed.
+    lapses: u32,
+}
+
+impl Wait {
+    /// The round whose leaders it is for.
+    #[must_use]
+    pub const fn round(self) -> Round {
+        self.round
+    }
+
+    /// How long it lasts: `first`, twice as long for each wait that ran
+    /// out for a round after the last a slot of which committed, and
+    /// `most` at most.
+    #[must_use]
+    pub fn lasts(self, first: Duration, most: Duration) -> Duration {
+        let times = 1_u32.checked_shl(self.lapses).unwrap_or(u32::MAX);
+        first.saturating_mul(times).min(most)
+    }
+}
+
 /// What a member does about an event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
@@ -142,7 +174,7 @@ pub struct Step {
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Option<Certificate>,
-    timer: Option<Round>,
+    timer: Option<Wait>,
     unfit: Option<Unfit>,
 }
 
@@ -191,10 +223,11 @@ impl Step {
         self.certified.as_ref()
     }
 
-    /// The round whose leaders it waits for: to tell it
-    /// [`Event::Expired`] of, once it has waited long enough.
+    /// The wait for a round's leaders it starts: to tell it
+    /// [`Event::Expired`] of the round, once it has waited as long as
+    /// the wait lasts.
     #[must_use]
-    pub const fn timer(&self) -> Option<Round> {
+    pub const fn timer(&self) -> Option<Wait> {
         self.timer
     }
 
@@ -233,6 +266,9 @@ pub struct Core {
     /// The rounds up to this one have waited for their leaders long
     /// enough.
     expired: Round,
+    /// The rounds whose leaders it waited for in vain, after the last
+    /// round a slot of which committed.
+    lapsed: BTreeSet<Round>,
     /// The first round with a slot it has not given the decision of,
     /// and how many of that round's slots it has given.
     open: (Round, usize),
@@ -278,6 +314,7 @@ impl Core {
             claims: BTreeMap::new(),
             first: BTreeMap::new(),
             expired: Round::FIRST,
+            lapsed: BTreeSet::new(),
             open: (Round::new(1), 0),
             ledger,
             witnesses,
@@ -388,13 +425,22 @@ impl Core {
                 step.wanted.extend(lacked);
             }
             Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
-            Event::Expired(round) => self.expired = self.expired.max(round),
+            Event::Expired(round) => {
+                if self.expired.lt(&round) {
+                    self.expired = round;
+                    let _new = self.lapsed.insert(round);
+                }
+            }
             Event::Applied(attested) => self.attested = attested,
             Event::Submitted(command) => self.pending.push_back(command),
         }
         self.advance(&mut step);
         self.decide(&mut step);
         step.unshown = self.claims.values().copied().collect();
+        // A slot that this step commits makes the wait the first again.
+        if let Some(wait) = &mut step.timer {
+            wait.lapses = self.lapses();
+        }
         step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
             let blocks = blocks.iter().filter_map(|id| self.blocks.get(id));
             Certificate::of(applied, blocks)
@@ -543,6 +589,12 @@ impl Core {
             })
     }
 
+    /// How many waits ran out for rounds after the last a slot of which
+    /// committed.
+    fn lapses(&self) -> u32 {
+        u32::try_from(self.lapsed.len()).unwrap_or(u32::MAX)
+    }
+
     /// Whether it rests: it wants nothing more of the DAG, and its own
     /// last block says so (`idle` in `specs/dag/dag.qnt`). It holds no
     /// command that is not committed, it has applied all that is, its
@@ -589,7 +641,10 @@ impl Core {
                 return;
             };
             if !self.led(before) {
-                step.timer = Some(before);
+                step.timer = Some(Wait {
+                    round: before,
+                    lapses: self.lapses(),
+                });
                 return;
             }
             let block = self.sign(&rules);
@@ -659,6 +714,16 @@ impl Core {
             .from(open)
             .decided(self.round());
         let fresh = decided.get(given..).unwrap_or_default();
+        // The waits that ran out before a slot that commits count no
+        // more: the leaders are heard again.
+        let heard = fresh
+            .iter()
+            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
+            .filter_map(|(slot, _)| slot.round().next())
+            .max();
+        if let Some(after) = heard {
+            self.lapsed = self.lapsed.split_off(&after);
+        }
         step.decided.extend(fresh);
         let committed = self.ledger.commit(&self.dag, &self.blocks, fresh);
         for subdag in &committed {

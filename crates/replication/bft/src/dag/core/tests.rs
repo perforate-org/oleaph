@@ -2,11 +2,12 @@
 //! a member that is silent, makes two blocks a round, or loses power.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::{Config, Core, Event, Step};
+use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Round, Slot, Subdag,
@@ -41,6 +42,8 @@ struct Seat {
     /// The blocks it kept: what a restart finds.
     kept: Vec<Block>,
     timer: Option<Round>,
+    /// The waits it started.
+    waits: Vec<Wait>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Vec<Certificate>,
@@ -293,6 +296,7 @@ impl Seat {
             hears,
             kept: Vec::new(),
             timer: None,
+            waits: Vec::new(),
             decided: Vec::new(),
             committed: Vec::new(),
             certified: Vec::new(),
@@ -302,7 +306,8 @@ impl Seat {
 
     fn absorb(&mut self, step: &Step) {
         self.kept.extend(step.made().iter().cloned());
-        self.timer = step.timer().or(self.timer);
+        self.timer = step.timer().map(Wait::round).or(self.timer);
+        self.waits.extend(step.timer());
         self.decided.extend(step.decided());
         self.committed.extend(step.committed().iter().cloned());
         self.certified.extend(step.certified().cloned());
@@ -361,6 +366,31 @@ fn a_silent_members_slots_are_skipped() {
             "member 1 leads rounds 1, 5 and 9: {slot:?}"
         );
     }
+}
+
+#[test]
+fn a_wait_lasts_twice_as_long_for_each_that_ran_out_since_a_commit() {
+    let wait = |lapses| Wait {
+        round: Round::new(3),
+        lapses,
+    };
+    let first = Duration::from_millis(100);
+    let most = Duration::from_secs(1);
+    assert_eq!(wait(0).round(), Round::new(3));
+    assert_eq!(wait(0).lasts(first, most), first);
+    assert_eq!(wait(1).lasts(first, most), Duration::from_millis(200));
+    assert_eq!(wait(3).lasts(first, most), Duration::from_millis(800));
+    assert_eq!(wait(4).lasts(first, most), most);
+    assert_eq!(wait(32).lasts(first, most), most);
+    assert_eq!(wait(u32::MAX).lasts(first, most), most);
+    // Three members wait for the fourth, silent, each time it leads,
+    // and commit the others' slots between: each wait is a first one.
+    let mut network = Network::new(CALM, &[1]);
+    network.run(10);
+    let waits = &network.seats[0].waits;
+    let rounds: BTreeSet<u64> = waits.iter().map(|one| one.round().get()).collect();
+    assert_eq!(rounds, BTreeSet::from([1, 5, 9]));
+    assert!(waits.iter().all(|one| one.lasts(first, most) == first));
 }
 
 #[test]
