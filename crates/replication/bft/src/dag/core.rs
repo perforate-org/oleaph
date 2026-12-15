@@ -61,6 +61,9 @@ pub struct Config {
     quota: Quota,
     depth: Depth,
     keep: Keep,
+    /// The votes of the epoch before, by which this one's leaders are
+    /// picked: none in a shard's first.
+    led: Scores,
 }
 
 /// Which blocks a member keeps.
@@ -107,6 +110,7 @@ impl Config {
             quota: Quota::default(),
             depth: Depth::default(),
             keep: Keep::Needed,
+            led: Scores::default(),
         }
     }
 
@@ -180,6 +184,7 @@ impl Config {
         let members = self.vouchers.committee().members();
         let score = |member| scores.of(member);
         self.rota = Rota::of_the_best(members, score, self.tolerance(), Rank::TOP);
+        self.led = scores.clone();
         self
     }
 
@@ -431,7 +436,7 @@ impl Core {
             .map(|member| (genesis(domain, config.epoch, member), member))
             .collect();
         let turns = Turns::new(config.vouchers.committee().members(), domain);
-        let ledger = Ledger::new(turns, config.tolerance());
+        let ledger = Ledger::new(turns, config.tolerance()).of(config.epoch, config.led.clone());
         let witnesses = Witnesses::new(config.tolerance());
         let members = config.vouchers.committee().members();
         let drain = Drain::new(members, config.tolerance());
@@ -534,7 +539,9 @@ impl Core {
             self.config.vouchers.committee().members(),
             self.config.vouchers.domain(),
         );
-        self.ledger = Ledger::new(turns, self.config.tolerance()).resumed(&base);
+        let ledger = Ledger::new(turns, self.config.tolerance());
+        let ledger = ledger.of(self.config.epoch, self.config.led.clone());
+        self.ledger = ledger.resumed(&base);
         self.base = Some(base);
     }
 

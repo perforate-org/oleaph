@@ -33,10 +33,10 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::sync::Transfer;
+use super::sync::{Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, Certificate, Command, Config, Core, Event, Handover, Journal,
-    Message, Parcel, Reach, Round, Step, Subdag, Wait, Waits, asks,
+    Message, Parcel, Reach, Round, Scores, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
 use crate::chain::block::Order;
@@ -160,6 +160,12 @@ pub struct Member {
     /// The epoch whose committee leaves it out, once the shard went on
     /// to that one.
     retired: Option<Epoch>,
+    /// How the epoch it sits in began, if it is not the first it knew
+    /// of: what shows a member still in the one before who decides now.
+    handover: Option<Handover>,
+    /// The change that ended the epoch it sits in, as a member of the
+    /// next showed it: it takes the state that committee names.
+    ahead: Option<ChangeCertificate>,
 }
 
 impl Member {
@@ -201,6 +207,7 @@ impl Member {
         let left = |handover: &Handover| !handover.seats(config.node());
         let retired = kept.handover().filter(|handover| left(handover));
         let retired = retired.map(Handover::epoch);
+        let handover = kept.handover().cloned();
         let core = kept.clone().recover(config.clone());
         let node = core.node();
         let others = vouchers.committee().members();
@@ -229,6 +236,8 @@ impl Member {
             transfer: Transfer::default(),
             now: Time::ZERO,
             retired,
+            handover,
+            ahead: None,
             config,
         })
     }
@@ -319,13 +328,55 @@ impl Member {
                 heard @ (Message::State(_) | Message::Manifest(..) | Message::Chunk(..)),
             ) => {
                 let depot = &self.depot;
-                let member = (&self.vouchers, self.ledger.height(), &*self.others);
+                // Once its epoch ended, the committee of the next names
+                // the state to take, and holds it.
+                let member = (self.ledger.height(), &*self.naming());
                 let asks = self.transfer.hear(heard, member, |hash| depot.held(hash));
                 done.sends.extend(asks);
                 self.take(now, &mut done)?;
             }
+            Told::Heard(from, Message::Sits(epoch)) => {
+                done.sends
+                    .extend(self.ended(epoch).into_iter().map(|shown| (from, shown)));
+            }
+            Told::Heard(_, Message::Succeeded(change)) => {
+                let made = Handover::after(&self.config, &change, Scores::default());
+                if made.is_ok() {
+                    self.ahead = Some(*change);
+                }
+            }
         }
         Ok(done)
+    }
+
+    /// The committees on whose word it takes a state: its own, then
+    /// that of the next epoch, if a member showed it the change its
+    /// own made. Its own may not have ended with that change, and
+    /// only the committee the epoch did go on to names a state.
+    fn naming(&self) -> Vec<Namer> {
+        let node = self.core.node();
+        let next = self.ahead.iter().map(|change| {
+            let vouchers = self.vouchers.after(change);
+            let others = vouchers.committee().members();
+            let others = others.filter(|other| other.ne(&node)).collect();
+            Namer::new(Some(change.clone()), vouchers, others)
+        });
+        let own = Namer::new(None, self.vouchers.clone(), self.others.clone());
+        iter::once(own).chain(next).collect()
+    }
+
+    /// What shows a member that sits in `epoch` that it ended, if it is
+    /// the one before this member's: the change that ended it, and the
+    /// committee's word for the last state this member holds whole.
+    fn ended(&mut self, epoch: Epoch) -> Vec<Message> {
+        let handover = self.handover.as_ref();
+        let Some(handover) = handover.filter(|next| epoch.next() == Some(next.epoch())) else {
+            return Vec::new();
+        };
+        let change = Message::Succeeded(Box::new(handover.change().clone()));
+        let written = self.depot.written();
+        let state = written.and_then(|written| self.transfer.shows(written));
+        iter::once(change).chain(state).collect()
     }
 
     /// Learns that its node's clock reads `now`.
@@ -356,7 +407,7 @@ impl Member {
     ///
     /// When the state or the journal cannot be written.
     fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
-        let Some((state, encoded)) = self.transfer.taken() else {
+        let Some((state, encoded, change)) = self.transfer.taken() else {
             return Ok(());
         };
         // A state that is not what the committee's word names, or no
@@ -364,6 +415,9 @@ impl Member {
         let Some(base) = based(state, &encoded) else {
             return Ok(());
         };
+        if let Some(change) = change {
+            return self.cross(&change, (state, &encoded), base, done);
+        }
         let Ok(snapshot) = self.ledger.leap(state, &encoded) else {
             return Ok(());
         };
@@ -377,6 +431,37 @@ impl Member {
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(said, Applied::NONE)));
+        done.leapt = Some(state.height());
+        done.sends.extend(self.says());
+        Ok(())
+    }
+
+    /// Moves on to `state`, which the committee of the epoch that
+    /// `change` starts named, and into that epoch: the state where this
+    /// member's epoch ended, or one that committee kept since, whose
+    /// `base` says by which votes its leaders are picked.
+    fn cross(
+        &mut self,
+        change: &ChangeCertificate,
+        (state, encoded): (Milestone, &[u8]),
+        base: Base,
+        done: &mut Done,
+    ) -> oleaph_wal::Result<()> {
+        let (votes, start) = if base.epoch() == self.config.epoch() {
+            (base.scores().clone(), base.opening(change.epoch()))
+        } else if base.epoch() == change.epoch() {
+            (base.led_by().clone(), base)
+        } else {
+            return Ok(());
+        };
+        let Ok(handover) = Handover::after(&self.config, change, votes) else {
+            return Ok(());
+        };
+        let Ok(snapshot) = self.ledger.leap(state, encoded) else {
+            return Ok(());
+        };
+        self.depot.take(&snapshot)?;
+        self.enter(handover, &start, done)?;
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
@@ -407,7 +492,7 @@ impl Member {
         done.sends.extend(late);
         // Its own blocks may have brought it as far as the state it
         // takes; else it asks again for the parts that did not come.
-        let parts = self.transfer.beat(self.ledger.height(), &self.others);
+        let parts = self.transfer.beat(self.ledger.height());
         done.sends.extend(parts);
         let applied = self.absorb(&step, &mut done)?;
         for event in applied {
@@ -420,11 +505,12 @@ impl Member {
     /// each member's blocks, to be sent what it missed.
     #[must_use]
     pub fn says(&self) -> Vec<(NodeId, Message)> {
-        let held = Message::holds(&self.core);
-        self.others
-            .iter()
-            .map(|other| (*other, held.clone()))
-            .collect()
+        let said = [
+            Message::holds(&self.core),
+            Message::Sits(self.config.epoch()),
+        ];
+        let to = |other: &NodeId| said.clone().map(|message| (*other, message));
+        self.others.iter().flat_map(to).collect()
     }
 
     /// Tells the consensus of `event`, which `from` brought if a member
@@ -497,23 +583,34 @@ impl Member {
     }
 
     /// Goes on to the epoch of `handover`, which starts at the height
-    /// the ledger reached: the member starts in its committee, with
-    /// none of that committee's blocks, or retires if it leaves it out.
+    /// the ledger reached.
     fn succeed(&mut self, handover: Handover, done: &mut Done) -> io::Result<()> {
-        let height = self.ledger.height();
-        let ended = self.core.base(height);
+        let ended = self.core.base(self.ledger.height());
         let ended =
             ended.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
-        let base = ended.opening();
+        let base = ended.opening(handover.epoch());
+        self.enter(handover, &base, done).map_err(io::Error::other)
+    }
+
+    /// Starts in the committee of the epoch of `handover`, where `base`
+    /// has that committee's ledger, which is the member's own, with
+    /// none of that committee's blocks; or retires, if the committee
+    /// leaves it out.
+    fn enter(
+        &mut self,
+        handover: Handover,
+        base: &Base,
+        done: &mut Done,
+    ) -> oleaph_wal::Result<()> {
         self.config = handover.seat(self.config.clone());
         self.vouchers = self.config.vouchers().clone();
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.core.tick(self.now);
         let epoch = handover.epoch();
         let seated = handover.seats(self.core.node());
-        self.journal
-            .succeed(handover, &self.core, &base)
-            .map_err(io::Error::other)?;
+        self.journal.succeed(handover.clone(), &self.core, base)?;
+        self.handover = Some(handover);
+        self.ahead = None;
         let node = self.core.node();
         let others = self.vouchers.committee().members();
         self.others = others.filter(|other| other.ne(&node)).collect();
@@ -526,7 +623,7 @@ impl Member {
         done.succeeded = Some(epoch);
         self.due.clear();
         if seated {
-            let said = Applied::new(height, self.ledger.attested());
+            let said = Applied::new(self.ledger.height(), self.ledger.attested());
             let said = Event::Applied(Attested::new(said, Applied::NONE));
             self.due.extend([said, Event::Start]);
         } else {
@@ -650,14 +747,14 @@ mod tests {
     use oleaph_wal::Options;
     use tempfile::TempDir;
 
-    use super::{Done, Member, Told};
+    use super::{Done, Handover, Member, Scores, Told};
     use crate::attest::Attesting;
     use crate::chain::block::Order;
     use crate::checkpoint::Part;
     use crate::checkpoint::{Height, Interval};
     use crate::dag::Certificate;
     use crate::dag::Stated;
-    use crate::dag::sync::Transfer;
+    use crate::dag::sync::{Namer, Transfer};
     use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, Wait};
     use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
     use crate::rejection::Rejection;
@@ -1182,6 +1279,11 @@ mod tests {
         assert!(whole >= 4, "{whole}");
         assert!((0..3).all(|seat| early(&table, seat) == 0));
         assert_eq!(table.ledger(3).0, Height::ZERO);
+        // A change its committee made that did not end the epoch, one
+        // shows it: the committee names the state to take as before.
+        let unmade = Message::Succeeded(Box::new(change_to(1, &[1, 2, 3])));
+        table.tell(3, Told::Heard(NodeId::new(1), unmade));
+        assert!(table.members[3].ahead.is_some());
         // What it holds, they let go: they show it the last state they
         // hold whole, which it takes, and then the blocks since.
         table.cut.clear();
@@ -1190,6 +1292,7 @@ mod tests {
         }
         let leapt = Some(Height::new(whole));
         assert_eq!(table.leapt, [None, None, None, leapt]);
+        assert_eq!(table.succeeded, [None; 4]);
         assert_eq!(table.ledger(3), table.ledger(0));
         let ran: Vec<u64> = table.settled[3]
             .iter()
@@ -1257,12 +1360,11 @@ mod tests {
             shown_to(Message::Holds(std::collections::BTreeMap::new())),
             1
         );
-        let vouchers = vouchers();
-        let others = [NodeId::new(2)];
+        let namers = [Namer::new(None, vouchers(), vec![NodeId::new(2)])];
         let mut transfer = Transfer::default();
         let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
             let heard = Message::State(Box::new(stated));
-            taking.hear(heard, (&vouchers, own, &others), |_| None)
+            taking.hear(heard, (own, &namers), |_| None)
         };
         let none = Height::ZERO;
         let refused = hear(&mut transfer, (*shown).clone(), written);
@@ -1274,7 +1376,7 @@ mod tests {
             hear(&mut transfer, unsaid, none).is_empty(),
             "not what it says"
         );
-        assert!(transfer.beat(none, &others).is_empty(), "it takes none");
+        assert!(transfer.beat(none).is_empty(), "it takes none");
         // The state at six it takes, and asks for the manifest: again
         // when no answer comes.
         let ask = vec![(NodeId::new(2), Message::Part(written, Part::Manifest))];
@@ -1283,10 +1385,10 @@ mod tests {
         let again = hear(&mut transfer, (*shown).clone(), none);
         assert!(again.is_empty(), "it takes it already");
         assert_eq!(transfer.taken(), None, "no part yet");
-        assert_eq!(transfer.beat(before, &others), ask, "it goes on");
+        assert_eq!(transfer.beat(before), ask, "it goes on");
         // Its own blocks bring it as far: it takes the state no more.
-        assert!(transfer.beat(written, &others).is_empty());
-        assert!(transfer.beat(before, &others).is_empty());
+        assert!(transfer.beat(written).is_empty());
+        assert!(transfer.beat(before).is_empty());
     }
 
     #[test]
@@ -1430,5 +1532,118 @@ mod tests {
         assert!(beat.sends().is_empty(), "nor asks for anything");
         table.carry();
         assert_eq!(read(&table, 0, "b"), None);
+    }
+
+    /// The members after the first three went on to the next epoch and
+    /// ran `after` commands there, while the fourth was cut off: none
+    /// is cut off now, and each said what it holds a few times.
+    fn crossed(ledger: fn() -> Ledger, after: u8) -> (Table, Height) {
+        let mut table = Table::of(ledger);
+        table.cut = vec![4];
+        for (nonce, key) in (1..).zip(["a", "b", "c", "d"]) {
+            table.submit(0, put(nonce, key, b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        let made = change_to(1, &[1, 2, 3, 4]);
+        table.submit(0, Order::Change(made.clone()).encode());
+        table.carry();
+        table.expire(&[0, 1, 2]);
+        let ended = table.ledger(0).0;
+        assert_eq!(table.succeeded[..3], [Some(Epoch::new(1)); 3]);
+        // The members voted in the epoch that ended.
+        let first = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+        let unled = Handover::after(&first, &made, Scores::default()).ok();
+        assert_ne!(table.members[0].handover, unled);
+        for nonce in 5..after.saturating_add(5) {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        assert!(table.ledger(0).0 > ended);
+        assert_eq!(table.ledger(3).0, Height::ZERO);
+        assert_eq!(table.succeeded[3], None);
+        table.cut.clear();
+        for _ in 0..8 {
+            table.say();
+        }
+        (table, ended)
+    }
+
+    /// Checks that the fourth member of `table` sits in the next epoch
+    /// with the ledger of the others, and goes on as they do, also
+    /// after it starts again.
+    fn goes_on(table: &mut Table, kept: fn(Ledger) -> Ledger) {
+        assert_eq!(table.succeeded[3], Some(Epoch::new(1)));
+        assert_eq!(table.members[3].config.epoch(), Epoch::new(1));
+        assert_eq!(table.members[3].retired(), None);
+        // By the same change, and with the votes the others counted.
+        assert!(table.members[3].handover.is_some());
+        assert_eq!(table.members[3].handover, table.members[0].handover);
+        assert!(table.members[3].ahead.is_none(), "it is there");
+        let sits = Message::Sits(Epoch::new(1));
+        let said = table.members[3].says();
+        assert!(said.contains(&(NodeId::new(1), sits)));
+        assert_eq!(table.ledger(3), table.ledger(0));
+        assert_eq!(read(table, 3, "a"), Some(b"1".to_vec()), "in the state");
+        table.submit(3, put(20, "x", b"1"));
+        table.carry();
+        table.restart(3, kept);
+        table.carry();
+        assert_eq!(table.members[3].config.epoch(), Epoch::new(1));
+        table.submit(3, put(21, "y", b"1"));
+        table.carry();
+        table.say();
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            assert_eq!(read(table, seat, "x"), Some(b"1".to_vec()), "seat {seat}");
+            assert_eq!(read(table, seat, "y"), Some(b"1".to_vec()), "seat {seat}");
+        }
+    }
+
+    #[test]
+    fn a_member_an_epoch_behind_takes_the_state_its_epoch_ended_with() {
+        // The only state the others hold is that where the epoch ended.
+        let (mut table, ended) = crossed(unwritten, 3);
+        assert_eq!(table.leapt[3], Some(ended));
+        // It picks the leaders by the votes of the epoch that ended, as
+        // the others do: they commit together.
+        goes_on(&mut table, |_| unwritten());
+        // One that starts again still shows the change to a member an
+        // epoch behind, and to no other.
+        table.restart(0, |_| unwritten());
+        let member = &mut table.members[0];
+        let shown = member.ended(Epoch::FIRST);
+        let change = Message::Succeeded(Box::new(change_to(1, &[1, 2, 3, 4])));
+        assert_eq!(shown.first(), Some(&change));
+        assert!(member.ended(Epoch::new(1)).is_empty(), "abreast");
+        assert!(member.ended(Epoch::new(2)).is_empty(), "ahead");
+    }
+
+    #[test]
+    fn a_member_an_epoch_behind_takes_a_state_the_next_committee_kept_since() {
+        let (mut table, ended) = crossed(keeping, 7);
+        let leapt = table.leapt[3].unwrap();
+        assert!(leapt > ended, "{leapt:?}");
+        goes_on(&mut table, |_| keeping());
+    }
+
+    #[test]
+    fn a_member_trusts_no_change_its_committee_did_not_make() {
+        let mut table = Table::new();
+        let from = NodeId::new(2);
+        // A change to an epoch that is not the next is none it made.
+        let other = Message::Succeeded(Box::new(change_to(2, &[1, 2, 3])));
+        table.tell(0, Told::Heard(from, other));
+        assert!(table.members[0].ahead.is_none());
+        let made = Message::Succeeded(Box::new(change_to(1, &[1, 2, 3])));
+        table.tell(0, Told::Heard(from, made));
+        assert_eq!(table.members[0].ahead, Some(change_to(1, &[1, 2, 3])));
+        let now = table.now();
+        // A member in its own epoch, or one that never ended an epoch,
+        // is shown nothing.
+        let sits = Message::Sits(Epoch::FIRST);
+        let done = table.members[1].handle(now, Told::Heard(from, sits));
+        assert!(done.unwrap().sends().is_empty());
     }
 }

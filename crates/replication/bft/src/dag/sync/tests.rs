@@ -11,7 +11,7 @@ use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Config, Core, Event, Parcel, Payload,
     Round, Stated,
 };
-use crate::fixture::{key, vouchers};
+use crate::fixture::{change_to, key, vouchers};
 use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::Digest;
@@ -108,7 +108,9 @@ impl Table {
             | Message::State(..)
             | Message::Part(..)
             | Message::Manifest(..)
-            | Message::Chunk(..) => {}
+            | Message::Chunk(..)
+            | Message::Sits(_)
+            | Message::Succeeded(_) => {}
         }
     }
 
@@ -336,6 +338,8 @@ fn a_message_reads_as_it_was_written() {
         Message::Manifest(height, manifest),
         Message::Chunk(height, 7, vec![3; 1000]),
         Message::Chunk(Height::ZERO, 0, Vec::new()),
+        Message::Sits(Epoch::new(u64::MAX)),
+        Message::Succeeded(Box::new(change_to(1, &[1, 2, 3]))),
         Message::Blocks(blocks),
         Message::Blocks(Vec::new()),
         Message::Want(names),
@@ -357,7 +361,7 @@ fn a_message_reads_as_it_was_written() {
         bytes.truncate(bytes.len() - 2);
         assert!(Message::decode(&bytes).is_err());
     }
-    assert!(Message::decode(&[11]).is_err(), "no such message");
+    assert!(Message::decode(&[13]).is_err(), "no such message");
     // A part is the manifest or a chunk.
     let mut part = Vec::new();
     let asked = Message::Part(Height::new(1), Part::Manifest);

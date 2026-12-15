@@ -248,7 +248,7 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let change = change_to(1, &[1, 2, 3, 4]);
     let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
     assert_eq!(handover.epoch(), Epoch::new(1));
-    let opening = ended.opening();
+    let opening = ended.opening(handover.epoch());
     let next = |node| handover.seat(shedding(node));
     let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
     let mut seated: Vec<Core> = seated.collect();

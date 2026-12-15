@@ -42,6 +42,8 @@ use super::core::{Core, Step};
 use super::header::{BlockId, Round};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part};
+use crate::committee::ChangeCertificate;
+use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
 
 /// The most blocks one message carries, and the most it asks for by
@@ -62,6 +64,8 @@ const STATE_TAG: u8 = 7;
 const PART_TAG: u8 = 8;
 const MANIFEST_TAG: u8 = 9;
 const CHUNK_TAG: u8 = 10;
+const SITS_TAG: u8 = 11;
+const SUCCEEDED_TAG: u8 = 12;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, and for a chunk.
@@ -100,6 +104,13 @@ pub enum Message {
     Manifest(Height, Manifest),
     /// The chunk of this index of the state kept at this height.
     Chunk(Height, u32, Vec<u8>),
+    /// The epoch the sender sits in. A receiver in a later one shows it
+    /// how its epoch ended ([`Message::Succeeded`]).
+    Sits(Epoch),
+    /// The change that ended an epoch: the consent of its committee to
+    /// the next. It goes to a member that still sits in that epoch,
+    /// before the state it is to take.
+    Succeeded(Box<ChangeCertificate>),
 }
 
 impl Message {
@@ -211,6 +222,14 @@ impl Message {
                 out.write_all(&index.to_le_bytes())?;
                 put_bytes(out, bytes)
             }
+            Self::Sits(epoch) => {
+                out.write_all(&[SITS_TAG])?;
+                out.write_all(&epoch.get().to_le_bytes())
+            }
+            Self::Succeeded(change) => {
+                out.write_all(&[SUCCEEDED_TAG])?;
+                change.encode(out)
+            }
         }
     }
 
@@ -266,6 +285,8 @@ impl Message {
                 let height = Height::new(reader.read()?);
                 Self::Chunk(height, reader.read()?, reader.bytes()?.to_vec())
             }
+            SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
+            SUCCEEDED_TAG => Self::Succeeded(Box::new(ChangeCertificate::decode(&mut reader)?)),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -342,7 +363,9 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
         | Message::State(..)
         | Message::Part(..)
         | Message::Manifest(..)
-        | Message::Chunk(..) => Vec::new(),
+        | Message::Chunk(..)
+        | Message::Sits(_)
+        | Message::Succeeded(_) => Vec::new(),
         Message::Want(names) => names
             .iter()
             .filter_map(|name| core.block(*name))
@@ -598,7 +621,7 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
 
 mod transfer;
 
-pub(in crate::dag) use self::transfer::Transfer;
+pub(in crate::dag) use self::transfer::{Namer, Transfer};
 
 #[cfg(test)]
 mod tests;

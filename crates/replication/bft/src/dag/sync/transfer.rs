@@ -18,13 +18,47 @@ use oleaph_consensus::NodeId;
 
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone};
-use crate::committee::Vouchers;
+use crate::committee::{ChangeCertificate, Vouchers};
 use crate::dag::{Certificate, Stated};
 use crate::replica::{Catchup, Outline, Summary};
 
 /// How many ledgers a member remembers the outlines of at most while it
 /// waits for the committee's word for one: the oldest go first.
 const SAID: usize = 1024;
+
+/// A committee on whose word a member takes a state: its own, or the
+/// one a change seats after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::dag) struct Namer {
+    /// The change that seats the committee, if it is not the member's
+    /// own.
+    change: Option<ChangeCertificate>,
+    vouchers: Vouchers,
+    /// Its members, the one that takes the state apart: they hold it.
+    others: Vec<NodeId>,
+}
+
+impl Namer {
+    /// The committee of `vouchers`, which `change` seats if it is not
+    /// the member's own, and whose members beside that one are
+    /// `others`.
+    pub(in crate::dag) const fn new(
+        change: Option<ChangeCertificate>,
+        vouchers: Vouchers,
+        others: Vec<NodeId>,
+    ) -> Self {
+        Self {
+            change,
+            vouchers,
+            others,
+        }
+    }
+}
+
+/// A state a member took: where it was kept, the state framed, and
+/// the change that seats the committee that named it, if that is not
+/// the member's own.
+pub(in crate::dag) type Taken = (Milestone, Vec<u8>, Option<ChangeCertificate>);
 
 /// What a member shows one that is behind, and what it takes of a state
 /// when it is behind itself.
@@ -36,8 +70,9 @@ pub(in crate::dag) struct Transfer {
     /// The committee's word for a ledger and what that ledger says of
     /// the shard, by the height of the state it says was kept last.
     shown: BTreeMap<Height, Stated>,
-    /// The state it takes from the others.
-    taking: Option<Catchup<()>>,
+    /// The state it takes from the others, with the committee that
+    /// named it.
+    taking: Option<Catchup<Namer>>,
 }
 
 impl Transfer {
@@ -81,12 +116,15 @@ impl Transfer {
     /// it is the word of the committee of `vouchers`, the state is
     /// after the height the member applied, `own`, and after the one it
     /// takes already. Says whether it did.
-    fn shown(&mut self, vouchers: &Vouchers, stated: &Stated, own: Height) -> bool {
+    fn shown(&mut self, namers: &[Namer], stated: &Stated, own: Height) -> bool {
         let taken = self.taking.as_ref().map_or(own, Catchup::height).max(own);
-        let Some(kept) = stated.kept(vouchers, taken) else {
+        let words = namers.iter().map(|namer| (namer, &namer.vouchers));
+        let mut kept =
+            words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, taken)?)));
+        let Some((by, state)) = kept.next() else {
             return false;
         };
-        self.taking = Some(Catchup::new((), kept));
+        self.taking = Some(Catchup::new(by.clone(), state));
         true
     }
 
@@ -108,14 +146,15 @@ impl Transfer {
         }
     }
 
-    /// What to ask `others` for next of the state it takes, each in
-    /// turn.
-    fn asks(&mut self, others: &[NodeId]) -> Vec<(NodeId, Message)> {
+    /// What to ask the others of the committee that named the state it
+    /// takes for next, each in turn.
+    fn asks(&mut self) -> Vec<(NodeId, Message)> {
         let Some(taking) = self.taking.as_mut() else {
             return Vec::new();
         };
         let height = taking.height();
-        let asks = taking.asks(others).into_iter();
+        let others = taking.certificate().others.clone();
+        let asks = taking.asks(&others).into_iter();
         asks.map(|(other, part)| (other, Message::Part(height, part)))
             .collect()
     }
@@ -150,20 +189,20 @@ impl Transfer {
         }
     }
 
-    /// Takes in what `heard` brings of a state to take, a member of the
-    /// committee of `vouchers` whose ledger is at `own`, and returns
-    /// what to ask `others` for next: a state to take, further than its
-    /// own, its manifest, or a chunk. The chunks its own states hold,
-    /// `held` has.
+    /// Takes in what `heard` brings of a state to take, a member whose
+    /// ledger is at `own` and that takes the word of `namers`, the
+    /// first of them first, and returns what to ask for next: a state
+    /// to take, further than its own, its manifest, or a chunk. The
+    /// chunks its own states hold, `held` has.
     pub(in crate::dag) fn hear(
         &mut self,
         heard: Message,
-        (vouchers, own, others): (&Vouchers, Height, &[NodeId]),
+        (own, namers): (Height, &[Namer]),
         held: impl Fn(&ChunkHash) -> Option<Vec<u8>>,
     ) -> Vec<(NodeId, Message)> {
         match heard {
             Message::State(stated) => {
-                if !self.shown(vouchers, &stated, own) {
+                if !self.shown(namers, &stated, own) {
                     return Vec::new();
                 }
             }
@@ -176,33 +215,32 @@ impl Transfer {
             | Message::Holds(_)
             | Message::Parcel(_)
             | Message::Need(_)
-            | Message::Part(..) => {}
+            | Message::Part(..)
+            | Message::Sits(_)
+            | Message::Succeeded(_) => {}
         }
-        self.asks(others)
+        self.asks()
     }
 
-    /// What to ask `others` for again of the state it takes, a beat
-    /// after it asked: nothing once the member's own blocks brought its
-    /// ledger, at `own`, as far as that state.
-    pub(in crate::dag) fn beat(
-        &mut self,
-        own: Height,
-        others: &[NodeId],
-    ) -> Vec<(NodeId, Message)> {
+    /// What to ask for again of the state it takes, a beat after it
+    /// asked: nothing once the member's own blocks brought its ledger,
+    /// at `own`, as far as that state.
+    pub(in crate::dag) fn beat(&mut self, own: Height) -> Vec<(NodeId, Message)> {
         if self.taking().is_some_and(|taking| taking <= own) {
             self.stop();
         }
         self.again();
-        self.asks(others)
+        self.asks()
     }
 
     /// The state it took, once it has every chunk: where it was kept,
-    /// and the state framed.
-    pub(in crate::dag) fn taken(&mut self) -> Option<(Milestone, Vec<u8>)> {
+    /// the state framed, and the change that seats the committee that
+    /// named it, if that is not the member's own.
+    pub(in crate::dag) fn taken(&mut self) -> Option<Taken> {
         let taking = self.taking.take()?;
         let state = taking.state();
         match taking.finish() {
-            Ok(((), encoded)) => Some((state, encoded)),
+            Ok((namer, encoded)) => Some((state, encoded, namer.change)),
             Err(taking) => {
                 self.taking = Some(*taking);
                 None
@@ -220,7 +258,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::{Catchup, SAID, Transfer};
+    use super::{Catchup, Namer, SAID, Transfer};
     use crate::chain::block::Block;
     use crate::chain::vote::Justify;
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
@@ -310,13 +348,14 @@ mod tests {
         let state = Milestone::new(height, manifest.root());
         let others = [NodeId::new(2)];
         let take = |held: &[Vec<u8>]| {
-            let taking = Some(Catchup::new((), state));
+            let namer = Namer::new(None, vouchers(), others.to_vec());
+            let taking = Some(Catchup::new(namer, state));
             let mut transfer = Transfer {
                 taking,
                 ..Transfer::default()
             };
             let heard = Message::Manifest(height, manifest.clone());
-            let asks = transfer.hear(heard, (&vouchers(), Height::ZERO, &others), |hash| {
+            let asks = transfer.hear(heard, (Height::ZERO, &[]), |hash| {
                 let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
                 held.cloned()
             });

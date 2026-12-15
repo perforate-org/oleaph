@@ -45,6 +45,11 @@ impl<C> Catchup<C> {
         }
     }
 
+    /// The committee's word for the state.
+    pub(crate) const fn certificate(&self) -> &C {
+        &self.certificate
+    }
+
     /// The height of the checkpoint.
     pub(crate) const fn height(&self) -> Height {
         self.state.height()
