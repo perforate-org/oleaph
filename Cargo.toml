@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
     "crates/checks/*",
-    "crates/client",
+    "crates/access/*",
     "crates/codec",
     "crates/consensus",
     "crates/crypto",
@@ -14,7 +14,6 @@ members = [
     "crates/node",
     "crates/replication/*",
     "crates/resp",
-    "crates/sdk",
     "crates/shard",
     "crates/storage",
     "specs/itf",
@@ -40,7 +39,7 @@ oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
 oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
-oleaph-client = { path = "crates/client" }
+oleaph-client = { path = "crates/access/client" }
 oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
 oleaph-history = { path = "crates/checks/history" }
@@ -48,7 +47,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/resp" }
-oleaph-sdk = { path = "crates/sdk" }
+oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-lua = { path = "crates/lua" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }

@@ -2,7 +2,7 @@
 
 /// A move of a span of a crash fault tolerant shard's keys into
 /// Byzantine fault tolerant shards, as a client carries it
-/// (`crates/client/src/client/carry.rs`, `Client::carry`), as one
+/// (`crates/access/client/src/client/carry.rs`, `Client::carry`), as one
 /// transaction across shards decided at its primary, one of the shards
 /// the span goes to. The client reads the span at one version, drafts
 /// each shard's part (`ImportStep::Draft`), locks the span with a part

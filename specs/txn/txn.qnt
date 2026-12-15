@@ -3,12 +3,12 @@
 /// Transactions across shards: the two-phase commit of
 /// `crates/storage/src/command/two_phase.rs` (what a shard does with `Prepare` and
 /// `Decide`, `KvState::apply`) driven by the coordinator of
-/// `crates/client/src/across.rs` (`Across::commit`) and resolved by
-/// `crates/client/src/resolve.rs`, together with transactions on one
+/// `crates/access/client/src/across.rs` (`Across::commit`) and resolved by
+/// `crates/access/client/src/resolve.rs`, together with transactions on one
 /// shard that only read (`KvState::confirm`, used by `Txn::commit` in
 /// `crates/replication/raft/src/replica.rs` and `crates/replication/bft/src/replica.rs`), those on
 /// one shard that write as one command in its log (`Command::Txn`, sent
-/// by `Direct::change` in `crates/client/src/direct.rs`), scripts that
+/// by `Direct::change` in `crates/access/client/src/direct.rs`), scripts that
 /// read and write as their shard applies them (`Command::Script`, run by
 /// `Script::run` in `crates/storage/src/command/script.rs` and sent by
 /// `Direct::run`), scripts that run only while the keys they watch read

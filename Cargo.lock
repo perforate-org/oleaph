@@ -1303,8 +1303,11 @@ name = "oleaph-sdk"
 version = "0.0.1"
 dependencies = [
  "oleaph-client",
+ "oleaph-raft",
  "oleaph-shard",
+ "oleaph-sim",
  "oleaph-storage",
+ "openraft-rt-sim",
  "proptest",
  "thiserror",
 ]
@@ -1334,7 +1337,6 @@ dependencies = [
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-resp",
- "oleaph-sdk",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

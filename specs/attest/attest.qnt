@@ -260,7 +260,7 @@ module attest {
     certified.get(r).forall(c => c.signed.keys().size() >= Need))
 
   /// What a client believes (`Certified::open` in
-  /// `crates/replication/bft/src/replica/certified.rs`, as `crates/client/src/proved.rs`
+  /// `crates/replication/bft/src/replica/certified.rs`, as `crates/access/client/src/proved.rs`
   /// uses it): any certificate that `Need` members signed alike, which
   /// any member, a faulty one too, may gather from the pool and hand a
   /// client. Each signer may sign at many times; a certificate carries

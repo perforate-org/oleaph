@@ -7,12 +7,12 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 | 仕様 | 対象 |
 | --- | --- |
-| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
+| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `rounds/rounds.qnt` | `crates/replication/bft` の合意(ICP 型、`Core` の `notarize`・`leave`・`observe`・`propose`・`expire`、設計 Doc「ICP-style rounds」): ラウンドごとに順位のついた最大 R 人の提案者、順位ごとに1つまでの公証票、二度提案した順位の失格、ラウンドを出るときの確定票、公証票と確定票の定足数の交わりによる安全性 |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
-| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
+| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
-| `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
+| `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/access/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
 | `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、リーダーの移譲(`handOver`)、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 | `curp/curp.qnt` | CFT シャードの速い経路(CURP。核は `crates/replication/cft` の `witness.rs` と `Core::witness`・`Core::accept`・`Core::take_back`・`Core::commit_to`): 書き込みをリーダーと全レプリカへ同時に送り、リーダーの追記と超過半数(f + ⌈f/2⌉ + 1)の証人の記録で1往復で完了する。証人は同じキーの別の記録を持てば断り、記録には自分の任期を付け、書き手はリーダーの任期の記録だけを数える。新しいリーダーは投票した過半数の記録から ⌈f/2⌉ + 1 個以上にある書き込みを取り戻す |
@@ -37,7 +37,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ならない。
 - 1 シャードで読むだけのトランザクション(`Local`)はログに書かず、`confirm`
   (`KvState::confirm`)でコミットする。
-- 1 シャードで書くトランザクション(`One`、`crates/client` の `Direct::change` が出す
+- 1 シャードで書くトランザクション(`One`、`crates/access/client` の `Direct::change` が出す
   `Command::Txn`)は二相コミットを通さず、1 回の適用(`commitOne`)でコミットする。
   読んだ版の後の書き込みや、準備済みのロックと衝突すれば何も変えずにアボートする。
 - `Prepare` は同じものが二度、遅れて届いてよい(`redeliver`)。合意の層が提案し直した
@@ -84,7 +84,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   名前空間をまたぐトランザクション(`Mixed`)、決定記録の回収の後に届く `Prepare` の
   写し(実装では `Collect` の柵が拒む)、証明の暗号(証明は偽造できないものとして
   `proved` の要素だけを根拠にする)。実装との照合(トレースの再生、下)は `KvState` まで
-  で、BFT シャードの根拠の検査(`grounds::check`)と調整役のコード(`crates/client`)は照合の外。
+  で、BFT シャードの根拠の検査(`grounds::check`)と調整役のコード(`crates/access/client`)は照合の外。
   重複・遅延した `Decide` は、`tell` がいつでも何度でも起こせることで表している。
 
 ### txn: トレースの再生(trace validation)
@@ -115,7 +115,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   実行を足して検出した。
 - 照合の外: BFT シャードの根拠(`grounded`)は、モデルでは行動を許すか止めるかだけで、
   実装の `grounds::check`(証明と委員会の署名)は再生していない。調整役のコード
-  (`crates/client` の `across`・`resolve`)も再生側が代わりに演じる。期限・柵・回収はモデルにない。
+  (`crates/access/client` の `across`・`resolve`)も再生側が代わりに演じる。期限・柵・回収はモデルにない。
 
 ### txn: 前提が空虚でないこと(到達性のシナリオ、`quint test`)
 
@@ -197,7 +197,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - `enoughSigners`: 証明書の署名者は f + 1 以上。
 - `clientsBelieveOnlyTheTruth`: プールから f + 1 人の同じ証言を集めた証明書なら、故障した
   メンバーが組んでクライアントに渡したものでも、その高さの状態の根を名指し、署名者に
-  正直なメンバーが含まれる(クライアントの `Certified::open`、`crates/client/src/proved.rs`)。
+  正直なメンバーが含まれる(クライアントの `Certified::open`、`crates/access/client/src/proved.rs`)。
   証明書の時刻はその正直なメンバーの証言の時刻以前なので、クライアントの鮮度の判定は
   正直なメンバーの時計に裏付けられる。
 
