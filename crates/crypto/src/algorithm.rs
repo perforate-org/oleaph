@@ -21,6 +21,15 @@ const SLH_DSA_128_PUBLIC_LEN: usize = 32;
 /// The length of an SLH-DSA-SHA2-128f signature (FIPS 205, table 2).
 const SLH_DSA_128F_SIGNATURE_LEN: usize = 17088;
 
+/// The length of an ML-DSA-87 public key (FIPS 204, table 2).
+const ML_DSA_87_PUBLIC_LEN: usize = 2592;
+
+/// The length of an ML-DSA-87 signature (FIPS 204, table 2).
+const ML_DSA_87_SIGNATURE_LEN: usize = 4627;
+
+/// The length of an SLH-DSA-SHA2-128s signature (FIPS 205, table 2).
+const SLH_DSA_128S_SIGNATURE_LEN: usize = 7856;
+
 /// The length of a composite ML-DSA-65 and Ed25519 public key.
 const ML_DSA_65_ED25519_PUBLIC_LEN: usize = ML_DSA_65_PUBLIC_LEN + ed25519_dalek::PUBLIC_KEY_LENGTH;
 
@@ -65,17 +74,27 @@ pub enum Algorithm {
     /// Keys come from a 32-byte seed, signatures are deterministic with
     /// an empty context string.
     SlhDsaSha2_128f,
+    /// ML-DSA-87 (FIPS 204), at NIST's category 5, encoded and signing as
+    /// ML-DSA-65 does. For keys that live for years and sign rarely, such
+    /// as an operator's, beside SLH-DSA-SHA2-128s.
+    MlDsa87,
+    /// SLH-DSA-SHA2-128s (FIPS 205), the small parameter set: 7.7 KiB
+    /// signatures that take a few hundred milliseconds to make. For keys
+    /// that sign rarely and must outlive a flaw in ML-DSA.
+    SlhDsaSha2_128s,
 }
 
 impl Algorithm {
     /// Every algorithm this build knows.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Ed25519,
         Self::EcdsaP256,
         Self::EcdsaSecp256k1,
         Self::MlDsa65,
         Self::MlDsa65Ed25519,
         Self::SlhDsaSha2_128f,
+        Self::MlDsa87,
+        Self::SlhDsaSha2_128s,
     ];
 
     /// The longest signature of any algorithm this build knows. A test
@@ -93,6 +112,8 @@ impl Algorithm {
             Self::MlDsa65 => 4,
             Self::MlDsa65Ed25519 => 5,
             Self::SlhDsaSha2_128f => 6,
+            Self::MlDsa87 => 7,
+            Self::SlhDsaSha2_128s => 8,
         }
     }
 
@@ -107,6 +128,8 @@ impl Algorithm {
             4 => Some(Self::MlDsa65),
             5 => Some(Self::MlDsa65Ed25519),
             6 => Some(Self::SlhDsaSha2_128f),
+            7 => Some(Self::MlDsa87),
+            8 => Some(Self::SlhDsaSha2_128s),
             _ => None,
         }
     }
@@ -122,6 +145,8 @@ impl Algorithm {
             Self::MlDsa65 => "ml-dsa-65",
             Self::MlDsa65Ed25519 => "ml-dsa-65-ed25519",
             Self::SlhDsaSha2_128f => "slh-dsa-sha2-128f",
+            Self::MlDsa87 => "ml-dsa-87",
+            Self::SlhDsaSha2_128s => "slh-dsa-sha2-128s",
         }
     }
 
@@ -133,7 +158,8 @@ impl Algorithm {
             Self::EcdsaP256 | Self::EcdsaSecp256k1 => ECDSA_POINT_LEN,
             Self::MlDsa65 => ML_DSA_65_PUBLIC_LEN,
             Self::MlDsa65Ed25519 => ML_DSA_65_ED25519_PUBLIC_LEN,
-            Self::SlhDsaSha2_128f => SLH_DSA_128_PUBLIC_LEN,
+            Self::SlhDsaSha2_128f | Self::SlhDsaSha2_128s => SLH_DSA_128_PUBLIC_LEN,
+            Self::MlDsa87 => ML_DSA_87_PUBLIC_LEN,
         }
     }
 
@@ -146,21 +172,27 @@ impl Algorithm {
             Self::MlDsa65 => ML_DSA_65_SIGNATURE_LEN,
             Self::MlDsa65Ed25519 => ML_DSA_65_ED25519_SIGNATURE_LEN,
             Self::SlhDsaSha2_128f => SLH_DSA_128F_SIGNATURE_LEN,
+            Self::MlDsa87 => ML_DSA_87_SIGNATURE_LEN,
+            Self::SlhDsaSha2_128s => SLH_DSA_128S_SIGNATURE_LEN,
         }
     }
 
     /// The TLS 1.3 `SignatureScheme` code point (RFC 8446, section 4.2.3)
     /// for handshakes signed with this algorithm, or `None` when TLS 1.3
     /// names none: secp256k1, the composite and SLH-DSA have none.
-    /// ML-DSA's is the one
-    /// draft-ietf-tls-mldsa assigns, which rustls's aws-lc-rs provider
-    /// signs and checks.
+    /// ML-DSA-65's is the one draft-ietf-tls-mldsa assigns, which
+    /// rustls's aws-lc-rs provider signs and checks. ML-DSA-87 has one
+    /// too, but no transport key uses it, so a replica offers none.
     #[must_use]
     pub const fn tls_scheme(self) -> Option<u16> {
         match self {
             Self::Ed25519 => Some(0x0807),
             Self::EcdsaP256 => Some(0x0403),
-            Self::EcdsaSecp256k1 | Self::MlDsa65Ed25519 | Self::SlhDsaSha2_128f => None,
+            Self::EcdsaSecp256k1
+            | Self::MlDsa65Ed25519
+            | Self::SlhDsaSha2_128f
+            | Self::MlDsa87
+            | Self::SlhDsaSha2_128s => None,
             Self::MlDsa65 => Some(0x0905),
         }
     }
@@ -173,7 +205,11 @@ impl Algorithm {
     pub const fn resistance(self) -> Resistance {
         match self {
             Self::Ed25519 | Self::EcdsaP256 | Self::EcdsaSecp256k1 => Resistance::Classical,
-            Self::MlDsa65 | Self::MlDsa65Ed25519 | Self::SlhDsaSha2_128f => Resistance::PostQuantum,
+            Self::MlDsa65
+            | Self::MlDsa65Ed25519
+            | Self::SlhDsaSha2_128f
+            | Self::MlDsa87
+            | Self::SlhDsaSha2_128s => Resistance::PostQuantum,
         }
     }
 
@@ -221,6 +257,8 @@ mod tests {
             (Algorithm::MlDsa65, Resistance::PostQuantum),
             (Algorithm::MlDsa65Ed25519, Resistance::PostQuantum),
             (Algorithm::SlhDsaSha2_128f, Resistance::PostQuantum),
+            (Algorithm::MlDsa87, Resistance::PostQuantum),
+            (Algorithm::SlhDsaSha2_128s, Resistance::PostQuantum),
         ];
         assert_eq!(
             resistance.map(|(algorithm, _)| algorithm),
@@ -242,6 +280,8 @@ mod tests {
             (Algorithm::MlDsa65, 4, "ml-dsa-65"),
             (Algorithm::MlDsa65Ed25519, 5, "ml-dsa-65-ed25519"),
             (Algorithm::SlhDsaSha2_128f, 6, "slh-dsa-sha2-128f"),
+            (Algorithm::MlDsa87, 7, "ml-dsa-87"),
+            (Algorithm::SlhDsaSha2_128s, 8, "slh-dsa-sha2-128s"),
         ];
         for (algorithm, id, name) in fixed {
             assert_eq!(algorithm.id(), id, "{algorithm:?}'s id");
@@ -268,6 +308,8 @@ mod tests {
             (Algorithm::MlDsa65, 1952, 3309, Some(0x0905)),
             (Algorithm::MlDsa65Ed25519, 1984, 3373, None),
             (Algorithm::SlhDsaSha2_128f, 32, 17088, None),
+            (Algorithm::MlDsa87, 2592, 4627, None),
+            (Algorithm::SlhDsaSha2_128s, 32, 7856, None),
         ];
         for (algorithm, public, signature, tls) in standard {
             assert_eq!(algorithm.public_len(), public, "{algorithm}'s public key");

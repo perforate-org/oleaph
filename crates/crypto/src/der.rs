@@ -25,6 +25,8 @@
 //! ```text
 //! ML-DSA-65 SubjectPublicKeyInfo  30 82 07 b2 30 0b 06 09 60 86 48 01 65 03 04 03 12 03 82 07 a1 00 | key [1952]
 //! ML-DSA-65 PKCS #8               30 34 02 01 00 30 0b 06 09 60 86 48 01 65 03 04 03 12 04 22 80 20 | seed [32]
+//! ML-DSA-87 SubjectPublicKeyInfo  30 82 0a 32 30 0b 06 09 60 86 48 01 65 03 04 03 13 03 82 0a 21 00 | key [2592]
+//! ML-DSA-87 PKCS #8               30 34 02 01 00 30 0b 06 09 60 86 48 01 65 03 04 03 13 04 22 80 20 | seed [32]
 //! ```
 //!
 //! A composite ML-DSA-65 and Ed25519 key's (RFC 10073) names
@@ -36,7 +38,8 @@
 //! composite PKCS #8               30 51 02 01 00 30 0a 06 08 2b 06 01 05 05 07 06 30 04 40 | ML-DSA seed [32] | Ed25519 seed [32]
 //! ```
 //!
-//! An SLH-DSA-SHA2-128f key's (RFC 9909) names `id-slh-dsa-sha2-128f`,
+//! An SLH-DSA-SHA2-128f key's (RFC 9909) names `id-slh-dsa-sha2-128f`
+//! (`15`), and an SLH-DSA-SHA2-128s key's `id-slh-dsa-sha2-128s` (`14`),
 //! with no parameters; its private key is FIPS 205's, `SK.seed`, `SK.prf`,
 //! `PK.seed` and `PK.root`:
 //!
@@ -96,6 +99,19 @@ const ML_DSA_65_PKCS8: [u8; 22] = [
     0x03, 0x12, 0x04, 0x22, 0x80, 0x20,
 ];
 
+/// The bytes of an ML-DSA-87 `SubjectPublicKeyInfo` before the key.
+const ML_DSA_87_SPKI: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+];
+
+/// The bytes of an ML-DSA-87 PKCS #8 private key before the seed, as
+/// for ML-DSA-65.
+const ML_DSA_87_PKCS8: [u8; 22] = [
+    0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+    0x03, 0x13, 0x04, 0x22, 0x80, 0x20,
+];
+
 /// The bytes of a composite ML-DSA-65 and Ed25519 `SubjectPublicKeyInfo`
 /// before the key.
 const ML_DSA_65_ED25519_SPKI: [u8; 21] = [
@@ -123,6 +139,19 @@ const SLH_DSA_SHA2_128F_PKCS8: [u8; 20] = [
     0x03, 0x15, 0x04, 0x40,
 ];
 
+/// The bytes of an SLH-DSA-SHA2-128s `SubjectPublicKeyInfo` before the
+/// key.
+const SLH_DSA_SHA2_128S_SPKI: [u8; 18] = [
+    0x30, 0x30, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x14, 0x03,
+    0x21, 0x00,
+];
+
+/// The bytes of an SLH-DSA-SHA2-128s PKCS #8 private key before the key.
+const SLH_DSA_SHA2_128S_PKCS8: [u8; 20] = [
+    0x30, 0x52, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+    0x03, 0x14, 0x04, 0x40,
+];
+
 /// The bytes of an ECDSA private key between the scalar and the point:
 /// the point, as an explicitly tagged bit string.
 const ECDSA_PKCS8_POINT: [u8; 5] = [0xa1, 0x44, 0x03, 0x42, 0x00];
@@ -135,6 +164,8 @@ const fn spki_prefix(algorithm: Algorithm) -> &'static [u8] {
         Algorithm::MlDsa65 => &ML_DSA_65_SPKI,
         Algorithm::MlDsa65Ed25519 => &ML_DSA_65_ED25519_SPKI,
         Algorithm::SlhDsaSha2_128f => &SLH_DSA_SHA2_128F_SPKI,
+        Algorithm::MlDsa87 => &ML_DSA_87_SPKI,
+        Algorithm::SlhDsaSha2_128s => &SLH_DSA_SHA2_128S_SPKI,
     }
 }
 
@@ -172,6 +203,8 @@ pub(crate) fn pkcs8(algorithm: Algorithm, secret: &[u8], public: &[u8]) -> Vec<u
         Algorithm::MlDsa65 => [ML_DSA_65_PKCS8.as_slice(), secret].concat(),
         Algorithm::MlDsa65Ed25519 => [ML_DSA_65_ED25519_PKCS8.as_slice(), secret].concat(),
         Algorithm::SlhDsaSha2_128f => [SLH_DSA_SHA2_128F_PKCS8.as_slice(), secret].concat(),
+        Algorithm::MlDsa87 => [ML_DSA_87_PKCS8.as_slice(), secret].concat(),
+        Algorithm::SlhDsaSha2_128s => [SLH_DSA_SHA2_128S_PKCS8.as_slice(), secret].concat(),
     }
 }
 
@@ -233,6 +266,26 @@ mod tests {
             pkcs8(Algorithm::SlhDsaSha2_128f, &[7; 64], &[]).len(),
             84,
             "SLH-DSA PKCS #8"
+        );
+        assert_eq!(
+            spki(Algorithm::MlDsa87, &[7; 2592]).len(),
+            2614,
+            "ML-DSA-87 SPKI"
+        );
+        assert_eq!(
+            pkcs8(Algorithm::MlDsa87, &[7; 32], &[]).len(),
+            54,
+            "ML-DSA-87 PKCS #8"
+        );
+        assert_eq!(
+            spki(Algorithm::SlhDsaSha2_128s, &[7; 32]).len(),
+            50,
+            "SLH-DSA-128s SPKI"
+        );
+        assert_eq!(
+            pkcs8(Algorithm::SlhDsaSha2_128s, &[7; 64], &[]).len(),
+            84,
+            "SLH-DSA-128s PKCS #8"
         );
     }
 

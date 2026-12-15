@@ -1,5 +1,6 @@
-//! ML-DSA-65 keys (FIPS 204), alone and as the post-quantum half of the
-//! composite with Ed25519 (RFC 10073, `id-MLDSA65-Ed25519-SHA512`).
+//! ML-DSA keys (FIPS 204): ML-DSA-65 alone and as the post-quantum half
+//! of the composite with Ed25519 (RFC 10073, `id-MLDSA65-Ed25519-SHA512`),
+//! and ML-DSA-87 alone, for keys that sign rarely and live for years.
 //!
 //! A composite signature is two signatures over one message
 //! representative, and checks out only when both do: it stays
@@ -24,15 +25,12 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ml_dsa::MlDsa65;
+use ml_dsa::{MlDsa65, MlDsaParams};
 use sha2::Digest as _;
 use shake::{ExtendableOutput as _, Shake256, Update as _, XofReader as _};
 use zeroize::Zeroizing;
 
 use crate::Algorithm;
-
-/// The length of an ML-DSA-65 public key.
-const LATTICE_PUBLIC_LEN: usize = Algorithm::MlDsa65.public_len();
 
 /// The length of an ML-DSA-65 signature.
 const LATTICE_SIGNATURE_LEN: usize = Algorithm::MlDsa65.signature_len();
@@ -76,26 +74,27 @@ impl Context {
     }
 }
 
-/// An ML-DSA-65 secret key, alone or as a composite's half. It does not
-/// hold its public key: whoever holds the secret keeps that, so that a
-/// composite does not hold the 30 KiB expanded key twice.
+/// An ML-DSA secret key of parameter set `P`, ML-DSA-65 unless named,
+/// alone or as a composite's half. It does not hold its public key:
+/// whoever holds the secret keeps that, so that a composite does not hold
+/// the 30 KiB expanded key twice.
 #[derive(Clone)]
-pub(crate) struct LatticeSecret {
+pub(crate) struct LatticeSecret<P: MlDsaParams = MlDsa65> {
     seed: Zeroizing<[u8; 32]>,
-    expanded: ml_dsa::ExpandedSigningKey<MlDsa65>,
+    expanded: ml_dsa::ExpandedSigningKey<P>,
     /// FIPS 204's `tr`: the hash of the public key that every `μ` starts
     /// with.
     tr: [u8; 64],
 }
 
-impl LatticeSecret {
+impl<P: MlDsaParams> LatticeSecret<P> {
     /// The key whose seed, FIPS 204's `ξ`, is `seed`, and its public key.
-    pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic) {
-        let expanded = ml_dsa::ExpandedSigningKey::<MlDsa65>::from_seed(&seed.into());
+    pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic<P>) {
+        let expanded = ml_dsa::ExpandedSigningKey::<P>::from_seed(&seed.into());
         let public = LatticePublic::new(expanded.verifying_key());
         let mut tr = [0; 64];
         Shake256::default()
-            .chain(public.encoded)
+            .chain(public.as_bytes())
             .finalize_xof()
             .read(&mut tr);
         let lattice = Self {
@@ -131,45 +130,39 @@ impl LatticeSecret {
     }
 }
 
-impl PartialEq for LatticeSecret {
+impl<P: MlDsaParams> PartialEq for LatticeSecret<P> {
     /// `ml_dsa` compares expanded keys in constant time.
     fn eq(&self, other: &Self) -> bool {
         self.expanded == other.expanded
     }
 }
 
-impl Eq for LatticeSecret {}
+impl<P: MlDsaParams> Eq for LatticeSecret<P> {}
 
-/// An ML-DSA-65 public key, with its FIPS 204 encoding. The key holds its
-/// expanded matrix (about 30 KiB), which makes checking several times
-/// faster than parsing the key.
+/// An ML-DSA public key of parameter set `P`, ML-DSA-65 unless named,
+/// with its FIPS 204 encoding. The key holds its expanded matrix (about
+/// 30 KiB for ML-DSA-65), which makes checking several times faster than
+/// parsing the key.
 #[derive(Clone)]
-pub(crate) struct LatticePublic {
-    key: ml_dsa::VerifyingKey<MlDsa65>,
-    encoded: [u8; LATTICE_PUBLIC_LEN],
+pub(crate) struct LatticePublic<P: MlDsaParams = MlDsa65> {
+    key: ml_dsa::VerifyingKey<P>,
+    encoded: ml_dsa::EncodedVerifyingKey<P>,
 }
 
-impl LatticePublic {
-    fn new(key: ml_dsa::VerifyingKey<MlDsa65>) -> Self {
-        let mut encoded = [0; LATTICE_PUBLIC_LEN];
-        encoded.copy_from_slice(&key.encode());
+impl<P: MlDsaParams> LatticePublic<P> {
+    fn new(key: ml_dsa::VerifyingKey<P>) -> Self {
+        let encoded = key.encode();
         Self { key, encoded }
     }
 
     /// The key encoded as `bytes`: any string of the right length is one,
     /// since `pkDecode` takes any.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let encoded = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(bytes).ok()?;
+        let encoded = ml_dsa::EncodedVerifyingKey::<P>::try_from(bytes).ok()?;
         Some(Self::new(ml_dsa::VerifyingKey::decode(&encoded)))
     }
 
-    /// [`Self::from_bytes`], shared with the other holders of the key if
-    /// it was decoded lately.
-    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
-        recall(&LATTICE_KEYS, bytes, Self::as_bytes, Self::from_bytes)
-    }
-
-    pub(crate) const fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
 
@@ -182,10 +175,18 @@ impl LatticePublic {
     /// `sigDecode` refuses a hint not in its one encoding, so a signature
     /// cannot be altered and still check.
     fn verify_in(&self, context: Context, message: &[u8], signature: &[u8]) -> bool {
-        ml_dsa::Signature::<MlDsa65>::try_from(signature).is_ok_and(|decoded| {
+        ml_dsa::Signature::<P>::try_from(signature).is_ok_and(|decoded| {
             self.key
                 .verify_with_context(message, context.bytes(), &decoded)
         })
+    }
+}
+
+impl LatticePublic {
+    /// [`Self::from_bytes`], shared with the other holders of the key if
+    /// it was decoded lately.
+    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
+        recall(&LATTICE_KEYS, bytes, Self::as_bytes, Self::from_bytes)
     }
 }
 
@@ -225,17 +226,17 @@ fn recall<K>(
     Some(key)
 }
 
-impl PartialEq for LatticePublic {
+impl<P: MlDsaParams> PartialEq for LatticePublic<P> {
     fn eq(&self, other: &Self) -> bool {
         self.encoded == other.encoded
     }
 }
 
-impl Eq for LatticePublic {}
+impl<P: MlDsaParams> Eq for LatticePublic<P> {}
 
-impl std::hash::Hash for LatticePublic {
+impl<P: MlDsaParams> std::hash::Hash for LatticePublic<P> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.encoded.hash(state);
+        self.encoded.as_slice().hash(state);
     }
 }
 
@@ -312,7 +313,7 @@ impl HybridPublic {
     /// The key encoded as `bytes`, if they are the right length and their
     /// Ed25519 half is a valid key.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (lattice, classic) = bytes.split_at_checked(LATTICE_PUBLIC_LEN)?;
+        let (lattice, classic) = bytes.split_at_checked(Algorithm::MlDsa65.public_len())?;
         let classic = ed25519_dalek::VerifyingKey::from_bytes(classic.try_into().ok()?).ok()?;
         Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
     }
@@ -375,6 +376,8 @@ fn representative(message: &[u8]) -> Vec<u8> {
 mod tests {
     use std::sync::Arc;
 
+    use ml_dsa::MlDsa65;
+
     use super::{
         Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECALLED,
         representative,
@@ -382,13 +385,13 @@ mod tests {
 
     #[test]
     fn a_key_decoded_lately_is_shared_until_others_push_it_out() {
-        let (_, one) = LatticeSecret::from_seed([7; 32]);
+        let (_, one) = LatticeSecret::<MlDsa65>::from_seed([7; 32]);
         let first = LatticePublic::recalled(one.as_bytes()).unwrap();
         let again = LatticePublic::recalled(one.as_bytes()).unwrap();
         assert!(Arc::ptr_eq(&first, &again), "shared");
         assert!(*first == one, "the key");
         for seed in 100..=100 + RECALLED {
-            let (_, other) = LatticeSecret::from_seed([u8::try_from(seed).unwrap(); 32]);
+            let (_, other) = LatticeSecret::<MlDsa65>::from_seed([u8::try_from(seed).unwrap(); 32]);
             let _other = LatticePublic::recalled(other.as_bytes()).unwrap();
         }
         let later = LatticePublic::recalled(one.as_bytes()).unwrap();
@@ -432,17 +435,17 @@ mod tests {
 
     #[test]
     fn secret_keys_are_equal_when_their_seeds_are() {
-        let (one, _) = LatticeSecret::from_seed([1; 32]);
-        let (again, _) = LatticeSecret::from_seed([1; 32]);
-        let (two, _) = LatticeSecret::from_seed([2; 32]);
+        let (one, _) = LatticeSecret::<MlDsa65>::from_seed([1; 32]);
+        let (again, _) = LatticeSecret::<MlDsa65>::from_seed([1; 32]);
+        let (two, _) = LatticeSecret::<MlDsa65>::from_seed([2; 32]);
         assert!(one == again, "the same seed");
         assert!(one != two, "two seeds");
     }
 
     #[test]
     fn public_keys_are_equal_when_their_encodings_are() {
-        let (_, one) = LatticeSecret::from_seed([1; 32]);
-        let (_, two) = LatticeSecret::from_seed([2; 32]);
+        let (_, one) = LatticeSecret::<MlDsa65>::from_seed([1; 32]);
+        let (_, two) = LatticeSecret::<MlDsa65>::from_seed([2; 32]);
         assert!(
             LatticePublic::from_bytes(one.as_bytes()) == Some(one.clone()),
             "an ML-DSA key and its encoding"
@@ -461,9 +464,9 @@ mod tests {
     fn a_bare_signature_is_the_crate_s_own() {
         // The `μ` computed here matches the one `ml_dsa` computes when it
         // signs with an empty context itself.
-        let (secret, _) = LatticeSecret::from_seed([3; 32]);
-        let theirs = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[3; 32].into());
-        let signature: ml_dsa::Signature<ml_dsa::MlDsa65> =
+        let (secret, _) = LatticeSecret::<MlDsa65>::from_seed([3; 32]);
+        let theirs = ml_dsa::SigningKey::<MlDsa65>::from_seed(&[3; 32].into());
+        let signature: ml_dsa::Signature<MlDsa65> =
             ml_dsa::signature::Signer::sign(&theirs, b"message");
         assert_eq!(
             &*secret.sign(b"message"),
@@ -477,7 +480,7 @@ mod tests {
         let hybrid = HybridSecret::from_seed([4; 32]);
         let private = hybrid.private_key();
         let (lattice, classic) = private.split_at(32);
-        let (_, lattice) = LatticeSecret::from_seed(lattice.try_into().unwrap());
+        let (_, lattice) = LatticeSecret::<MlDsa65>::from_seed(lattice.try_into().unwrap());
         let classic = ed25519_dalek::SigningKey::from_bytes(classic.try_into().unwrap());
         assert_eq!(
             [lattice.as_bytes(), classic.verifying_key().as_bytes()].concat(),
