@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
@@ -12,7 +13,12 @@ const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
 /// Every test of this process runs procedures with the same interpreter:
 /// ten million fuel, 4 MiB of memory, four calls at once.
 fn interpreting() {
-    let wasm = Wasm::new(Limits::new(10_000_000, 4 << 20, 4)).unwrap();
+    let wasm = Wasm::new(Limits::new(
+        10_000_000,
+        4 << 20,
+        NonZeroU32::new(4).unwrap(),
+    ))
+    .unwrap();
     let _given = interpret_with(Language::Wasm, Arc::new(wasm));
 }
 

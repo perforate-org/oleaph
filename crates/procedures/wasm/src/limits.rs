@@ -1,6 +1,8 @@
 //! How much a call may take, and the engine configuration that keeps
 //! every replica's run of it the same.
 
+use std::num::NonZeroU32;
+
 use wasmtime::{Config, InstanceAllocationStrategy, PoolingAllocationConfig};
 
 /// How much each call may take, and how many may run at once.
@@ -8,7 +10,7 @@ use wasmtime::{Config, InstanceAllocationStrategy, PoolingAllocationConfig};
 pub struct Limits {
     fuel: u64,
     memory: usize,
-    instances: u32,
+    instances: NonZeroU32,
 }
 
 /// A procedure's guest stack, and the host's fiber that runs it.
@@ -24,7 +26,7 @@ impl Limits {
     /// with up to `memory` bytes of linear memory, `instances` of them at
     /// once: one more waits for one to end.
     #[must_use]
-    pub const fn new(fuel: u64, memory: usize, instances: u32) -> Self {
+    pub const fn new(fuel: u64, memory: usize, instances: NonZeroU32) -> Self {
         Self {
             fuel,
             memory,
@@ -46,19 +48,20 @@ impl Limits {
 
     /// How many calls may run at once.
     #[must_use]
-    pub const fn instances(&self) -> u32 {
+    pub const fn instances(&self) -> NonZeroU32 {
         self.instances
     }
 
     /// The engine's configuration: deterministic, metered, pooled.
     pub(crate) fn config(&self) -> Config {
+        let instances = self.instances.get();
         let mut pool = PoolingAllocationConfig::default();
         let _pooled = pool
-            .total_component_instances(self.instances)
-            .total_core_instances(self.instances.saturating_mul(CORE_PER_COMPONENT))
-            .total_memories(self.instances.saturating_mul(MEMORIES_PER_COMPONENT))
-            .total_tables(self.instances.saturating_mul(TABLES_PER_COMPONENT))
-            .total_stacks(self.instances)
+            .total_component_instances(instances)
+            .total_core_instances(instances.saturating_mul(CORE_PER_COMPONENT))
+            .total_memories(instances.saturating_mul(MEMORIES_PER_COMPONENT))
+            .total_tables(instances.saturating_mul(TABLES_PER_COMPONENT))
+            .total_stacks(instances)
             .max_memory_size(self.memory)
             .linear_memory_keep_resident(RESIDENT.min(self.memory))
             .table_keep_resident(RESIDENT);
@@ -86,6 +89,10 @@ const TABLES_PER_COMPONENT: u32 = 4;
 impl Default for Limits {
     /// A hundred million fuel, 16 MiB of memory, 64 calls at once.
     fn default() -> Self {
-        Self::new(100_000_000, 16 << 20, 64)
+        Self::new(
+            100_000_000,
+            16 << 20,
+            NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
+        )
     }
 }

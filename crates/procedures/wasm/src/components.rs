@@ -10,7 +10,8 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use crate::host::{Host, Procedures, ProceduresPre};
 
 /// How many compiled components it keeps: one more drops one of them.
-const KEPT: usize = 64;
+/// Tests keep two, to see one dropped.
+const KEPT: usize = if cfg!(test) { 2 } else { 64 };
 
 /// The components calls ran, compiled and linked to the host.
 pub(crate) struct Components {
@@ -67,5 +68,31 @@ impl Components {
 
     fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<Digest, ProceduresPre<Host>>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::Digest;
+
+    use super::Components;
+    use crate::limits::Limits;
+
+    const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
+
+    #[test]
+    fn a_component_is_compiled_once_and_dropped_when_too_many_are_kept() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Components::new(&engine);
+        let digest = |byte| Digest::new([byte; 20]);
+        assert!(components.get(digest(1), GUEST).is_ok(), "compiled");
+        assert!(components.get(digest(1), b"gone").is_ok(), "kept");
+        assert!(components.get(digest(2), GUEST).is_ok(), "two kept");
+        assert!(components.get(digest(3), GUEST).is_ok(), "one dropped");
+        let kept = [1, 2, 3]
+            .into_iter()
+            .filter(|&byte| components.get(digest(byte), b"gone").is_ok())
+            .count();
+        assert_eq!(kept, 2, "as many as it may keep");
     }
 }

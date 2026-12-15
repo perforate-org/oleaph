@@ -3,6 +3,7 @@
 //! The pool of instances is fixed: a call that found it full would fail
 //! on one replica and not on another, so a call waits for room instead.
 
+use std::num::NonZeroU32;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 /// How many more calls may run at once.
@@ -14,9 +15,9 @@ pub(crate) struct Slots {
 
 impl Slots {
     /// Room for `count` calls at once.
-    pub(crate) const fn new(count: u32) -> Self {
+    pub(crate) const fn new(count: NonZeroU32) -> Self {
         Self {
-            free: Mutex::new(count),
+            free: Mutex::new(count.get()),
             freed: Condvar::new(),
         }
     }
@@ -51,5 +52,47 @@ impl Drop for Slot<'_> {
             *free = free.saturating_add(1);
         }
         self.slots.freed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::Slots;
+
+    /// Whether a call could take room from `slots` within a second, on a
+    /// thread of its own so that a wait that never ends fails the test.
+    fn takes(slots: &Arc<Slots>) -> bool {
+        let (sent, taken) = mpsc::channel();
+        let slots = Arc::clone(slots);
+        let _taker = std::thread::spawn(move || {
+            let _slot = slots.take();
+            let _sent = sent.send(());
+        });
+        taken.recv_timeout(Duration::from_secs(1)).is_ok()
+    }
+
+    #[test]
+    fn a_call_waits_for_room_and_gives_it_back() {
+        let slots = Arc::new(Slots::new(NonZeroU32::MIN));
+        assert!(takes(&slots), "room for one");
+        assert!(takes(&slots), "given back");
+        let held = slots.take();
+        let (sent, taken) = mpsc::channel();
+        let waiting = Arc::clone(&slots);
+        let _waiter = std::thread::spawn(move || {
+            let _slot = waiting.take();
+            let _sent = sent.send(());
+        });
+        assert!(
+            taken.recv_timeout(Duration::from_millis(100)).is_err(),
+            "full"
+        );
+        drop(held);
+        assert!(taken.recv_timeout(Duration::from_secs(1)).is_ok(), "freed");
     }
 }
