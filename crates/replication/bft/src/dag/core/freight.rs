@@ -114,6 +114,15 @@ impl Freight {
         waited
     }
 
+    /// Lets go of the parcel `named`, which a block named that the
+    /// member keeps no more, and of the wait of the block `id` for one.
+    pub(super) fn forget(&mut self, id: BlockId, named: Option<Carried>) {
+        let _waited = self.awaited.remove(&id);
+        if let Some(named) = named {
+            let _parcel = self.held.remove(&named);
+        }
+    }
+
     /// The parcels that blocks wait for, each with the author of a block
     /// that names it: to ask that member for.
     pub(super) fn lacking(&self) -> impl Iterator<Item = (NodeId, Carried)> + '_ {
@@ -180,6 +189,20 @@ mod tests {
         assert_eq!(freight.get(wanted.named()), Some(&wanted));
         assert!(!freight.awaits(one, author, wanted.named()), "held now");
         assert!(!freight.waits(one));
+    }
+
+    #[test]
+    fn a_parcel_and_a_wait_are_let_go_with_the_block_that_names_them() {
+        let mut freight = Freight::default();
+        let (held, lacked) = (parcel(1, 1), parcel(2, 1));
+        let (one, two) = (BlockId::new([1; 32]), BlockId::new([2; 32]));
+        freight.keep(held.clone());
+        assert!(freight.awaits(two, NodeId::new(4), lacked.named()));
+        freight.forget(two, None);
+        assert!(!freight.waits(two), "the block waits no more");
+        assert_eq!(freight.get(held.named()), Some(&held));
+        freight.forget(one, Some(held.named()));
+        assert_eq!(freight.get(held.named()), None);
     }
 
     #[test]

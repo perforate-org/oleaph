@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Batch, Command, Decision, Parcel, Quota, Round, Scores, Subdag};
+use oleaph_bft::dag::{Batch, Command, Decision, Depth, Parcel, Quota, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -86,6 +86,15 @@ fn fault(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
         1 => assembly.heal(),
         2 => drop(assembly.power_loss(member).unwrap()),
         _ => {}
+    }
+}
+
+/// One time in four, a member loses power: it starts again with the
+/// blocks on its disk, all it ever kept there.
+fn outage(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
+    if rng.below(4) == 0 {
+        let member = NodeId::new(rng.between(1, members));
+        let _lost = assembly.power_loss(member).unwrap();
     }
 }
 
@@ -356,6 +365,51 @@ mod dag {
                 run.iter()
                     .all(|one| (0..PHASES).any(|phase| *one == command(phase)))
             );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn members_that_let_old_blocks_go_agree_and_run_the_commands() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = 4;
+            // A member that falls two floors behind the others finds no
+            // one to send it what it lacks, until members send each other
+            // the state of a checkpoint: the floors are deep enough that
+            // none does here.
+            let depth = Depth::new(16);
+            let mut assembly = Assembly::shedding(seed, members, weather(&mut rng), depth).unwrap();
+            let liar = NodeId::new(rng.between(1, members));
+            assembly.two_faced(liar).unwrap();
+            for phase in 0..PHASES {
+                outage(&mut assembly, &mut rng, members);
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(phase)).unwrap();
+                assembly.run(rng.between(1, PHASE)).unwrap();
+            }
+            commits_on(&mut assembly, seed);
+            assembly.run(2 * CALM).unwrap();
+            let run = ledger(&assembly, seed);
+            assert!(
+                run.iter()
+                    .all(|one| (0..PHASES).any(|phase| *one == command(phase)))
+            );
+            // Each that follows the rules holds none of the first rounds:
+            // all have made blocks since, more than two floors on.
+            let honest = (1..=members).map(NodeId::new).filter(|one| *one != liar);
+            for member in honest {
+                let last = assembly.round(member).unwrap();
+                assert!(last > Round::new(48), "seed {seed}: {member} at {last:?}");
+                let old: usize = (1..=8)
+                    .map(|round| assembly.holds(member, Round::new(round)))
+                    .sum();
+                assert_eq!(old, 0, "seed {seed}: {member} keeps {old} old blocks");
+                let new = assembly.holds(member, last);
+                assert!(new > 0, "seed {seed}: {member} holds its last");
+                let stranger = NodeId::new(members + 1);
+                assert_eq!(assembly.holds(stranger, last), 0, "no such member");
+            }
         })
         .unwrap();
     }

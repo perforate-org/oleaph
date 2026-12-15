@@ -1332,3 +1332,67 @@ fn a_block_too_old_to_be_committed_is_let_go() {
     assert!(step.wanted().is_empty() && step.taken().is_empty());
     assert!(member.block(old.header().id()).is_none());
 }
+
+/// A member whose blocks have their floors three rounds under them,
+/// and which lets go of the blocks no block to come needs.
+fn shedding(node: u64) -> Config {
+    shallow(node).shedding()
+}
+
+#[test]
+fn members_that_let_old_blocks_go_commit_what_those_that_keep_all_do() {
+    for (seed, lost) in [(3, 0), (5, 20), (11, 35)] {
+        let weather = Weather { seed, lost };
+        let mut all = Network::of(weather, &[], shallow);
+        let mut few = Network::of(weather, &[], shedding);
+        all.run(30);
+        few.run(30);
+        assert_eq!(all.agreed(), few.agreed(), "seed {seed}");
+        assert_eq!(all.ordered(), few.ordered(), "seed {seed}");
+        assert!(commits(&few.agreed()) > 12, "seed {seed}");
+        for (kept, shed) in all.seats.iter().zip(&few.seats) {
+            // What it holds of the rounds two floors under the last
+            // leader block it committed is its own last, if that.
+            let old = |core: &Core| {
+                (1..=12)
+                    .flat_map(|round| core.of(Round::new(round)))
+                    .filter(|block| block.header().round() < core.round())
+                    .count()
+            };
+            assert!(old(&kept.core) >= 36, "seed {seed}: it keeps them");
+            assert_eq!(old(&shed.core), 0, "seed {seed}: it lets them go");
+        }
+    }
+}
+
+#[test]
+fn a_member_that_lets_old_blocks_go_holds_the_commands_it_commits_until_the_next_event() {
+    let mut network = Network::of(CALM, &[], shallow);
+    let given = [command(1, 10), command(2, 20)];
+    for command in &given {
+        network.act(1, Event::Submitted(command.clone()));
+    }
+    network.run(20);
+    let held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    // It starts again with all the blocks, and commits every sub-DAG at
+    // once: those of the first rounds are two floors under the last.
+    let mut member = Core::recover(shedding(4), held, []);
+    let step = member.handle(Event::Start);
+    assert!(step.committed().len() > 12);
+    let run: Vec<Vec<u8>> = step
+        .committed()
+        .iter()
+        .flat_map(|subdag| member.commands(subdag))
+        .map(<[u8]>::to_vec)
+        .collect();
+    let all: Vec<Vec<u8>> = given.iter().map(|one| one.as_bytes().to_vec()).collect();
+    assert_eq!(run, all, "the node reads them before the next event");
+    let first = step.committed()[0].leader();
+    assert!(member.block(first).is_some());
+    let _next = member.handle(Event::Expired(Round::new(1)));
+    assert!(member.block(first).is_none(), "and then it lets them go");
+}

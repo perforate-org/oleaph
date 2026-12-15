@@ -1065,6 +1065,54 @@ fn a_member_keeps_no_blocks_two_floors_under_what_it_committed() {
     assert_eq!(member.offer(of(3, 3), &[of(3, 2)], None), gone);
 }
 
+#[test]
+fn a_dag_lets_go_of_the_rounds_its_holder_keeps_none_of_but_its_own_last() {
+    let mut member = shallow();
+    three(&mut member, 1..=4);
+    member.take(of(4, 1), &[of(4, 0)]);
+    assert_eq!(member.dag.forget(of(4, 1)), [], "it keeps every round");
+    // Past a leader block of round 8 it keeps the rounds from 3 on.
+    member.dag.commit(Round::new(8));
+    let mut gone = member.dag.forget(of(4, 1));
+    gone.sort_unstable();
+    let mut old: Vec<BlockId> = (1..=4).map(|author| of(author, 0)).collect();
+    old.extend((1..=2).flat_map(|round| (1..=3).map(move |author| of(author, round))));
+    old.sort_unstable();
+    assert_eq!(gone, old);
+    assert!(old.iter().all(|id| member.dag.get(*id).is_none()));
+    assert!(member.dag.get(of(1, 3)).is_some());
+    // Member 4's last stays, and its next comes after it.
+    assert!(member.dag.get(of(4, 1)).is_some());
+    let proposer = Proposer::new(&member.dag, &member.rota, member.tolerance);
+    let next = proposer
+        .abreast(of(4, 1), |ids| ids.first().copied())
+        .unwrap();
+    assert_eq!(next.cited().collect::<Vec<_>>(), [cited(of(4, 1))]);
+    assert_eq!(member.dag.forget(of(4, 1)), [], "once");
+}
+
+#[test]
+fn a_ledger_forgets_that_a_block_is_committed() {
+    let mut member = opened(&[of(1, 1)]);
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1), of(1, 1)]);
+    member.take(of(4, 2), &[of(4, 1), of(1, 1)]);
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(2));
+    let mut ledger = Ledger::new(turns(), member.tolerance);
+    let _subdags = ledger.commit(&member.dag, &BARE, &decided);
+    assert!(ledger.holds(of(1, 1)));
+    let before = ledger.clone();
+    ledger.forget(&[of(2, 1)]);
+    assert_eq!(ledger, before, "one that is not");
+    ledger.forget(&[of(1, 1)]);
+    assert!(!ledger.holds(of(1, 1)));
+    // Neither that it led: only the blocks it commits were.
+    let mut bare = Ledger::new(turns(), member.tolerance);
+    assert_eq!(ledger, bare.clone());
+    bare.forget(&[]);
+    assert_eq!(ledger, bare);
+}
+
 /// The block member's rules make after `own`.
 fn proposer_of(member: &Member, own: BlockId) -> Header {
     member.proposal(own, Version::First).unwrap()

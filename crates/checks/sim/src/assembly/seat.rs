@@ -131,14 +131,21 @@ impl Seat {
         self.certified
     }
 
-    /// The block named `id`, where it holds it.
+    /// The block named `id`, where it holds it or has it on its disk,
+    /// where a member that let it go still has it.
     pub(super) fn holds(&self, id: BlockId) -> Option<&Block> {
-        self.core.block(id)
+        let kept = || self.kept.iter().find(|block| block.header().id() == id);
+        self.core.block(id).or_else(kept)
     }
 
     /// The round of its last block.
     pub(super) fn round(&self) -> Round {
         self.core.round()
+    }
+
+    /// How many blocks of `round` it holds.
+    pub(super) fn count(&self, round: Round) -> usize {
+        self.core.of(round).count()
     }
 
     /// How many slots it has given the decisions of since it started.

@@ -237,6 +237,15 @@ impl Ledger {
         self.done.contains(&block)
     }
 
+    /// Forgets that `blocks` are committed: blocks so old that no
+    /// leader block to come reaches them above its floor.
+    pub fn forget(&mut self, blocks: &[BlockId]) {
+        for block in blocks {
+            let _done = self.done.remove(block);
+            let _led = self.led.remove(block);
+        }
+    }
+
     /// How many sub-DAGs with commands are committed.
     #[must_use]
     pub const fn height(&self) -> Height {
