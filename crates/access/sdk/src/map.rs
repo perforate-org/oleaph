@@ -183,6 +183,7 @@ mod tests {
     #[test]
     fn a_key_outside_the_map_does_not_read() {
         assert_eq!(users().namespace(), NamespaceId::DEFAULT, "its namespace");
+        assert!(format!("{:?}", users()).starts_with("Map {"), "debug");
         let other: Map<u32, String> = Map::named(NamespaceId::DEFAULT, "posts");
         assert!(users().read_key(&other.key(&1)).is_err(), "outside");
     }
