@@ -254,6 +254,7 @@ fn a_call_of_a_function_names_it() {
         &Callee::Script
     );
     assert_eq!(call.callee().language(), Language::Lua, "a library is Lua");
+    assert_eq!(call.procedure_name(), None, "no procedure");
 }
 
 #[test]

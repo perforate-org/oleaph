@@ -177,6 +177,15 @@ impl Call {
         &self.callee
     }
 
+    /// The name of the Wasm procedure it calls, if it calls one.
+    #[must_use]
+    pub fn procedure_name(&self) -> Option<&[u8]> {
+        match &self.callee {
+            Callee::Wasm(name) => Some(name),
+            Callee::Script | Callee::Function(_) => None,
+        }
+    }
+
     /// The call, which may write only if `access` lets it: its script
     /// fails if it writes where it may not.
     #[must_use]

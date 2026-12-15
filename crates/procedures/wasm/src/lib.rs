@@ -29,7 +29,7 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use oleaph_storage::{Call, Callee, Calling, Interpret, Interpreted, Library};
+use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
@@ -118,12 +118,10 @@ impl Wasm {
 
 impl Interpret for Wasm {
     fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let ran = match call.callee() {
-            Callee::Wasm(name) => std::str::from_utf8(name)
-                .map_or(Ran::Refused(Refused::Unnamed), |name| {
-                    self.run(body, name, call, session)
-                }),
-            Callee::Script | Callee::Function(_) | _ => Ran::Refused(Refused::NotAProcedure),
+        let ran = match call.procedure_name().map(std::str::from_utf8) {
+            Some(Ok(name)) => self.run(body, name, call, session),
+            Some(Err(_)) => Ran::Refused(Refused::Unnamed),
+            None => Ran::Refused(Refused::NotAProcedure),
         };
         ran.into()
     }
