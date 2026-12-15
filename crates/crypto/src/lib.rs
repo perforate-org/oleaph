@@ -19,6 +19,10 @@
 //! [`VerifyingKey`], its DER encodings, and a derivation context per
 //! [`KeyPurpose`]; nothing that stores or sends keys changes shape.
 //!
+//! Each [`Algorithm`] has a [`Resistance`]: whether a quantum computer
+//! breaks it. A [`ResistantKey`] is a key whose algorithm it does not
+//! break, for the places that take no other.
+//!
 //! A node's keys all come from one [`NodeSecret`], one key per
 //! [`KeyPurpose`].
 //!
@@ -58,12 +62,14 @@ mod lattice;
 pub mod lms;
 pub mod merkle;
 mod principal;
+mod resistant;
 mod secret;
 
-pub use algorithm::Algorithm;
+pub use algorithm::{Algorithm, Resistance};
 #[cfg(feature = "ic")]
 pub use delegation::CanisterRoot;
 pub use delegation::{Broken, Chain, Delegation, Root, SignedDelegation, Trust};
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex};
 pub use principal::{InvalidPrincipal, Principal};
+pub use resistant::{Classical, InvalidResistantKey, ResistantKey};
 pub use secret::{KeyPurpose, NodeSecret};
