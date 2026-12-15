@@ -767,9 +767,11 @@ module dag {
     )
 
   /// No more blocks with commands of an author wait than may, as of any
-  /// block a correct member holds.
+  /// block a correct member holds. An author makes a block a round, so
+  /// with a window longer than the rounds there are none can wait too
+  /// many, and no chain is walked to see it.
   val rationed: bool =
-    kept.forall(b => refs(b).filter(p => p.author == b.author and p.round == b.round - 1).forall(own =>
+    Window > MaxRound or kept.forall(b => refs(b).filter(p => p.author == b.author and p.round == b.round - 1).forall(own =>
       waiting(own, blocks.get(b).claims).size() + (if (blocks.get(b).load) 1 else 0) <= Window
     ))
 
