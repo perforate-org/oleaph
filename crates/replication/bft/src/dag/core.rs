@@ -1066,9 +1066,13 @@ impl Core {
         let (open, given) = self.open;
         // The slots of the rounds before are decided for good, and no
         // decision of a later slot looks back at them.
+        // As far as the blocks it holds go: one that makes none, a node
+        // the committee does not hold, decides what the others do.
+        let top = self.first.last_key_value();
+        let top = top.map_or(Round::FIRST, |((round, _), _)| *round);
         let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
             .from(open)
-            .decided(self.round());
+            .decided(top.max(self.round()));
         let fresh = decided.get(given..).unwrap_or_default();
         // The waits that ran out before a slot that commits count no
         // more: the leaders are heard again.
