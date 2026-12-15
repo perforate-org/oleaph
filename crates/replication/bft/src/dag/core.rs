@@ -42,9 +42,11 @@ use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
 
 mod freight;
+mod handover;
 mod journal;
 mod rest;
 
+pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 
 /// Who a member is, and the committee it sits in.
@@ -140,6 +142,18 @@ impl Config {
     pub const fn reaching(mut self, depth: Depth) -> Self {
         self.depth = depth;
         self
+    }
+
+    /// The member.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// The epoch of the committee it sits in.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
     }
 
     /// The committee it sits in, and the domain the committee signs in.

@@ -7,8 +7,10 @@ use oleaph_wal::Options;
 use super::{Journal, Kept};
 use crate::checkpoint::Height;
 use crate::dag::Base;
-use crate::dag::{Batch, Block, Command, Config, Core, Depth, Event, Parcel, Round, Step, Subdag};
-use crate::fixture::{key, vouchers};
+use crate::dag::{
+    Batch, Block, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step, Subdag,
+};
+use crate::fixture::{change_to, key, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
@@ -229,6 +231,49 @@ fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
     let back = again.recover(shedding(1));
     assert_eq!(back.round(), last);
     assert_eq!(back.held().cloned().collect::<Vec<_>>(), held);
+}
+
+#[test]
+fn a_member_starts_again_in_the_epoch_it_went_on_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _kept) = open(&dir);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let mut events = vec![Event::Start];
+    let bases = run(&mut journal, &mut cores, 1..14, &mut events);
+    // The epoch ends at the last height the first member saved the
+    // state of, and the next committee starts with none of its blocks.
+    let last = *bases.last().unwrap();
+    assert_eq!(cores[0].base(last), None, "saved, and asked for no more");
+    let ended = cores[1].base(last).unwrap();
+    let change = change_to(1, &[1, 2, 3, 4]);
+    let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
+    assert_eq!(handover.epoch(), Epoch::new(1));
+    let opening = ended.opening();
+    let next = |node| handover.seat(shedding(node));
+    let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
+    let mut seated: Vec<Core> = seated.collect();
+    let epoch = handover.clone();
+    journal.succeed(epoch, &seated[0], &opening).unwrap();
+    drop(journal);
+    let (mut later, kept) = open(&dir);
+    assert_eq!(kept.handover(), Some(&handover));
+    assert_eq!(kept.base(), Some(&opening));
+    assert!(kept.blocks().is_empty(), "none of the epoch before");
+    // It goes on, and starts again where it kept a state since: in the
+    // same epoch.
+    let since = run(&mut later, &mut seated, 1..20, &mut vec![Event::Start]);
+    let top = since.last().copied().unwrap();
+    assert!(top > opening.height(), "the heights go on");
+    drop(later);
+    let (_journal, again) = open(&dir);
+    assert_eq!(again.handover(), Some(&handover));
+    assert_eq!(again.base().map(Base::height), Some(top));
+    let back = again.recover(shedding(1));
+    assert_eq!(back.round(), seated[0].round());
+    let own = back
+        .held()
+        .find(|block| block.header().author() == NodeId::new(1));
+    assert_eq!(own.unwrap().header().epoch(), Epoch::new(1));
 }
 
 #[test]
