@@ -69,3 +69,10 @@ fn malformed_keys_say_why() {
         "zero inside"
     );
 }
+
+#[test]
+fn raw_keys_are_their_bytes() {
+    let raw = Raw::new(*b"a\x00");
+    assert_eq!(raw.as_bytes(), b"a\x00", "borrowed");
+    assert_eq!(raw.into_bytes(), b"a\x00".to_vec(), "owned");
+}

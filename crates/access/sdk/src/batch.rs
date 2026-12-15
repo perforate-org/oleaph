@@ -232,6 +232,19 @@ mod tests {
     }
 
     #[test]
+    fn batches_count_their_writes() {
+        let map: Map<u32, String> = Map::named(NamespaceId::DEFAULT, "a");
+        assert!(
+            Batch::new().is_empty() && Guarded::new().is_empty(),
+            "empty"
+        );
+        let batch = Batch::new().put(&map, &1, &"x".to_owned()).remove(&map, &2);
+        assert_eq!((batch.len(), batch.is_empty()), (2, false), "two writes");
+        let guarded = Guarded::new().remove(&map, &2);
+        assert_eq!((guarded.len(), guarded.is_empty()), (1, false), "one");
+    }
+
+    #[test]
     fn an_insert_refuses_then_puts() {
         let map: Map<u32, String> = Map::named(NamespaceId::DEFAULT, "a");
         let guarded = Guarded::new().insert(&map, &1, &"x".to_owned());
