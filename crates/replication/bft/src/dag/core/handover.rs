@@ -65,14 +65,10 @@ impl Handover {
     /// the epoch before have it.
     #[must_use]
     pub fn seat(&self, member: Config) -> Config {
-        let next = Config::new(member.node, member.key, self.vouchers.clone(), self.epoch);
-        Config {
-            rest: member.rest,
-            quota: member.quota,
-            depth: member.depth,
-            keep: member.keep,
-            ..next.led_after(&self.scores)
-        }
+        let mut next = member;
+        next.vouchers = self.vouchers.clone();
+        next.epoch = self.epoch;
+        next.led_after(&self.scores)
     }
 
     /// Writes the epoch, who vouches for the shard in it, and the
