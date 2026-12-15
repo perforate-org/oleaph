@@ -11,10 +11,11 @@ use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
-    Payload, Quota, Round, Slot, Subdag,
+    Payload, Quota, Round, Scores, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
+use oleaph_codec::Reader;
 
 /// A member that makes every block it may.
 fn config(node: u64) -> Config {
@@ -1600,4 +1601,26 @@ fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_r
         .map(|cited| cited.id())
         .collect();
     assert_eq!(own, [first.header().id()]);
+}
+
+/// A member of the shard's third epoch, whose leaders the votes of the
+/// second pick: member 2 gave the one there was.
+fn later(node: u64) -> Config {
+    let mut votes = 1_u32.to_le_bytes().to_vec();
+    votes.extend(2_u64.to_le_bytes());
+    votes.extend(1_u64.to_le_bytes());
+    let votes = Scores::decode(&mut Reader::new(&votes)).unwrap();
+    let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::new(2));
+    config.led_after(&votes).restless()
+}
+
+#[test]
+fn where_a_member_starts_again_says_its_epoch_and_the_votes_its_leaders_are_picked_by() {
+    let mut network = Network::of(Weather { seed: 3, lost: 0 }, &[], later);
+    heights(&mut network, 1..=5);
+    let (base, _) = network.seats[0].disk.clone();
+    let base = base.unwrap();
+    assert_eq!(base.epoch(), Epoch::new(2));
+    let votes = |node| base.led_by().of(NodeId::new(node));
+    assert_eq!([1, 2, 3, 4].map(votes), [0, 1, 0, 0]);
 }

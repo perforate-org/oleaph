@@ -18,10 +18,10 @@ use crate::rejection::Rejection;
 use crate::view::Epoch;
 
 /// The epoch a committee starts after another ended, and what the
-/// ended one leaves it: the votes its members gave.
+/// ended one leaves it: its consent, and the votes its members gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handover {
-    epoch: Epoch,
+    change: ChangeCertificate,
     vouchers: Vouchers,
     scores: Scores,
 }
@@ -43,7 +43,7 @@ impl Handover {
         let vouchers = &from.vouchers;
         change.verify(vouchers.committee(), vouchers.domain(), from.epoch)?;
         Ok(Self {
-            epoch: change.epoch(),
+            change: change.clone(),
             vouchers: vouchers.after(change),
             scores,
         })
@@ -52,7 +52,14 @@ impl Handover {
     /// The epoch.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
-        self.epoch
+        self.change.epoch()
+    }
+
+    /// The consent of the committee before to the epoch: what shows a
+    /// member still in that one who decides next.
+    #[must_use]
+    pub const fn change(&self) -> &ChangeCertificate {
+        &self.change
     }
 
     /// Whether `node` sits in the epoch's committee.
@@ -67,18 +74,18 @@ impl Handover {
     pub fn seat(&self, member: Config) -> Config {
         let mut next = member;
         next.vouchers = self.vouchers.clone();
-        next.epoch = self.epoch;
+        next.epoch = self.epoch();
         next.led_after(&self.scores)
     }
 
-    /// Writes the epoch, who vouches for the shard in it, and the
-    /// votes.
+    /// Writes the change, who vouches for the shard in its epoch, and
+    /// the votes.
     ///
     /// # Errors
     ///
     /// When `out` takes no more, or a part is too long for its count.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.epoch.get().to_le_bytes())?;
+        self.change.encode(out)?;
         self.vouchers.encode(out)?;
         self.scores.encode(out)
     }
@@ -89,11 +96,11 @@ impl Handover {
     ///
     /// When the bytes end early, or a part does not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let epoch = Epoch::new(reader.read()?);
+        let change = ChangeCertificate::decode(reader)?;
         let vouchers = Vouchers::decode(reader)?;
         let scores = Scores::decode(reader)?;
         Ok(Self {
-            epoch,
+            change,
             vouchers,
             scores,
         })

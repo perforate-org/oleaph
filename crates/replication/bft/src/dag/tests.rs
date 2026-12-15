@@ -13,7 +13,7 @@ use super::{
 };
 use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
-use crate::view::{Rank, Time};
+use crate::view::{Epoch, Rank, Time};
 
 /// The blocks that carry commands, and when each was made: the others
 /// carry none, and say no time.
@@ -1218,9 +1218,11 @@ fn a_base_holds_the_votes_counted_up_to_its_height() {
     // Votes read back in the members' order, each with one at least.
     let mut bytes = Vec::new();
     base.encode(&mut bytes).unwrap();
-    let tail = bytes.len() - 16;
+    // The last member's votes, before the epoch and the votes of the
+    // epoch before, of which there are none.
+    let tail = bytes.len() - 28;
     let mut none = bytes.clone();
-    none[tail + 8..].fill(0);
+    none[tail + 8..tail + 16].fill(0);
     assert!(Base::decode(&mut Reader::new(&none)).is_err(), "no vote");
     let mut twice = bytes.clone();
     let first = bytes[tail - 16..tail - 8].to_vec();
@@ -1311,4 +1313,46 @@ fn a_base_is_the_ledger_as_of_a_height_without_what_came_later_or_is_kept_no_mor
             "{cut}"
         );
     }
+}
+
+#[test]
+fn a_base_says_its_epoch_and_the_votes_that_epochs_leaders_are_picked_by() {
+    let mut member = shallow();
+    for round in 1..=12 {
+        grow(&mut member, round);
+    }
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(12));
+    let laden = Loads([(of(1, 2), Time::ZERO)].into());
+    let mut votes = Scores::default();
+    let first = Ledger::new(turns(), member.tolerance).commit(&member.dag, &laden, &decided);
+    votes.count(&first[0]);
+    let third = Epoch::new(3);
+    let mut ledger = Ledger::new(turns(), member.tolerance).of(third, votes.clone());
+    let committed = ledger.commit(&member.dag, &laden, &decided);
+    let at = committed
+        .iter()
+        .position(|subdag| subdag.height().is_some());
+    let (last, later) = committed[at.unwrap()..].split_first().unwrap();
+    let base = ledger.base(&member.dag, last, later).unwrap();
+    assert_eq!((base.epoch(), base.led_by()), (third, &votes));
+    assert_ne!(base.scores(), &votes);
+    let mut bytes = Vec::new();
+    base.encode(&mut bytes).unwrap();
+    assert_eq!(Base::decode(&mut Reader::new(&bytes)).unwrap(), base);
+    // The first epoch's leaders no votes pick.
+    let plain = Ledger::new(turns(), member.tolerance).resumed(&base);
+    let plain = plain
+        .base(&member.dag, last, &[])
+        .unwrap_or_else(|| base.opening(Epoch::FIRST));
+    assert_eq!(
+        (plain.epoch(), plain.led_by()),
+        (Epoch::FIRST, &Scores::default())
+    );
+    // The next epoch begins at the height with no vote counted, and
+    // its leaders are picked by the votes of this one.
+    let fourth = Epoch::new(4);
+    let opening = base.opening(fourth);
+    assert_eq!((opening.epoch(), opening.led_by()), (fourth, base.scores()));
+    assert_eq!(opening.scores(), &Scores::default());
+    assert_eq!(opening.height(), base.height());
 }

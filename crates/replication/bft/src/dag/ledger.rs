@@ -13,7 +13,7 @@ use super::header::{BlockId, Round, Slot};
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
-use crate::view::{Rank, Time};
+use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, read_count};
 
 /// The derivation context of whose blocks of a round come first.
@@ -261,6 +261,10 @@ pub struct Base {
     done: BTreeMap<BlockId, Round>,
     led: BTreeMap<BlockId, Round>,
     scores: Scores,
+    epoch: Epoch,
+    /// The votes of the epoch before, by which this one picked its
+    /// leaders.
+    led_by: Scores,
 }
 
 impl Base {
@@ -284,12 +288,27 @@ impl Base {
         &self.scores
     }
 
-    /// Where the epoch after the one that ended at this base's height
-    /// begins: the ledger at that height and time, with no slot of the
-    /// new committee's decided, none of its blocks committed, and no
-    /// vote counted.
+    /// The epoch of the committee whose ledger it is.
     #[must_use]
-    pub fn opening(&self) -> Self {
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    /// The votes the members gave in the epoch before, by which this
+    /// one picked its leaders: what one that joins the committee at
+    /// this base needs to lead and follow as the others do.
+    #[must_use]
+    pub const fn led_by(&self) -> &Scores {
+        &self.led_by
+    }
+
+    /// Where `epoch`, the one after the epoch that ended at this base's
+    /// height, begins: the ledger at that height and time, with no
+    /// slot of the new committee's decided, none of its blocks
+    /// committed, and no vote counted. Its leaders are picked by the
+    /// ended epoch's votes.
+    #[must_use]
+    pub fn opening(&self, epoch: Epoch) -> Self {
         Self {
             slot: Slot::new(Round::FIRST, Rank::TOP),
             height: self.height,
@@ -297,13 +316,16 @@ impl Base {
             done: BTreeMap::new(),
             led: BTreeMap::new(),
             scores: Scores::default(),
+            epoch,
+            led_by: self.scores.clone(),
         }
     }
 
     /// Writes the base: the slot's round and rank, the height, its
     /// time, the names of the blocks committed and of the leader
     /// blocks among them, each count before its names and each name
-    /// before its block's round, and the members' votes.
+    /// before its block's round, the members' votes, the epoch, and
+    /// the votes of the epoch before.
     ///
     /// # Errors
     ///
@@ -321,7 +343,9 @@ impl Base {
                 out.write_all(&round.get().to_le_bytes())?;
             }
         }
-        self.scores.encode(out)
+        self.scores.encode(out)?;
+        out.write_all(&self.epoch.get().to_le_bytes())?;
+        self.led_by.encode(out)
     }
 
     /// Reads a base written by [`Base::encode`].
@@ -338,6 +362,8 @@ impl Base {
         let done = names(reader)?;
         let led = names(reader)?;
         let scores = Scores::decode(reader)?;
+        let epoch = Epoch::new(reader.read()?);
+        let led_by = Scores::decode(reader)?;
         Ok(Self {
             slot: Slot::new(round, rank),
             height,
@@ -345,6 +371,8 @@ impl Base {
             done,
             led,
             scores,
+            epoch,
+            led_by,
         })
     }
 }
@@ -376,6 +404,8 @@ pub struct Ledger {
     height: Height,
     time: Time,
     scores: Scores,
+    epoch: Epoch,
+    led_by: Scores,
 }
 
 impl Ledger {
@@ -394,7 +424,20 @@ impl Ledger {
             scores: Scores {
                 votes: BTreeMap::new(),
             },
+            epoch: Epoch::FIRST,
+            led_by: Scores {
+                votes: BTreeMap::new(),
+            },
         }
+    }
+
+    /// The same ledger, of the committee of `epoch`, which picked its
+    /// leaders by the votes `led_by` of the epoch before.
+    #[must_use]
+    pub fn of(mut self, epoch: Epoch, led_by: Scores) -> Self {
+        self.epoch = epoch;
+        self.led_by = led_by;
+        self
     }
 
     /// The votes the members gave in the sub-DAGs committed so far in
@@ -457,6 +500,8 @@ impl Ledger {
             done: names(&self.done),
             led: names(&self.led),
             scores,
+            epoch: self.epoch,
+            led_by: self.led_by.clone(),
         })
     }
 
