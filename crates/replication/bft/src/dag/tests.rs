@@ -956,6 +956,42 @@ fn a_member_starts_again_abreast_of_the_others_with_no_commands() {
     assert!(member.dag.room(&next) > 0);
 }
 
+#[test]
+fn a_member_that_passed_over_the_round_votes_for_no_block_of_the_slot() {
+    // Member 1 makes two blocks of round 1. Member 3 votes for the
+    // first and member 4 for the second; member 2 makes no block of
+    // round 2, and starts again in round 3.
+    let (first, second) = (of(1, 1), id(1, 1, 1));
+    let mut member = opened(&[first, second]);
+    member.take(of(3, 2), &[of(3, 1), first]);
+    member.take(of(4, 2), &[of(4, 1), second]);
+    member.take(of(1, 2), &[first]);
+    member.take(of(2, 3), &[of(2, 1)]);
+    member.take(of(3, 3), &[of(3, 2), of(1, 2), of(4, 2)]);
+    member.take(of(4, 3), &[of(4, 2)]);
+    member.take(of(1, 3), &[of(1, 2)]);
+    let swept = [of(4, 3), of(1, 3), of(2, 3), of(3, 3)];
+    member.take_claiming(of(4, 4), &swept, Claim::Skip);
+    member.take_claiming(of(3, 4), &[of(3, 3)], Claim::Skip);
+    member.take_claiming(of(2, 4), &[of(2, 3)], Claim::Skip);
+    member.take(of(1, 4), &[of(1, 3), of(3, 3)]);
+    member.take(of(2, 5), &[of(2, 4), of(4, 4)]);
+    member.take(of(3, 5), &[of(3, 4), of(4, 4)]);
+    member.take(of(4, 5), &[of(4, 4)]);
+    assert_eq!(
+        member.decided(5),
+        [
+            Decision::Skip,
+            Decision::Skip,
+            Decision::Commit(of(3, 3)),
+            Decision::Commit(of(4, 4)),
+        ],
+        "member 2's block of round 3 comes after its own of round 1: it \
+         made none of round 2, which is a member more that votes for \
+         neither block, and the anchor of round 4 skips the slot"
+    );
+}
+
 /// The block member's rules make after `own`.
 fn proposer_of(member: &Member, own: BlockId) -> Header {
     member.proposal(own, Version::First).unwrap()

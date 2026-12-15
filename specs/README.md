@@ -829,6 +829,13 @@ Apalache を数分で終わらせる工夫:
   よい(`rooted` でないブロック、`rejoin`、`Proposer::abreast`)。止まっていたメンバーは、定足数の
   ブロックを持つ最後のラウンドの次から作り直す(コードは 4 ラウンド以上遅れたとき、`Core::behind`)。
   そのブロックは命令を運べず(`Refusal::Laden`)、待っている命令の数え方はそこから数え直す。
+  作り直したメンバーは飛び越したラウンドのブロックを作らないので、枠の消去では「賛成しない」側に
+  数える(`passes`・`opponents`、`Dag::passers`): 自分の参照が投票のラウンドより前で、ブロックは
+  それより後、というブロックが履歴にあれば、その作り手は投票のラウンドのブロックを作っておらず、
+  今後も作らない。数えないと、リーダーが二重に作った枠で票が割れたまま、来ない票を待ち続けて
+  何も確定しなくなる(`aMemberThatPassedOverTheRoundVotesForNoBlockOfTheSlotTest`)。嘘つきが
+  飛び越したうえで投票のブロックも作るのは、投票のラウンドに 2 つ作るのと同じで、消去の数え方は
+  もともとそれに耐える。
   3 本の論文(Mysticeti・Bluestreak・FinWhale)はどれも捨て方を決めておらず、Bluestreak は遅れた
   メンバーが欠けたラウンドのブロックを 1 つずつ作る。捨てるとそれができないので、ここだけ
   論文から外れる。メンバーが実際に捨てること(手元の床、状態転送)はモデルにない。
@@ -933,7 +940,7 @@ n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブ
 
 ### dag: 感度分析
 
-`check.sh` の変異体 40 個は、どれも場面が捕まえる。
+`check.sh` の変異体 41 個は、どれも場面が捕まえる。
 
 | 変異体 | 壊す規則 |
 | --- | --- |
@@ -945,6 +952,7 @@ n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブ
 | takes a block in before its claims are checked / before what it refers to | 取り込みの前の検査 |
 | a leader sweeps less than a quorum | リーダーは定足数ぶんの直前ラウンドを参照する |
 | votes for both blocks of an equivocating leader | 1 つの枠に 1 票 |
+| a member that passed over the round is not counted | 今のラウンドへ飛んで投票のラウンドを飛び越した台は、投票していない台に数える |
 | eliminated by f + p blocks | 消去は f + p 人ぶんを超えたとき |
 | an equivocating leader's own block eliminates | 二重提案のときはリーダーを数えない(反例 A) |
 | equivocation eliminates nothing sooner | 二重提案が分かれば f + p 人ぶんで消す |

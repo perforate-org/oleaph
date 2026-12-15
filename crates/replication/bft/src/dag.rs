@@ -38,6 +38,7 @@ mod rota;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
@@ -533,14 +534,35 @@ impl Dag {
             })
     }
 
-    /// The members with a block in `scope`, of the round after `block`'s,
-    /// that does not vote for it.
+    /// The members whose blocks in `scope` show that they do not vote
+    /// for `block`: one of the round after `block`'s that does not, or a
+    /// later one that passes over that round.
     fn opponents(&self, block: BlockId, scope: Scope<'_>) -> BTreeSet<NodeId> {
-        self.blocks
-            .get(&block)
-            .map_or_else(BTreeSet::new, |header| {
-                self.voters(header.round(), scope, |vote| !vote.refers_to(block))
+        let Some(header) = self.blocks.get(&block) else {
+            return BTreeSet::new();
+        };
+        let mut against = self.voters(header.round(), scope, |vote| !vote.refers_to(block));
+        against.extend(self.passers(header.round(), scope));
+        against
+    }
+
+    /// The members with a block in `scope` that starts again past the
+    /// round after `round`: it comes after none of its author's later
+    /// than `round`, so its author made none in the round between, and
+    /// will make none.
+    fn passers(&self, round: Round, scope: Scope<'_>) -> BTreeSet<NodeId> {
+        let after = round.next().map_or(Bound::Unbounded, Bound::Excluded);
+        self.rounds
+            .range((after, Bound::Unbounded))
+            .flat_map(|(later, _)| self.of_round(*later, scope))
+            .filter(|(author, _, header)| {
+                header
+                    .cited()
+                    .filter(|own| own.author() == *author)
+                    .all(|own| own.round() <= round)
             })
+            .map(|(author, ..)| author)
+            .collect()
     }
 
     /// The members with a block that votes to skip `slot`.

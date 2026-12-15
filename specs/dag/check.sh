@@ -45,6 +45,7 @@ if runs mutants; then
     "takes a block in before what it refers to|s/    refs\(b\)\.filter\(p => needed\(last, b, p\)\)\.subseteq\(dag\),\n//"
     "a leader sweeps less than a quorum|s/      or authors\(content\.refs\.filter\(p => p\.round == b\.round - 1\)\)\.size\(\) >= Quorum,/      or authors(content.refs.filter(p => p.round == b.round - 1)).size() >= 1,/"
     "votes for both blocks of an equivocating leader|s/earlier\.filter\(b => b\.version == pick or not\(earlier\.contains\(\{ \.\.\.b, version: pick \}\)\)\)/earlier/"
+    "a member that passed over the round is not counted|s/      passes\(x, blocks\.get\(x\), slot\.round \+ 1\),\n//"
     "eliminated by f + p blocks|s/against\.size\(\) > Opposing,/against.size() >= Opposing,/"
     "an equivocating leader's own block eliminates|s/against\.exclude\(Set\(leaderOf\(slot\)\)\)\.size\(\) >= Opposing/against.size() >= Opposing/"
     "equivocation eliminates nothing sooner|s/reached\.filter\(d => inSlot\(d, slot\)\)\.size\(\) >= 2,/reached.filter(d => inSlot(d, slot)).size() >= 3,/"

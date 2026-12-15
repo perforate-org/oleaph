@@ -41,11 +41,17 @@
 ///    over, and none past an undecided one. In the anchor's causal
 ///    history, a `CertCommit` claim commits its block and a `CertSkip`
 ///    claim skips the slot. With neither, a block of the slot is
-///    eliminated when more than `f + p` members' blocks of round r + 1 in
-///    the history do not vote for it, or, the leader having made two
+///    eliminated when more than `f + p` members' blocks in the history
+///    show that they do not vote for it, or, the leader having made two
 ///    blocks, `f + p` members' but the leader: the fast path cannot have
-///    committed it. No block left skips the slot, one commits it, and
-///    more leave it to the next anchor.
+///    committed it. A member's block of round r + 1 that does not vote
+///    shows so, and so does a later one that passes over that round,
+///    which comes after none of its author's of round r + 1 or later:
+///    a member that starts again abreast of the others makes no block
+///    of the rounds it missed, and without this an equivocating
+///    leader's slot would wait for its vote for ever. No block left
+///    skips the slot, one commits it, and more leave it to the next
+///    anchor.
 ///
 /// The decided slots up to the first undecided one are the output. Each
 /// committed leader block commits the blocks of its causal history that
@@ -251,10 +257,20 @@ module dag {
   def supporters(dag: Set[Block], t: Block): Set[str] =
     authors(dag.filter(x => x.round == t.round + 1 and refs(x).contains(t)))
 
-  /// The members with a block in `dag` of the round after `slot` that
-  /// does not vote for `t`.
+  /// Whether `x` starts again past round `r`: it comes after none of
+  /// its author's of `r` or later, so its author made no block of `r`,
+  /// and makes none.
+  pure def passes(x: Block, content: Content, r: int): bool =
+    x.round > r and content.refs.forall(p => p.author != x.author or p.round < r)
+
+  /// The members with a block in `dag` that shows that they do not vote
+  /// for `t`: one of the round after `slot` that does not, or a later
+  /// one that passes over that round.
   def opponents(dag: Set[Block], slot: Slot, t: Block): Set[str] =
-    authors(dag.filter(x => x.round == slot.round + 1 and not(refs(x).contains(t))))
+    authors(dag.filter(x => or {
+      x.round == slot.round + 1 and not(refs(x).contains(t)),
+      passes(x, blocks.get(x), slot.round + 1),
+    }))
 
   /// The members with a block in `dag` that votes to skip `slot`.
   def skippers(dag: Set[Block], slot: Slot): Set[str] =
@@ -1149,6 +1165,35 @@ module n4f1 {
       .then(commit("n3"))
       .expect(decisions(replicas.get("n3").seen).decided.get(3) == Commit(block("n4", 4)))
       .expect(decidedBy("n3") == List() and ways.contains(Deferred) and safety)
+
+  /// n3 votes for b0 and n4 for b1, and n2 makes no block of round 2: it
+  /// starts again in round 3. Its block there comes after its own of
+  /// round 1, so it shows that n2 made none of round 2 and votes for
+  /// neither. The anchor of round 4 sweeps it: with it, two members but
+  /// the leader do not vote for either block, and the slot is skipped.
+  /// Without it the slot would wait for a vote that never comes.
+  run aMemberThatPassedOverTheRoundVotesForNoBlockOfTheSlotTest =
+    fork
+      .then(take(Set("n4"), Set(b1)))
+      .then(propose(Set("n3", "n4"), 0))
+      .expect(refs(block("n3", 2)).contains(b0) and refs(block("n4", 2)).contains(b1))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(take(Set("n2", "n4"), Set(b0, b1)))
+      .then(take(All, at(2, Set("n1", "n3", "n4"))))
+      .expect(abreast("n2") == 3)
+      .then(rejoin("n2", 0))
+      .expect(refs(block("n2", 3)) == Set(block("n2", 1)))
+      .then(propose(Set("n3", "n4"), 0))
+      .then(faulty(block("n1", 3), Set(block("n1", 2))))
+      .then(take(All, at(3, Replicas)))
+      .then(propose(All, 0))
+      .then(take(All, at(4, All)))
+      .then(propose(All, 0))
+      .then(take(Set("n3"), at(5, All)))
+      .then(commit("n3"))
+      .expect(opponents(replicas.get("n3").seen, { round: 1, rank: 0 }, b0) == Set("n2", "n4"))
+      .expect(decidedBy("n3").length() == 4 and decidedBy("n3")[0] == Skip)
+      .expect(ways.contains(EliminatedSkip) and safety)
 }
 
 /// n4f1 whose members stop when idle, with two commands to submit.
