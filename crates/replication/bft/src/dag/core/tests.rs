@@ -1308,3 +1308,27 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     assert!(new.block(again.header().id()).is_some());
     assert!(new.block(early.header().id()).is_none());
 }
+
+#[test]
+fn a_block_too_old_to_be_committed_is_let_go() {
+    let mut network = Network::of(Weather { seed: 7, lost: 0 }, &[4], shallow);
+    network.run(12);
+    let held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    let all: Vec<&Block> = held.iter().collect();
+    let mut member = Core::new(shallow(1));
+    let _step = receive(&mut member, &all);
+    // Member 4's block of round 1 comes when the member has committed
+    // leader blocks two floors past it: it keeps no blocks of that
+    // round. The block is not taken in, does not wait, and is no fault
+    // of its author's.
+    let old = one(&Core::new(shallow(4)).handle(Event::Start));
+    assert_eq!(old.header().round(), Round::new(1));
+    let step = member.handle(Event::Received(Box::new(old.clone())));
+    assert_eq!(step.unfit(), None);
+    assert!(step.wanted().is_empty() && step.taken().is_empty());
+    assert!(member.block(old.header().id()).is_none());
+}

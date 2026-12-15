@@ -65,6 +65,19 @@ impl Depth {
     pub const fn reaches(self, of: Round, under: Round) -> bool {
         under.0.saturating_add(self.0) > of.0
     }
+
+    /// Whether a member that last committed a leader block of round
+    /// `committed` keeps the blocks of `round`: those above two floors
+    /// under what it committed.
+    ///
+    /// The leader blocks it has yet to commit take blocks above their
+    /// floors, none lower than a floor under `committed`, and a block
+    /// there is checked by blocks no further than another floor under
+    /// it.
+    #[must_use]
+    pub const fn keeps(self, committed: Round, round: Round) -> bool {
+        round.0.saturating_add(self.0).saturating_add(self.0) > committed.0
+    }
 }
 
 impl Default for Depth {

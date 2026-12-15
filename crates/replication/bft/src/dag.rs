@@ -53,7 +53,7 @@ pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{Done, Member, Told};
 pub use self::propose::Proposer;
 pub use self::quota::Quota;
-use self::quota::Tally;
+use self::quota::{Load, Tally};
 pub use self::rota::Rota;
 pub use self::sync::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
 use crate::view::Rank;
@@ -85,6 +85,11 @@ pub enum Refusal {
     /// It refers to a block of another member under its floor.
     #[error("it refers to a block of another member under its floor")]
     Deep(BlockId),
+    /// It is of a round the DAG's holder keeps no blocks of any more:
+    /// two floors under the last leader block it committed. No leader
+    /// block it has yet to commit takes the block.
+    #[error("it is of a round this DAG keeps no blocks of")]
+    Gone,
     /// It carries commands, and does not come after its author's block
     /// of the round before: its author starts again with it.
     #[error("it carries commands and does not come after its author's block of the round before")]
@@ -206,7 +211,8 @@ impl Dag {
     /// Whether the DAG takes a block with `header` in only once it
     /// holds `cited`, which the block refers to: one above the block's
     /// floor, or no earlier than the last leader block its holder
-    /// committed.
+    /// committed, and in either case of a round its holder keeps blocks
+    /// of ([`Self::keeps`]).
     ///
     /// A leader block decides a slot by the votes it reaches, through
     /// the blocks between and each author's after its last. Were one of
@@ -217,7 +223,16 @@ impl Dag {
     /// is looked for.
     #[must_use]
     pub fn needs(&self, header: &Header, cited: Cited) -> bool {
-        self.depth.reaches(header.round(), cited.round()) || cited.round() >= self.committed
+        self.keeps(cited.round())
+            && (self.depth.reaches(header.round(), cited.round())
+                || cited.round() >= self.committed)
+    }
+
+    /// Whether the DAG's holder keeps the blocks of `round`: those above
+    /// two floors under the last leader block it committed.
+    #[must_use]
+    pub const fn keeps(&self, round: Round) -> bool {
+        self.depth.keeps(self.committed, round)
     }
 
     /// The block `id` as another refers to it, if the DAG holds it.
@@ -283,6 +298,9 @@ impl Dag {
         let Some(before) = header.round().before() else {
             return Err(Refusal::Unfounded);
         };
+        if !self.keeps(header.round()) {
+            return Err(Refusal::Gone);
+        }
         let leads = rota.leads(header.author(), header.round());
         let mut seen = BTreeSet::new();
         let mut founded = false;
@@ -321,12 +339,17 @@ impl Dag {
                 need,
             });
         }
+        // Of the rounds it keeps no blocks of it asks nothing: not the
+        // blocks of the round before, nor those that would show a
+        // claim, which is of a slot long decided.
         let have = self.authors_of(before);
-        if before != Round::FIRST && have < need {
+        if before != Round::FIRST && self.keeps(before) && have < need {
             return Err(Refusal::Early { have, need });
         }
-        self.check_claims(header, rota, tolerance)
-            .and_then(|()| self.afforded(header))
+        if before.before().is_some_and(|slot| self.keeps(slot)) {
+            self.check_claims(header, rota, tolerance)?;
+        }
+        self.afforded(header)
     }
 
     /// Whether `cited`, which a block with `header` refers to, lies where
@@ -391,6 +414,12 @@ impl Dag {
         };
         let last = self.tallies.get(&own).copied().unwrap_or(Tally::FIRST);
         let mut tally = last.after(own);
+        // A block under the floor waits no more: no leader block will
+        // commit it, and its commands are for the client to submit
+        // again.
+        if let Some((round, made)) = self.sunk(header, own) {
+            tally.sweep(round, made);
+        }
         let swept = header
             .claims()
             .filter_map(|(_, claim)| match claim {
@@ -409,6 +438,22 @@ impl Dag {
             }
         }
         tally
+    }
+
+    /// The last of the blocks that a block with `header` comes after,
+    /// from `own` down, each after its author's one before, that is
+    /// under the block's floor or of a round the DAG keeps no blocks
+    /// of: its round, and the commands of its author's blocks up to it.
+    fn sunk(&self, header: &Header, own: BlockId) -> Option<(Round, Load)> {
+        let mut at = own;
+        loop {
+            let round = self.blocks.get(&at)?.round();
+            let tally = self.tallies.get(&at)?;
+            if !(self.depth.reaches(header.round(), round) && self.keeps(round)) {
+                return Some((round, tally.made()));
+            }
+            at = tally.own()?;
+        }
     }
 
     /// Whether `block` is `last` or its author's block of `round` that

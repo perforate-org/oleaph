@@ -992,6 +992,79 @@ fn a_member_that_passed_over_the_round_votes_for_no_block_of_the_slot() {
     );
 }
 
+#[test]
+fn a_block_with_commands_under_the_floor_waits_no_more() {
+    // Member 2's blocks of rounds 1 and 2 carry commands, and no leader
+    // block sweeps them up before its block of round 3.
+    let two = |depth: u64| {
+        let mut member = tight();
+        member.dag = member.dag.reaching(Depth::new(depth));
+        for round in 1..=2 {
+            grow_of(&mut member, round, [1, 3, 4]);
+            laden(&mut member, of(2, round - 1), 1).unwrap();
+        }
+        grow_of(&mut member, 3, [1, 3, 4]);
+        member
+    };
+    let mut deep = two(3);
+    let overdrawn = Err(Refusal::Overdrawn);
+    assert_eq!(laden(&mut deep, of(2, 2), 1), overdrawn, "two wait");
+    assert_eq!(
+        laden(&mut two(2), of(2, 2), 1),
+        Ok(()),
+        "the one of round 1 is under the floor of the block of round 3"
+    );
+    // A member that has committed a leader block of round 7 keeps no
+    // blocks of round 1, two floors under it: it counts none there.
+    deep.dag.commit(Round::new(6));
+    assert_eq!(laden(&mut deep, of(2, 2), 1), overdrawn, "it keeps round 1");
+    deep.dag.commit(Round::new(7));
+    assert_eq!(laden(&mut deep, of(2, 2), 1), Ok(()));
+}
+
+#[test]
+fn a_member_keeps_no_blocks_two_floors_under_what_it_committed() {
+    let mut member = shallow();
+    member.dag.commit(Round::new(8));
+    assert!(!member.dag.keeps(Round::new(2)) && member.dag.keeps(Round::new(3)));
+    let gone = Err(Refusal::Gone);
+    assert_eq!(member.offer(of(4, 2), &[of(4, 1)], None), gone);
+    // Of the rounds it keeps no blocks of it asks nothing: not the
+    // block's own before it, nor a quorum's of the round before.
+    for author in [1, 2, 4] {
+        member.take(of(author, 3), &[of(author, 2)]);
+    }
+    assert_eq!(
+        member.offer(of(1, 4), &[of(1, 3)], None),
+        Ok(()),
+        "a quorum's blocks of round 3"
+    );
+    let mut early = shallow();
+    early.dag.commit(Round::new(8));
+    early.take(of(1, 3), &[of(1, 2)]);
+    assert_eq!(
+        early.offer(of(1, 4), &[of(1, 3)], None),
+        Err(Refusal::Early { have: 1, need: 3 }),
+        "of a round it keeps, it does ask"
+    );
+    // Nor what would show a claim of a slot there, which is long
+    // decided: of a slot of a round it keeps, it does.
+    let unshown = Some(Claim::Commit(of(2, 2)));
+    assert_eq!(member.offer(of(2, 4), &[of(2, 3)], unshown), Ok(()));
+    member.take(of(4, 4), &[of(4, 3), of(1, 3), of(2, 3)]);
+    assert_eq!(
+        member.offer(
+            of(2, 5),
+            &[of(2, 4), of(4, 4)],
+            Some(Claim::Commit(of(3, 3)))
+        ),
+        Err(Refusal::Unshown(slot(3)))
+    );
+    // One round later it lets round 3 go too.
+    member.dag.commit(Round::new(9));
+    assert_eq!(member.offer(of(3, 3), &[of(3, 2)], None), gone);
+}
+
 /// The block member's rules make after `own`.
 fn proposer_of(member: &Member, own: BlockId) -> Header {
     member.proposal(own, Version::First).unwrap()

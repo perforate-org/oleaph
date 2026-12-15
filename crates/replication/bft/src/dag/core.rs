@@ -655,6 +655,11 @@ impl Core {
             }
             // It waits for a quorum's blocks of the round before it.
             Err(Refusal::Early { .. }) => {}
+            // It is too old to be committed, whatever it is: it is let
+            // go, and its author is none the worse for it.
+            Err(Refusal::Gone) => {
+                let _old = self.waiting.remove(&new);
+            }
             Err(refusal) => return Err(refusal.into()),
         }
         Ok(Vec::new())
