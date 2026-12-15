@@ -17,9 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::block::{Applied, BlockHeader};
-use super::header::{BlockId, Round};
-use super::payload::Payload;
+use crate::dag::block::{Applied, BlockHeader, Payload};
+use crate::dag::header::{BlockId, Round};
 
 /// What a member holds that keeps it from resting, or lets it.
 #[derive(Debug, Clone)]

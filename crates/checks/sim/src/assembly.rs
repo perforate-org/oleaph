@@ -8,11 +8,15 @@
 //! It keeps for each member what the member's node would: every block it
 //! holds is on disk before a block it makes is sent, so power loss takes
 //! only the blocks that came after its last own.
+//!
+//! The members send each other what [`oleaph_bft::dag::Message`] says,
+//! as a node does: each shows its blocks with what they reach, asks for
+//! what it lacks, and says now and then how far it holds blocks.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Block, BlockId, Command, Config, Decision, Event, Round, Scores, Slot, Subdag,
+    Block, BlockId, Command, Config, Decision, Event, Message, Round, Scores, Slot, Subdag,
 };
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
@@ -35,6 +39,7 @@ const SHARD: ShardId = ShardId::new(41);
 pub struct Weather {
     lost: u64,
     delay: u64,
+    beat: u64,
     patience: u64,
 }
 
@@ -46,6 +51,7 @@ impl Weather {
         Self {
             lost,
             delay,
+            beat: delay.saturating_mul(2).saturating_add(2),
             patience: delay.saturating_mul(4).saturating_add(4),
         }
     }
@@ -107,10 +113,12 @@ pub struct Assembly {
     rng: Rng,
     weather: Weather,
     seats: Vec<Seat>,
-    /// The blocks on their way: when each arrives, in the order sent, and
-    /// whom it goes to.
-    flights: BTreeMap<(u64, u64), (NodeId, Block)>,
+    /// The messages on their way: when each arrives, in the order sent,
+    /// from whom and to whom.
+    flights: BTreeMap<(u64, u64), (NodeId, NodeId, Message)>,
     sent: u64,
+    /// How many blocks were sent.
+    carried: u64,
     clock: u64,
     /// The members no block goes to or comes from.
     cut: BTreeSet<NodeId>,
@@ -189,6 +197,7 @@ impl Assembly {
             seats,
             flights: BTreeMap::new(),
             sent: 0,
+            carried: 0,
             clock: 0,
             cut: BTreeSet::new(),
             record: Record::new(),
@@ -307,6 +316,13 @@ impl Assembly {
         Ok(())
     }
 
+    /// How many blocks the members sent each other, each counted as
+    /// often as it was sent.
+    #[must_use]
+    pub const fn carried(&self) -> u64 {
+        self.carried
+    }
+
     /// The round of `member`'s last block.
     #[must_use]
     pub fn round(&self, member: NodeId) -> Option<Round> {
@@ -343,17 +359,17 @@ impl Assembly {
             .collect()
     }
 
-    /// One tick: the blocks due arrive, the timers due run out, and now
-    /// and then every member shows its last block and asks for what it
-    /// lacks.
+    /// One tick: the messages due arrive, the timers due run out, the
+    /// members ask for the blocks that should have come, and now and
+    /// then for what they still lack, and say how far they hold blocks.
     fn tick(&mut self) -> Result<(), Discord> {
         self.clock = self.clock.saturating_add(1);
-        // What is sent in this tick arrives in a later one, so the blocks
-        // due are those on their way now.
+        // What is sent in this tick arrives in a later one, so the
+        // messages due are those on their way now.
         let later = self.flights.split_off(&(self.clock.saturating_add(1), 0));
         let landing = std::mem::replace(&mut self.flights, later);
-        for (to, block) in landing.into_values() {
-            self.deliver(to, &block)?;
+        for (from, to, message) in landing.into_values() {
+            self.deliver(from, to, &message)?;
         }
         for seat in 0..self.seats.len() {
             let due = self
@@ -364,57 +380,84 @@ impl Assembly {
                 self.act(seat, Event::Expired(round))?;
             }
         }
-        if self.clock.is_multiple_of(self.weather.patience) {
-            self.gossip();
+        let beat = self.clock.is_multiple_of(self.weather.beat);
+        let say = self.clock.is_multiple_of(self.weather.patience);
+        for seat in 0..self.seats.len() {
+            self.wait(seat);
+            if beat {
+                self.gossip(seat);
+            }
+            if say {
+                self.say(seat);
+            }
         }
         Ok(())
     }
 
-    /// Every member sends its last block again, and is sent each block
-    /// it lacks by a member that holds it, and the blocks of a round it
-    /// asks a member for.
-    fn gossip(&mut self) {
-        for seat in 0..self.seats.len() {
-            let Some(found) = self.seats.get(seat) else {
-                continue;
-            };
-            let node = found.node();
-            let audience = found.audience().clone();
-            let (last, wanted) = found.reminders();
-            if let Some(block) = last {
-                self.send(node, &audience, &block);
-            }
-            for id in wanted {
-                self.fetch(node, id);
-            }
-            let unshown = found_unshown(&self.seats, seat);
-            for (author, block) in unshown {
-                self.send(author, &BTreeSet::from([node]), &block);
-            }
+    /// The member in `seat` asks the authors of the blocks of a round
+    /// that did not come with the others for them.
+    fn wait(&mut self, seat: usize) {
+        let next = self.clock.saturating_add(self.weather.beat);
+        let Some(found) = self.seats.get_mut(seat) else {
+            return;
+        };
+        let node = found.node();
+        for (author, ask) in found.late(self.clock, next) {
+            self.send(node, &[author], &ask);
         }
     }
 
-    /// Sends `to` the block `id` from a member that holds it, if one
-    /// does.
-    fn fetch(&mut self, to: NodeId, id: BlockId) {
-        let holders: Vec<(NodeId, Block)> = self
+    /// The member in `seat` asks another again for the blocks it lacks
+    /// by name, and the members whose blocks of a round it lacks for
+    /// those.
+    fn gossip(&mut self, seat: usize) {
+        let Some(found) = self.seats.get_mut(seat) else {
+            return;
+        };
+        let node = found.node();
+        let (wanted, rounds) = found.lacks();
+        self.ask(node, None, wanted);
+        for (author, round) in rounds {
+            self.send(node, &[author], &Message::All(round));
+        }
+    }
+
+    /// The member in `seat` tells the others how far it holds each
+    /// member's blocks, to be sent what it missed.
+    fn say(&mut self, seat: usize) {
+        let Some(found) = self.seats.get(seat) else {
+            return;
+        };
+        let (audience, said) = found.says();
+        self.send(found.node(), &audience, &said);
+    }
+
+    /// Has `node` ask `whom`, or else any other member it reaches, for
+    /// the blocks `names`: a node knows which of the others it has no
+    /// connection to.
+    fn ask(&mut self, node: NodeId, whom: Option<NodeId>, names: Vec<BlockId>) {
+        let others: Vec<NodeId> = self
             .seats
             .iter()
-            .filter_map(|other| Some((other.node(), other.holds(id)?.clone())))
+            .map(Seat::node)
+            .filter(|other| other.ne(&node))
+            .filter(|other| !self.cut.contains(other))
             .collect();
-        if let Some((holder, block)) = self.rng.pick(&holders).cloned() {
-            self.send(holder, &BTreeSet::from([to]), &block);
+        let Some(to) = whom.or_else(|| self.rng.pick(&others).copied()) else {
+            return;
+        };
+        for want in Message::wants(names) {
+            self.send(node, &[to], &want);
         }
     }
 
-    /// Sends `block` from `from` to each of `audience`, unless one of the
-    /// two is cut off or the network loses it.
-    fn send(&mut self, from: NodeId, audience: &BTreeSet<NodeId>, block: &Block) {
+    /// Sends `message` from `from` to each of `audience`, unless one of
+    /// the two is cut off or the network loses it.
+    fn send(&mut self, from: NodeId, audience: &[NodeId], message: &Message) {
         if self.cut.contains(&from) {
             return;
         }
-        let reached: Vec<NodeId> = audience.difference(&self.cut).copied().collect();
-        for to in &reached {
+        for to in audience.iter().filter(|to| !self.cut.contains(to)) {
             if self.rng.chance(self.weather.lost) {
                 continue;
             }
@@ -423,19 +466,41 @@ impl Assembly {
                 .saturating_add(1)
                 .saturating_add(self.rng.between(0, self.weather.delay));
             self.sent = self.sent.saturating_add(1);
-            let _none = self.flights.insert((due, self.sent), (*to, block.clone()));
+            self.carried = self.carried.saturating_add(blocks(message));
+            let flight = (from, *to, message.clone());
+            let _none = self.flights.insert((due, self.sent), flight);
         }
     }
 
-    /// Hands `block` to the member `to`, or to both its faces.
-    fn deliver(&mut self, to: NodeId, block: &Block) -> Result<(), Discord> {
+    /// Hands `message` from `from` to the member `to`, or to both its
+    /// faces: each answers what it asks, and takes in the blocks it
+    /// carries.
+    fn deliver(&mut self, from: NodeId, to: NodeId, message: &Message) -> Result<(), Discord> {
         for seat in self.seated(to) {
-            let Some(found) = self.seats.get_mut(seat) else {
+            let found = self.seats.get_mut(seat);
+            let reply = found.and_then(|found| found.answers(from, message));
+            if let Some(reply) = reply {
+                self.send(to, &[from], &reply);
+            }
+            let Message::Blocks(blocks) = message else {
                 continue;
             };
-            let did = found.sent(block, self.clock, self.weather.patience, &mut self.record)?;
-            self.carry(seat, did);
+            for block in blocks {
+                self.hand(seat, from, block)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Hands the member in `seat` the block `block` that `from` sent.
+    fn hand(&mut self, seat: usize, from: NodeId, block: &Block) -> Result<(), Discord> {
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let patience = self.weather.patience;
+        let did = found.sent(block, self.clock, patience, &mut self.record)?;
+        found.heard(from, block, self.clock.saturating_add(self.weather.beat));
+        self.carry(seat, Some(from), did);
         Ok(())
     }
 
@@ -445,43 +510,37 @@ impl Assembly {
             return Ok(());
         };
         let did = found.told(event, self.clock, self.weather.patience, &mut self.record)?;
-        self.carry(seat, did);
+        self.carry(seat, None, did);
         Ok(())
     }
 
-    /// Sends the blocks the member in `seat` made, and asks at once for
-    /// the blocks it lacks: again with the gossip, while the answer is
+    /// Shows the others the blocks the member in `seat` made, and asks
+    /// at once for the blocks it lacks, the member `from` whose block
+    /// named them if one did: again with the gossip, while the answer is
     /// lost.
-    fn carry(&mut self, seat: usize, (made, asked): (Vec<Block>, Vec<BlockId>)) {
-        let Some(found) = self.seats.get(seat) else {
+    fn carry(
+        &mut self,
+        seat: usize,
+        from: Option<NodeId>,
+        (made, asked): (Vec<Block>, Vec<BlockId>),
+    ) {
+        let Some(found) = self.seats.get_mut(seat) else {
             return;
         };
         let node = found.node();
-        let audience = found.audience().clone();
-        for block in &made {
-            self.send(node, &audience, block);
+        let shown: Vec<(NodeId, Message)> =
+            made.iter().flat_map(|block| found.shows(block)).collect();
+        for (to, message) in shown {
+            self.send(node, &[to], &message);
         }
-        for id in asked {
-            self.fetch(node, id);
-        }
+        self.ask(node, from, asked);
     }
 }
 
-/// The blocks the member in `seat` asks others for by their round, each
-/// with the member that holds it and is asked.
-fn found_unshown(seats: &[Seat], seat: usize) -> Vec<(NodeId, Block)> {
-    let Some(asking) = seats.get(seat) else {
-        return Vec::new();
+/// How many blocks `message` carries.
+fn blocks(message: &Message) -> u64 {
+    let Message::Blocks(blocks) = message else {
+        return 0;
     };
-    asking
-        .unshown()
-        .iter()
-        .flat_map(|(author, round)| {
-            seats
-                .iter()
-                .filter(|asked| asked.node().eq(author))
-                .flat_map(|asked| asked.of_round(*round))
-                .map(|block| (*author, block))
-        })
-        .collect()
+    u64::try_from(blocks.len()).unwrap_or(u64::MAX)
 }

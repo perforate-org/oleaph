@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Applied, Attested, Block, BlockId, Certificate, Config, Core, Event, Round, Step,
+    Applied, Attested, Block, BlockId, Certificate, Config, Core, Event, Message, Reach, Round,
+    Step, Waits,
 };
 use oleaph_bft::{Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -28,6 +29,8 @@ pub(super) struct Seat {
     conduct: Conduct,
     /// The members its blocks go to.
     audience: BTreeSet<NodeId>,
+    /// What it knows each of them to hold: lost with the power.
+    reach: Reach,
     /// The blocks on its disk.
     kept: Vec<Block>,
     /// The blocks that came since its last own: lost with the power.
@@ -45,6 +48,8 @@ pub(super) struct Seat {
     unshown: BTreeSet<(NodeId, Round)>,
     /// The round it waits for the leaders of, and until when.
     timer: Option<(Round, u64)>,
+    /// The rounds it was sent a block of and may lack others of.
+    waits: Waits,
     /// How many slots it has given the decisions of since it started.
     given: usize,
     /// How many sub-DAGs it has committed since it started.
@@ -66,6 +71,7 @@ impl Seat {
             config,
             conduct: Conduct::Honest,
             audience,
+            reach: Reach::default(),
             kept: Vec::new(),
             loose: Vec::new(),
             seen: BTreeSet::new(),
@@ -74,6 +80,7 @@ impl Seat {
             wanted: BTreeSet::new(),
             unshown: BTreeSet::new(),
             timer: None,
+            waits: Waits::default(),
             given: 0,
             committed: 0,
             due: None,
@@ -116,6 +123,11 @@ impl Seat {
         self.certified
     }
 
+    /// The block named `id`, where it holds it.
+    pub(super) fn holds(&self, id: BlockId) -> Option<&Block> {
+        self.core.block(id)
+    }
+
     /// The round of its last block.
     pub(super) fn round(&self) -> Round {
         self.core.round()
@@ -126,34 +138,35 @@ impl Seat {
         self.given
     }
 
-    /// The members its blocks go to.
-    pub(super) const fn audience(&self) -> &BTreeSet<NodeId> {
-        &self.audience
-    }
-
-    /// The block `id`, if it took it in.
-    pub(super) fn holds(&self, id: BlockId) -> Option<&Block> {
-        self.core.block(id)
-    }
-
-    /// Its last own block, to show again, and the blocks it lacks, to
-    /// ask for again.
-    pub(super) fn reminders(&self) -> (Option<Block>, Vec<BlockId>) {
-        (self.last.clone(), self.wanted.iter().copied().collect())
-    }
-
-    /// The members it lacks blocks of, each with the round: to ask them
-    /// for those they hold.
-    pub(super) const fn unshown(&self) -> &BTreeSet<(NodeId, Round)> {
-        &self.unshown
-    }
-
-    /// The blocks of `round` it was sent or made.
-    pub(super) fn of_round(&self, round: Round) -> Vec<Block> {
-        let held = self.kept.iter().chain(&self.loose);
-        held.filter(|block| block.header().round().eq(&round))
-            .cloned()
+    /// The messages that show `block`, which it holds, to each member
+    /// its blocks go to: the block with what it reaches that the member
+    /// is not known to hold.
+    pub(super) fn shows(&mut self, block: &Block) -> Vec<(NodeId, Message)> {
+        let name = block.header().id();
+        self.audience
+            .iter()
+            .filter_map(|peer| Some((*peer, self.reach.show(&self.core, *peer, name)?)))
             .collect()
+    }
+
+    /// What it tells the members its blocks go to now and then: how far
+    /// it holds each member's blocks, to be sent what it missed.
+    pub(super) fn says(&self) -> (Vec<NodeId>, Message) {
+        let audience = self.audience.iter().copied().collect();
+        (audience, Message::holds(&self.core))
+    }
+
+    /// What it answers `from`, which sent it `asked`.
+    pub(super) fn answers(&mut self, from: NodeId, asked: &Message) -> Option<Message> {
+        self.reach.answers(&self.core, from, asked)
+    }
+
+    /// What it asks for again: the blocks it lacks, by name, and the
+    /// members it lacks blocks of, each with the round, to ask them for
+    /// those they hold.
+    pub(super) fn lacks(&self) -> (Vec<BlockId>, Vec<(NodeId, Round)>) {
+        let names = self.wanted.iter().copied().collect();
+        (names, self.unshown.iter().copied().collect())
     }
 
     /// The round it has waited for the leaders of long enough at `now`,
@@ -162,6 +175,12 @@ impl Seat {
         self.timer
             .take_if(|(_, until)| now.checked_sub(*until).is_some())
             .map(|(round, _)| round)
+    }
+
+    /// What it asks which members at `now`, having waited for blocks
+    /// that did not come: again at `next`, should those be lost too.
+    pub(super) fn late(&mut self, now: u64, next: u64) -> Vec<(NodeId, Message)> {
+        self.waits.late(&self.core, Time::new(now), Time::new(next))
     }
 
     /// The rounds this face and `other` each made a block of, not the
@@ -179,10 +198,12 @@ impl Seat {
         let lost = self.loose.len();
         self.core = Core::recover(self.config.clone(), self.kept.iter().cloned());
         self.loose.clear();
+        self.reach = Reach::default();
         self.seen = self.kept.iter().map(|block| block.header().id()).collect();
         self.wanted.clear();
         self.unshown.clear();
         self.timer = None;
+        self.waits = Waits::default();
         self.given = 0;
         self.committed = 0;
         self.due = None;
@@ -200,12 +221,15 @@ impl Seat {
         if self.seen.insert(block.header().id()) {
             self.loose.push(block.clone());
         }
-        self.told(
-            Event::Received(Box::new(block.clone())),
-            now,
-            patience,
-            record,
-        )
+        let received = Event::Received(Box::new(block.clone()));
+        self.told(received, now, patience, record)
+    }
+
+    /// Notes that `from` sent it `block`: that member holds what the
+    /// block reaches.
+    pub(super) fn heard(&mut self, from: NodeId, block: &Block, due: u64) {
+        self.reach.heard(&self.core, from, block);
+        self.waits.heard(block.header().round(), Time::new(due));
     }
 
     /// Tells the member of `event` at `now`, keeps what it makes with all

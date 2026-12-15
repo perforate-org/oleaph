@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::block::Block;
+use super::block::{Block, Payload};
 use super::clock::stamp;
 use super::header::{BlockId, Round, Slot};
-use super::payload::Payload;
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
