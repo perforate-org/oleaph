@@ -1803,6 +1803,14 @@ mod tests {
         assert_ne!(fourth.milestone().root(), second.root());
         // A member that takes the state at four says the same after it.
         let taken = ledger.encoded();
+        // One that starts again from the state it kept says what that
+        // state says, of the state kept before it.
+        let resumed = Ledger::new(ShardState::default())
+            .every(every)
+            .resume(Height::new(4), &taken)
+            .unwrap();
+        assert_eq!(resumed.summary().kept(), second);
+        assert_eq!(resumed.attested(), ledger.attested());
         let mut other = Ledger::new(ShardState::default()).every(every);
         let certificate = certify(*fourth.checkpoint());
         let (again, _annals) = other.restart(&certificate, &taken).unwrap();
