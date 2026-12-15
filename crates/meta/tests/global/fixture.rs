@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use oleaph_bft::{
     Attestation, Block, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress,
@@ -11,7 +13,6 @@ use oleaph_bft::{
     StateCertificate, Time, View, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
-use std::sync::{LazyLock, Mutex};
 
 use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
 use oleaph_meta::global::Listings;
@@ -26,12 +27,20 @@ pub(crate) fn key(node: u64) -> SigningKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Operator(DualSecret);
 
-/// Signatures by the seed of the operator who made each and the message.
-type Signed = BTreeMap<([u8; 32], Vec<u8>), DualSignature>;
-
-/// The signatures operators made so far, by seed and message: an
-/// SLH-DSA-SHA2-128s signature takes a fifth of a second.
-static SIGNED: LazyLock<Mutex<Signed>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// Where the signature of the operator seeded by `seed` on `message` is
+/// kept once made. An SLH-DSA-SHA2-128s signature takes a fifth of a
+/// second, and the tests, each a process of its own, sign the same
+/// statements again and again; the signature is deterministic, so a kept
+/// one is the one signing makes.
+fn kept(seed: &[u8; 32], message: &[u8]) -> PathBuf {
+    let name = blake3::Hasher::new()
+        .update(seed)
+        .update(message)
+        .finalize();
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("operator-signatures")
+        .join(name.to_hex().as_str())
+}
 
 impl Operator {
     /// The operator seeded by `seed`.
@@ -39,9 +48,18 @@ impl Operator {
         Self(DualSecret::from_seed([u8::try_from(seed).unwrap(); 32]))
     }
 
-    /// Its keys.
+    /// Its keys: making the SLH-DSA key takes a while, so a test makes
+    /// each operator's once.
     pub(crate) fn verifying_key(&self) -> DualKey {
-        self.0.public()
+        static KEYS: LazyLock<Mutex<BTreeMap<[u8; 32], DualKey>>> =
+            LazyLock::new(|| Mutex::new(BTreeMap::new()));
+        let seed = self.0.to_seed();
+        if let Some(key) = KEYS.lock().unwrap().get(&seed) {
+            return key.clone();
+        }
+        let key = self.0.public();
+        drop(KEYS.lock().unwrap().insert(seed, key.clone()));
+        key
     }
 
     /// The principal its keys authenticate.
@@ -51,13 +69,20 @@ impl Operator {
 
     /// Its signature on `message`.
     pub(crate) fn sign(&self, message: &[u8]) -> DualSignature {
-        let at = (self.0.to_seed(), message.to_vec());
-        if let Some(signature) = SIGNED.lock().unwrap().get(&at) {
-            return signature.clone();
+        let path = kept(&self.0.to_seed(), message);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return text.parse().unwrap();
         }
-        // Signing outside the lock lets other threads sign meanwhile.
         let signature = self.0.sign(message);
-        drop(SIGNED.lock().unwrap().insert(at, signature.clone()));
+        // Written aside and renamed, so no other test reads half of it.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let aside = path.with_extension(format!(
+            "{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&aside, signature.to_string()).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
         signature
     }
 }
