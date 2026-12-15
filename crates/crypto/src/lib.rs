@@ -7,7 +7,7 @@
 //! new records are signed with another, and a membership can list peers
 //! whose transport keys use different algorithms while they migrate.
 //!
-//! The algorithms are Ed25519, which every node key uses, ECDSA on P-256
+//! The algorithms are Ed25519, which signs a node's logs, ECDSA on P-256
 //! and on secp256k1, which callers' keys may use: browsers' Web Crypto and
 //! Internet Identity's session keys sign with P-256, and many wallets with
 //! secp256k1; ML-DSA-65, which a quantum computer does not break; and

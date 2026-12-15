@@ -26,7 +26,10 @@ pub enum KeyPurpose {
     /// (`oleaph_wal::Integrity::Keyed`).
     WalSigning,
     /// Authenticates the node to other nodes in the transport's handshake.
-    /// Its public half is the key in the node's `Peer`.
+    /// Its public half is the key in the node's `Peer`. ML-DSA-65 alone,
+    /// since TLS 1.3 names no composite yet: the handshake only has to
+    /// hold when it is made, and the charter or registry that lists the
+    /// key is signed with composites.
     Transport,
     /// Signs the node's proposals, votes and timeouts in Byzantine fault
     /// tolerant shards (`oleaph_bft`). Its public half is what the
@@ -43,12 +46,13 @@ impl KeyPurpose {
     ///
     /// Each purpose moves to another algorithm on its own, when everything
     /// that checks its signatures can: a log can switch as soon as this
-    /// build reads the new algorithm, the transport only once TLS stacks
-    /// and every peer speak it.
+    /// build reads the new algorithm, the transport once TLS 1.3 names it
+    /// and every peer speaks it.
     #[must_use]
     pub const fn algorithm(self) -> Algorithm {
         match self {
-            Self::WalSigning | Self::Transport => Algorithm::Ed25519,
+            Self::WalSigning => Algorithm::Ed25519,
+            Self::Transport => Algorithm::MlDsa65,
             Self::Consensus | Self::Caller => Algorithm::MlDsa65Ed25519,
         }
     }
@@ -146,7 +150,7 @@ mod tests {
         assert_ne!(consensus, wal, "consensus is not WAL");
         assert_ne!(
             transport,
-            SigningKey::from_seed(Algorithm::Ed25519, [7; 32]).verifying_key(),
+            SigningKey::from_seed(Algorithm::MlDsa65, [7; 32]).verifying_key(),
             "derived, not the seed itself"
         );
         assert_eq!(
@@ -183,8 +187,18 @@ mod tests {
     fn derivation_contexts_are_fixed() {
         // A changed context silently changes every node's keys.
         let secret = NodeSecret::from_seed([0; 32]);
+        // Transport keys are ML-DSA-65 now, consensus keys composites;
+        // the Ed25519 keys derived for those purposes stay what they were.
+        let ed25519 = |purpose| {
+            SigningKey::from_seed(
+                Algorithm::Ed25519,
+                secret.derive(purpose, Algorithm::Ed25519),
+            )
+            .verifying_key()
+            .to_string()
+        };
         assert_eq!(
-            secret.public_key(KeyPurpose::Transport).to_string(),
+            ed25519(KeyPurpose::Transport),
             TRANSPORT_KEY_OF_ZERO_SEED,
             "transport"
         );
@@ -193,14 +207,8 @@ mod tests {
             WAL_KEY_OF_ZERO_SEED,
             "WAL"
         );
-        // Consensus keys are composites now; the Ed25519 key derived for
-        // the purpose stays what it was.
-        let ed25519 = SigningKey::from_seed(
-            Algorithm::Ed25519,
-            secret.derive(KeyPurpose::Consensus, Algorithm::Ed25519),
-        );
         assert_eq!(
-            ed25519.verifying_key().to_string(),
+            ed25519(KeyPurpose::Consensus),
             CONSENSUS_KEY_OF_ZERO_SEED,
             "consensus"
         );
