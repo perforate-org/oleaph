@@ -7,7 +7,7 @@
 //! than `f` members holds an honest member's word, and honest members
 //! apply the same commands to the same state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -179,6 +179,16 @@ impl Witnesses {
                     .or_insert(id);
             }
         }
+    }
+
+    /// Forgets what `blocks` say, which their holder lets go: a
+    /// certificate is made of blocks it holds. A later block of the
+    /// author says what it has applied by then.
+    pub(in crate::dag) fn forget(&mut self, blocks: &BTreeSet<BlockId>) {
+        for authors in self.said.values_mut() {
+            authors.retain(|_, id| !blocks.contains(id));
+        }
+        self.said.retain(|_, authors| !authors.is_empty());
     }
 
     /// The highest ledger above the last given out that enough members
@@ -376,5 +386,23 @@ mod tests {
         let _one = note(&mut witnesses, &block(1, 7, applied(13), applied(12)));
         let _two = note(&mut witnesses, &block(2, 7, other, applied(12)));
         assert_eq!(witnesses.ripe(), None);
+    }
+
+    #[test]
+    fn what_a_block_let_go_says_counts_no_more() {
+        let mut witnesses = Witnesses::new(committee().tolerance());
+        let note = |tally: &mut Witnesses, block: &Block| {
+            let id = block.header().id();
+            tally.note(id, block.header());
+            id
+        };
+        let old = note(&mut witnesses, &block(1, 1, applied(9), applied(8)));
+        witnesses.forget(&BTreeSet::from([old]));
+        let two = note(&mut witnesses, &block(2, 3, applied(9), applied(8)));
+        assert_eq!(witnesses.ripe(), None, "one member's word is left");
+        // Its author says so again with a block its holder keeps.
+        let again = note(&mut witnesses, &block(1, 4, applied(9), applied(8)));
+        witnesses.forget(&BTreeSet::new());
+        assert_eq!(witnesses.ripe(), Some((applied(9), vec![again, two])));
     }
 }

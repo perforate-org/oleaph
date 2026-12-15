@@ -57,6 +57,17 @@ pub struct Config {
     rest: Rest,
     quota: Quota,
     depth: Depth,
+    keep: Keep,
+}
+
+/// Which blocks a member keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// Every block it took in.
+    All,
+    /// Those of the rounds a block to come may need: above two floors
+    /// under the last leader block it committed ([`Depth::keeps`]).
+    Needed,
 }
 
 /// How many rounds past its last block the others are when a member
@@ -90,7 +101,24 @@ impl Config {
             rest: Rest::Idle,
             quota: Quota::default(),
             depth: Depth::default(),
+            keep: Keep::All,
         }
+    }
+
+    /// The same member, which lets go of the blocks no block to come
+    /// needs: those two floors under the last leader block it committed
+    /// ([`Depth::keeps`]).
+    ///
+    /// A member more than that behind the others then finds no one to
+    /// send it the blocks it lacks, and catches up by the state of a
+    /// checkpoint only.
+    ///
+    /// What a [`Step`] gives out it holds until the next event: the
+    /// commands of the sub-DAGs committed are read before that.
+    #[must_use]
+    pub const fn shedding(mut self) -> Self {
+        self.keep = Keep::Needed;
+        self
     }
 
     /// The same member, in a committee whose members' commands may
@@ -450,7 +478,9 @@ impl Core {
     /// The commands that the blocks of `subdag` carry, in the order they
     /// run: a block's own, or the parcel it names, as one command. Those
     /// of the blocks and parcels this member holds, which are all of them
-    /// for a sub-DAG it committed.
+    /// for a sub-DAG it committed: one that lets old blocks go
+    /// ([`Config::shedding`]) holds them until the event after the one
+    /// that committed the sub-DAG.
     pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = &[u8]> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {
@@ -516,6 +546,12 @@ impl Core {
 
     /// What the member does about `event`.
     pub fn handle(&mut self, event: Event) -> Step {
+        // What the step before gave out, its node has read by now: the
+        // commands of the sub-DAGs it committed, and the blocks of its
+        // certificate.
+        if self.config.keep == Keep::Needed {
+            self.shed();
+        }
         let mut step = Step::default();
         match event {
             // What it kept may refer to blocks it did not keep.
@@ -922,6 +958,35 @@ impl Core {
             self.dag.commit(led);
             let taken = self.pass();
             self.sweep(taken, step);
+        }
+    }
+
+    /// Lets go of what it holds of the rounds it keeps no blocks of:
+    /// the blocks, that they are committed, the parcels they name, and
+    /// those that wait there, which no block to come needs.
+    fn shed(&mut self) {
+        let old = self.dag.forget(self.own);
+        self.ledger.forget(&old);
+        self.witnesses.forget(&old.iter().copied().collect());
+        for id in &old {
+            let named = self
+                .blocks
+                .remove(id)
+                .and_then(|block| block.header().payload().apart());
+            self.freight.forget(*id, named);
+        }
+        let dag = &self.dag;
+        self.first.retain(|(round, _), _| dag.keeps(*round));
+        let late: Vec<BlockId> = self
+            .waiting
+            .iter()
+            .filter(|(_, (_, header))| !dag.keeps(header.round()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            let _block = self.waiting.remove(&id);
+            let _claim = self.claims.remove(&id);
+            self.freight.forget(id, None);
         }
     }
 }

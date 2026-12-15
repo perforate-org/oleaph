@@ -235,6 +235,32 @@ impl Dag {
         self.depth.keeps(self.committed, round)
     }
 
+    /// Lets go of the blocks of the rounds its holder keeps none of
+    /// ([`Self::keeps`]), all but `own`, its holder's last, which its
+    /// next comes after: those it lets go.
+    pub fn forget(&mut self, own: BlockId) -> Vec<BlockId> {
+        let first = self.rounds.keys().copied().find(|round| self.keeps(*round));
+        let kept = first.map_or_else(BTreeMap::new, |round| self.rounds.split_off(&round));
+        let old = std::mem::replace(&mut self.rounds, kept)
+            .into_iter()
+            .flat_map(|(round, made)| made.into_iter().map(move |of| (round, of)))
+            .flat_map(|(round, (author, ids))| ids.into_iter().map(move |id| (round, author, id)));
+        let mut gone = Vec::new();
+        for (round, author, id) in old {
+            if id == own {
+                let held = self.rounds.entry(round).or_default();
+                let _own = held.entry(author).or_default().insert(id);
+            } else {
+                gone.push(id);
+            }
+        }
+        for id in &gone {
+            let _header = self.blocks.remove(id);
+            let _tally = self.tallies.remove(id);
+        }
+        gone
+    }
+
     /// The block `id` as another refers to it, if the DAG holds it.
     #[must_use]
     pub fn cite(&self, id: BlockId) -> Option<Cited> {

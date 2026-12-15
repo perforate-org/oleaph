@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Block, BlockId, Command, Config, Decision, Event, Message, Parcel, Quota, Round, Scores, Slot,
-    Subdag,
+    Block, BlockId, Command, Config, Decision, Depth, Event, Message, Parcel, Quota, Round, Scores,
+    Slot, Subdag,
 };
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
@@ -183,6 +183,24 @@ impl Assembly {
     ) -> Result<Self, Discord> {
         Self::of(seed, members, weather, |config| {
             config.restless().within(quota)
+        })
+    }
+
+    /// The committee of [`Assembly::new`], whose blocks have their
+    /// floors `depth` under them, and whose members let go of the blocks
+    /// no block to come needs.
+    ///
+    /// # Errors
+    ///
+    /// When no committee has that many members.
+    pub fn shedding(
+        seed: u64,
+        members: u64,
+        weather: Weather,
+        depth: Depth,
+    ) -> Result<Self, Discord> {
+        Self::of(seed, members, weather, |config| {
+            config.restless().reaching(depth).shedding()
         })
     }
 
@@ -377,6 +395,15 @@ impl Assembly {
             .iter()
             .find(|seat| seat.node() == member)
             .map(Seat::round)
+    }
+
+    /// How many blocks of `round` `member` holds.
+    #[must_use]
+    pub fn holds(&self, member: NodeId, round: Round) -> usize {
+        self.seats
+            .iter()
+            .find(|seat| seat.node() == member)
+            .map_or(0, |seat| seat.count(round))
     }
 
     /// The decisions the members that follow the rules gave, in order:
