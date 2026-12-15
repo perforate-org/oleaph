@@ -1184,7 +1184,7 @@ fn a_base_holds_the_votes_counted_up_to_its_height() {
         grow(&mut member, round);
     }
     let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(12));
-    let laden = Loads([(of(2, 5), Time::ZERO), (of(4, 9), Time::ZERO)].into());
+    let laden = Loads([(of(1, 2), Time::ZERO), (of(4, 9), Time::ZERO)].into());
     let mut ledger = Ledger::new(turns(), member.tolerance);
     let committed = ledger.commit(&member.dag, &laden, &decided);
     let counted = |subdags: &[Subdag]| {
@@ -1206,6 +1206,12 @@ fn a_base_holds_the_votes_counted_up_to_its_height() {
     assert_ne!(base.scores(), ledger.scores());
     let voted = (1..=4).filter(|node| base.scores().of(NodeId::new(*node)) > 0);
     assert!(voted.count() > 1, "more than one member voted");
+    // A member whose first vote came later has none there.
+    let since = |node: &u64| {
+        let node = NodeId::new(*node);
+        base.scores().of(node) == 0 && ledger.scores().of(node) > 0
+    };
+    assert!((1..=4).any(|node| since(&node)));
     // One that goes on from the base counts on from its votes.
     let again = Ledger::new(turns(), member.tolerance).resumed(&base);
     assert_eq!(again.scores(), base.scores());
