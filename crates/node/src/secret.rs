@@ -38,11 +38,16 @@ pub fn load_or_create(dir: &Path) -> io::Result<(NodeSecret, Origin)> {
 ///
 /// As [`load_or_create`].
 pub fn operator(path: &Path) -> io::Result<(DualSecret, Origin)> {
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        Some(_) | None => Path::new("."),
-    };
-    let (seed, origin) = seed_at(dir, path)?;
+    // A path such as `operator.key` names a file in the working directory,
+    // whose entry is synced as the parent of its absolute path.
+    let path = std::path::absolute(path)?;
+    let dir = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} names no file", path.display()),
+        )
+    })?;
+    let (seed, origin) = seed_at(dir, &path)?;
     Ok((DualSecret::from_seed(seed), origin))
 }
 
