@@ -1,37 +1,63 @@
-//! SLH-DSA-SHA2-128f keys (FIPS 205): the stateless hash-based signature,
+//! SLH-DSA-SHA2-128 keys (FIPS 205): the stateless hash-based signature,
 //! secure as long as SHA-256 is, which a quantum computer does not
 //! break. It is the fallback should a flaw be found in ML-DSA's lattices,
-//! not an everyday algorithm: its signatures are 17 KiB and take
-//! milliseconds to make.
+//! not an everyday algorithm.
 //!
-//! The fast (`f`) parameter set rather than the small (`s`) one, because
-//! a replica signs every vote: `f` signs in about 7 ms where `s` takes
-//! about 150 ms, at twice the size. SHA-2 rather than SHAKE, which is
-//! about four times slower here.
+//! Two parameter sets: the fast (`f`) one, for a signer that signs often,
+//! which signs in about 7 ms at 17 KiB; and the small (`s`) one, for a
+//! long-lived key that signs rarely, which takes about 150 ms for half
+//! the size. SHA-2 rather than SHAKE, which is about four times slower
+//! here.
 
-use slh_dsa::Sha2_128f;
 use slh_dsa::signature::{Keypair as _, Signer as _, Verifier as _};
+use slh_dsa::{Sha2_128f, Sha2_128s};
 
-use crate::Algorithm;
+/// An SLH-DSA parameter set this crate signs with.
+pub(crate) trait Hashed: slh_dsa::ParameterSet {
+    /// The BLAKE3 context a key's three seeds come from. Fixed forever:
+    /// changing it changes every key.
+    const SEEDS: &'static str;
+}
 
-/// The length of a public key: `PK.seed`, then `PK.root`.
-const PUBLIC_LEN: usize = Algorithm::SlhDsaSha2_128f.public_len();
+impl Hashed for Sha2_128f {
+    const SEEDS: &'static str = "oleaph 2026-12 slh-dsa-sha2-128f seeds";
+}
+
+impl Hashed for Sha2_128s {
+    const SEEDS: &'static str = "oleaph 2026-12 slh-dsa-sha2-128s seeds";
+}
 
 /// The length of each of the three seeds FIPS 205 derives a key from,
-/// and of each half of a public key: `n`. A test checks it.
+/// and of each half of a public key, `PK.seed` and `PK.root`: `n`, the
+/// same in both parameter sets. A test checks it.
 const N: usize = 16;
 
-/// An SLH-DSA-SHA2-128f secret key.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct HashedSecret(slh_dsa::SigningKey<Sha2_128f>);
+/// An SLH-DSA secret key of parameter set `P`.
+pub(crate) struct HashedSecret<P: Hashed>(slh_dsa::SigningKey<P>);
 
-impl HashedSecret {
+// By hand: derived impls would ask the parameter set itself, a marker
+// type, to be comparable.
+impl<P: Hashed> Clone for HashedSecret<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P: Hashed> PartialEq for HashedSecret<P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<P: Hashed> Eq for HashedSecret<P> {}
+
+impl<P: Hashed> HashedSecret<P> {
     /// The key whose secret is `seed`: FIPS 205's `SK.seed`, `SK.prf`
     /// and `PK.seed` are BLAKE3's output for it, in that order, and
     /// `slh_keygen_internal` is FIPS 205's `KeyGen_internal`.
     pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
         let mut seeds = zeroize::Zeroizing::new([0; 3 * N]);
-        blake3::Hasher::new_derive_key("oleaph 2026-12 slh-dsa-sha2-128f seeds")
+        blake3::Hasher::new_derive_key(P::SEEDS)
             .update(&seed)
             .finalize_xof()
             .fill(seeds.as_mut_slice());
@@ -42,7 +68,7 @@ impl HashedSecret {
         ))
     }
 
-    pub(crate) fn public(&self) -> HashedPublic {
+    pub(crate) fn public(&self) -> HashedPublic<P> {
         HashedPublic::new(self.0.verifying_key())
     }
 
@@ -58,16 +84,39 @@ impl HashedSecret {
     }
 }
 
-/// An SLH-DSA-SHA2-128f public key, with its encoding.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct HashedPublic {
-    key: slh_dsa::VerifyingKey<Sha2_128f>,
-    encoded: [u8; PUBLIC_LEN],
+/// An SLH-DSA public key of parameter set `P`, with its encoding.
+pub(crate) struct HashedPublic<P: Hashed> {
+    key: slh_dsa::VerifyingKey<P>,
+    encoded: Box<[u8]>,
 }
 
-impl HashedPublic {
-    fn new(key: slh_dsa::VerifyingKey<Sha2_128f>) -> Self {
-        let encoded = key.to_bytes().into();
+impl<P: Hashed> Clone for HashedPublic<P> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            encoded: self.encoded.clone(),
+        }
+    }
+}
+
+/// Two keys are the same when their encodings are.
+impl<P: Hashed> PartialEq for HashedPublic<P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.encoded == other.encoded
+    }
+}
+
+impl<P: Hashed> Eq for HashedPublic<P> {}
+
+impl<P: Hashed> std::hash::Hash for HashedPublic<P> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.encoded.hash(state);
+    }
+}
+
+impl<P: Hashed> HashedPublic<P> {
+    fn new(key: slh_dsa::VerifyingKey<P>) -> Self {
+        let encoded = key.to_vec().into_boxed_slice();
         Self { key, encoded }
     }
 
@@ -76,13 +125,13 @@ impl HashedPublic {
         slh_dsa::VerifyingKey::try_from(bytes).ok().map(Self::new)
     }
 
-    pub(crate) const fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
 
     /// Whether `signature` is this key's over `message`.
     pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
-        slh_dsa::Signature::<Sha2_128f>::try_from(signature)
+        slh_dsa::Signature::<P>::try_from(signature)
             .is_ok_and(|decoded| self.key.verify(message, &decoded).is_ok())
     }
 }
@@ -96,19 +145,30 @@ mod tests {
 
     #[test]
     fn a_public_key_is_two_of_n() {
-        assert_eq!(Some(super::N), super::PUBLIC_LEN.checked_div(2), "n");
+        for algorithm in [Algorithm::SlhDsaSha2_128f, Algorithm::SlhDsaSha2_128s] {
+            assert_eq!(
+                Some(super::N),
+                algorithm.public_len().checked_div(2),
+                "{algorithm}'s n"
+            );
+        }
     }
 
     #[test]
     fn keys_sign_check_and_encode_as_fips_205_says() {
-        let secret = SigningKey::from_seed(Algorithm::SlhDsaSha2_128f, [1; 32]);
+        checks_as_fips_205_says::<slh_dsa::Sha2_128f>(Algorithm::SlhDsaSha2_128f, 17088);
+        checks_as_fips_205_says::<slh_dsa::Sha2_128s>(Algorithm::SlhDsaSha2_128s, 7856);
+    }
+
+    fn checks_as_fips_205_says<P: super::Hashed>(algorithm: Algorithm, len: usize) {
+        let secret = SigningKey::from_seed(algorithm, [1; 32]);
         let public = secret.verifying_key();
         let signature = secret.sign(b"message");
-        assert_eq!(signature.as_bytes().len(), 17088, "length");
+        assert_eq!(signature.as_bytes().len(), len, "{algorithm} length");
         assert_eq!(secret.sign(b"message"), signature, "deterministic");
         assert!(public.verify(b"message", &signature), "own");
         assert!(!public.verify(b"other", &signature), "another message");
-        let other = SigningKey::from_seed(Algorithm::SlhDsaSha2_128f, [2; 32]);
+        let other = SigningKey::from_seed(algorithm, [2; 32]);
         assert_ne!(other, secret, "another seed");
         assert!(
             !other.verifying_key().verify(b"message", &signature),
@@ -118,15 +178,12 @@ mod tests {
         if let Some(byte) = damaged.last_mut() {
             *byte ^= 1;
         }
-        let damaged = Signature::from_parts(Algorithm::SlhDsaSha2_128f, &damaged).unwrap();
+        let damaged = Signature::from_parts(algorithm, &damaged).unwrap();
         assert!(!public.verify(b"message", &damaged), "damaged");
 
-        let read =
-            slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::from_pkcs8_der(&secret.to_pkcs8()).unwrap();
+        let read = slh_dsa::SigningKey::<P>::from_pkcs8_der(&secret.to_pkcs8()).unwrap();
         assert_eq!(read.verifying_key().to_vec(), public.as_bytes(), "PKCS #8");
-        let spki =
-            slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::from_public_key_der(&public.to_spki())
-                .unwrap();
+        let spki = slh_dsa::VerifyingKey::<P>::from_public_key_der(&public.to_spki()).unwrap();
         assert_eq!(spki.to_vec(), public.as_bytes(), "SPKI");
         let theirs = slh_dsa::signature::Signer::sign(&read, b"message");
         assert_eq!(
