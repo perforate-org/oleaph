@@ -11,9 +11,8 @@ use crate::error::Malformed;
 use crate::key::{Key, put_escaped};
 use crate::value::Value;
 
-/// What a named map's prefix ends with: the end of an escaped part.
-const PREFIX_END: u8 = 0x01;
-/// One past [`PREFIX_END`]: where the keys of a named map end.
+/// Where the keys of a named map end: one past the byte that ends an
+/// escaped part, which ends the map's prefix.
 const PAST_PREFIX: u8 = 0x02;
 
 /// The keys of a namespace under one prefix, with the types of their keys
@@ -117,15 +116,16 @@ impl<K: Key, V: Value> Map<K, V> {
         bytes
     }
 
-    /// Where the map's keys end.
+    /// Where the map's keys end: a named map's prefix ends with the byte
+    /// that ends an escaped part, so raising it passes every key under the
+    /// prefix; a whole map runs to the end of the namespace.
     fn past(&self) -> End {
         let mut past = self.prefix.clone();
-        match past.last_mut() {
-            Some(last) if *last == PREFIX_END => {
-                *last = PAST_PREFIX;
-                End::Before(past)
-            }
-            Some(_) | None => End::Unbounded,
+        if past.pop().is_some() {
+            past.push(PAST_PREFIX);
+            End::Before(past)
+        } else {
+            End::Unbounded
         }
     }
 }
