@@ -206,6 +206,7 @@ impl Guarded {
 #[cfg(test)]
 mod tests {
     use oleaph_shard::NamespaceId;
+    use oleaph_storage::Bounds;
 
     use super::{Batch, Guarded};
     use crate::error::Error;
@@ -242,6 +243,20 @@ mod tests {
         assert_eq!((batch.len(), batch.is_empty()), (2, false), "two writes");
         let guarded = Guarded::new().remove(&map, &2);
         assert_eq!((guarded.len(), guarded.is_empty()), (1, false), "one");
+    }
+
+    #[test]
+    fn counters_add_in_one_namespace() {
+        let map: Map<u32, i64> = Map::named(NamespaceId::DEFAULT, "a");
+        let within = Bounds::new(0, i64::MAX).unwrap();
+        let guarded = Guarded::new()
+            .add(&map, &1, 5)
+            .add_within(&map, &2, -5, within);
+        assert_eq!(guarded.len(), 2, "two adds");
+        assert!(
+            matches!(guarded.into_parts(), Ok(Some((namespace, _))) if namespace == NamespaceId::DEFAULT),
+            "one namespace"
+        );
     }
 
     #[test]

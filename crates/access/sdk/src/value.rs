@@ -129,6 +129,7 @@ mod tests {
             "no sign"
         );
         assert!(bool::from_bytes(b"1".to_vec()).unwrap(), "one");
+        assert!(!bool::from_bytes(b"0".to_vec()).unwrap(), "zero");
         assert_eq!(
             (true.to_bytes(), false.to_bytes()),
             (b"1".to_vec(), b"0".to_vec()),
