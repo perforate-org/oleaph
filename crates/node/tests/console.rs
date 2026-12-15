@@ -31,10 +31,14 @@ fn key_prints_the_same_key_every_time() {
     };
     let first = key();
     assert!(
-        first.starts_with("ed25519:"),
+        first.starts_with("ml-dsa-65:"),
         "names its algorithm: {first:?}"
     );
-    assert_eq!(first.trim().len(), 8 + 64, "and 64 hex digits: {first:?}");
+    assert_eq!(
+        first.trim().len(),
+        10 + 2 * 1952,
+        "and the key in hex: {first:?}"
+    );
     assert_eq!(key(), first, "stable");
 }
 

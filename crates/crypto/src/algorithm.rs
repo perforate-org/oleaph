@@ -165,12 +165,41 @@ impl Algorithm {
         }
     }
 
+    /// Whether a quantum computer breaks this algorithm's signatures.
+    ///
+    /// The composite counts as post-quantum: forging it means forging
+    /// its ML-DSA half too.
+    #[must_use]
+    pub const fn resistance(self) -> Resistance {
+        match self {
+            Self::Ed25519 | Self::EcdsaP256 | Self::EcdsaSecp256k1 => Resistance::Classical,
+            Self::MlDsa65 | Self::MlDsa65Ed25519 | Self::SlhDsaSha2_128f => Resistance::PostQuantum,
+        }
+    }
+
     /// The algorithm whose [`name`](Self::name) is `name`.
     pub(crate) fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|algorithm| algorithm.name() == name)
     }
+}
+
+/// Whether an algorithm's signatures stand against a quantum computer.
+///
+/// A Byzantine fault tolerant shard takes only [`PostQuantum`] keys for
+/// its members and, unless its charter says otherwise, for its callers:
+/// see [`ResistantKey`](crate::ResistantKey).
+///
+/// [`PostQuantum`]: Resistance::PostQuantum
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Resistance {
+    /// Shor's algorithm breaks it: Ed25519 and ECDSA.
+    Classical,
+    /// No known quantum algorithm breaks it: ML-DSA, SLH-DSA, and any
+    /// composite with one of them.
+    PostQuantum,
 }
 
 impl fmt::Display for Algorithm {
@@ -181,7 +210,27 @@ impl fmt::Display for Algorithm {
 
 #[cfg(test)]
 mod tests {
-    use super::Algorithm;
+    use super::{Algorithm, Resistance};
+
+    #[test]
+    fn only_lattices_and_hashes_resist_a_quantum_computer() {
+        let resistance = [
+            (Algorithm::Ed25519, Resistance::Classical),
+            (Algorithm::EcdsaP256, Resistance::Classical),
+            (Algorithm::EcdsaSecp256k1, Resistance::Classical),
+            (Algorithm::MlDsa65, Resistance::PostQuantum),
+            (Algorithm::MlDsa65Ed25519, Resistance::PostQuantum),
+            (Algorithm::SlhDsaSha2_128f, Resistance::PostQuantum),
+        ];
+        assert_eq!(
+            resistance.map(|(algorithm, _)| algorithm),
+            Algorithm::ALL,
+            "every algorithm"
+        );
+        for (algorithm, expected) in resistance {
+            assert_eq!(algorithm.resistance(), expected, "{algorithm}");
+        }
+    }
 
     #[test]
     fn identifiers_are_fixed_and_round_trip() {
