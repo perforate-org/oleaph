@@ -144,6 +144,20 @@ mod tests {
     use crate::{Algorithm, Signature, SigningKey};
 
     #[test]
+    fn keys_equal_only_their_own() {
+        type Secret = super::HashedSecret<slh_dsa::Sha2_128f>;
+        let one = Secret::from_seed([1; 32]);
+        let two = Secret::from_seed([2; 32]);
+        assert!(one == one.clone(), "a secret");
+        assert!(one != two, "another secret");
+        assert!(
+            one.public() == Secret::from_seed([1; 32]).public(),
+            "a public key"
+        );
+        assert!(one.public() != two.public(), "another public key");
+    }
+
+    #[test]
     fn a_public_key_is_two_of_n() {
         for algorithm in [Algorithm::SlhDsaSha2_128f, Algorithm::SlhDsaSha2_128s] {
             assert_eq!(
