@@ -484,7 +484,7 @@ fn network_blocks(core: &Core, made: &[Block]) -> Vec<Block> {
             continue;
         };
         if held.insert(id, block.clone()).is_none() {
-            front.extend(block.refs().iter().copied());
+            front.extend(block.cited().iter().map(|cited| cited.id()));
         }
     }
     held.into_values().collect()
@@ -544,13 +544,13 @@ fn a_member_votes_for_the_leaders_block_it_took_in_first() {
             1,
             "its block of round 2, after a quorum's of round 1"
         );
-        let refs = made[0].refs();
+        let refs = &made[0];
         assert!(
-            refs.contains(&twins[first].header().id()),
+            refs.rules().refers_to(twins[first].header().id()),
             "the first it took in"
         );
         assert!(
-            !refs.contains(&twins[1 - first].header().id()),
+            !refs.rules().refers_to(twins[1 - first].header().id()),
             "not the other"
         );
     }
@@ -579,9 +579,12 @@ fn a_member_keeps_to_its_own_block_when_it_is_sent_another_of_its_round() {
         );
     }
     assert_eq!(made.len(), 1, "its block of round 2");
-    assert!(made[0].refs().contains(&own.header().id()), "after its own");
     assert!(
-        !made[0].refs().contains(&twin.header().id()),
+        made[0].rules().refers_to(own.header().id()),
+        "after its own"
+    );
+    assert!(
+        !made[0].rules().refers_to(twin.header().id()),
         "not the other"
     );
 }
@@ -631,9 +634,9 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     let third = made(&network, 3, 3);
     let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<BlockId> {
         block
-            .refs()
+            .cited()
             .iter()
-            .copied()
+            .map(|cited| cited.id())
             .filter(|to| held.iter().all(|other| other.header().id() != *to))
             .collect()
     };
@@ -652,7 +655,7 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     let swept = late.handle(Event::Received(Box::new(third.clone())));
     assert_eq!(*swept.wanted(), lacked(&third, &[&first, &second]));
     assert!(swept.wanted().len() >= 2, "{:?}", swept.wanted());
-    assert!(third.refs().contains(&second.header().id()));
+    assert!(third.rules().refers_to(second.header().id()));
     // What it kept, it asks the rest of when it starts again.
     let kept = [first.clone(), second.clone(), third.clone()];
     let mut again = Core::recover(config(4), kept, []);
@@ -695,7 +698,7 @@ fn waits_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
 fn waits_twice_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
     let Some(named) = blocks
         .iter()
-        .find(|block| last.refs().contains(&block.header().id()))
+        .find(|block| last.rules().refers_to(block.header().id()))
     else {
         return false;
     };
@@ -748,7 +751,7 @@ fn a_block_waits_for_the_blocks_that_show_what_it_claims() {
                 && earlier
                     .iter()
                     .filter(|held| held.header().round().next() == Some(round))
-                    .filter(|held| !last.refs().contains(&held.header().id()))
+                    .filter(|held| !last.rules().refers_to(held.header().id()))
                     .any(|held| {
                         waits_for(&earlier, held, last) && waits_twice_for(&earlier, held, last)
                     })
@@ -1118,7 +1121,7 @@ fn a_member_takes_a_block_in_once_it_holds_the_parcel_the_block_names() {
     assert_eq!(came.lacking(), &BTreeSet::new());
     assert_eq!(cores[2].block(id), Some(&named));
     let leads = one(&receive(&mut cores[2], &[&second]));
-    assert!(leads.refs().contains(&id));
+    assert!(leads.rules().refers_to(id));
     // A block that member 2 takes in brings in none that waits for a
     // parcel, nor one that refers to it.
     let more = receive(&mut cores[1], &[&third, &leads]);
@@ -1213,4 +1216,43 @@ fn a_member_with_a_parcel_to_give_does_not_rest() {
     network.rest();
     let ordered = network.ordered();
     assert_eq!(ordered.iter().filter_map(Subdag::height).count(), 1);
+}
+
+#[test]
+fn a_member_far_behind_starts_again_abreast_of_the_others() {
+    let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
+    network.run(8);
+    let held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    let abreast = held
+        .iter()
+        .map(|block| block.header().round())
+        .max()
+        .unwrap();
+    // Member 4 made no block while the others went through eight rounds
+    // and more. With their blocks, it makes none of the rounds between.
+    let mut late = Core::recover(config(4), held.clone(), []);
+    // It waits for the leader of the last round first, as for any.
+    let started = late.handle(Event::Start);
+    let waited = started
+        .timer()
+        .map(|wait| late.handle(Event::Expired(wait.round())));
+    let first = one(waited.as_ref().unwrap_or(&started));
+    assert!(first.header().round() >= abreast, "abreast of the others");
+    let own: Vec<Round> = first
+        .cited()
+        .iter()
+        .filter(|cited| cited.author() == NodeId::new(4))
+        .map(|cited| cited.round())
+        .collect();
+    assert_eq!(own, [Round::FIRST], "after its last, of round 0");
+    assert_eq!(first.header().payload(), Payload::Empty);
+    // The others take it in, though it comes after none of the round
+    // before.
+    let all: Vec<&Block> = held.iter().chain([&first]).collect();
+    let _step = receive(&mut network.seats[0].core, &all);
+    assert!(network.seats[0].core.block(first.header().id()).is_some());
 }

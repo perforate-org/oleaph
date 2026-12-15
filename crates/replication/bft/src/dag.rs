@@ -1,9 +1,12 @@
 //! The blocks of the consensus on an uncertified DAG, and what they
 //! decide: the model `specs/dag/dag.qnt` in code.
 //!
-//! Every member makes one block a [`Round`], which refers to earlier
-//! blocks. Each round has leader [`Slot`]s, whose members the [`Rota`]
-//! names. A block of the round after a slot votes for the slot's block it
+//! Every member makes one block a [`Round`] at most, which refers to
+//! earlier blocks: to its own last, and to those of others no further
+//! under it than the [`Depth`], above its floor. What lies under the
+//! floor of every leader block that reaches it is committed by none, so
+//! that a member need keep no block for ever. Each round has leader
+//! [`Slot`]s, whose members the [`Rota`] names. A block of the round after a slot votes for the slot's block it
 //! refers to, or to skip the slot if it refers to none, and a block two
 //! rounds after makes a [`Claim`] of what its author's DAG shows of the
 //! slot. A [`Dag`] takes a block in once it holds what the block refers
@@ -40,7 +43,7 @@ pub use self::block::{
 };
 pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
-pub use self::header::{BlockId, Claim, Header, Round, Slot};
+pub use self::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{Done, Member, Told};
 pub use self::propose::Proposer;
@@ -67,9 +70,20 @@ pub enum Refusal {
     /// It refers to two blocks of one author and round.
     #[error("it refers to two blocks of {0} of one round")]
     Twice(NodeId),
-    /// It does not refer to its author's block of the round before.
-    #[error("it does not refer to its author's block of the round before")]
+    /// It refers to no block of its author.
+    #[error("it refers to no block of its author")]
     Unrooted,
+    /// It refers to a block as of another round or author than the
+    /// block's.
+    #[error("it refers to a block as of another round or author than its")]
+    Misplaced(BlockId),
+    /// It refers to a block of another member under its floor.
+    #[error("it refers to a block of another member under its floor")]
+    Deep(BlockId),
+    /// It carries commands, and does not come after its author's block
+    /// of the round before: its author starts again with it.
+    #[error("it carries commands and does not come after its author's block of the round before")]
+    Laden,
     /// It leads no slot, and refers to a block that is neither its
     /// author's nor a leader's of the round before.
     #[error("it leads no slot and refers past the leaders of the round before")]
@@ -117,6 +131,8 @@ pub struct Dag {
     tallies: BTreeMap<BlockId, Tally>,
     /// How many of a member's commands may wait at once.
     quota: Quota,
+    /// How far under a block its floor is.
+    depth: Depth,
 }
 
 /// The blocks a rule looks at: the whole DAG, or an anchor's history.
@@ -144,6 +160,7 @@ impl Dag {
             rounds: BTreeMap::new(),
             tallies: BTreeMap::new(),
             quota: Quota::default(),
+            depth: Depth::default(),
         };
         for (id, author) in first {
             dag.put(id, Header::first(author), Tally::FIRST);
@@ -157,6 +174,36 @@ impl Dag {
     pub const fn within(mut self, quota: Quota) -> Self {
         self.quota = quota;
         self
+    }
+
+    /// The same DAG, whose blocks have their floors `depth` under them.
+    #[must_use]
+    pub const fn reaching(mut self, depth: Depth) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// How far under a block its floor is.
+    #[must_use]
+    pub const fn depth(&self) -> Depth {
+        self.depth
+    }
+
+    /// The block `id` as another refers to it, if the DAG holds it.
+    #[must_use]
+    pub fn cite(&self, id: BlockId) -> Option<Cited> {
+        self.blocks.get(&id).map(|header| header.cite(id))
+    }
+
+    /// The last round of which the DAG holds blocks of a quorum, as
+    /// `tolerance` has it.
+    #[must_use]
+    pub fn quorate(&self, tolerance: Tolerance) -> Option<Round> {
+        let need = tolerance.quorum();
+        self.rounds
+            .iter()
+            .rev()
+            .find_map(|(round, of)| (of.len() >= need).then_some(*round))
     }
 
     /// The block `id`, if the DAG holds it.
@@ -207,27 +254,34 @@ impl Dag {
         };
         let leads = rota.leads(header.author(), header.round());
         let mut seen = BTreeSet::new();
+        let mut founded = false;
         let mut rooted = false;
         let mut swept = BTreeSet::new();
-        for id in header.refs() {
-            let to = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
-            if to.round() >= header.round() {
+        for cited in header.cited() {
+            let id = cited.id();
+            if cited.round() >= header.round() {
                 return Err(Refusal::NotEarlier(id));
             }
-            if !seen.insert((to.author(), to.round())) {
-                return Err(Refusal::Twice(to.author()));
+            let own = cited.author() == header.author();
+            self.placed(header, cited)?;
+            if !seen.insert((cited.author(), cited.round())) {
+                return Err(Refusal::Twice(cited.author()));
             }
-            let own = to.author() == header.author();
-            if to.round() == before {
+            founded |= own;
+            if cited.round() == before {
                 rooted |= own;
-                let _new = swept.insert(to.author());
+                let _new = swept.insert(cited.author());
             }
-            if !leads && (to.round() != before || !(own || rota.leads(to.author(), before))) {
+            let votes = cited.round() == before && rota.leads(cited.author(), before);
+            if !(leads || own || votes) {
                 return Err(Refusal::Stray(id));
             }
         }
-        if !rooted {
+        if !founded {
             return Err(Refusal::Unrooted);
+        }
+        if !rooted && header.load().is_some() {
+            return Err(Refusal::Laden);
         }
         let need = tolerance.quorum();
         if leads && before != Round::FIRST && swept.len() < need {
@@ -244,6 +298,21 @@ impl Dag {
             .and_then(|()| self.afforded(header))
     }
 
+    /// Whether `cited`, which a block with `header` refers to, lies where
+    /// the DAG needs it: held as the block refers to it if above the
+    /// block's floor, and the author's own if under.
+    fn placed(&self, header: &Header, cited: Cited) -> Result<(), Refusal> {
+        let id = cited.id();
+        if !self.depth.reaches(header.round(), cited.round()) {
+            let own = cited.author() == header.author();
+            return own.then_some(()).ok_or(Refusal::Deep(id));
+        }
+        let held = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
+        (held.cite(id) == cited)
+            .then_some(())
+            .ok_or(Refusal::Misplaced(id))
+    }
+
     /// What the author of a block with `header` has made and seen swept
     /// up, as of the block, if the block may carry what it does.
     fn afforded(&self, header: &Header) -> Result<Tally, Refusal> {
@@ -258,7 +327,15 @@ impl Dag {
     /// wait.
     #[must_use]
     pub fn room(&self, header: &Header) -> u64 {
-        self.tally(header).room(self.quota).unwrap_or(0)
+        let before = header.round().before();
+        let rooted = header
+            .cited()
+            .any(|to| to.author() == header.author() && Some(to.round()) == before);
+        // A block its author starts again with carries none.
+        rooted
+            .then(|| self.tally(header).room(self.quota))
+            .flatten()
+            .unwrap_or(0)
     }
 
     /// What the author of a block with `header` has made and seen swept
@@ -270,12 +347,11 @@ impl Dag {
     /// is not let off the commands of the one for the other.
     fn tally(&self, header: &Header) -> Tally {
         let before = header.round().before();
-        let own = header.refs().find(|to| {
-            self.blocks
-                .get(to)
-                .is_some_and(|of| of.author() == header.author() && Some(of.round()) == before)
-        });
-        let Some(own) = own else {
+        let own = header
+            .cited()
+            .find(|to| to.author() == header.author() && Some(to.round()) == before);
+        // A block its author starts again with counts anew.
+        let Some(own) = own.map(Cited::id) else {
             return Tally::FIRST;
         };
         let last = self.tallies.get(&own).copied().unwrap_or(Tally::FIRST);
@@ -286,11 +362,9 @@ impl Dag {
                 Claim::Commit(leader) => self.blocks.get(&leader),
                 Claim::Skip => None,
             })
-            .flat_map(Header::refs);
-        for to in swept {
-            let Some(of) = self.blocks.get(&to) else {
-                continue;
-            };
+            .flat_map(Header::cited);
+        for of in swept {
+            let to = of.id();
             let made = self.tallies.get(&to).map(|as_of| as_of.made());
             if let Some(made) = made
                 && of.author() == header.author()

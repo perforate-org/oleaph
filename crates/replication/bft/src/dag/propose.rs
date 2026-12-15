@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::{BlockId, Dag, Header, Rota, Round, Slot};
+use super::{BlockId, Cited, Dag, Header, Rota, Round, Slot};
 
 /// A member's next block, from its DAG under a rota and a committee's
 /// sizes.
@@ -27,10 +27,11 @@ impl<'a> Proposer<'a> {
         }
     }
 
-    /// The block after `own`, its author's last: it refers to `own`, to
-    /// a block of each leader of the round before, and, if its author
-    /// leads, to the last block held of every member; it claims what the
-    /// DAG shows of the slots two rounds before it.
+    /// The block after `own`, its author's last, in the round after it:
+    /// it refers to `own`, to a block of each leader of the round
+    /// before, and, if its author leads, to the last block held of every
+    /// member above its floor; it claims what the DAG shows of the slots
+    /// two rounds before it.
     ///
     /// `None` until the DAG holds a quorum's blocks of the round of
     /// `own`, when `own` is not held, and after the last round. Of the
@@ -42,21 +43,50 @@ impl<'a> Proposer<'a> {
         own: BlockId,
         choose: impl Fn(&BTreeSet<BlockId>) -> Option<BlockId>,
     ) -> Option<Header> {
+        let round = self.dag.get(own)?.round().next()?;
+        self.of(own, round, choose)
+    }
+
+    /// The block after `own`, its author's last, abreast of the others:
+    /// in the round after the last of which the DAG holds a quorum's
+    /// blocks, as [`Proposer::after`] has it. Its author made none in the
+    /// rounds between, and starts again with it.
+    ///
+    /// `None` unless that round is past the one after `own`.
+    #[must_use]
+    pub fn abreast(
+        self,
+        own: BlockId,
+        choose: impl Fn(&BTreeSet<BlockId>) -> Option<BlockId>,
+    ) -> Option<Header> {
+        let after = self.dag.get(own)?.round().next()?;
+        let round = self.dag.quorate(self.tolerance)?.next()?;
+        (round > after)
+            .then(|| self.of(own, round, choose))
+            .flatten()
+    }
+
+    /// The block of `round` after `own`, its author's last.
+    fn of(
+        self,
+        own: BlockId,
+        round: Round,
+        choose: impl Fn(&BTreeSet<BlockId>) -> Option<BlockId>,
+    ) -> Option<Header> {
         let last = self.dag.get(own)?;
         let author = last.author();
-        let before = last.round();
-        let round = before.next()?;
+        let before = round.before()?;
         if before != Round::FIRST && self.dag.authors_of(before) < self.tolerance.quorum() {
             return None;
         }
         // Its own block, and its vote for each leader of the round before
         // whose block it holds.
-        let mut refs = BTreeSet::from([own]);
+        let mut refs = BTreeSet::from([last.cite(own)]);
         refs.extend(
             self.dag
                 .held(before)
                 .filter(|(member, _)| *member != author && self.rota.leads(*member, before))
-                .filter_map(|(_, ids)| choose(ids)),
+                .filter_map(|(_, ids)| self.dag.cite(choose(ids)?)),
         );
         if self.rota.leads(author, round) {
             refs.extend(self.latest(author, round, &choose));
@@ -75,14 +105,15 @@ impl<'a> Proposer<'a> {
     }
 
     /// The last block before `round` the DAG holds of every member but
-    /// `author`: what a leader's block sweeps up, so that the blocks no
-    /// vote reaches are in some block's history.
+    /// `author`, above the floor of a block of `round`: what a leader's
+    /// block sweeps up, so that the blocks no vote reaches are in some
+    /// block's history.
     fn latest(
         self,
         author: NodeId,
         round: Round,
         choose: &impl Fn(&BTreeSet<BlockId>) -> Option<BlockId>,
-    ) -> Vec<BlockId> {
+    ) -> Vec<Cited> {
         let mut last: BTreeMap<NodeId, &BTreeSet<BlockId>> = BTreeMap::new();
         // The rounds in order, so that a later block replaces an earlier.
         for (member, ids) in self.dag.earlier(round) {
@@ -90,6 +121,9 @@ impl<'a> Proposer<'a> {
                 let _earlier = last.insert(member, ids);
             }
         }
-        last.into_values().filter_map(choose).collect()
+        last.into_values()
+            .filter_map(|ids| self.dag.cite(choose(ids)?))
+            .filter(|cited| self.dag.depth().reaches(round, cited.round()))
+            .collect()
     }
 }

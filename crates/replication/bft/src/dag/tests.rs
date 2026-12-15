@@ -2,13 +2,13 @@
 //! four members of which one is faulty: `f = 1` and `p = 1`, so three
 //! votes are a quorum and commit on the fast path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Refusal, Rota, Round,
-    Scores, Shelf, Slot, Turns,
+    BlockId, Cited, Claim, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal,
+    Rota, Round, Scores, Shelf, Slot, Turns,
 };
 use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
@@ -40,6 +40,13 @@ pub(super) fn id(author: u64, round: u64, version: u8) -> BlockId {
     hash[1] = u8::try_from(round).unwrap();
     hash[2] = version;
     BlockId::new(hash)
+}
+
+/// The block `block` as another refers to it: its name says its author
+/// and round.
+pub(super) fn cited(block: BlockId) -> Cited {
+    let [author, round, ..] = *block.as_bytes();
+    Cited::new(Round::new(round.into()), NodeId::new(author.into()), block)
 }
 
 /// The first block of member `author` in `round`.
@@ -77,7 +84,7 @@ impl Member {
         let header = Header::new(
             NodeId::new(author.into()),
             Round::new(round.into()),
-            refs.iter().copied(),
+            refs.iter().copied().map(cited),
             claim.map(|claim| (Rank::TOP, claim)),
         );
         self.dag.insert(block, header, &self.rota, self.tolerance)
@@ -326,7 +333,7 @@ fn header(author: u64, round: u64, refs: &[BlockId], claim: Option<Claim>) -> He
     Header::new(
         NodeId::new(author),
         Round::new(round),
-        refs.iter().copied(),
+        refs.iter().copied().map(cited),
         claim.map(|claim| (Rank::TOP, claim)),
     )
 }
@@ -468,7 +475,7 @@ fn a_claim_of_no_slot_or_of_another_slots_block_is_refused() {
     let ranked = Header::new(
         NodeId::new(3),
         Round::new(4),
-        [of(3, 3)],
+        [cited(of(3, 3))],
         [(second, Claim::Skip)],
     );
     assert_eq!(
@@ -497,7 +504,7 @@ fn turns() -> Turns {
 #[test]
 fn the_members_take_turns_to_come_first() {
     let turns = turns();
-    let mut first = std::collections::BTreeSet::new();
+    let mut first = BTreeSet::new();
     for round in 1..=40 {
         let places: Vec<usize> = (1..=4)
             .map(|member| turns.place(slot(3), Round::new(round), NodeId::new(member)))
@@ -872,5 +879,128 @@ fn the_blocks_an_author_made_beside_those_swept_up_wait() {
         laden(&mut member, of(4, 4), 1),
         Err(Refusal::Overdrawn),
         "after its first blocks still"
+    );
+}
+
+/// A member whose blocks have their floors three rounds under them.
+fn shallow() -> Member {
+    let mut member = Member::new();
+    member.dag = member.dag.reaching(Depth::new(3));
+    member
+}
+
+/// Rounds 1 to `last` of members 1 to 3, as their rules make them.
+fn three(member: &mut Member, rounds: impl IntoIterator<Item = u64>) {
+    for round in rounds {
+        grow_of(member, round, 1..=3);
+    }
+}
+
+#[test]
+fn a_member_starts_again_abreast_of_the_others_with_no_commands() {
+    let mut member = shallow();
+    three(&mut member, 1..=4);
+    let proposer = Proposer::new(&member.dag, &member.rota, member.tolerance);
+    let first = |ids: &BTreeSet<BlockId>| ids.first().copied();
+    let after = proposer.after(of(4, 0), first).unwrap();
+    assert_eq!(after.round(), Round::new(1), "the round after its last");
+    let abreast = proposer.abreast(of(4, 0), first).unwrap();
+    assert_eq!(abreast.round(), Round::new(5), "after the last of a quorum");
+    assert_eq!(abreast.cited().collect::<Vec<_>>(), [cited(of(4, 0))]);
+    assert_eq!(
+        proposer.abreast(of(3, 4), first),
+        None,
+        "none for a member that is abreast"
+    );
+    assert_eq!(member.dag.room(&abreast), 0, "it carries no commands");
+    assert_eq!(
+        member.dag.clone().insert(
+            of(4, 5),
+            abreast.carrying(1),
+            &member.rota,
+            member.tolerance
+        ),
+        Err(Refusal::Laden)
+    );
+    assert_eq!(member.offer(of(4, 5), &[of(4, 0)], None), Ok(()));
+    // Its author's block under its floor need not be held, one above
+    // must be.
+    assert_eq!(member.offer(id(4, 5, 1), &[of(4, 2)], None), Ok(()));
+    assert_eq!(
+        member.offer(id(4, 5, 2), &[of(4, 3)], None),
+        Err(Refusal::Unknown(of(4, 3)))
+    );
+    assert_eq!(
+        member.offer(id(4, 5, 2), &[], None),
+        Err(Refusal::Unrooted),
+        "a block of its author it refers to, though"
+    );
+    // The block after it comes after its author's of the round before,
+    // and carries commands again.
+    three(&mut member, 5..=5);
+    let next = proposer_of(&member, of(4, 5));
+    assert_eq!(next.round(), Round::new(6));
+    assert!(member.dag.room(&next) > 0);
+}
+
+/// The block member's rules make after `own`.
+fn proposer_of(member: &Member, own: BlockId) -> Header {
+    member.proposal(own, Version::First).unwrap()
+}
+
+#[test]
+fn a_block_refers_to_no_other_members_under_its_floor_and_to_each_as_it_is() {
+    let mut member = shallow();
+    three(&mut member, 1..=4);
+    // Member 1 leads round 5, and sweeps up the last block of each
+    // member above its floor: none of member 4, whose last is the first.
+    let leads = proposer_of(&member, of(1, 4));
+    let swept: Vec<Cited> = leads.cited().collect();
+    assert_eq!(swept, [of(1, 4), of(2, 4), of(3, 4)].map(cited));
+    let deep = [of(1, 4), of(2, 4), of(3, 4), of(4, 0)];
+    assert_eq!(
+        member.offer(of(1, 5), &deep, None),
+        Err(Refusal::Deep(of(4, 0)))
+    );
+    let elsewhere = Cited::new(Round::new(3), NodeId::new(2), of(2, 4));
+    let misplaced = Header::new(
+        NodeId::new(1),
+        Round::new(5),
+        [cited(of(1, 4)), cited(of(3, 4)), elsewhere],
+        [],
+    );
+    assert_eq!(
+        member
+            .dag
+            .insert(of(1, 5), misplaced, &member.rota, member.tolerance),
+        Err(Refusal::Misplaced(of(2, 4)))
+    );
+}
+
+#[test]
+fn a_block_under_its_leaders_floor_is_in_no_sub_dag() {
+    let mut member = shallow();
+    grow(&mut member, 1);
+    three(&mut member, 2..=4);
+    // Member 4's blocks of rounds 2 and 3 come after round 4. Member 1's
+    // block of round 5 sweeps up the one of round 3, above its floor,
+    // which comes after the one of round 2, under it.
+    grow_of(&mut member, 2, [4]);
+    grow_of(&mut member, 3, [4]);
+    three(&mut member, 5..=7);
+    assert!(member.dag.get(of(1, 5)).unwrap().refers_to(of(4, 3)));
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(7));
+    let mut ledger = Ledger::new(turns(), member.tolerance);
+    let subdags = ledger.commit(&member.dag, &BARE, &decided);
+    let fifth = subdags
+        .iter()
+        .find(|subdag| subdag.leader() == of(1, 5))
+        .unwrap();
+    assert!(fifth.blocks().contains(&of(4, 3)));
+    assert!(ledger.holds(of(4, 3)) && !ledger.holds(of(4, 2)));
+    assert!(
+        subdags
+            .iter()
+            .all(|subdag| !subdag.blocks().contains(&of(4, 2)))
     );
 }

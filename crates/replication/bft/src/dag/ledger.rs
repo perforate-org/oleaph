@@ -245,8 +245,8 @@ impl Ledger {
 
     /// Commits what `decided` commits next, the decisions of the slots
     /// after those given before, in order: a sub-DAG for each committed
-    /// leader block, of the blocks of `dag` it reaches that are not
-    /// committed, the first blocks of round 0 apart. One with commands,
+    /// leader block, of the blocks of `dag` it reaches above its floor
+    /// that are not committed, the first blocks of round 0 apart. One with commands,
     /// as `held` has them, is the next height.
     pub fn commit(
         &mut self,
@@ -271,7 +271,8 @@ impl Ledger {
             .filter_map(|id| {
                 let header = dag.get(id)?;
                 let round = header.round();
-                (round != Round::FIRST)
+                // Those under the leader block's floor are in no sub-DAG.
+                (round != Round::FIRST && dag.depth().reaches(slot.round(), round))
                     .then(|| (round, self.turns.place(slot, round, header.author()), id))
             })
             .collect();

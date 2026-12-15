@@ -29,9 +29,10 @@ use std::path::Path;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
-use super::tests::{BARE, id};
+use super::tests::{BARE, cited, id};
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Rota, Round, Turns,
+    BlockId, Claim, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Rota, Round,
+    Turns,
 };
 use crate::fixture::DOMAIN;
 use crate::view::Rank;
@@ -172,7 +173,7 @@ fn header(name: Name, content: Term<'_>) -> Result<Header> {
     let bare = Header::new(
         NodeId::new(name.author),
         Round::new(name.round),
-        refs.into_iter().map(Name::id),
+        refs.into_iter().map(|to| cited(to.id())),
         claims,
     );
     // The model counts the blocks with commands, not their bytes.
@@ -204,6 +205,8 @@ struct Replay {
     tolerance: Tolerance,
     /// How many blocks with commands of one author may wait (`Window`).
     quota: Quota,
+    /// How far under a block its floor is (`Depth`).
+    depth: Depth,
     /// The last round the model has slots of.
     last: Round,
 }
@@ -214,8 +217,10 @@ impl Replay {
         let members: Vec<u64> = first.blocks.keys().map(|name| name.author).collect();
         let last = states.last().unwrap().blocks.keys().next_back().unwrap();
         let window = if trace.starts_with("n4f1w") { 2 } else { 16 };
+        let depth = if trace.starts_with("n4f0g") { 3 } else { 64 };
         Self {
             quota: Quota::new(window, u64::MAX),
+            depth: Depth::new(depth),
             trace,
             genesis: first
                 .blocks
@@ -231,7 +236,9 @@ impl Replay {
 
     /// The DAG of the blocks `seen`, which it must take in.
     fn dag(&self, state: &State, seen: &BTreeSet<Name>, at: &str) -> Dag {
-        let mut dag = Dag::founded(self.genesis.iter().copied()).within(self.quota);
+        let mut dag = Dag::founded(self.genesis.iter().copied())
+            .within(self.quota)
+            .reaching(self.depth);
         for name in seen {
             let header = state.blocks[name].clone();
             if let Err(refusal) = dag.insert(name.id(), header, &self.rota, self.tolerance) {
@@ -263,6 +270,7 @@ impl Replay {
         match state.action.as_str() {
             "take" => self.took_all(state, &dag, at),
             "propose" => self.claimed(state, before.unwrap(), at),
+            "rejoin" => self.rejoined(state, before.unwrap(), at),
             "commit" => self.committed(state, &dag, at),
             _ => {}
         }
@@ -334,6 +342,29 @@ impl Replay {
             proposed.as_ref(),
             Some(header),
             "{at}: {name:?} is not the block the code makes"
+        );
+    }
+
+    /// The block the member of the action started again with in the
+    /// state `before` is the one the code makes of the blocks it held,
+    /// abreast of the others: it carries no commands.
+    fn rejoined(&self, state: &State, before: &State, at: &str) {
+        let member = state.member.unwrap();
+        let last = |of: &State| {
+            let own = |(name, _): &(&Name, &Header)| name.author == member && name.version == 0;
+            of.blocks.iter().rfind(own).map(|(name, _)| *name).unwrap()
+        };
+        let (own, name) = (last(before), last(state));
+        let first = state.pick == Some(0);
+        let dag = self.dag(state, &before.seen[&member], at);
+        let proposed = Proposer::new(&dag, &self.rota, self.tolerance).abreast(own.id(), |ids| {
+            if first { ids.first() } else { ids.last() }.copied()
+        });
+        assert_eq!(dag.room(&state.blocks[&name]), 0, "{at}: {name:?} has room");
+        assert_eq!(
+            proposed.as_ref(),
+            Some(&state.blocks[&name]),
+            "{at}: {name:?} is not the block the code starts again with"
         );
     }
 }

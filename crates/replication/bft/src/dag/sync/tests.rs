@@ -266,7 +266,7 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     // asks the sender of each for what it refers to, and for what
     // those refer to, until it holds them all.
     table.tell(3, 0, Event::Received(Box::new(last.clone())), &[3]);
-    assert_eq!(table.wanted, last.refs().len());
+    assert_eq!(table.wanted, last.cited().len());
     for seat in [1, 2] {
         let round = table.cores[seat].round();
         let block = table.cores[seat].made(node(seat), round).next().unwrap();
@@ -274,7 +274,7 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     }
     table.settle(&[3]);
     assert!(table.cores[3].block(last.header().id()).is_some());
-    assert!(table.wanted > last.refs().len());
+    assert!(table.wanted > last.cited().len());
     // Blocks ask for nothing, and one who holds none of what is asked
     // for sends none.
     let blocks = Message::Blocks(vec![last.clone()]);
