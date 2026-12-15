@@ -203,6 +203,21 @@ fn what_is_no_component_or_names_no_procedure_fails() {
 }
 
 #[test]
+fn limits_say_what_they_were_given() {
+    let limits = Limits::new(7, 8, NonZeroU32::new(9).unwrap());
+    assert_eq!(
+        (limits.fuel(), limits.memory(), limits.instances().get()),
+        (7, 8, 9)
+    );
+    let default = Limits::default();
+    assert_eq!(
+        (default.fuel(), default.memory(), default.instances().get()),
+        (100_000_000, 16 << 20, 64),
+        "a hundred million fuel, 16 MiB, 64 at once"
+    );
+}
+
+#[test]
 fn a_wasm_interpreter_registers_no_lua_library() {
     let wasm = Wasm::new(Limits::default()).unwrap();
     assert!(oleaph_storage::Interpret::register(&wasm, b"lib").is_err());

@@ -14,12 +14,12 @@ pub struct Limits {
 }
 
 /// A procedure's guest stack, and the host's fiber that runs it.
-const WASM_STACK: usize = 512 << 10;
-const FIBER_STACK: usize = 1 << 20;
+const WASM_STACK: usize = 524_288; // 512 KiB
+const FIBER_STACK: usize = 1_048_576; // 1 MiB
 /// Memory a finished instance keeps resident and zeroes in place, rather
 /// than give back to the kernel and take again: the first pages of most
 /// small procedures.
-const RESIDENT: usize = 256 << 10;
+const RESIDENT: usize = 262_144; // 256 KiB
 
 impl Limits {
     /// Calls of up to `fuel` units each (an instruction is about one),
