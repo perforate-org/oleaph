@@ -11,12 +11,15 @@
 //!
 //! The members send each other what [`oleaph_bft::dag::Message`] says,
 //! as a node does: each shows its blocks with what they reach, asks for
-//! what it lacks, and says now and then how far it holds blocks.
+//! what it lacks, and says now and then how far it holds blocks. The
+//! commands too long for a block go apart, before the block that names
+//! them, and a member that lacks them asks the block's author.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Block, BlockId, Command, Config, Decision, Event, Message, Quota, Round, Scores, Slot, Subdag,
+    Block, BlockId, Command, Config, Decision, Event, Message, Parcel, Quota, Round, Scores, Slot,
+    Subdag,
 };
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
@@ -283,6 +286,20 @@ impl Assembly {
             .map_or(Ok(()), |seat| self.act(*seat, Event::Submitted(command)))
     }
 
+    /// A client gives `member` commands too long to travel with a
+    /// block: its next block with room names them, after the commands
+    /// it was given before, unless it loses power before. Of a member
+    /// with two faces, one is given them.
+    ///
+    /// # Errors
+    ///
+    /// When a member that follows the rules breaks one.
+    pub fn consign(&mut self, member: NodeId, parcel: Parcel) -> Result<(), Discord> {
+        self.seated(member)
+            .first()
+            .map_or(Ok(()), |seat| self.act(*seat, Event::Consigned(parcel)))
+    }
+
     /// The sub-DAGs the members that follow the rules committed, in
     /// order: no two of them committed different ones, or at other
     /// heights or times.
@@ -308,6 +325,19 @@ impl Assembly {
             .flat_map(Subdag::blocks)
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
             .flat_map(|block| block.batch().commands().iter().cloned())
+            .collect()
+    }
+
+    /// The parcels the blocks of the committed sub-DAGs name, in the
+    /// order they run.
+    #[must_use]
+    pub fn parcels(&self) -> Vec<Parcel> {
+        let blocks = self.record.committed().iter().flat_map(Subdag::blocks);
+        blocks
+            .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
+            .filter_map(|block| block.header().payload().apart())
+            .filter_map(|named| self.seats.iter().find_map(|seat| seat.parcel(named)))
+            .cloned()
             .collect()
     }
 
@@ -425,17 +455,17 @@ impl Assembly {
     }
 
     /// The member in `seat` asks another again for the blocks it lacks
-    /// by name, and the members whose blocks of a round it lacks for
-    /// those.
+    /// by name, and the members whose blocks of a round or whose parcel
+    /// it lacks for those.
     fn gossip(&mut self, seat: usize) {
         let Some(found) = self.seats.get_mut(seat) else {
             return;
         };
         let node = found.node();
-        let (wanted, rounds) = found.lacks();
+        let (wanted, asks) = found.lacks();
         self.ask(node, None, wanted);
-        for (author, round) in rounds {
-            self.send(node, &[author], &Message::All(round));
+        for (whom, ask) in asks {
+            self.send(node, &[whom], &ask);
         }
     }
 
@@ -490,8 +520,8 @@ impl Assembly {
     }
 
     /// Hands `message` from `from` to the member `to`, or to both its
-    /// faces: each answers what it asks, and takes in the blocks it
-    /// carries.
+    /// faces: each answers what it asks, and takes in the blocks or
+    /// the parcel it carries.
     fn deliver(&mut self, from: NodeId, to: NodeId, message: &Message) -> Result<(), Discord> {
         for seat in self.seated(to) {
             let found = self.seats.get_mut(seat);
@@ -499,13 +529,32 @@ impl Assembly {
             if let Some(reply) = reply {
                 self.send(to, &[from], &reply);
             }
-            let Message::Blocks(blocks) = message else {
-                continue;
-            };
-            for block in blocks {
-                self.hand(seat, from, block)?;
-            }
+            self.take(seat, from, message)?;
         }
+        Ok(())
+    }
+
+    /// Hands the member in `seat` the blocks or the parcel `message`
+    /// carries, which `from` sent.
+    fn take(&mut self, seat: usize, from: NodeId, message: &Message) -> Result<(), Discord> {
+        if let Message::Parcel(parcel) = message {
+            return self.told(seat, from, Event::Delivered(from, parcel.clone()));
+        }
+        let Message::Blocks(blocks) = message else {
+            return Ok(());
+        };
+        blocks
+            .iter()
+            .try_for_each(|block| self.hand(seat, from, block))
+    }
+
+    /// Tells the member in `seat` of `event`, which `from` brought it.
+    fn told(&mut self, seat: usize, from: NodeId, event: Event) -> Result<(), Discord> {
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let did = found.told(event, self.clock, self.weather.patience, &mut self.record)?;
+        self.carry(seat, Some(from), did);
         Ok(())
     }
 

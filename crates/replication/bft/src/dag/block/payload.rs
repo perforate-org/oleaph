@@ -31,7 +31,7 @@ pub enum Payload {
 }
 
 /// Commands a block carries: how many bytes, and their hash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Carried {
     len: u32,
     digest: Digest,
@@ -58,6 +58,15 @@ impl Carried {
 }
 
 impl Payload {
+    /// The commands that travel apart from the block, if it names any.
+    #[must_use]
+    pub const fn apart(self) -> Option<Carried> {
+        match self {
+            Self::External(named) => Some(named),
+            Self::Empty | Self::Inline(_) => None,
+        }
+    }
+
     /// Appends it: a tag, the length and the hash, zero where there is
     /// none.
     pub(super) fn encode(self, out: &mut Vec<u8>) {

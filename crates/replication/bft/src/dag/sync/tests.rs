@@ -6,9 +6,10 @@ use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
 use super::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
-use crate::dag::{Block, BlockId, Config, Core, Event, Round};
+use crate::dag::{Batch, Block, BlockId, Carried, Config, Core, Event, Parcel, Payload, Round};
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
+use oleaph_crypto::merkle::Digest;
 
 /// Four members, each with what it knows the others hold.
 struct Table {
@@ -57,6 +58,8 @@ impl Table {
         let step = self.cores[seat].handle(event);
         for block in step.made() {
             for peer in among.iter().filter(|peer| **peer != seat) {
+                let apart = Message::parcel(&self.cores[seat], block);
+                self.sent.extend(apart.map(|apart| (seat, *peer, apart)));
                 let shown =
                     self.reach[seat].show(&self.cores[seat], node(*peer), block.header().id());
                 self.sent.extend(shown.map(|shown| (seat, *peer, shown)));
@@ -80,13 +83,31 @@ impl Table {
         if let Some(reply) = answer(&self.cores[to], &message) {
             self.sent.push_back((to, from, reply));
         }
-        if let Message::Blocks(blocks) = message {
-            self.carried = self.carried.saturating_add(blocks.len());
-            for block in blocks {
-                self.reach[to].heard(&self.cores[to], node(from), &block);
-                self.tell(to, from, Event::Received(Box::new(block)), among);
+        match message {
+            Message::Blocks(blocks) => {
+                self.carried = self.carried.saturating_add(blocks.len());
+                for block in blocks {
+                    self.reach[to].heard(&self.cores[to], node(from), &block);
+                    self.tell(to, from, Event::Received(Box::new(block)), among);
+                }
             }
+            Message::Parcel(parcel) => {
+                self.tell(to, from, Event::Delivered(node(from), parcel), among);
+            }
+            Message::Want(_)
+            | Message::Round(..)
+            | Message::All(_)
+            | Message::Holds(_)
+            | Message::Need(_) => {}
         }
+    }
+
+    /// How many times a parcel was asked for.
+    fn needed(&self) -> usize {
+        self.asked
+            .iter()
+            .filter(|(_, bytes)| matches!(Message::decode(bytes), Ok(Message::Need(_))))
+            .count()
     }
 
     /// Runs the members `among` until each has made a block of
@@ -300,6 +321,10 @@ fn a_message_reads_as_it_was_written() {
         Message::holds(&table.cores[0]),
         Message::All(Round::new(7)),
         Message::Holds(BTreeMap::new()),
+        Message::Parcel(load(1)),
+        Message::Parcel(Parcel::new(vec![9; Parcel::LIMIT]).unwrap()),
+        Message::Need(load(1).named()),
+        Message::Need(Carried::new(u32::MAX, Digest::new([0xFF; 32]))),
     ] {
         let mut bytes = Vec::new();
         message.encode(&mut bytes).unwrap();
@@ -310,7 +335,15 @@ fn a_message_reads_as_it_was_written() {
         bytes.truncate(bytes.len() - 2);
         assert!(Message::decode(&bytes).is_err());
     }
-    assert!(Message::decode(&[5]).is_err(), "no such message");
+    assert!(Message::decode(&[7]).is_err(), "no such message");
+    // Bytes that travel with a block are no parcel, nor are more than
+    // a parcel holds, whatever follows.
+    for len in [Batch::LIMIT, Parcel::LIMIT + 1] {
+        let mut bytes = vec![5];
+        bytes.extend(u32::try_from(len).unwrap().to_le_bytes());
+        bytes.extend(vec![9; len]);
+        assert!(Message::decode(&bytes).is_err(), "{len} bytes");
+    }
     // A burst at most.
     let most = u32::try_from(BURST).unwrap();
     let mut over = vec![1];
@@ -324,6 +357,74 @@ fn a_message_reads_as_it_was_written() {
         panic!("a full burst of names");
     };
     assert_eq!(read.len(), BURST);
+}
+
+/// A parcel a byte longer than a batch, of `tag`.
+fn load(tag: u8) -> Parcel {
+    Parcel::new(vec![tag; Batch::LIMIT + 1]).unwrap()
+}
+
+/// The block of `core` that names the parcel `named`.
+fn naming(core: &Core, named: Carried) -> Option<&Block> {
+    (1..=core.round().get())
+        .flat_map(|round| core.of(Round::new(round)))
+        .find(|block| block.header().payload() == Payload::External(named))
+}
+
+#[test]
+fn a_parcel_comes_with_the_block_that_names_it() {
+    let mut table = Table::new();
+    let all = [0, 1, 2, 3];
+    let given = load(1);
+    table.tell(0, 0, Event::Consigned(given.clone()), &all);
+    table.run(&all, 6);
+    for core in &table.cores {
+        assert_eq!(core.parcel(given.named()), Some(&given), "{}", core.node());
+        assert!(naming(core, given.named()).is_some(), "{}", core.node());
+    }
+    assert_eq!(table.needed(), 0, "none had to ask for it");
+    // A block that names none sends none.
+    let bare = table.cores[1].made(node(1), Round::new(1)).next().unwrap();
+    assert_eq!(Message::parcel(&table.cores[1], bare), None);
+    let named = naming(&table.cores[1], given.named()).unwrap();
+    assert_eq!(
+        Message::parcel(&table.cores[1], named),
+        Some(Message::Parcel(given))
+    );
+}
+
+#[test]
+fn a_member_asks_the_author_for_the_parcel_a_block_names() {
+    let mut table = Table::new();
+    let given = load(1);
+    table.tell(0, 0, Event::Consigned(given.clone()), &[0, 1, 2]);
+    table.run(&[0, 1, 2], 6);
+    table.sent.clear();
+    // The fourth member is sent the last block of the second, and asks
+    // for what it reaches: the block that names the parcel, and then,
+    // of its author, the parcel.
+    let own = table.cores[1].round();
+    let last: Block = table.cores[1].made(node(1), own).next().unwrap().clone();
+    table.tell(3, 1, Event::Received(Box::new(last)), &[3]);
+    for seat in [0, 2] {
+        let round = table.cores[seat].round();
+        let block = table.cores[seat].made(node(seat), round).next().unwrap();
+        table.tell(3, seat, Event::Received(Box::new(block.clone())), &[3]);
+    }
+    table.settle(&[3]);
+    assert_eq!(table.needed(), 1);
+    assert_eq!(table.cores[3].parcel(given.named()), Some(&given));
+    assert!(naming(&table.cores[3], given.named()).is_some());
+    // One that does not hold it sends none, and a parcel asks for
+    // nothing.
+    let asked = Message::Need(given.named());
+    assert_eq!(
+        answer(&table.cores[2], &asked),
+        Some(Message::Parcel(given.clone()))
+    );
+    let unknown = Message::Need(load(2).named());
+    assert_eq!(answer(&table.cores[2], &unknown), None);
+    assert_eq!(answer(&table.cores[2], &Message::Parcel(given)), None);
 }
 
 /// The bytes that say `authors` hold blocks up to round 1, as written.
@@ -494,6 +595,7 @@ proptest! {
             Message::Round(NodeId::new(author), Round::new(round)),
             Message::All(Round::new(round)),
             Message::Holds(held),
+            Message::Need(Carried::new(author.to_le_bytes()[0].into(), Digest::new([round.to_le_bytes()[0]; 32]))),
         ] {
             let mut bytes = Vec::new();
             message.encode(&mut bytes).unwrap();
@@ -503,7 +605,7 @@ proptest! {
 
     #[test]
     fn decoding_any_bytes_is_total_and_exact(
-        tag in 0_u8..6,
+        tag in 0_u8..8,
         rest in prop::collection::vec(any::<u8>(), 0..64),
     ) {
         let mut bytes = vec![tag];
