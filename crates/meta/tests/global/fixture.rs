@@ -52,11 +52,13 @@ impl Operator {
     /// Its signature on `message`.
     pub(crate) fn sign(&self, message: &[u8]) -> DualSignature {
         let at = (self.0.to_seed(), message.to_vec());
-        let mut signed = SIGNED.lock().unwrap();
-        signed
-            .entry(at)
-            .or_insert_with(|| self.0.sign(message))
-            .clone()
+        if let Some(signature) = SIGNED.lock().unwrap().get(&at) {
+            return signature.clone();
+        }
+        // Signing outside the lock lets other threads sign meanwhile.
+        let signature = self.0.sign(message);
+        drop(SIGNED.lock().unwrap().insert(at, signature.clone()));
+        signature
     }
 }
 

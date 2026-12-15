@@ -1247,16 +1247,22 @@ fn the_code_follows_the_model() {
     let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/registry/traces");
     let paths = traces("OLEAPH_REGISTRY_TRACES", &fixed).unwrap();
     assert!(!paths.is_empty(), "no traces to replay");
-    for path in paths {
-        let trace = Trace::read(&path).unwrap();
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        assert!(
-            name.starts_with("n4f1"),
-            "{name}: no instance of registry.qnt"
-        );
-        Replay::new(name).replay(&trace);
-    }
+    // Operators sign with SLH-DSA, a fifth of a second a signature:
+    // the traces replay side by side.
+    std::thread::scope(|scope| {
+        for path in &paths {
+            let _replaying = scope.spawn(move || {
+                let trace = Trace::read(path).unwrap();
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                assert!(
+                    name.starts_with("n4f1"),
+                    "{name}: no instance of registry.qnt"
+                );
+                Replay::new(name).replay(&trace);
+            });
+        }
+    });
 }
