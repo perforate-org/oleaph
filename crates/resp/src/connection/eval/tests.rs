@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_storage::{
-    Call, Callee, Calling, Digest, Interpret, Interpreted, Library, Registered, Writes,
+    Call, Callee, Calling, Digest, Interpret, Interpreted, Language, Library, Registered, Writes,
     interpret_with,
 };
 
@@ -20,7 +20,7 @@ impl Interpret for Words {
     fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let word = match call.callee() {
             Callee::Function(name) => match self.register(body) {
-                Ok(library) if library.function(name).is_some() => name.as_slice(),
+                Ok(library) if library.function(name).is_some() => &**name,
                 _ => b"missing",
             },
             Callee::Script | _ => body,
@@ -75,7 +75,7 @@ impl Interpret for Words {
 }
 
 pub(super) fn run(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
-    let _given = interpret_with(Arc::new(Words));
+    let _given = interpret_with(Language::Lua, Arc::new(Words));
     let words = line
         .split(' ')
         .map(|word| word.as_bytes().to_vec())

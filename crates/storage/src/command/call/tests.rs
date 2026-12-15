@@ -3,7 +3,7 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use proptest::prelude::*;
 
-use super::{Call, Callee, Calling, Digest, Interpret, Interpreted, interpret_with};
+use super::{Call, Callee, Calling, Digest, Interpret, Interpreted, Language, interpret_with};
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
@@ -60,7 +60,7 @@ impl Interpret for Lines {
 }
 
 fn interpreting() {
-    let _given = interpret_with(Arc::new(Lines));
+    let _given = interpret_with(Language::Lua, Arc::new(Lines));
 }
 
 fn digest(byte: u8) -> Digest {
@@ -176,11 +176,12 @@ proptest! {
         keys in prop::collection::vec(bytes(), 0..4),
         args in prop::collection::vec(bytes(), 0..4),
         body in prop::option::of(bytes()),
-        function in prop::option::of(bytes()),
+        function in prop::option::of((bytes(), any::<bool>())),
         read_only: bool,
     ) {
         let call = match function {
-            Some(name) => Call::function(Digest::new(bytes_of), name, keys, args),
+            Some((name, false)) => Call::function(Digest::new(bytes_of), name, keys, args),
+            Some((name, true)) => Call::procedure(Digest::new(bytes_of), name, keys, args),
             None => Call::new(Digest::new(bytes_of), keys, args),
         };
         let call = call.with_access(if read_only { super::Access::Read } else { super::Access::Write });
@@ -246,11 +247,30 @@ fn a_library_finds_its_functions_by_name() {
 #[test]
 fn a_call_of_a_function_names_it() {
     let call = Call::function(digest(3), b"f".to_vec(), vec![b"k".to_vec()], Vec::new());
-    assert_eq!(call.callee(), &Callee::Function(b"f".to_vec()));
+    assert_eq!(call.callee(), &Callee::Function(b"f".as_slice().into()));
     assert_eq!(call.slot(), Slot::of(b"k"));
     assert_eq!(
         Call::new(digest(3), Vec::new(), Vec::new()).callee(),
         &Callee::Script
+    );
+    assert_eq!(call.callee().language(), Language::Lua, "a library is Lua");
+}
+
+#[test]
+fn a_procedure_without_its_interpreter_aborts() {
+    interpreting();
+    let call = Call::procedure(digest(4), b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
+        .with_body(b"component".to_vec());
+    assert_eq!(call.callee(), &Callee::Wasm(b"p".as_slice().into()));
+    assert_eq!(
+        call.callee().language(),
+        Language::Wasm,
+        "a component is Wasm"
+    );
+    assert_eq!(
+        apply(&mut KvState::default(), 1, call),
+        Outcome::Aborted(Abort::Uninterpreted),
+        "only Lua is given"
     );
 }
 

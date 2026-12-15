@@ -9,7 +9,8 @@
 //!
 //! A script runs on a [`Session`] of the keys it names, and touches no
 //! other key ([`Abort::Undeclared`]): the keys of each name it declares,
-//! as [`group`] lays them out. What runs it is the node's [`Interpret`].
+//! as [`group`] lays them out. What runs it is the node's [`Interpret`]
+//! of the call's [`Language`].
 //!
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
@@ -109,7 +110,23 @@ impl Call {
     #[must_use]
     pub fn function(digest: Digest, name: Vec<u8>, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
         Self {
-            callee: Callee::Function(name),
+            callee: Callee::Function(name.into_boxed_slice()),
+            ..Self::new(digest, keys, args)
+        }
+    }
+
+    /// The call of the procedure `name` of the Wasm component of
+    /// `digest`, which touches the keys of the names `keys` and is given
+    /// `args`.
+    #[must_use]
+    pub fn procedure(
+        digest: Digest,
+        name: Vec<u8>,
+        keys: Vec<Vec<u8>>,
+        args: Vec<Vec<u8>>,
+    ) -> Self {
+        Self {
+            callee: Callee::Wasm(name.into_boxed_slice()),
             ..Self::new(digest, keys, args)
         }
     }
@@ -258,7 +275,7 @@ impl Call {
         H: Holding + Send,
         H::Error: Send,
     {
-        let Some(language) = interpreter() else {
+        let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
         let script = match self.body() {
@@ -299,7 +316,8 @@ impl Call {
 
     /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
-    /// `0` for a script, or `1 | name` for a library's function, then `0`
+    /// `0` for a script, `1 | name` for a library's function or `2 | name`
+    /// for a Wasm component's procedure, then `0`
     /// when it may write or `1` when it must not: each key, arg, body and
     /// name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -322,6 +340,10 @@ impl Call {
             Callee::Script => out.push(SCRIPT),
             Callee::Function(name) => {
                 out.push(FUNCTION);
+                put_bytes(out, name).map_err(Error::too_large)?;
+            }
+            Callee::Wasm(name) => {
+                out.push(WASM);
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
         }
@@ -349,7 +371,8 @@ impl Call {
         };
         let callee = match reader.read::<u8>()? {
             SCRIPT => Callee::Script,
-            FUNCTION => Callee::Function(reader.bytes()?.to_vec()),
+            FUNCTION => Callee::Function(reader.bytes()?.into()),
+            WASM => Callee::Wasm(reader.bytes()?.into()),
             other => return Err(DecodeError::Tag(other)),
         };
         let access = match reader.read::<u8>()? {
@@ -387,6 +410,7 @@ const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
+const WASM: u8 = 2;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
@@ -409,7 +433,30 @@ pub enum Callee {
     Script,
     /// The function of this name the body, a library, registers, as
     /// `FCALL` runs one.
-    Function(Vec<u8>),
+    Function(Box<[u8]>),
+    /// The procedure of this name of the body, a Wasm component.
+    Wasm(Box<[u8]>),
+}
+
+impl Callee {
+    /// The language its body is written in.
+    #[must_use]
+    pub const fn language(&self) -> Language {
+        match self {
+            Self::Script | Self::Function(_) => Language::Lua,
+            Self::Wasm(_) => Language::Wasm,
+        }
+    }
+}
+
+/// The language of a call's body: each has its own [`Interpret`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Language {
+    /// Lua scripts and libraries, as Redis runs them.
+    Lua,
+    /// Wasm components, the procedures of applications.
+    Wasm,
 }
 
 /// What a node runs scripts of another language with.
@@ -455,30 +502,43 @@ pub enum Unread {
     Failed,
 }
 
-/// The interpreter of this process, once one is given.
-static INTERPRETER: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
+/// The interpreter of each language of this process, once one is given.
+static LUA: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
+static WASM_INTERPRETER: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
 
-/// Runs scripts of another language with `interpreter` from now on.
+/// Runs calls of `language` with `interpreter` from now on.
 ///
-/// It runs them in every state of this process: one language for the
-/// process, as every replica of a shard must run a script alike. A
-/// process given none aborts every call ([`Abort::Uninterpreted`](crate::Abort::Uninterpreted)).
+/// It runs them in every state of this process: one interpreter of each
+/// language for the process, as every replica of a shard must run a
+/// call alike. A process given none for a language aborts every call of
+/// it ([`Abort::Uninterpreted`](crate::Abort::Uninterpreted)).
 ///
 /// # Errors
 ///
-/// `interpreter` back when the process has one already.
-pub fn interpret_with(interpreter: Arc<dyn Interpret>) -> Result<(), Arc<dyn Interpret>> {
-    INTERPRETER.set(interpreter)
+/// `interpreter` back when the process has one of `language` already.
+pub fn interpret_with(
+    language: Language,
+    interpreter: Arc<dyn Interpret>,
+) -> Result<(), Arc<dyn Interpret>> {
+    interpreters(language).set(interpreter)
 }
 
-/// Reads `code` as a library with the process's interpreter: its name
-/// and the functions it registers.
+/// Where the interpreter of `language` is kept.
+const fn interpreters(language: Language) -> &'static OnceLock<Arc<dyn Interpret>> {
+    match language {
+        Language::Lua => &LUA,
+        Language::Wasm => &WASM_INTERPRETER,
+    }
+}
+
+/// Reads `code` as a Lua library with the process's interpreter: its
+/// name and the functions it registers.
 ///
 /// # Errors
 ///
-/// When the process has no interpreter, or `code` is no library.
+/// When the process has no Lua interpreter, or `code` is no library.
 pub fn register(code: &[u8]) -> Result<Library, Unregistered> {
-    interpreter()
+    interpreter(Language::Lua)
         .ok_or(Unregistered::Uninterpreted)?
         .register(code)
         .map_err(Unregistered::Refused)
@@ -496,9 +556,9 @@ pub enum Unregistered {
     Refused(String),
 }
 
-/// The interpreter of this process, if it has one.
-fn interpreter() -> Option<&'static dyn Interpret> {
-    INTERPRETER.get().map(AsRef::as_ref)
+/// The interpreter of `language` of this process, if it has one.
+fn interpreter(language: Language) -> Option<&'static dyn Interpret> {
+    interpreters(language).get().map(AsRef::as_ref)
 }
 
 /// The keys a call may touch, of a holding: a read of any other fails
