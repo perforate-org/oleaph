@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_bft::{Directory as _, Listed};
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Chartered, Gateway};
 use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
@@ -97,6 +97,29 @@ pub enum NodeError {
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
     let (secret, _) = secret::load_or_create(dir)?;
     Ok(secret.public_key(purpose))
+}
+
+/// The pair of keys of the operator whose secret is in the file `path`,
+/// creating the secret when there is none.
+///
+/// # Errors
+///
+/// When the secret cannot be read or written.
+pub fn operator_key(path: &Path) -> io::Result<DualKey> {
+    let (secret, _) = secret::operator(path)?;
+    Ok(secret.public())
+}
+
+/// The `signature` line of a registration that the operator whose secret
+/// is in the file `path` signs `statement` with, as a node's console
+/// prints it for the operator.
+///
+/// # Errors
+///
+/// When the secret cannot be read.
+pub fn operator_sign(path: &Path, statement: &[u8]) -> io::Result<String> {
+    let secret = secret::existing_operator(path)?;
+    Ok(format!("signature {}", secret.sign(statement)))
 }
 
 /// The principal the node in `dir` signs BFT ingress as, creating its

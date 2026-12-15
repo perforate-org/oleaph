@@ -56,7 +56,7 @@ use oleaph_bft::{
     Share as Signed, StateRoot, Terms, Time, View, Vouchers,
 };
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Principal, SigningKey};
+use oleaph_crypto::Principal;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
@@ -67,7 +67,7 @@ use oleaph_meta::global::{
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
-use self::fixture::{change, key, listed, settle, signed};
+use self::fixture::{Operator, change, key, listed, settle, signed};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -163,16 +163,16 @@ fn node(id: NodeId) -> &'static str {
         .name
 }
 
-fn operator(name: &str) -> SigningKey {
+fn operator(name: &str) -> Operator {
     let (_, seed) = OPERATORS
         .into_iter()
         .find(|(operator, _)| *operator == name)
         .unwrap_or_else(|| panic!("no operator {name} in n4f1"));
-    key(seed)
+    Operator::new(seed)
 }
 
 fn principal(name: &str) -> Principal {
-    Principal::of(&operator(name).verifying_key())
+    operator(name).principal()
 }
 
 fn faulty(principal: &str) -> bool {
@@ -753,7 +753,7 @@ impl Replay {
 
     /// The key that gives `operator`'s word: its own if it signed, and
     /// the faulty operator's, which the code must refuse, if not.
-    fn word(operator_name: &str, signers: &BTreeSet<String>) -> SigningKey {
+    fn word(operator_name: &str, signers: &BTreeSet<String>) -> Operator {
         if signers.contains(operator_name) {
             operator(operator_name)
         } else {
@@ -808,13 +808,22 @@ impl Replay {
     }
 
     /// The code's mutation that records `feed` for `shard`, signed by
-    /// `signers` of its committee.
-    fn feeding(&self, shard: u64, feed: Feed, signers: &BTreeSet<String>) -> Mutation {
+    /// `signers` of its committee and, if it grants a span, by the
+    /// operator it names, whose word the registry takes only if the
+    /// namespace is that operator's, as the model's `Feed` asks.
+    fn feeding(
+        &self,
+        shard: u64,
+        feed: Feed,
+        by: Option<&Operator>,
+        signers: &BTreeSet<String>,
+    ) -> Mutation {
         let feeding = Feeding::new(ShardId::new(shard), feed);
         let statement = feeding.statement(self.domain(shard));
         Mutation::Feed(FeedingCertificate::new(
             feeding,
             self.signed_by(shard, signers, &statement),
+            by.map(|operator| operator.sign(&statement)),
         ))
     }
 
@@ -872,7 +881,9 @@ impl Replay {
                     Self::word(owner, signers).sign(&leave.statement(meta)),
                 ))
             }
-            Proposed::Feed { shard, fed } => self.feeding(*shard, fed.feed(), signers),
+            Proposed::Feed { shard, fed } => {
+                self.feeding(*shard, fed.feed(), Some(&operator(&fed.operator)), signers)
+            }
             Proposed::Unfeed {
                 shard,
                 namespace: source,
@@ -880,6 +891,7 @@ impl Replay {
             } => self.feeding(
                 *shard,
                 Feed::withdrawn(principal(operator), namespace(source)),
+                None,
                 signers,
             ),
             Proposed::Locate {

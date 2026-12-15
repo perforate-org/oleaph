@@ -13,8 +13,8 @@
 //!   | listen <node> <serial> <addr> <transport key> <operator>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
-//! feed <operator> <namespace id> <start>..[<end>]
-//! unfeed <operator> <namespace id>
+//! feed <importer> <namespace id> <start>..[<end>]
+//! unfeed <importer> <namespace id>
 //! entry <id> <addr> <transport key>
 //! epoch <n>
 //! member <id> <addr> <transport key> <consensus key> <operator>
@@ -26,14 +26,16 @@
 //! `registry` names the shard that keeps the registry, one whose charter
 //! has a `registry` line. A registration records one of nine things.
 //!
-//! - **An operator**, `operator <key>`: the key of a node's caller, as
-//!   `oleaph key <dir> --caller-key` prints it, which names the operator
-//!   from then on. It needs a quorum of the registry's committee of
-//!   today, whose `vouch` lines sign it, and the operator's own
-//!   `signature`, which its node signs.
+//! - **An operator**, `operator <key>`: the operator's pair of keys,
+//!   ML-DSA-87 and SLH-DSA-SHA2-128s, as `oleaph operator key <secret>`
+//!   prints them from a secret the operator keeps apart from any node;
+//!   the principal it prints after them names the operator from then on.
+//!   It needs a quorum of the registry's committee of today, whose
+//!   `vouch` lines sign it, and the operator's own `signature`, by both
+//!   keys.
 //! - **A node**, `node <id> <consensus key> <operator>` followed by
 //!   `<region> <datacenter> <cores> <memory GiB> <Mbit/s>`: the operator,
-//!   as `oleaph key <dir> --caller` prints its principal, vouches for the
+//!   by its principal, vouches for the
 //!   node as its own with a `signature`, and declares where it stands and
 //!   what it runs on. A committee seats only recorded nodes, under the
 //!   keys they are recorded with, one of each operator.
@@ -57,15 +59,17 @@
 //!   transactions that span both, with a quorum of the shard's committee
 //!   of today, whose `endorsement` lines sign it, and the `signature` of
 //!   the namespace's operator, which the line names.
-//! - **A feed**, `shard <id>` with `feed <operator> <namespace id>
-//!   <start>..[<end>]` and no `member` lines: the operator, which runs
-//!   the crash fault tolerant namespace, may import its keys into the
-//!   span of the shard, in place of the span it fed from the namespace
-//!   before. The shard takes the keys on the operator's word, so a
-//!   quorum of its committee of today signs it with `endorsement` lines,
-//!   and no one else. `unfeed <operator> <namespace id>` in its place
-//!   takes the feed away, on the same signatures: imports it let open
-//!   before still seal or drop.
+//! - **A feed**, `shard <id>` with `feed <importer> <namespace id>
+//!   <start>..[<end>]` and no `member` lines: the importer, a node's
+//!   caller as `oleaph key <dir> --caller` prints its principal, may
+//!   import the crash fault tolerant namespace's keys into the span of
+//!   the shard, in place of the span it fed from the namespace before.
+//!   The shard takes the keys on the importer's word, so a quorum of its
+//!   committee of today signs it with `endorsement` lines, and the
+//!   namespace's operator with a `signature`, in the shard's domain.
+//!   `unfeed <importer> <namespace id>` in its place takes the feed away
+//!   on the committee's signatures alone: imports it let open before
+//!   still seal or drop.
 //! - **A region**, `region <operator> <serial>` with one to sixteen
 //!   `entry` lines: the members of the operator's region meta, and where
 //!   each listens, so that a client finds where the operator's crash
@@ -91,18 +95,21 @@
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.
 //!
-//! Each member or operator checks the file and signs it with `vouch
-//! <file>` on its node's console, which prints the lines that node signs,
-//! if any, to add to the file. Once they are all there, any member of the
-//! registry submits it with `register <file>`.
+//! Each member checks the file and signs it with `vouch <file>` on its
+//! node's console, which prints the lines that node signs, if any, to add
+//! to the file. Where the file needs an operator's `signature`, it also
+//! prints what the operator signs, for `oleaph operator sign <secret>
+//! <statement>`, which prints the line to add. Once they are all there,
+//! any member of the registry submits it with `register <file>`.
 
 use std::collections::BTreeMap;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Endorsement, Epoch, Feed, Rejection, Signatures, Unfit,
+    Change, ChangeCertificate, Domain, Endorsement, Epoch, Feed, Grant, Rejection, Signatures,
+    Unfit,
 };
 use oleaph_consensus::Peer;
-use oleaph_crypto::{Principal, Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal, Signature};
 use oleaph_meta::global::{
     Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Feeding,
     FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate,
@@ -136,39 +143,43 @@ enum Entry {
     Change { shard: ShardId, change: Change },
     /// An operator, which the registry's committee admits.
     Operator {
-        key: VerifyingKey,
+        key: DualKey,
         vouches: BTreeMap<NodeId, Signature>,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
     /// A node, which its operator vouches for.
     Node {
         node: Node,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
     /// A namespace, which its operator claims.
     Claim {
         claim: Claim,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
     /// A shard's leave to take the word of a namespace, which `operator`
     /// runs.
     Leave {
         leave: Leave,
         operator: Principal,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
-    /// A shard's leave to take an operator's imports.
-    Feed { feeding: Feeding },
+    /// A shard's leave to take the imports of a caller, which the
+    /// namespace's operator signs for when it grants a span.
+    Feed {
+        feeding: Feeding,
+        signature: Option<DualSignature>,
+    },
     /// Where an operator's region meta listens, as the operator says.
     Region {
         region: Region,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
     /// Where a node listens, as `operator`, which runs it, says.
     Listen {
         listening: Listening,
         operator: Principal,
-        signature: Option<Signature>,
+        signature: Option<DualSignature>,
     },
     /// What members must meet, which the registry's committee sets.
     Requirements {
@@ -238,7 +249,7 @@ pub enum RegistrationError {
 struct Draft {
     registry: Option<ShardId>,
     shard: Option<ShardId>,
-    operator: Option<VerifyingKey>,
+    operator: Option<DualKey>,
     node: Option<Node>,
     claim: Option<Claim>,
     keeps: Option<Named>,
@@ -252,7 +263,7 @@ struct Draft {
     seats: Seats,
     endorsements: BTreeMap<NodeId, Signature>,
     vouches: BTreeMap<NodeId, Signature>,
-    signature: Option<Signature>,
+    signature: Option<DualSignature>,
 }
 
 impl Draft {
@@ -262,7 +273,7 @@ impl Draft {
             ["registry", id] => shard_line(&mut self.registry, id),
             ["shard", id] => shard_line(&mut self.shard, id),
             ["operator", text] => {
-                let operator = key(text).ok_or(Problem::Unreadable)?;
+                let operator = text.parse().map_err(|_| Problem::Unreadable)?;
                 once(&mut self.operator, operator)
             }
             [
@@ -389,9 +400,16 @@ impl Draft {
                     operator: leave.1,
                     signature,
                 },
-                (None, Some(feed)) if bare && signature.is_none() => Entry::Feed {
-                    feeding: Feeding::new(shard, feed),
-                },
+                // Only a grant needs the operator's word: a withdrawal
+                // takes nothing from the namespace.
+                (None, Some(feed))
+                    if bare && (matches!(feed.grant(), Grant::Into(_)) || signature.is_none()) =>
+                {
+                    Entry::Feed {
+                        feeding: Feeding::new(shard, feed),
+                        signature,
+                    }
+                }
                 (Some(_), _) | (_, Some(_)) => return Err(RegistrationError::Stray),
                 (None, None) => committee_entry(shard, epoch, seats, vouches, keeps)?,
             },
@@ -515,7 +533,7 @@ impl Registration {
             Entry::Charter { charter, .. } => Some(charter.shard()),
             Entry::Change { shard, .. } => Some(*shard),
             Entry::Leave { leave, .. } => Some(leave.shard()),
-            Entry::Feed { feeding } => Some(feeding.shard()),
+            Entry::Feed { feeding, .. } => Some(feeding.shard()),
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
@@ -550,7 +568,7 @@ impl Registration {
                     .countersign(|domain| leave.statement(domain))
                     .map(|(signer, signature)| endorsement(signer, &signature)),
             ),
-            Entry::Feed { feeding } => Some(
+            Entry::Feed { feeding, .. } => Some(
                 replica
                     .countersign(|domain| feeding.statement(domain))
                     .map(|(signer, signature)| endorsement(signer, &signature)),
@@ -594,46 +612,30 @@ impl Registration {
         Some(countersigned.map(|(signer, signature)| vouch(signer, &signature)))
     }
 
-    /// The `signature` line of the operator it names, if `replica`, a
-    /// replica of the registry, signs as that operator: its node's
-    /// caller's key is the operator's.
+    /// What the operator it names signs for it, if it needs the
+    /// operator's `signature`: in the registry's domain, or, for a feed,
+    /// in its shard's, as `domain_of` gives each. The operator signs it
+    /// apart from any node, with `oleaph operator sign`.
     #[must_use]
-    pub fn sign(&self, replica: &BftReplica) -> Option<String> {
-        let caller = replica.caller();
-        let domain = replica.vouchers().domain();
-        let statement = match &self.entry {
-            Entry::Operator { key, .. } if *key == caller => {
-                OperatorCertificate::statement(key, domain)
+    pub fn statement(&self, domain_of: impl Fn(ShardId) -> Option<Domain>) -> Option<Vec<u8>> {
+        let registry = || domain_of(self.registry);
+        match &self.entry {
+            Entry::Operator { key, .. } => {
+                registry().map(|domain| OperatorCertificate::statement(key, domain))
             }
-            Entry::Node { node, .. } if node.operator() == Principal::of(&caller) => {
-                node.statement(domain)
-            }
-            Entry::Claim { claim, .. } if claim.operator() == Principal::of(&caller) => {
-                claim.statement(domain)
-            }
-            Entry::Leave {
-                leave, operator, ..
-            } if *operator == Principal::of(&caller) => leave.statement(domain),
-            Entry::Region { region, .. } if region.operator() == Principal::of(&caller) => {
-                region.statement(domain)
-            }
-            Entry::Listen {
-                listening,
-                operator,
-                ..
-            } if *operator == Principal::of(&caller) => listening.statement(domain),
-            Entry::Operator { .. }
-            | Entry::Region { .. }
-            | Entry::Node { .. }
-            | Entry::Claim { .. }
-            | Entry::Leave { .. }
-            | Entry::Feed { .. }
-            | Entry::Charter { .. }
-            | Entry::Change { .. }
-            | Entry::Listen { .. }
-            | Entry::Requirements { .. } => return None,
-        };
-        Some(format!("signature {}", replica.sign_as_caller(&statement)))
+            Entry::Node { node, .. } => registry().map(|domain| node.statement(domain)),
+            Entry::Claim { claim, .. } => registry().map(|domain| claim.statement(domain)),
+            Entry::Leave { leave, .. } => registry().map(|domain| leave.statement(domain)),
+            Entry::Region { region, .. } => registry().map(|domain| region.statement(domain)),
+            Entry::Listen { listening, .. } => registry().map(|domain| listening.statement(domain)),
+            Entry::Feed { feeding, .. } => match feeding.feed().grant() {
+                Grant::Into(_) => {
+                    domain_of(feeding.shard()).map(|domain| feeding.statement(domain))
+                }
+                Grant::Withdrawn | _ => None,
+            },
+            Entry::Charter { .. } | Entry::Change { .. } | Entry::Requirements { .. } => None,
+        }
     }
 
     /// The mutation it makes, with the signatures it holds, for the
@@ -684,10 +686,17 @@ impl Registration {
                 Signatures::new(endorsements),
                 signature.ok_or(RegistrationError::Unsigned)?,
             )),
-            Entry::Feed { feeding } => Mutation::Feed(FeedingCertificate::new(
-                feeding,
-                Signatures::new(endorsements),
-            )),
+            Entry::Feed { feeding, signature } => {
+                let signature = match feeding.feed().grant() {
+                    Grant::Into(_) => Some(signature.ok_or(RegistrationError::Unsigned)?),
+                    Grant::Withdrawn | _ => None,
+                };
+                Mutation::Feed(FeedingCertificate::new(
+                    feeding,
+                    Signatures::new(endorsements),
+                    signature,
+                ))
+            }
             Entry::Region { region, signature } => Mutation::Locate(RegionCertificate::new(
                 region,
                 signature.ok_or(RegistrationError::Unsigned)?,
@@ -777,7 +786,9 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
 #[cfg(test)]
 mod tests {
     use oleaph_bft::Epoch;
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use std::sync::OnceLock;
+
+    use oleaph_crypto::{DualKey, DualSecret, DualSignature, KeyPurpose, NodeSecret};
     use oleaph_meta::global::Mutation;
     use oleaph_shard::ShardId;
 
@@ -786,6 +797,23 @@ mod tests {
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
+    }
+
+    /// The operator's secret, apart from any node.
+    fn operator_secret() -> DualSecret {
+        DualSecret::from_seed([9; 32])
+    }
+
+    /// The operator's key.
+    fn operator_key() -> DualKey {
+        operator_secret().public()
+    }
+
+    /// A signature by the operator, of nothing the tests check: SLH-DSA
+    /// signs slowly, so it signs once.
+    fn operator_signature() -> &'static DualSignature {
+        static SIGNATURE: OnceLock<DualSignature> = OnceLock::new();
+        SIGNATURE.get_or_init(|| operator_secret().sign(b"x"))
     }
 
     /// The member line of node `id`, run by `operator`.
@@ -1009,7 +1037,7 @@ mod tests {
             );
         }
         let consensus = secret(4).public_key(KeyPurpose::Consensus);
-        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        let principal = operator_key().principal();
         for (extra, error) in [
             (
                 format!("node 4 {consensus} {principal} tokyo tokyo-1 8 32 1000"),
@@ -1035,10 +1063,9 @@ mod tests {
     #[test]
     fn a_registration_says_where_a_node_listens() {
         let transport = secret(5).public_key(KeyPurpose::Transport);
-        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        let principal = operator_key().principal();
         let line = format!("listen 5 2 127.0.0.1:7005 {transport} {principal}");
-        let signature = signed("signature", 9);
-        let signature = signature.split(' ').nth(2).unwrap();
+        let signature = operator_signature();
         let text = format!("registry 90\n{line}\nsignature {signature}\n");
         let Mutation::Listen(_) = Registration::parse(&text).unwrap().mutation().unwrap() else {
             panic!("where a node listens")
@@ -1075,7 +1102,7 @@ mod tests {
     #[test]
     fn a_node_s_declaration_must_read() {
         let consensus = secret(4).public_key(KeyPurpose::Consensus);
-        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        let principal = operator_key().principal();
         for undeclared in [
             "Tokyo tokyo-1 8 32 1000",
             "tokyo tokyo- 8 32 1000",
@@ -1096,16 +1123,23 @@ mod tests {
 
     #[test]
     fn a_registration_admits_an_operator_or_records_a_node() {
-        let operator = secret(9).public_key(KeyPurpose::Caller);
-        let principal = oleaph_crypto::Principal::of(&operator);
-        let signature = signed("signature", 9);
-        let signature = signature.split(' ').nth(2).unwrap();
+        let operator = operator_key();
+        let principal = operator.principal();
+        let signature = operator_signature();
         let admission = format!(
             "registry 90\noperator {operator}\n{}\nsignature {signature}\n",
             signed("vouch", 1)
         );
         let registration = Registration::parse(&admission).unwrap();
         assert_eq!(registration.shard(), None, "no shard");
+        let registry = oleaph_bft::Domain::new([90; 32]);
+        assert_eq!(
+            registration.statement(|_| Some(registry)),
+            Some(oleaph_meta::global::OperatorCertificate::statement(
+                &operator, registry
+            )),
+            "the operator signs its own key in the registry's domain"
+        );
         let Mutation::Operator(admitted) = registration.mutation().unwrap() else {
             panic!("an operator")
         };
@@ -1187,10 +1221,9 @@ mod tests {
 
     #[test]
     fn a_registration_claims_a_namespace_or_leaves_a_shard_its_word() {
-        let operator = secret(9).public_key(KeyPurpose::Caller);
-        let principal = oleaph_crypto::Principal::of(&operator);
-        let line = signed("signature", 9);
-        let signature = line.split(' ').nth(2).unwrap();
+        let operator = operator_key();
+        let principal = operator.principal();
+        let signature = operator_signature();
         let claim = format!("registry 90\nnamespace 3 logs {principal}\nsignature {signature}\n");
         let registration = Registration::parse(&claim).unwrap();
         assert_eq!(registration.shard(), None, "no shard");
@@ -1274,12 +1307,20 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_lets_an_operator_feed_a_shard_with_its_committee_alone() {
-        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+    fn a_registration_lets_a_node_feed_a_shard_on_its_committee_and_operator_s_word() {
+        // The node that imports, by its caller's key.
+        let principal = oleaph_crypto::Principal::of(&secret(4).public_key(KeyPurpose::Caller));
+        let signature = operator_signature();
         let feed = format!(
             "registry 90\nshard 40\nfeed {principal} 3 a..m\n{}\n",
             signed("endorsement", 1)
         );
+        assert_eq!(
+            Registration::parse(&feed).unwrap().mutation(),
+            Err(RegistrationError::Unsigned),
+            "without the operator of the namespace"
+        );
+        let feed = format!("{feed}signature {signature}\n");
         let feeding = Registration::parse(&feed).unwrap();
         assert_eq!(feeding.shard(), Some(ShardId::new(40)), "its shard");
         let Mutation::Feed(certificate) = feeding.mutation().unwrap() else {
@@ -1308,9 +1349,11 @@ mod tests {
             "withdrawn"
         );
         let leave = format!("leave 3 {principal}\n");
-        let line = signed("signature", 9);
-        let signature = line.split(' ').nth(2).unwrap();
         for (text, error) in [
+            (
+                format!("{unfeed}signature {signature}\n"),
+                RegistrationError::Stray,
+            ),
             (
                 format!("{feed}{}\n", signed("vouch", 1)),
                 RegistrationError::Stray,
@@ -1322,7 +1365,10 @@ mod tests {
             ),
             (
                 format!("{feed}signature {signature}\n"),
-                RegistrationError::Stray,
+                RegistrationError::Line {
+                    line: 6,
+                    problem: Problem::SecondSubject,
+                },
             ),
             (format!("{feed}{leave}"), RegistrationError::Stray),
             (
@@ -1348,6 +1394,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_feed_s_operator_signs_it_in_its_shard_s_domain() {
+        let principal = oleaph_crypto::Principal::of(&secret(4).public_key(KeyPurpose::Caller));
+        let signature = operator_signature();
+        let feed =
+            format!("registry 90\nshard 40\nfeed {principal} 3 a..m\nsignature {signature}\n");
+        let feeding = Registration::parse(&feed).unwrap();
+        let shard = oleaph_bft::Domain::new([40; 32]);
+        let domain = |id: ShardId| (id == ShardId::new(40)).then_some(shard);
+        let Mutation::Feed(granted) = feeding.clone().mutation().unwrap() else {
+            panic!("a feed")
+        };
+        assert_eq!(
+            feeding.statement(domain),
+            Some(granted.feeding().statement(shard)),
+            "the operator signs it in its shard's domain"
+        );
+        assert_eq!(
+            feeding.statement(|_| None),
+            None,
+            "nothing to sign in an unknown shard"
+        );
+        let unfeed = format!("registry 90\nshard 40\nunfeed {principal} 3\n");
+        assert_eq!(
+            Registration::parse(&unfeed).unwrap().statement(domain),
+            None,
+            "a withdrawal needs no operator"
+        );
+    }
+
     /// The entry line of node `id`.
     fn entry(id: u8) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
@@ -1357,10 +1433,9 @@ mod tests {
 
     #[test]
     fn a_registration_says_where_an_operator_s_region_meta_listens() {
-        let operator = secret(9).public_key(KeyPurpose::Caller);
-        let principal = oleaph_crypto::Principal::of(&operator);
-        let line = signed("signature", 9);
-        let signature = line.split(' ').nth(2).unwrap();
+        let operator = operator_key();
+        let principal = operator.principal();
+        let signature = operator_signature();
         let head = format!("registry 90\nregion {principal} 2\n");
         let region = format!("{head}{}\n{}\nsignature {signature}\n", entry(1), entry(2));
         let registration = Registration::parse(&region).unwrap();

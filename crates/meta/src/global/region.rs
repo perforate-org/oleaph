@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use oleaph_bft::Domain;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Principal, Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal};
 
 /// What a signature on a region is over, after the domain.
 const REGION: &[u8] = b"oleaph-registry region";
@@ -117,14 +117,14 @@ impl Region {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionCertificate {
     region: Region,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl RegionCertificate {
     /// `region`, with `by_operator`, its operator's signature on
     /// [`Region::statement`] in the meta shard's domain.
     #[must_use]
-    pub const fn new(region: Region, by_operator: Signature) -> Self {
+    pub const fn new(region: Region, by_operator: DualSignature) -> Self {
         Self {
             region,
             by_operator,
@@ -144,7 +144,7 @@ impl RegionCertificate {
 
     /// The region, as the registry records it, if its operator, whose
     /// key is `key`, signed it in `domain`.
-    pub(super) fn vouched(&self, key: &VerifyingKey, domain: Domain) -> Option<Vec<u8>> {
+    pub(super) fn vouched(&self, key: &DualKey, domain: Domain) -> Option<Vec<u8>> {
         if !key.verify(&self.region.statement(domain), &self.by_operator) {
             return None;
         }
@@ -161,7 +161,7 @@ impl RegionCertificate {
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let region = Region::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(region, by_operator))
     }
 }

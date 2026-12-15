@@ -40,7 +40,7 @@ use oleaph_bft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Principal, VerifyingKey};
+use oleaph_crypto::{DualKey, Principal};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
@@ -366,14 +366,6 @@ pub enum Refusal {
     /// registry.
     #[error("the meta shard takes no namespace's word or keys")]
     Registry,
-    /// A feed for an operator that does not run the namespace.
-    #[error("{operator} does not run namespace {namespace}")]
-    Foreign {
-        /// The operator the feed names.
-        operator: Principal,
-        /// The namespace.
-        namespace: NamespaceId,
-    },
     /// A leave the shard has already.
     #[error("{shard} takes namespace {namespace}'s word already")]
     Left {
@@ -506,10 +498,10 @@ impl Registry {
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<VerifyingKey>, Refusal> {
+    pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<DualKey>, Refusal> {
         kv.get(&operator_key(operator))
             .sure()
-            .map(|bytes| whole(&bytes, VerifyingKey::decode))
+            .map(|bytes| whole(&bytes, DualKey::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -964,34 +956,36 @@ impl Registry {
     }
 
     /// What recording the feed `certificate` names writes, if the
-    /// registry in `kv` allows it: in place of the feed its operator had
+    /// registry in `kv` allows it: in place of the feed its caller had
     /// from the namespace into the shard, if any. A feed that grants a
-    /// span is the namespace's operator's; one withdrawn may be anyone's,
-    /// as the namespace may have changed hands since it was granted.
+    /// span needs the signature of the namespace's operator; one
+    /// withdrawn does not, as the namespace may have changed hands since
+    /// it was granted.
     fn feed(&self, kv: &KvState, certificate: &FeedingCertificate) -> Result<WriteBatch, Refusal> {
         let (shard, feed) = (certificate.feeding().shard(), certificate.feeding().feed());
         if shard == self.meta {
             return Err(Refusal::Registry);
         }
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
-        if let Grant::Into(_) = feed.grant() {
-            let namespace = feed.source();
-            let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
-                return Err(Refusal::Unclaimed(namespace));
-            };
-            if operator != feed.operator() {
-                return Err(Refusal::Foreign {
-                    operator: feed.operator(),
-                    namespace,
-                });
-            }
-        }
+        let holder = match feed.grant() {
+            Grant::Into(_) => match Self::namespace(kv, feed.source())? {
+                Some(Holder::Operator(operator)) => Some(operator),
+                Some(_) | None => return Err(Refusal::Unclaimed(feed.source())),
+            },
+            Grant::Withdrawn | _ => None,
+        };
         certificate
             .consented(today.vouchers())
             .map_err(|rejection| Refusal::Unendorsed {
                 side: Side::Committee,
                 rejection,
             })?;
+        if let Some(operator) = holder {
+            let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+            if !certificate.signed_by(&key, today.vouchers().domain()) {
+                return Err(Refusal::Unvouched(operator));
+            }
+        }
         Ok(recorded(WriteBatch::new(), FEEDS, shard, feed))
     }
 

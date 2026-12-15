@@ -2,18 +2,20 @@
 //! operator to import its keys into a span of a BFT shard.
 //!
 //! The shard cannot check the keys an import hands it, so it takes them
-//! on the operator's word; the risk is the shard's alone, so a quorum of
-//! its committee of today consents, and no one else. The namespace's
-//! side is only read from, so its operator's consent is the import
-//! itself, which it signs. A later feed of the same operator from the
-//! same namespace into the same shard takes the place of the one before,
-//! and a withdrawn one takes it away.
+//! on the operator's word; the risk is the shard's, so a quorum of its
+//! committee of today consents. The namespace's operator, whose keys are
+//! kept apart from its nodes, names in the feed the caller that imports
+//! for it, one of its nodes, and signs the feed with both of its keys;
+//! that caller then signs each import. A later feed of the same caller
+//! from the same namespace into the same shard takes the place of the
+//! one before, and a withdrawn one, which needs the committee alone,
+//! takes it away.
 
 use std::io::{self, Write};
 
 use oleaph_bft::{Domain, Feed, Grant, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::Principal;
+use oleaph_crypto::{DualKey, DualSignature, Principal};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Span, WriteBatch};
 
@@ -71,22 +73,36 @@ impl Feeding {
     }
 }
 
-/// A [`Feeding`] with the consent of the side that bears its risk: a
-/// quorum of the shard's committee of today, in the shard's domain.
+/// A [`Feeding`] with the consent of those who bear its risk.
+///
+/// A quorum of the shard's committee of today signs it, and, for a feed
+/// that grants a span, the namespace's operator, each on
+/// [`Feeding::statement`] in the shard's domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedingCertificate {
     feeding: Feeding,
     by_committee: Signatures,
+    by_operator: Option<DualSignature>,
 }
 
+/// The tag of a [`FeedingCertificate`] without the operator's signature.
+const UNSIGNED: u8 = 0;
+/// The tag of a [`FeedingCertificate`] with it.
+const SIGNED: u8 = 1;
+
 impl FeedingCertificate {
-    /// `feeding`, with the signatures of the shard's committee on
-    /// [`Feeding::statement`].
+    /// `feeding`, with the signatures of the shard's committee and, if
+    /// any, of the namespace's operator.
     #[must_use]
-    pub const fn new(feeding: Feeding, by_committee: Signatures) -> Self {
+    pub const fn new(
+        feeding: Feeding,
+        by_committee: Signatures,
+        by_operator: Option<DualSignature>,
+    ) -> Self {
         Self {
             feeding,
             by_committee,
+            by_operator,
         }
     }
 
@@ -104,15 +120,35 @@ impl FeedingCertificate {
         )
     }
 
+    /// Whether the operator whose key is `key` signed it, in `domain`,
+    /// the shard's.
+    pub(super) fn signed_by(&self, key: &DualKey, domain: Domain) -> bool {
+        self.by_operator
+            .as_ref()
+            .is_some_and(|signature| key.verify(&self.feeding.statement(domain), signature))
+    }
+
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.feeding.encode(out)?;
-        self.by_committee.encode(out)
+        self.by_committee.encode(out)?;
+        match &self.by_operator {
+            None => out.write_all(&[UNSIGNED]),
+            Some(signature) => {
+                out.write_all(&[SIGNED])?;
+                signature.encode(out)
+            }
+        }
     }
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let feeding = Feeding::decode(reader)?;
         let by_committee = Signatures::decode(reader)?;
-        Ok(Self::new(feeding, by_committee))
+        let by_operator = match reader.read::<u8>()? {
+            UNSIGNED => None,
+            SIGNED => Some(DualSignature::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(feeding, by_committee, by_operator))
     }
 }
 

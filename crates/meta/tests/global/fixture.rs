@@ -11,13 +11,53 @@ use oleaph_bft::{
     StateCertificate, Time, View, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Algorithm, Principal, SigningKey};
+use std::sync::{LazyLock, Mutex};
+
+use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
 use oleaph_meta::global::Listings;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
 /// The key of `node`, seeded by its id.
 pub(crate) fn key(node: u64) -> SigningKey {
     SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+}
+
+/// An operator's keys, kept apart from its nodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Operator(DualSecret);
+
+/// Signatures by the seed of the operator who made each and the message.
+type Signed = BTreeMap<([u8; 32], Vec<u8>), DualSignature>;
+
+/// The signatures operators made so far, by seed and message: an
+/// SLH-DSA-SHA2-128s signature takes a fifth of a second.
+static SIGNED: LazyLock<Mutex<Signed>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+impl Operator {
+    /// The operator seeded by `seed`.
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(DualSecret::from_seed([u8::try_from(seed).unwrap(); 32]))
+    }
+
+    /// Its keys.
+    pub(crate) fn verifying_key(&self) -> DualKey {
+        self.0.public()
+    }
+
+    /// The principal its keys authenticate.
+    pub(crate) fn principal(&self) -> Principal {
+        self.verifying_key().principal()
+    }
+
+    /// Its signature on `message`.
+    pub(crate) fn sign(&self, message: &[u8]) -> DualSignature {
+        let at = (self.0.to_seed(), message.to_vec());
+        let mut signed = SIGNED.lock().unwrap();
+        signed
+            .entry(at)
+            .or_insert_with(|| self.0.sign(message))
+            .clone()
+    }
 }
 
 /// A committee of `members`.

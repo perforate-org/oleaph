@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Principal, Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal, VerifyingKey};
 
 use super::declaration::Declaration;
 use super::requirement::{Requirements, Shortfall};
@@ -70,9 +70,9 @@ pub(super) fn seat(
 /// meta shard's committee of today and of the operator itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorCertificate {
-    key: VerifyingKey,
+    key: DualKey,
     by_meta: Signatures,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl OperatorCertificate {
@@ -81,7 +81,7 @@ impl OperatorCertificate {
     /// own, each on [`OperatorCertificate::statement`] in the meta shard's
     /// domain.
     #[must_use]
-    pub const fn new(key: VerifyingKey, by_meta: Signatures, by_operator: Signature) -> Self {
+    pub const fn new(key: DualKey, by_meta: Signatures, by_operator: DualSignature) -> Self {
         Self {
             key,
             by_meta,
@@ -92,7 +92,7 @@ impl OperatorCertificate {
     /// What both sides sign to admit the operator whose key is `key`, in
     /// `domain`.
     #[must_use]
-    pub fn statement(key: &VerifyingKey, domain: Domain) -> Vec<u8> {
+    pub fn statement(key: &DualKey, domain: Domain) -> Vec<u8> {
         let mut bytes = [domain.as_bytes().as_slice(), OPERATOR].concat();
         // Writing to a vector does not fail.
         let _written = key.encode(&mut bytes);
@@ -102,7 +102,7 @@ impl OperatorCertificate {
     /// The operator.
     #[must_use]
     pub fn operator(&self) -> Principal {
-        Principal::of(&self.key)
+        self.key.principal()
     }
 
     /// The operator's key, as the registry records it, if a quorum of
@@ -129,9 +129,9 @@ impl OperatorCertificate {
     }
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let key = VerifyingKey::decode(reader)?;
+        let key = DualKey::decode(reader)?;
         let by_meta = Signatures::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(key, by_meta, by_operator))
     }
 }
@@ -229,14 +229,14 @@ impl Node {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeCertificate {
     node: Node,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl NodeCertificate {
     /// `node`, with `by_operator`, its operator's signature on
     /// [`Node::statement`] in the meta shard's domain.
     #[must_use]
-    pub const fn new(node: Node, by_operator: Signature) -> Self {
+    pub const fn new(node: Node, by_operator: DualSignature) -> Self {
         Self { node, by_operator }
     }
 
@@ -253,7 +253,7 @@ impl NodeCertificate {
 
     /// The node, as the registry records it, if its operator, whose key
     /// is `key`, signed it in `domain`.
-    pub(super) fn vouched(&self, key: &VerifyingKey, domain: Domain) -> Option<Vec<u8>> {
+    pub(super) fn vouched(&self, key: &DualKey, domain: Domain) -> Option<Vec<u8>> {
         if !key.verify(&self.node.statement(domain), &self.by_operator) {
             return None;
         }
@@ -270,7 +270,7 @@ impl NodeCertificate {
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let node = Node::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(node, by_operator))
     }
 }
