@@ -686,12 +686,12 @@ impl Core {
         taken
     }
 
-    /// The blocks `header` refers to above its floor that have not come.
+    /// The blocks `header` refers to that the DAG needs and that have
+    /// not come.
     fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = BlockId> + 'a {
-        let depth = self.dag.depth();
         header
             .cited()
-            .filter(move |to| depth.reaches(header.round(), to.round()))
+            .filter(|to| self.dag.needs(header, *to))
             .map(Cited::id)
             .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains_key(to))
     }
@@ -876,7 +876,10 @@ impl Core {
         (batch, payload)
     }
 
-    /// Gives out the decisions of the slots it has not given yet.
+    /// Gives out the decisions of the slots it has not given yet, and
+    /// then takes in the blocks that waited for one of their author's
+    /// that it needs no more, past the leader blocks it committed: what
+    /// those decide it gives out with the next event.
     fn decide(&mut self, step: &mut Step) {
         let (open, given) = self.open;
         // The slots of the rounds before are decided for good, and no
@@ -887,12 +890,12 @@ impl Core {
         let fresh = decided.get(given..).unwrap_or_default();
         // The waits that ran out before a slot that commits count no
         // more: the leaders are heard again.
-        let heard = fresh
+        let led = fresh
             .iter()
             .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .filter_map(|(slot, _)| slot.round().next())
+            .map(|(slot, _)| slot.round())
             .max();
-        if let Some(after) = heard {
+        if let Some(after) = led.and_then(Round::next) {
             self.lapsed = self.lapsed.split_off(&after);
         }
         step.decided.extend(fresh);
@@ -909,6 +912,11 @@ impl Core {
                 .filter(|(slot, _)| slot.round() == last.round())
                 .count();
             self.open = (last.round(), of_round);
+        }
+        if let Some(led) = led {
+            self.dag.commit(led);
+            let taken = self.pass();
+            self.sweep(taken, step);
         }
     }
 }

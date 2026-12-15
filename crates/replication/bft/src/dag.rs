@@ -5,7 +5,11 @@
 //! earlier blocks: to its own last, and to those of others no further
 //! under it than the [`Depth`], above its floor. What lies under the
 //! floor of every leader block that reaches it is committed by none, so
-//! that a member need keep no block for ever. Each round has leader
+//! that a member need keep no block for ever. A member takes a block in
+//! without its author's last only if that is under the block's floor and
+//! earlier than the last leader block the member committed: the slots it
+//! has yet to decide are no earlier, and what decides them reaches no
+//! further down. Each round has leader
 //! [`Slot`]s, whose members the [`Rota`] names. A block of the round after a slot votes for the slot's block it
 //! refers to, or to skip the slot if it refers to none, and a block two
 //! rounds after makes a [`Claim`] of what its author's DAG shows of the
@@ -133,6 +137,8 @@ pub struct Dag {
     quota: Quota,
     /// How far under a block its floor is.
     depth: Depth,
+    /// The round of the last leader block its holder committed.
+    committed: Round,
 }
 
 /// The blocks a rule looks at: the whole DAG, or an anchor's history.
@@ -161,6 +167,7 @@ impl Dag {
             tallies: BTreeMap::new(),
             quota: Quota::default(),
             depth: Depth::default(),
+            committed: Round::FIRST,
         };
         for (id, author) in first {
             dag.put(id, Header::first(author), Tally::FIRST);
@@ -187,6 +194,29 @@ impl Dag {
     #[must_use]
     pub const fn depth(&self) -> Depth {
         self.depth
+    }
+
+    /// Notes that its holder committed a leader block of `round`: it
+    /// decides the slots of no earlier round again.
+    pub fn commit(&mut self, round: Round) {
+        self.committed = self.committed.max(round);
+    }
+
+    /// Whether the DAG takes a block with `header` in only once it
+    /// holds `cited`, which the block refers to: one above the block's
+    /// floor, or no earlier than the last leader block its holder
+    /// committed.
+    ///
+    /// A leader block decides a slot by the votes it reaches, through
+    /// the blocks between and each author's after its last. Were one of
+    /// those left out, the votes that committed a block for one member
+    /// would be out of the leader block's reach for another, which
+    /// would skip the slot. The slots yet to decide are of the round of
+    /// the last leader block committed and later: under that, nothing
+    /// is looked for.
+    #[must_use]
+    pub fn needs(&self, header: &Header, cited: Cited) -> bool {
+        self.depth.reaches(header.round(), cited.round()) || cited.round() >= self.committed
     }
 
     /// The block `id` as another refers to it, if the DAG holds it.
@@ -299,13 +329,17 @@ impl Dag {
     }
 
     /// Whether `cited`, which a block with `header` refers to, lies where
-    /// the DAG needs it: held as the block refers to it if above the
-    /// block's floor, and the author's own if under.
+    /// the DAG needs it: the author's own if under the block's floor,
+    /// and held as the block refers to it if the DAG needs it
+    /// ([`Self::needs`]).
     fn placed(&self, header: &Header, cited: Cited) -> Result<(), Refusal> {
         let id = cited.id();
-        if !self.depth.reaches(header.round(), cited.round()) {
-            let own = cited.author() == header.author();
-            return own.then_some(()).ok_or(Refusal::Deep(id));
+        let own = cited.author() == header.author();
+        if !own && !self.depth.reaches(header.round(), cited.round()) {
+            return Err(Refusal::Deep(id));
+        }
+        if !self.needs(header, cited) {
+            return Ok(());
         }
         let held = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
         (held.cite(id) == cited)

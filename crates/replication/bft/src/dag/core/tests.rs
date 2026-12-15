@@ -10,8 +10,8 @@ use oleaph_crypto::merkle::Digest;
 use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Parcel, Payload,
-    Quota, Round, Slot, Subdag,
+    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
+    Payload, Quota, Round, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -1255,4 +1255,56 @@ fn a_member_far_behind_starts_again_abreast_of_the_others() {
     let all: Vec<&Block> = held.iter().chain([&first]).collect();
     let _step = receive(&mut network.seats[0].core, &all);
     assert!(network.seats[0].core.block(first.header().id()).is_some());
+}
+
+/// A member whose blocks have their floors three rounds under them.
+fn shallow(node: u64) -> Config {
+    config(node).reaching(Depth::new(3))
+}
+
+#[test]
+fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() {
+    let mut network = Network::of(Weather { seed: 7, lost: 0 }, &[4], shallow);
+    network.run(8);
+    let held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    // Member 4 makes a block of round 1, which reaches no one, and none
+    // of the rounds after: it starts again abreast of the others, after
+    // that block, far under the floor.
+    let mut late = Core::new(shallow(4));
+    let early = one(&late.handle(Event::Start));
+    assert_eq!(early.header().round(), Round::new(1));
+    // The last rounds first: it takes all in at once, with the first.
+    let mut all: Vec<&Block> = held.iter().collect();
+    all.sort_by_key(|block| std::cmp::Reverse(block.header().round()));
+    let caught = receive(&mut late, &all);
+    let waited = caught
+        .timer()
+        .map(|wait| late.handle(Event::Expired(wait.round())));
+    let again = one(waited.as_ref().unwrap_or(&caught));
+    let own: Vec<BlockId> = again
+        .cited()
+        .iter()
+        .filter(|cited| cited.author() == NodeId::new(4))
+        .map(|cited| cited.id())
+        .collect();
+    assert_eq!(own, [early.header().id()], "after its last, of round 1");
+    assert!(
+        again.header().round() > Round::new(4),
+        "which is under the floor"
+    );
+    // A member that has committed nothing needs the block of round 1:
+    // it may be all that leads a later leader block to a vote.
+    let mut new = Core::new(shallow(1));
+    let asked = new.handle(Event::Received(Box::new(again.clone())));
+    assert_eq!(asked.unfit(), None);
+    assert!(asked.wanted().contains(&early.header().id()));
+    // Past the leader blocks it then commits, it needs that block no
+    // more, and takes the one after it in without.
+    let _step = receive(&mut new, &all);
+    assert!(new.block(again.header().id()).is_some());
+    assert!(new.block(early.header().id()).is_none());
 }

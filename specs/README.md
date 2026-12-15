@@ -813,11 +813,18 @@ Apalache を数分で終わらせる工夫:
   `Message::Need`、`oleaph-sim` の `Assembly::consign`。
 - 古いブロックを捨てられるように、ブロックには床がある(`Depth`、既定 64 ラウンド)。参照は
   相手のラウンドと作り手つき(`Cited`)で、ほかのメンバーのブロックは自分のラウンドから `Depth`
-  未満だけ下のものしか参照できない(`above`、`Refusal::Deep`)。取り込みに要るのは床より上の
-  参照だけで、床より下の自分のブロックは持っていなくてよい。確定したリーダーブロックのサブ DAG は
+  未満だけ下のものしか参照できない(`above`、`Refusal::Deep`)。確定したリーダーブロックのサブ DAG は
   その床より上のブロックだけを取る(`swept`、`Ledger::commit`): 床より下に残った未確定のブロックは
   どのサブ DAG にも入らず、その命令は出し直しになる。床はブロックに書かれたラウンドだけで決まる
   ので、全員が同じ判断になる。
+- 取り込みに要る参照は、床より上のものと、床より下でも「自分が最後に確定したリーダーブロックの
+  ラウンド以降」の作り手自身のブロック(`needed`、`Dag::needs`、`Replica.committed`、
+  `Dag::commit`)。まだ決めていないスロットはそのラウンド以降にあり、それを決めるリーダー
+  ブロックは、間のブロックと各作り手の「前の自分のブロック」をたどって票に届く。そこを
+  持たずに取り込むと、あるメンバーが確定したブロックの票に別のメンバーのリーダーブロックが
+  届かず、同じスロットをスキップしてしまう。確定が進めば、それより前の自分のブロックは
+  要らなくなる(待っていたブロックは確定のあとで取り込み直す、`Core::decide`)。モデルの
+  メンバーは、手元にあるブロックだけをたどる(`history(dag, b)`)。
 - 作り手は直前のラウンドの自分のブロックの次を作るのが普通だが、より前の自分のブロックの次でも
   よい(`rooted` でないブロック、`rejoin`、`Proposer::abreast`)。止まっていたメンバーは、定足数の
   ブロックを持つ最後のラウンドの次から作り直す(コードは 4 ラウンド以上遅れたとき、`Core::behind`)。
@@ -905,17 +912,28 @@ Apalache を数分で終わらせる工夫:
 (`theBlocksBesideThoseSweptUpWaitTest`)。
 
 床が 3 ラウンドの `n4f0g`: n4 がラウンド 1・2 のブロックを誰にも届けずに休み、ラウンド 5 から
-作り直す。そのブロックは床より下の自分のラウンド 2 のブロックを参照し、ほかの 3 人はそれを
-持たずに取り込む。リーダーは床より下のブロックを掃かない
+作り直す。そのブロックは床より下の自分のラウンド 2 のブロックを参照し、ほかの 3 人は
+ラウンド 3 のリーダーブロックを確定したあとなら、それを持たずに取り込む(確定の前は取り込まない)。
+リーダーは床より下のブロックを掃かない
 (`aMemberStartsAgainAbreastOfTheOthersTest`)。遅れて届いた n4 のラウンド 3 のブロックは n1 の
 ラウンド 5 のリーダーブロックに掃かれてサブ DAG に入り、その先のラウンド 2 のブロックは床より
 下なのでどのサブ DAG にも入らない(`aBlockUnderTheFloorIsInNoSubdagTest`)。作り直すブロックは
 命令を運べず、ほかのメンバーの床より下のブロックは参照できない
 (`noBlockStartsAgainWithCommandsTest`)。
 
+床が 3 ラウンドで n1 が嘘つきの `n4f1g`(リーダーの順は場面に合わせてある): n1 のラウンド 1 の
+ブロックに n1・n3・n4 が投票し、n3 が速い経路で確定する。n4 はラウンド 3・4 を休んでラウンド 5 から
+作り直し、そのブロックは床より下の自分の票(ラウンド 2)を参照する。n1 は投票しないもう 1 つの
+ラウンド 2 のブロックから先へ進み、n2 は投票していない。n1 のラウンド 6 のリーダーブロックは
+n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブロックからしか届かない。何も確定して
+いない n2 は、n4 のラウンド 2 のブロックが届くまでラウンド 5 のブロックを取り込まず、届いたあとで
+ラウンド 1 のスロットを n3 と同じに決める
+(`aBlockIsTakenInWithItsAuthorsLastUntilALaterLeaderCommitsTest`)。持たずに取り込む規則だと、
+同じ実行で n2 はそのスロットをスキップし、n3 と食い違う。
+
 ### dag: 感度分析
 
-`check.sh` の変異体 39 個は、どれも場面が捕まえる。
+`check.sh` の変異体 40 個は、どれも場面が捕まえる。
 
 | 変異体 | 壊す規則 |
 | --- | --- |
@@ -948,6 +966,13 @@ Apalache を数分で終わらせる工夫:
 | a block swept up frees those beside it | 鎖の外のブロックが掃かれても減らない |
 | one more block with commands waits than may | 待てるのは `Window` 個まで |
 | only the claims of the block itself sweep up | 前のブロックの主張も後続に効く |
+| a block that starts again carries commands | 作り直すブロックは命令を運ばない |
+| refers to another's block under its floor | ほかのメンバーの床より下のブロックは参照しない |
+| waits for its author's block under its floor | 確定より前で床より下の自分のブロックは持たなくてよい |
+| takes a block in without its author's last, which no leader block it committed is past | 確定したリーダーより前でない自分のブロックは、床より下でも要る |
+| a leader sweeps up the blocks under its floor | リーダーは床より上だけを掃く |
+| a sub-DAG takes the blocks under the floor | サブ DAG は床より上だけ |
+| a floor one round deeper | 床は `Depth` ちょうど |
 
 ## 実行
 

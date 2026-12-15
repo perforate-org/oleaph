@@ -923,9 +923,22 @@ fn a_member_starts_again_abreast_of_the_others_with_no_commands() {
         Err(Refusal::Laden)
     );
     assert_eq!(member.offer(of(4, 5), &[of(4, 0)], None), Ok(()));
-    // Its author's block under its floor need not be held, one above
-    // must be.
+    // Its author's block under its floor must be held until a leader
+    // block of a later round is committed: the slots of that round and
+    // after are yet to decide, by what reaches their votes through it.
+    // One above its floor must always be.
+    let unknown = Err(Refusal::Unknown(of(4, 2)));
+    assert_eq!(member.offer(id(4, 5, 1), &[of(4, 2)], None), unknown);
+    member.dag.commit(Round::new(2));
+    assert_eq!(member.offer(id(4, 5, 1), &[of(4, 2)], None), unknown);
+    member.dag.commit(Round::new(3));
     assert_eq!(member.offer(id(4, 5, 1), &[of(4, 2)], None), Ok(()));
+    member.dag.commit(Round::new(1));
+    assert_eq!(
+        member.offer(id(4, 5, 3), &[of(4, 2)], None),
+        Ok(()),
+        "what is committed stays so"
+    );
     assert_eq!(
         member.offer(id(4, 5, 2), &[of(4, 3)], None),
         Err(Refusal::Unknown(of(4, 3)))

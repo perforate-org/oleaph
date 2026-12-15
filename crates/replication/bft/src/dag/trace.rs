@@ -66,6 +66,9 @@ struct State {
     blocks: BTreeMap<Name, Header>,
     /// What each correct member holds.
     seen: BTreeMap<u64, BTreeSet<Name>>,
+    /// The round of the last leader block each correct member
+    /// committed.
+    committed: BTreeMap<u64, u64>,
     /// The correct members that hold a command none of their blocks
     /// carries.
     pending: BTreeSet<u64>,
@@ -93,6 +96,11 @@ impl State {
                 .var("replicas")?
                 .map()?
                 .map(|(name, replica)| Ok((member(name)?, names(replica.field("seen")?)?)))
+                .collect::<Result<_>>()?,
+            committed: step
+                .var("replicas")?
+                .map()?
+                .map(|(name, replica)| Ok((member(name)?, replica.field("committed")?.nat()?)))
                 .collect::<Result<_>>()?,
             pending: step
                 .var("replicas")?
@@ -234,12 +242,15 @@ impl Replay {
         }
     }
 
-    /// The DAG of the blocks `seen`, which it must take in.
-    fn dag(&self, state: &State, seen: &BTreeSet<Name>, at: &str) -> Dag {
+    /// The DAG of the blocks `member` holds in `state`, which it must
+    /// take in: one whose holder committed the leader blocks the member
+    /// did.
+    fn dag(&self, state: &State, member: u64, at: &str) -> Dag {
         let mut dag = Dag::founded(self.genesis.iter().copied())
             .within(self.quota)
             .reaching(self.depth);
-        for name in seen {
+        dag.commit(Round::new(state.committed[&member]));
+        for name in &state.seen[&member] {
             let header = state.blocks[name].clone();
             if let Err(refusal) = dag.insert(name.id(), header, &self.rota, self.tolerance) {
                 panic!("{at}: {name:?}, which the model's member holds, is refused: {refusal:?}");
@@ -252,8 +263,8 @@ impl Replay {
         let mut before: Option<&State> = None;
         for (number, state) in states.iter().enumerate() {
             let at = format!("{} state {number} ({})", self.trace, state.action);
-            for seen in state.seen.values() {
-                let _taken = self.dag(state, seen, &at);
+            for member in state.seen.keys() {
+                let _taken = self.dag(state, *member, &at);
             }
             self.acted(state, before, &at);
             before = Some(state);
@@ -263,10 +274,13 @@ impl Replay {
     /// The correct member of `state`'s action, if it is one's, did what
     /// the code does: `before` is the state it acted in.
     fn acted(&self, state: &State, before: Option<&State>, at: &str) {
-        let Some(seen) = state.member.and_then(|member| state.seen.get(&member)) else {
+        let Some(member) = state
+            .member
+            .filter(|member| state.seen.contains_key(member))
+        else {
             return;
         };
-        let dag = self.dag(state, seen, at);
+        let dag = self.dag(state, member, at);
         match state.action.as_str() {
             "take" => self.took_all(state, &dag, at),
             "propose" => self.claimed(state, before.unwrap(), at),
@@ -315,7 +329,6 @@ impl Replay {
     /// held one and its blocks may carry more.
     fn claimed(&self, state: &State, before: &State, at: &str) {
         let member = state.member.unwrap();
-        let held = &before.seen[&member];
         let given = before.pending.contains(&member);
         let (name, header) = state
             .blocks
@@ -327,7 +340,7 @@ impl Replay {
             ..*name
         };
         let first = state.pick == Some(0);
-        let dag = self.dag(state, held, at);
+        let dag = self.dag(before, member, at);
         let proposed = Proposer::new(&dag, &self.rota, self.tolerance).after(own.id(), |ids| {
             if first { ids.first() } else { ids.last() }.copied()
         });
@@ -356,7 +369,7 @@ impl Replay {
         };
         let (own, name) = (last(before), last(state));
         let first = state.pick == Some(0);
-        let dag = self.dag(state, &before.seen[&member], at);
+        let dag = self.dag(before, member, at);
         let proposed = Proposer::new(&dag, &self.rota, self.tolerance).abreast(own.id(), |ids| {
             if first { ids.first() } else { ids.last() }.copied()
         });

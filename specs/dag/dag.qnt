@@ -192,6 +192,8 @@ module dag {
     // The ledger it has applied, and the blocks of those sub-DAGs.
     applied: List[Block],
     done: Set[Block],
+    // The round of the last leader block it committed: 0 before any.
+    committed: int,
   }
 
   // ------------------------------------------------------------------
@@ -360,13 +362,24 @@ module dag {
   /// Whether a block with `claims` after `own` may carry commands.
   def affords(own: Block, claims: int -> Claim): bool = waiting(own, claims).size() < Window
 
-  /// Whether a member with `dag` takes `b` in: it holds what `b` refers
-  /// to above its floor and a quorum's blocks of the round before, each
-  /// claim of `b` is true of its own DAG, and `b` carries no commands
-  /// while too many of its author's wait.
-  def acceptable(dag: Set[Block], b: Block): bool = and {
+  /// Whether a member that last committed a leader block of round
+  /// `last` needs `p`, which `b` refers to, to take `b` in: `p` is
+  /// above the floor of `b`, or no earlier than what the member
+  /// committed. The slots it has yet to decide are of that round and
+  /// later, and the leader block that decides one reaches the votes for
+  /// it through the blocks between, each author's after its last: one
+  /// left out there, and the votes that committed a block elsewhere are
+  /// out of the leader block's reach.
+  pure def needed(last: int, b: Block, p: Block): bool = above(b, p) or p.round >= last
+
+  /// Whether a member with `dag`, which last committed a leader block of
+  /// round `last`, takes `b` in: it holds what `b` refers to that it
+  /// needs and a quorum's blocks of the round before, each claim of `b`
+  /// is true of its own DAG, and `b` carries no commands while too many
+  /// of its author's wait.
+  def acceptable(dag: Set[Block], last: int, b: Block): bool = and {
     wellFormed(b, blocks.get(b)),
-    refs(b).filter(p => above(b, p)).subseteq(dag),
+    refs(b).filter(p => needed(last, b, p)).subseteq(dag),
     b.round < 2 or authors(dag.filter(p => p.round == b.round - 1)).size() >= Quorum,
     0.to(Ranks - 1).forall(k => holds(dag, { round: b.round - 2, rank: k }, claimOf(b, k))),
     not(blocks.get(b).load) or refs(b)
@@ -376,13 +389,15 @@ module dag {
 
   /// `dag` with the blocks of `bs` a member with it takes in, each once
   /// it may: a block may wait for another of `bs`.
-  def taking(dag: Set[Block], bs: Set[Block]): Set[Block] =
-    range(0, MaxRound + 1).foldl(dag, (had, _) => had.union(bs.exclude(had).filter(b => acceptable(had, b))))
+  def taking(dag: Set[Block], last: int, bs: Set[Block]): Set[Block] =
+    range(0, MaxRound + 1).foldl(dag, (had, _) => had.union(bs.exclude(had).filter(b => acceptable(had, last, b))))
 
-  /// `b` and every block it reaches through references.
-  def history(b: Block): Set[Block] =
+  /// `b` and every block of `dag` it reaches through references and
+  /// blocks of `dag`: what a member with `dag` sees of it. A block the
+  /// member took in without one it refers to reaches no further there.
+  def history(dag: Set[Block], b: Block): Set[Block] =
     range(0, MaxRound).foldl({ reach: Set(b), front: Set(b) }, (acc, _) => {
-      val older = acc.front.fold(Set(), (found, x) => found.union(refs(x)))
+      val older = acc.front.fold(Set(), (found, x) => found.union(refs(x).intersect(dag)))
       { reach: acc.reach.union(older), front: older }
     }).reach
 
@@ -400,8 +415,8 @@ module dag {
   }
 
   /// What the committed anchor `a` settles of `slot`, if it does.
-  def anchored(a: Block, slot: Slot): Search = {
-    val reached = history(a)
+  def anchored(dag: Set[Block], a: Block, slot: Slot): Search = {
+    val reached = history(dag, a)
     val claimed = reached.filter(t => inSlot(t, slot) and claimers(reached, slot, CertCommit(t)) != Set())
     if (claimed != Set())
       { settled: true, found: { decision: Commit(first(claimed)), ways: Set(ClaimedCommit) } }
@@ -420,7 +435,7 @@ module dag {
 
   /// Slot `i`'s decision by the anchors after it, whose decisions are
   /// `later`.
-  def indirect(later: int -> Decision, i: int): Decided = {
+  def indirect(dag: Set[Block], later: int -> Decision, i: int): Decided = {
     val slot = slotOf(i)
     range(0, Slots).foldl({ settled: false, found: { decision: Undecided, ways: Set() } }, (search, j) =>
       if (search.settled or slotOf(j).round < slot.round + 3) search
@@ -428,7 +443,7 @@ module dag {
         | Skip => search
         | Undecided => { ...search, settled: true }
         | Commit(a) => {
-          val by = anchored(a, slot)
+          val by = anchored(dag, a, slot)
           { settled: by.settled, found: { ...by.found, ways: search.found.ways.union(by.found.ways) } }
         }
       }
@@ -445,7 +460,7 @@ module dag {
     if (fast != Set()) { decision: Commit(first(fast)), ways: Set(FastCommit) }
     else if (slow != Set()) { decision: Commit(first(slow)), ways: Set(SlowCommit) }
     else if (claimers(dag, slot, CertSkip).size() >= Quorum) { decision: Skip, ways: Set(DirectSkip) }
-    else indirect(later, i)
+    else indirect(dag, later, i)
   }
 
   /// Every slot's decision in `dag`, decided from the last slot back to
@@ -466,15 +481,15 @@ module dag {
   /// The blocks leader block `b` commits after those of `done`: what it
   /// reaches above its floor. A block left under the floor of every
   /// leader block that reaches it is in no sub-DAG.
-  def swept(b: Block, done: Set[Block]): Set[Block] =
-    history(b).filter(x => above(b, x)).exclude(done)
+  def swept(dag: Set[Block], b: Block, done: Set[Block]): Set[Block] =
+    history(dag, b).filter(x => above(b, x)).exclude(done)
 
   /// The sub-DAG each committed leader block of `decided` commits.
-  def subdagsOf(decided: List[Decision]): List[Set[Block]] =
+  def subdagsOf(dag: Set[Block], decided: List[Decision]): List[Set[Block]] =
     decided.foldl({ out: List(), done: Set() }, (acc, d) =>
       match d {
         | Commit(b) => {
-          val fresh = swept(b, acc.done)
+          val fresh = swept(dag, b, acc.done)
           { out: acc.out.append(fresh), done: acc.done.union(fresh) }
         }
         | Skip => acc
@@ -488,7 +503,7 @@ module dag {
 
   action init = all {
     blocks' = Genesis.mapBy(_ => bare(Set(), NoClaims)),
-    replicas' = Correct.mapBy(_ => { round: 0, seen: Genesis, pending: false, applied: List(), done: Set() }),
+    replicas' = Correct.mapBy(_ => { round: 0, seen: Genesis, pending: false, applied: List(), done: Set(), committed: 0 }),
     outputs' = Set(),
     ways' = Set(),
     left' = Commands,
@@ -627,14 +642,22 @@ module dag {
     }
   }
 
+  /// What correct member `v` holds once it takes in those of `bs` it
+  /// may.
+  def took(v: str, bs: Set[Block]): Set[Block] =
+    taking(replicas.get(v).seen, replicas.get(v).committed, bs)
+
+  /// Whether correct member `v` takes `b` in.
+  def takes(v: str, b: Block): bool = acceptable(replicas.get(v).seen, replicas.get(v).committed, b)
+
   /// The correct members `vs` each take in those of the blocks `bs` they
   /// may, each at least one.
   action take(vs: Set[str], bs: Set[Block]): bool = {
     val made = bs.intersect(blocks.keys())
     all {
-      vs.forall(v => taking(replicas.get(v).seen, made) != replicas.get(v).seen),
+      vs.forall(v => took(v, made) != replicas.get(v).seen),
       blocks' = blocks,
-      replicas' = vs.fold(replicas, (rs, v) => rs.set(v, { ...replicas.get(v), seen: taking(replicas.get(v).seen, made) })),
+      replicas' = vs.fold(replicas, (rs, v) => rs.set(v, { ...replicas.get(v), seen: took(v, made) })),
       outputs' = outputs,
       ways' = ways,
       left' = left,
@@ -644,7 +667,7 @@ module dag {
   /// Correct member `v` takes in the block `b`.
   action receive(v: str, b: Block): bool = all {
     blocks.keys().contains(b),
-    acceptable(replicas.get(v).seen, b),
+    takes(v, b),
     take(Set(v), Set(b)),
   }
 
@@ -655,11 +678,11 @@ module dag {
   /// The ledger `decided` makes: the leader blocks it commits whose
   /// sub-DAG carries commands, in order, one height each. A sub-DAG
   /// without commands changes no state, and is no height.
-  def ledgerOf(decided: List[Decision]): List[Block] =
+  def ledgerOf(dag: Set[Block], decided: List[Decision]): List[Block] =
     decided.foldl({ out: List(), done: Set() }, (acc, d) =>
       match d {
         | Commit(b) => {
-          val fresh = swept(b, acc.done)
+          val fresh = swept(dag, b, acc.done)
           {
             out: if (fresh.exists(x => blocks.get(x).load)) acc.out.append(b) else acc.out,
             done: acc.done.union(fresh),
@@ -686,13 +709,18 @@ module dag {
   action commit(v: str): bool = {
     val each = decisions(replicas.get(v).seen)
     val decided = decidedPrefix(each.decided)
-    val subdags = subdagsOf(decided)
+    val subdags = subdagsOf(replicas.get(v).seen, decided)
     all {
       blocks' = blocks,
       replicas' = replicas.set(v, {
         ...replicas.get(v),
-        applied: ledgerOf(decided),
+        applied: ledgerOf(replicas.get(v).seen, decided),
         done: subdags.foldl(Set(), (every, sub) => every.union(sub)),
+        committed: decided.foldl(0, (last, d) => match d {
+          | Commit(b) => b.round
+          | Skip => last
+          | Undecided => last
+        }),
       }),
       outputs' = outputs.union(Set({ decided: decided, subdags: subdags })),
       ways' = ways.union(each.ways),
@@ -744,8 +772,8 @@ module dag {
 
   /// A faulty member's block: what a correct member would refer to and
   /// claim from all the blocks made but those of `drop`, after either of
-  /// its own blocks of the round before or of the one before that, with
-  /// or without the claims.
+  /// its own blocks of the round before or of one of the two before
+  /// that, with or without the claims.
   action faultyStep = {
     val made = blocks.keys()
     // The blocks the faulty members may make now, so that the evaluator
@@ -754,9 +782,10 @@ module dag {
       .map(t => { author: t._1, round: t._2, version: t._3 })
       .filter(b => not(made.contains(b)) and made.exists(p => p.author == b.author and p.round == b.round - 1))
     nondet b = open.oneOf()
-    // After its block of the round before, or of the one before that:
-    // one that starts again.
-    nondet back = Set(1, 2).oneOf()
+    // After its block of the round before, or of one of the two before
+    // that: one that starts again, from under its floor where that is
+    // three rounds down.
+    nondet back = Set(1, 2, 3).oneOf()
     nondet before = Versions.oneOf()
     nondet pick = Versions.oneOf()
     nondet drop = Replicas.oneOf()
@@ -818,10 +847,14 @@ module dag {
         implies claimOf(a, k) == claimOf(b, k)
     )))
 
-  /// A correct member's DAG holds what its blocks refer to above their
-  /// floors.
+  /// A correct member's DAG holds what its blocks refer to that it
+  /// needs: above their floors, and no earlier than the last leader
+  /// block it committed.
   val closed: bool =
-    Correct.forall(v => replicas.get(v).seen.forall(b => refs(b).filter(p => above(b, p)).subseteq(replicas.get(v).seen)))
+    Correct.forall(v => {
+      val s = replicas.get(v)
+      s.seen.forall(b => refs(b).filter(p => needed(s.committed, b, p)).subseteq(s.seen))
+    })
 
   /// A certificate is of a ledger the correct members apply: every
   /// ledger a quorum's blocks attest goes as far as each correct member's
@@ -846,7 +879,7 @@ module dag {
   val calm: bool = Correct.forall(v => and {
     not(mayPropose(v)),
     blocks.keys().forall(b => not(Correct.contains(b.author)) or replicas.get(v).seen.contains(b)),
-    replicas.get(v).applied == ledgerOf(decidedBy(v)),
+    replicas.get(v).applied == ledgerOf(replicas.get(v).seen, decidedBy(v)),
   })
 
   /// The members come to rest with a certificate: once no correct member
@@ -998,9 +1031,9 @@ module n4f1 {
       .then(faultyPropose(lie, bare(at(2, Set("n1")), NoClaims.set(0, CertSkip))))
       .then(faulty(late, at(2, Set("n1"))))
       .then(take(Set("n2"), at(2, All)))
-      .expect(not(acceptable(replicas.get("n2").seen, late)))
+      .expect(not(takes("n2", late)))
       .then(take(Set("n2"), at(2, Set("n1"))))
-      .expect(acceptable(replicas.get("n2").seen, late) and not(acceptable(replicas.get("n2").seen, lie)))
+      .expect(takes("n2", late) and not(takes("n2", lie)))
       .expect(safety)
   }
 
@@ -1384,9 +1417,10 @@ module n4f0g {
   /// n4 makes blocks of rounds 1 and 2 that reach no one, and none of
   /// rounds 3 and 4. It starts again in round 5, abreast of the others:
   /// its block refers to its own of round 2, under the floor, which the
-  /// others take it in without. No leader sweeps up a block under its
-  /// floor: n1's of round 5 refers to none of n4. n2's of round 6 refers
-  /// to n4's of round 5, which the leader after commits.
+  /// others take it in without once they have committed a leader block
+  /// of a later round, and not before. No leader sweeps up a block
+  /// under its floor: n1's of round 5 refers to none of n4. n2's of
+  /// round 6 refers to n4's of round 5, which the leader after commits.
   run aMemberStartsAgainAbreastOfTheOthersTest =
     init
       .then(propose(Replicas, 0))
@@ -1398,6 +1432,11 @@ module n4f0g {
       .expect(abreast("n4") == 5 and replicas.get("n4").round == 2)
       .then(rejoin("n4", 0))
       .expect(refs(block("n4", 5)) == Set(block("n4", 2)))
+      .expect(Three.forall(v => not(takes(v, block("n4", 5)))))
+      .then(commit("n1"))
+      .then(commit("n2"))
+      .then(commit("n3"))
+      .expect(Three.forall(v => replicas.get(v).committed == 3 and takes(v, block("n4", 5))))
       .then(propose(Three, 0))
       .expect(authors(refs(block("n1", 5))) == Three)
       .then(take(Replicas, at(5, Replicas)))
@@ -1449,6 +1488,96 @@ module n4f0g {
       assert(not(wellFormed(block("n1", 5), bare(deep, NoClaims)))),
     }
   }
+}
+
+/// n4f0g with a faulty member, n1, and leaders that make the scenario
+/// short: n1 leads rounds 1 and 6, n2 round 2, n3 rounds 5 and 7, and n4
+/// rounds 3 and 4.
+module n4f1g {
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1"),
+    F = 1,
+    P = 1,
+    MaxRound = 7,
+    Ranks = 1,
+    Leaders = Map(
+      1 -> Map(0 -> "n1"),
+      2 -> Map(0 -> "n2"),
+      3 -> Map(0 -> "n4"),
+      4 -> Map(0 -> "n4"),
+      5 -> Map(0 -> "n3"),
+      6 -> Map(0 -> "n1"),
+      7 -> Map(0 -> "n3"),
+    ),
+    Drains = false,
+    Commands = 0,
+    Window = 16,
+    Depth = 3,
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  pure val b0: Block = block("n1", 1)
+  pure val other: Block = second("n1", 2)
+  pure val anchor: Block = block("n1", 6)
+
+  /// A member that has committed nothing takes a block in with its
+  /// author's last, however far under the floor that is: the block may
+  /// be all that leads a later leader block to a vote.
+  ///
+  /// n1's block of round 1 has three votes: n1's own, n3's and n4's. n3
+  /// holds them and commits it. n4 makes no block of rounds 3 and 4, and
+  /// starts again in round 5, with a block that refers to its vote, of
+  /// round 2 and under the floor. n1 goes on from another block of round
+  /// 2, which does not vote, and n2 never voted: n1's block of round 6
+  /// refers to theirs of round 5 and to n4's, and reaches a vote through
+  /// n4's alone. n2 decides the slot of round 1 by it. Were n2 to take
+  /// n4's block of round 5 in without the one of round 2, n1's block of
+  /// round 6 would reach no block of the slot there, and n2 would skip
+  /// what n3 committed.
+  run aBlockIsTakenInWithItsAuthorsLastUntilALaterLeaderCommitsTest =
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(propose(Correct, 0))
+      .then(take(Set("n3", "n4"), at(1, Replicas)))
+      .then(take(Set("n2"), at(1, Set("n3", "n4"))))
+      .then(propose(Correct, 0))
+      .expect(not(refs(block("n2", 2)).contains(b0)) and refs(block("n4", 2)).contains(b0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(faulty(other, at(0, Set("n1"))))
+      .then(take(Set("n3"), Set(block("n1", 2), block("n2", 2))))
+      .then(take(Set("n2"), Set(b0, block("n3", 2), other)))
+      .then(propose(Set("n2", "n3"), 0))
+      .then(faulty(block("n1", 3), Set(other)))
+      .then(take(Set("n2"), Set(block("n3", 3), block("n1", 3))))
+      .then(take(Set("n3"), Set(other, block("n1", 3), block("n2", 3))))
+      .then(propose(Set("n2", "n3"), 0))
+      .then(faulty(block("n1", 4), Set(block("n1", 3))))
+      .then(take(Set("n2"), Set(block("n3", 4), block("n1", 4))))
+      .then(take(Set("n3"), Set(block("n4", 2))))
+      .then(commit("n3"))
+      .expect(decidedBy("n3") == List(Commit(b0)) and ways == Set(FastCommit))
+      .then(take(Set("n4"), blocks.keys()))
+      .expect(abreast("n4") == 5 and replicas.get("n4").round == 2)
+      .then(rejoin("n4", 0))
+      .expect(refs(block("n4", 5)) == Set(block("n4", 2)))
+      .then(propose(Set("n2"), 0))
+      .then(faulty(block("n1", 5), Set(block("n1", 4))))
+      .then(take(Set("n2"), Set(block("n1", 5))))
+      .expect(replicas.get("n2").committed == 0 and not(takes("n2", block("n4", 5))))
+      .then(take(Set("n2"), Set(block("n4", 2), block("n4", 5))))
+      .then(take(Set("n4"), Set(block("n1", 5), block("n2", 5))))
+      .then(faultyPropose(anchor, bare(at(5, Set("n1", "n2", "n4")), NoClaims.set(0, CertSkip))))
+      .then(propose(Set("n2", "n4"), 0))
+      .then(take(Set("n2"), Set(anchor, block("n4", 6))))
+      .then(take(Set("n4"), Set(anchor, block("n2", 6))))
+      .then(propose(Set("n2", "n4"), 0))
+      .then(faultyPropose(block("n1", 7), bare(Set(anchor), NoClaims.set(0, CertSkip))))
+      .then(take(Set("n2"), Set(block("n4", 7), block("n1", 7))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2")[0] == Commit(b0) and decidedBy("n2")[5] == Commit(anchor))
+      .expect(ways.contains(SurvivorCommit) and safety)
 }
 
 /// n4f1 without faults: every run is of correct members.
