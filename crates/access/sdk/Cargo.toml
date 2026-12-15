@@ -1,0 +1,26 @@
+[package]
+name = "oleaph-sdk"
+description = "Typed data structures over OleaphDB: maps of typed keys and values, read and written in as few round trips as the operation allows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-client.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-raft.workspace = true
+oleaph-sim.workspace = true
+openraft-rt-sim.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

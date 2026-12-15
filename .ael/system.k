@@ -115,6 +115,11 @@ ael.Component("lua") {
     statement = "EVAL and FUNCTION in Lua 5.1, run as a shard applies a call, alike on every replica."
 }
 
+ael.Component("sdk") {
+    title = "Typed data API"
+    statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
+}
+
 ael.Component("net") {
     title = "QUIC transport"
     statement = "Persistent QUIC connections and binary RPC between nodes."
@@ -203,9 +208,10 @@ impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")
 impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**")] }
 impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
-impl.Bind(ref.component("client")) { owns = [impl.glob("crates/client/**")] }
+impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/lua/**")] }
+impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }
 impl.Bind(ref.component("sim")) { owns = [impl.glob("crates/checks/sim/**")] }

@@ -1299,6 +1299,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-sdk"
+version = "0.0.1"
+dependencies = [
+ "oleaph-client",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
