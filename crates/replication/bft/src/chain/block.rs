@@ -1030,7 +1030,7 @@ mod orders {
     fn a_session_key_speaks_for_its_sender_while_its_delegation_lasts() {
         let shard = fixture::shard();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
-        let session = SigningKey::from_seed(Algorithm::EcdsaP256, [3; 32]);
+        let session = SigningKey::from_seed(Algorithm::MlDsa65, [3; 32]);
         let delegation = Delegation::new(session.verifying_key(), 10);
         let chain = Chain::new(
             fixture::caller().verifying_key(),

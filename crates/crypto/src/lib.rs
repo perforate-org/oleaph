@@ -68,7 +68,7 @@ mod secret;
 pub use algorithm::{Algorithm, Resistance};
 #[cfg(feature = "ic")]
 pub use delegation::CanisterRoot;
-pub use delegation::{Broken, Chain, Delegation, Root, SignedDelegation, Trust};
+pub use delegation::{Broken, Callers, Chain, Delegation, Root, SignedDelegation, Trust};
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex};
 pub use principal::{InvalidPrincipal, Principal};
 pub use resistant::{Classical, InvalidResistantKey, ResistantKey};

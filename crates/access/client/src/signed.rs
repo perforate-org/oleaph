@@ -355,7 +355,7 @@ mod tests {
     use crate::remote::{Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
-        SigningKey::from_seed(Algorithm::Ed25519, [seed; 32])
+        SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32])
     }
 
     #[test]

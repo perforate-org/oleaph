@@ -779,7 +779,7 @@ fn a_proposal_goes_to_one_replica_of_a_committee() {
 
 #[cfg(feature = "bft")]
 fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
-    let key = SigningKey::from_seed(Algorithm::Ed25519, [9; 32]);
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
     committee(nodes).signing(crate::Signer::key(key))
 }
 

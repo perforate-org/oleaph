@@ -17,7 +17,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 
 /// The key of `node`, seeded by its id.
 pub(crate) fn key(node: u64) -> SigningKey {
-    SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+    SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
 }
 
 /// A committee of `members`.
