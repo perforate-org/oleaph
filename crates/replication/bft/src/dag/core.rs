@@ -94,6 +94,12 @@ impl Config {
         self
     }
 
+    /// The committee it sits in, and the domain the committee signs in.
+    #[must_use]
+    pub const fn vouchers(&self) -> &Vouchers {
+        &self.vouchers
+    }
+
     /// The same member, which makes every block it may, with commands to
     /// commit or without: it never rests.
     #[must_use]
@@ -414,6 +420,20 @@ impl Core {
     #[must_use]
     pub fn parcel(&self, named: Carried) -> Option<&Parcel> {
         self.freight.get(named)
+    }
+
+    /// The commands that the blocks of `subdag` carry, in the order they
+    /// run: a block's own, or the parcel it names, as one command. Those
+    /// of the blocks and parcels this member holds, which are all of them
+    /// for a sub-DAG it committed.
+    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = &[u8]> {
+        let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
+        blocks.flat_map(|block| {
+            let apart = block.header().payload().apart();
+            let parcel = apart.and_then(|named| self.parcel(named));
+            let own = block.batch().commands().iter().map(Command::as_bytes);
+            own.chain(parcel.map(Parcel::as_bytes))
+        })
     }
 
     /// The blocks `author` made in `round` that this member took in:

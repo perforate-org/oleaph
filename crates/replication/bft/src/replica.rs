@@ -54,6 +54,7 @@ pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use self::journal::{Journal, Keeping};
+pub(crate) use self::ledger::Depot;
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};

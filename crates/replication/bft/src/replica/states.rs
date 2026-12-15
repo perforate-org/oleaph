@@ -36,7 +36,9 @@ use super::imports::Imports;
 use super::receipts::Receipts;
 use super::terms::Terms;
 use crate::chain::vote::BlockId;
-use crate::checkpoint::{Checkpoint, CheckpointCertificate, ChunkHash, Framed, Height, Manifest};
+use crate::checkpoint::{
+    Checkpoint, CheckpointCertificate, ChunkHash, Framed, Height, Manifest, Milestone,
+};
 use crate::core::Annals;
 use crate::view::View;
 
@@ -111,7 +113,7 @@ impl Snapshot {
         parts: Parts<'_>,
     ) -> io::Result<Self> {
         let (state, receipts, imports, terms, annals) = parts;
-        let mut chunks = leading((receipts, imports, terms, annals))?;
+        let mut chunks = leading((receipts, imports, terms, annals), Milestone::NONE)?;
         chunks.extend(state.chunks()?);
         Ok(Self::of(height, last, chunks.into_iter().map(Piece::fresh)))
     }
@@ -158,6 +160,11 @@ impl Snapshot {
         ))
     }
 
+    /// The state it is, as a later ledger says it was kept.
+    pub(crate) const fn milestone(&self) -> Milestone {
+        Milestone::new(self.checkpoint.height(), self.checkpoint.root())
+    }
+
     /// The checkpoint that names it.
     #[cfg(test)]
     pub(crate) const fn checkpoint(&self) -> &Checkpoint {
@@ -179,26 +186,29 @@ impl Snapshot {
 /// When a part does not encode.
 pub(crate) fn leading(
     (receipts, imports, terms, annals): (&Receipts, &Imports, &Terms, &Annals),
+    kept: Milestone,
 ) -> io::Result<Vec<Vec<u8>>> {
     let mut own = Vec::new();
     annals.encode(&mut own)?;
     receipts.encode(&mut own)?;
     let parcels = imports.encode(&mut own)?;
     terms.encode(&mut own)?;
+    kept.encode(&mut own)?;
     let mut chunks = vec![own];
     chunks.extend(parcels);
     Ok(chunks)
 }
 
-/// `parts` framed, as a state taken from the others arrives.
+/// `parts` framed, with the state last kept before, `kept`, as a state
+/// taken from the others arrives.
 ///
 /// # Errors
 ///
 /// When a part does not encode.
 #[cfg(test)]
-pub(crate) fn encode(parts: Parts<'_>) -> io::Result<Vec<u8>> {
+pub(crate) fn encode(parts: Parts<'_>, kept: Milestone) -> io::Result<Vec<u8>> {
     let (state, receipts, imports, terms, annals) = parts;
-    let mut chunks = leading((receipts, imports, terms, annals))?;
+    let mut chunks = leading((receipts, imports, terms, annals), kept)?;
     chunks.extend(state.chunks()?);
     Framed::frame(&chunks)
 }
@@ -208,16 +218,17 @@ pub(crate) fn encode(parts: Parts<'_>) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// When it holds none.
-pub(crate) fn decode(encoded: &[u8]) -> Result<Kept, DecodeError> {
+pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
     let mut chunks = Framed::read(encoded)?.chunks();
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
     let receipts = Receipts::decode(&mut own)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
+    let kept = Milestone::decode(&mut own)?;
     own.finish()?;
     let state = ShardState::assemble(chunks)?;
-    Ok((state, receipts, imports, terms, annals))
+    Ok(((state, receipts, imports, terms, annals), kept))
 }
 
 /// The annals that `encoded`, a state framed, holds: they come first, so
@@ -299,6 +310,26 @@ impl States {
                 format!("{}: not the state the committee certified", path.display()),
             ));
         }
+        self.framed(&path, &manifest)
+    }
+
+    /// The newest state kept, framed, with its height: none when none
+    /// was kept.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read, or the store lacks a chunk of it.
+    pub(crate) fn newest(&self) -> io::Result<Option<(Height, Vec<u8>)>> {
+        let kept = self.kept()?;
+        let Some((height, path)) = kept.into_iter().max_by_key(|(height, _)| *height) else {
+            return Ok(None);
+        };
+        let state = self.framed(&path, &read_manifest(&path)?)?;
+        Ok(Some((height, state)))
+    }
+
+    /// The chunks `manifest`, the state file at `path`, names, framed.
+    fn framed(&self, path: &Path, manifest: &Manifest) -> io::Result<Vec<u8>> {
         let chunks = manifest
             .chunks()
             .iter()
@@ -616,7 +647,7 @@ mod tests {
         );
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
         let certified = CheckpointCertificate::new(checkpoint, BTreeMap::new());
-        let (loaded, ..) = decode(&states.load(&certified).unwrap()).unwrap();
+        let ((loaded, ..), _) = decode(&states.load(&certified).unwrap()).unwrap();
         assert_eq!(loaded, state, "loads whole");
     }
 

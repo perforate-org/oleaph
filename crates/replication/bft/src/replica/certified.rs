@@ -3,8 +3,9 @@
 //!
 //! After each block, a replica names its whole state by one [`Digest`],
 //! the shard's *attested root*: the hash of a [`Summary`] (the shard, its
-//! newest version and retention, the ledger's clock and the digest of
-//! its [`Terms`](crate::Terms)) and of the root
+//! newest version and retention, the ledger's clock, the digest of
+//! its [`Terms`](crate::Terms) and the state it last kept, a
+//! [`Milestone`]) and of the root
 //! of a [`Tree`] that holds
 //!
 //! - each key, under `k` and the key, with its [`Versions`] as they
@@ -45,6 +46,7 @@ use super::imports::{ImportId, Imports, moment};
 use super::terms::Terms;
 use crate::attest::StateCertificate;
 use crate::chain::block::IngressId;
+use crate::checkpoint::Milestone;
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
@@ -137,19 +139,28 @@ pub struct Summary {
     retention: Retention,
     clock: Time,
     terms: Digest,
+    kept: Milestone,
 }
 
 impl Summary {
     /// The summary of `state` with the ledger's clock at `clock`, on
-    /// `terms`.
-    pub(crate) fn of(state: &ShardState, clock: Time, terms: &Terms) -> Self {
+    /// `terms`, the last state kept before it `kept`.
+    pub(crate) fn of(state: &ShardState, clock: Time, terms: &Terms, kept: Milestone) -> Self {
         Self {
             shard: state.shard().clone(),
             version: state.kv().version(),
             retention: state.kv().retention(),
             clock,
             terms: terms.digest(),
+            kept,
         }
+    }
+
+    /// The state the shard kept at its last checkpoint before this
+    /// ledger's height.
+    #[must_use]
+    pub const fn kept(&self) -> Milestone {
+        self.kept
     }
 
     /// The shard as it is.
@@ -171,7 +182,8 @@ impl Summary {
     }
 
     /// Writes the summary: the shard, then the version, the retention and
-    /// the clock, `u64` each, then the digest of the terms.
+    /// the clock, `u64` each, then the digest of the terms and the state
+    /// last kept.
     ///
     /// # Errors
     ///
@@ -181,7 +193,8 @@ impl Summary {
         out.write_all(&self.version.get().to_le_bytes())?;
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.clock.get().to_le_bytes())?;
-        out.write_all(self.terms.as_bytes())
+        out.write_all(self.terms.as_bytes())?;
+        self.kept.encode(out)
     }
 
     /// Reads a summary [`Summary::encode`] wrote.
@@ -195,12 +208,14 @@ impl Summary {
         let retention = std::num::NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let clock = Time::new(reader.read()?);
         let terms = Digest::new(reader.read()?);
+        let kept = Milestone::decode(reader)?;
         Ok(Self {
             shard,
             version,
             retention: Retention::new(retention),
             clock,
             terms,
+            kept,
         })
     }
 
