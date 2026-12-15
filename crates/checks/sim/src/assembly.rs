@@ -189,20 +189,20 @@ impl Assembly {
     }
 
     /// The committee of [`Assembly::new`], whose blocks have their
-    /// floors `depth` under them, and whose members let go of the blocks
-    /// no block to come needs.
+    /// floors `depth` under them: its members let go of the blocks no
+    /// block to come needs that much sooner.
     ///
     /// # Errors
     ///
     /// When no committee has that many members.
-    pub fn shedding(
+    pub fn reaching(
         seed: u64,
         members: u64,
         weather: Weather,
         depth: Depth,
     ) -> Result<Self, Discord> {
         Self::of(seed, members, weather, |config| {
-            config.restless().reaching(depth).shedding()
+            config.restless().reaching(depth)
         })
     }
 

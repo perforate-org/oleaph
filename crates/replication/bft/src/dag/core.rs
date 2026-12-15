@@ -104,24 +104,25 @@ impl Config {
             rest: Rest::Idle,
             quota: Quota::default(),
             depth: Depth::default(),
-            keep: Keep::All,
+            keep: Keep::Needed,
         }
     }
 
-    /// The same member, which lets go of the blocks neither a block to
-    /// come needs nor it to start again: those two floors under the
-    /// leader block that committed the last height its node saved the
-    /// state of ([`Event::Saved`], [`Depth::keeps`]).
+    /// The same member, which keeps every block it took in.
     ///
-    /// A member more than that behind the others then finds no one to
-    /// send it the blocks it lacks, and catches up by the state of a
-    /// checkpoint only.
+    /// A member lets go of the blocks neither a block to come needs nor
+    /// it to start again otherwise: those two floors under the leader
+    /// block that committed the last height its node saved the state of
+    /// ([`Event::Saved`], [`Depth::keeps`]). One more than that behind
+    /// the others then finds no one to send it the blocks it lacks, and
+    /// catches up by the state of a checkpoint.
     ///
-    /// What a [`Step`] gives out it holds until the next event: the
-    /// commands of the sub-DAGs committed are read before that.
+    /// What a [`Step`] gives out a member holds until the next event
+    /// either way: the commands of the sub-DAGs committed are read
+    /// before that.
     #[must_use]
-    pub const fn shedding(mut self) -> Self {
-        self.keep = Keep::Needed;
+    pub const fn keeping(mut self) -> Self {
+        self.keep = Keep::All;
         self
     }
 
@@ -196,8 +197,8 @@ pub enum Event {
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
     /// again there at the earliest: a member that lets old blocks go
-    /// ([`Config::shedding`]) starts again from the sub-DAG that
-    /// committed the height ([`Step::base`]).
+    /// (any but one of [`Config::keeping`]) starts again from the
+    /// sub-DAG that committed the height ([`Step::base`]).
     Saved(Height),
 }
 
@@ -591,9 +592,9 @@ impl Core {
     /// The commands that the blocks of `subdag` carry, in the order they
     /// run: a block's own, or the parcel it names, as one command. Those
     /// of the blocks and parcels this member holds, which are all of them
-    /// for a sub-DAG it committed: one that lets old blocks go
-    /// ([`Config::shedding`]) holds them until the event after the one
-    /// that committed the sub-DAG.
+    /// for a sub-DAG it committed: one that lets old blocks go (any but
+    /// one of [`Config::keeping`]) holds them until the event after the
+    /// one that committed the sub-DAG.
     pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = &[u8]> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {

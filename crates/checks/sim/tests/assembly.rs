@@ -379,7 +379,7 @@ mod dag {
             // the state of a checkpoint: the floors are deep enough that
             // none does here.
             let depth = Depth::new(16);
-            let mut assembly = Assembly::shedding(seed, members, weather(&mut rng), depth).unwrap();
+            let mut assembly = Assembly::reaching(seed, members, weather(&mut rng), depth).unwrap();
             let liar = NodeId::new(rng.between(1, members));
             assembly.two_faced(liar).unwrap();
             for phase in 0..PHASES {
@@ -429,7 +429,7 @@ mod dag {
             let mut rng = Rng::new(seed);
             let members = 4;
             let depth = Depth::new(4);
-            let mut assembly = Assembly::shedding(seed, members, weather(&mut rng), depth).unwrap();
+            let mut assembly = Assembly::reaching(seed, members, weather(&mut rng), depth).unwrap();
             // One member hears nothing while the others commit height
             // after height, and let go of the blocks before.
             let late = NodeId::new(rng.between(1, members));
