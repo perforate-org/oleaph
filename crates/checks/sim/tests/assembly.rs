@@ -263,6 +263,30 @@ mod dag {
     }
 
     #[test]
+    fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
+        let ticks = |silent: [u64; 2]| {
+            let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();
+            for member in silent {
+                assembly.isolate(NodeId::new(member));
+            }
+            // Seven rounds, each member's turn to lead once, and one
+            // more to be past the last of them.
+            let mut ticks = 0_u64;
+            while assembly.round(NodeId::new(1)).unwrap() < Round::new(8) {
+                assembly.run(1).unwrap();
+                ticks += 1;
+            }
+            ticks
+        };
+        // Between two silent leaders apart a slot commits, and the wait
+        // for each is the first, four ticks. Two in a row: no slot
+        // commits between, and the second wait is eight.
+        let apart = ticks([3, 6]);
+        let together = ticks([3, 4]);
+        assert_eq!(together, apart + 4, "{together} and {apart} ticks");
+    }
+
+    #[test]
     fn a_member_back_among_resting_ones_is_sent_what_it_missed() {
         let mut assembly = Assembly::resting(0, 4, Weather::default()).unwrap();
         let away = NodeId::new(3);

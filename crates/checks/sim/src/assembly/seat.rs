@@ -2,6 +2,7 @@
 //! keeps for it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Block, BlockId, Certificate, Config, Core, Event, Message, Reach, Round,
@@ -269,10 +270,17 @@ impl Seat {
                 .filter(|id| self.wanted.insert(*id))
                 .collect();
             // A timer that runs already for the round runs on.
-            if let Some(round) = step.timer()
-                && self.timer.is_none_or(|(waited, _)| waited != round)
+            if let Some(wait) = step.timer()
+                && self
+                    .timer
+                    .is_none_or(|(waited, _)| waited.ne(&wait.round()))
             {
-                self.timer = Some((round, now.saturating_add(patience)));
+                // The first wait lasts `patience`, the longest eight
+                // times that.
+                let first = Duration::from_nanos(patience);
+                let lasts = wait.lasts(first, first.saturating_mul(8)).as_nanos();
+                let ticks = u64::try_from(lasts).unwrap_or(u64::MAX);
+                self.timer = Some((wait.round(), now.saturating_add(ticks)));
             }
             self.agree(&step, record)?;
             made.extend(step.made().iter().cloned());
