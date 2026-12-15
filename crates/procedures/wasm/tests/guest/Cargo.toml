@@ -1,0 +1,22 @@
+[package]
+name = "oleaph-wasm-guest"
+description = "Procedures the tests of oleaph-wasm call: built to tests/guest.wasm by tests/guest/build.sh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Built for wasm32-unknown-unknown on its own, apart from the workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

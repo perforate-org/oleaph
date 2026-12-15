@@ -1,0 +1,26 @@
+[package]
+name = "oleaph-wasm"
+description = "Wasm procedures for OleaphDB: components of the oleaph:db world, run as a shard applies a call, alike on every replica"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-storage.workspace = true
+thiserror.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "call"
+harness = false
+
+[lints]
+workspace = true

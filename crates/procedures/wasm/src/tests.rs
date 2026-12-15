@@ -1,0 +1,204 @@
+use std::sync::Arc;
+
+use oleaph_storage::{
+    Access, Call, Command, Deadline, Digest, KvState, Language, Outcome, Version, interpret_with,
+};
+
+use super::{Limits, Wasm};
+
+/// The procedures of `tests/guest/src/lib.rs`, built by its `build.sh`.
+const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
+
+/// Every test of this process runs procedures with the same interpreter:
+/// ten million fuel, 4 MiB of memory, four calls at once.
+fn interpreting() {
+    let wasm = Wasm::new(Limits::new(10_000_000, 4 << 20, 4)).unwrap();
+    let _given = interpret_with(Language::Wasm, Arc::new(wasm));
+}
+
+fn call(procedure: &str, names: &[&str], args: &[&str]) -> Call {
+    let words = |words: &[&str]| words.iter().map(|word| word.as_bytes().to_vec()).collect();
+    Call::procedure(
+        Digest::of(GUEST),
+        procedure.as_bytes().to_vec(),
+        words(names),
+        words(args),
+    )
+    .with_body(GUEST.to_vec())
+}
+
+fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
+    interpreting();
+    state
+        .apply(Version::new(version), Command::Call(call))
+        .unwrap_or_else(|never| match never {})
+}
+
+fn called(at: u64, reply: &[u8]) -> Outcome {
+    Outcome::Called {
+        at: Version::new(at),
+        reply: reply.to_vec(),
+    }
+}
+
+/// The reply of `procedure` run on a new state.
+fn run(procedure: &str, names: &[&str], args: &[&str]) -> Outcome {
+    apply(&mut KvState::default(), 1, call(procedure, names, args))
+}
+
+#[test]
+fn a_procedure_replies_with_its_arguments() {
+    assert_eq!(run("echo", &[], &["a", "b"]), called(1, b"ab"));
+}
+
+#[test]
+fn a_procedure_sees_its_own_writes_and_the_next_sees_them_too() {
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call("set-get", &["k"], &["v"])),
+        called(1, b"v")
+    );
+    assert_eq!(
+        apply(&mut state, 2, call("add", &["k"], &["5"])),
+        called(2, b"5")
+    );
+    assert_eq!(
+        apply(&mut state, 3, call("add", &["k"], &["-2"])),
+        called(3, b"3"),
+        "the sum of the call before"
+    );
+    assert_eq!(
+        apply(&mut state, 4, call("take", &["k"], &[])),
+        called(4, b"v")
+    );
+    assert_eq!(
+        apply(&mut state, 5, call("take", &["k"], &[])),
+        called(5, b""),
+        "taken"
+    );
+}
+
+#[test]
+fn an_add_refuses_what_is_no_integer_or_would_overflow() {
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call("set-get", &["k"], &["v"])),
+        called(1, b"v")
+    );
+    assert_eq!(
+        apply(&mut state, 2, call("add", &["k"], &["1", ""])),
+        called(2, b"refused: not an integer")
+    );
+    let most = i64::MAX.to_string();
+    assert_eq!(
+        apply(&mut state, 3, call("add", &["k"], &[&most])),
+        called(3, most.as_bytes())
+    );
+    assert_eq!(
+        apply(&mut state, 4, call("add", &["k"], &["1"])),
+        called(4, b"refused: overflow")
+    );
+}
+
+#[test]
+fn entries_list_a_names_keys_in_order() {
+    assert_eq!(run("entries", &["k"], &[]), called(1, b"aabb"));
+}
+
+#[test]
+fn a_failed_procedure_writes_nothing() {
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call("write-then-fail", &["k"], &[])),
+        called(1, b"failed on purpose")
+    );
+    assert_eq!(
+        apply(&mut state, 2, call("take", &["k"], &[])),
+        called(2, b""),
+        "the failed write"
+    );
+}
+
+#[test]
+fn a_procedure_reaches_only_the_names_it_declares() {
+    assert_eq!(run("stray", &["k"], &[]), called(1, b"refused: undeclared"));
+}
+
+#[test]
+fn a_query_may_not_write() {
+    let query = call("set-get", &["k"], &["v"]).with_access(Access::Read);
+    assert_eq!(
+        apply(&mut KvState::default(), 1, query),
+        called(1, b"refused: read-only")
+    );
+}
+
+#[test]
+fn the_clock_is_the_shards() {
+    interpreting();
+    let outcome = KvState::default()
+        .apply_at(
+            Version::new(1),
+            Deadline::new(1_234),
+            Command::Call(call("now", &[], &[])),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(outcome, called(1, b"1234"));
+}
+
+#[test]
+fn a_nan_is_canonical() {
+    assert_eq!(
+        run("nan", &[], &[]),
+        called(1, &0x7FF8_0000_0000_0000_u64.to_be_bytes()),
+        "the canonical quiet NaN, whatever the machine makes"
+    );
+}
+
+#[test]
+fn a_procedure_runs_until_its_fuel_ends() {
+    assert_eq!(
+        run("spin", &[], &[]),
+        called(1, b"ERR the procedure ran out of fuel")
+    );
+}
+
+#[test]
+fn a_procedure_holds_no_more_memory_than_it_may() {
+    let Outcome::Called { reply, .. } = run("grow", &[], &[]) else {
+        panic!("a call that trapped still replies");
+    };
+    assert!(reply.starts_with(b"ERR the procedure trapped"), "{reply:?}");
+}
+
+#[test]
+fn what_is_no_component_or_names_no_procedure_fails() {
+    let not_component = Call::procedure(
+        Digest::of(b"nothing"),
+        b"echo".to_vec(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .with_body(b"nothing".to_vec());
+    assert_eq!(
+        apply(&mut KvState::default(), 1, not_component),
+        called(
+            1,
+            b"ERR the body is not a component of oleaph:db procedures"
+        )
+    );
+    assert_eq!(run("missing", &[], &[]), called(1, b"no such procedure"));
+    let unnamed = Call::procedure(Digest::of(GUEST), vec![0xFF], Vec::new(), Vec::new())
+        .with_body(GUEST.to_vec());
+    assert_eq!(
+        apply(&mut KvState::default(), 1, unnamed),
+        called(1, b"ERR the procedure's name is not UTF-8")
+    );
+}
+
+#[test]
+fn a_wasm_interpreter_registers_no_lua_library() {
+    let wasm = Wasm::new(Limits::default()).unwrap();
+    assert!(oleaph_storage::Interpret::register(&wasm, b"lib").is_err());
+    assert!(format!("{wasm:?}").starts_with("Wasm"), "debug");
+}
