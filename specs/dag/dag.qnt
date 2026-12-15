@@ -105,6 +105,11 @@ module dag {
   const Drains: bool
   /// The commands the clients may submit.
   const Commands: int
+  /// How many blocks with commands of one author may wait for a leader
+  /// block that commits to reach them (`Quota`): its blocks carry none
+  /// while that many do. The bytes they come to, which the code counts
+  /// the same way, are left out here.
+  const Window: int
 
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
   pure val N: int = Replicas.size()
@@ -298,14 +303,56 @@ module dag {
     b.round >= 3 or content.claims == NoClaims,
   }
 
+  /// `b` and its author's blocks it comes after: each block after its
+  /// author's of the round before that it refers to.
+  def chain(b: Block): Set[Block] =
+    range(0, MaxRound).foldl({ reach: Set(b), front: Set(b) }, (acc, _) => {
+      val older = acc.front.fold(Set(), (found, x) =>
+        found.union(refs(x).filter(p => p.author == x.author and p.round == x.round - 1)))
+      { reach: acc.reach.union(older), front: older }
+    }).reach
+
+  /// The blocks of `author` that the leader blocks which `claims` claim
+  /// committed refer to: what those sweep up of its blocks.
+  def sweptBy(author: str, claims: int -> Claim): Set[Block] =
+    0.to(Ranks - 1).fold(Set(), (found, k) =>
+      match claims.get(k) {
+        | CertCommit(t) => if (blocks.keys().contains(t)) found.union(refs(t).filter(p => p.author == author)) else found
+        | CertSkip => found
+        | NoClaim => found
+      })
+
+  /// The blocks with commands of an author that wait, as of its block
+  /// with `claims` after `own`: those among `own` and the blocks it comes
+  /// after that are later than the last of them swept up, by a leader
+  /// block that one of them or the new block claims committed. Every
+  /// member checks those claims and reads the same references, so all
+  /// count alike, whatever each has committed. A block the author made
+  /// beside these is another's count: one swept up frees none of these.
+  def waiting(own: Block, claims: int -> Claim): Set[Block] = {
+    val before = chain(own)
+    val swept = before
+      .fold(sweptBy(own.author, claims), (found, c) => found.union(sweptBy(c.author, blocks.get(c).claims)))
+      .intersect(before)
+    val free = swept.fold(0, (most, p) => if (p.round > most) p.round else most)
+    before.filter(c => c.round > free and blocks.get(c).load)
+  }
+
+  /// Whether a block with `claims` after `own` may carry commands.
+  def affords(own: Block, claims: int -> Claim): bool = waiting(own, claims).size() < Window
+
   /// Whether a member with `dag` takes `b` in: it holds what `b` refers
-  /// to and a quorum's blocks of the round before, and each claim of `b`
-  /// is true of its own DAG.
+  /// to and a quorum's blocks of the round before, each claim of `b` is
+  /// true of its own DAG, and `b` carries no commands while too many of
+  /// its author's wait.
   def acceptable(dag: Set[Block], b: Block): bool = and {
     wellFormed(b, blocks.get(b)),
     refs(b).subseteq(dag),
     b.round < 2 or authors(dag.filter(p => p.round == b.round - 1)).size() >= Quorum,
     0.to(Ranks - 1).forall(k => holds(dag, { round: b.round - 2, rank: k }, claimOf(b, k))),
+    not(blocks.get(b).load) or refs(b)
+      .filter(p => p.author == b.author and p.round == b.round - 1)
+      .forall(own => affords(own, blocks.get(b).claims)),
   }
 
   /// `dag` with the blocks of `bs` a member with it takes in, each once
@@ -502,7 +549,7 @@ module dag {
       content: {
         refs: referred(s.seen, block(v, s.round), r, pick),
         claims: claimsIn(s.seen, r),
-        load: s.pending,
+        load: s.pending and affords(block(v, s.round), claimsIn(s.seen, r)),
         ledger: s.applied,
       },
     }
@@ -518,7 +565,7 @@ module dag {
       ...replicas.get(v),
       round: replicas.get(v).round + 1,
       seen: replicas.get(v).seen.union(Set(proposal(v, pick).block)),
-      pending: false,
+      pending: replicas.get(v).pending and not(proposal(v, pick).content.load),
     })),
     outputs' = outputs,
     ways' = ways,
@@ -658,7 +705,9 @@ module dag {
       faultyPropose(b, {
         refs: referred(dag, own, b.round, pick),
         claims: if (claiming) claimsIn(dag, b.round) else NoClaims,
-        load: false,
+        // With commands where the clients have some, by `pick`, so that
+        // the evaluator has no more choices to go through.
+        load: Commands > 0 and pick == 1,
         // The ledger a correct member has applied, or one that is none:
         // by `drop`, so that the evaluator has no more choices to go
         // through.
@@ -717,6 +766,13 @@ module dag {
       certified(blocks.keys(), ledger) implies Correct.forall(v => consistent(ledger, replicas.get(v).applied))
     )
 
+  /// No more blocks with commands of an author wait than may, as of any
+  /// block a correct member holds.
+  val rationed: bool =
+    kept.forall(b => refs(b).filter(p => p.author == b.author and p.round == b.round - 1).forall(own =>
+      waiting(own, blocks.get(b).claims).size() + (if (blocks.get(b).load) 1 else 0) <= Window
+    ))
+
   /// Whether no correct member has a step left but a client's: each
   /// holds every block the correct members made, has applied what its
   /// DAG commits, and may not propose.
@@ -736,7 +792,9 @@ module dag {
   val drains: bool =
     (Drains and Correct.forall(v => replicas.get(v).round < MaxRound) and calm) implies Correct.forall(v => served(v))
 
-  val safety: bool = and {
+  /// What the model checker is given: `rationed` walks back from every
+  /// block held, which it has not the memory for.
+  val sound: bool = and {
     agreement,
     ordered,
     proposesOnce,
@@ -745,6 +803,8 @@ module dag {
     certifiedTrue,
     drains,
   }
+
+  val safety: bool = sound and rationed
 
   // ------------------------------------------------------------------
   // States worth reaching
@@ -791,6 +851,7 @@ module n4f1 {
     Leaders = turns(Four, 6, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1002,6 +1063,7 @@ module n4f1d {
     Leaders = turns(Four, 6, 1),
     Drains = true,
     Commands = 2,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1092,6 +1154,137 @@ module n4f1d {
       .expect(not(certified(blocks.keys(), List(block("n1", 1)))) and safety)
 }
 
+/// n4f1 where two blocks with commands of one author may wait, with
+/// commands to submit.
+module n4f1w {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1"),
+    F = 1,
+    P = 1,
+    MaxRound = 6,
+    Ranks = 1,
+    Leaders = turns(Four, 6, 1),
+    Drains = false,
+    Commands = 6,
+    Window = 2,
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  pure val All: Set[str] = Set("n2", "n3", "n4")
+  def carries(b: Block): bool = blocks.get(b).load
+
+  /// n2 is given a command before each round. Its blocks of rounds 1
+  /// and 2 carry one each. Its block of round 3 claims the slot of round
+  /// 1 skipped, which sweeps up nothing: it carries none, and n2 holds
+  /// the command still. Its block of round 4 claims its own of round 2
+  /// committed, which refers to its block of round 1: one waits, and it
+  /// carries the command. Its block of round 5 claims n3's of round 3
+  /// committed, which refers to its block of round 2, and carries the
+  /// next. n4's of round 4 refers to its block of round 3: those of
+  /// rounds 4 and 5 wait, and its block of round 6 carries none.
+  run aMemberWithCommandsWaitsForTheLeadersTest =
+    init
+      .then(submit("n2"))
+      .then(propose(All, 0))
+      .then(take(All, at(1, All)))
+      .then(submit("n2"))
+      .then(propose(All, 0))
+      .then(take(All, at(2, All)))
+      .expect(carries(block("n2", 1)) and carries(block("n2", 2)) and not(replicas.get("n2").pending))
+      .then(submit("n2"))
+      .then(propose(All, 0))
+      .then(take(All, at(3, All)))
+      .expect(claimOf(block("n2", 3), 0) == CertSkip)
+      .expect(not(carries(block("n2", 3))) and replicas.get("n2").pending)
+      .then(propose(All, 0))
+      .then(take(All, at(4, All)))
+      .expect(claimOf(block("n2", 4), 0) == CertCommit(block("n2", 2)))
+      .expect(carries(block("n2", 4)) and not(replicas.get("n2").pending))
+      .then(submit("n2"))
+      .then(propose(All, 0))
+      .then(take(All, at(5, All)))
+      .expect(carries(block("n2", 5)))
+      .then(submit("n2"))
+      .then(propose(All, 0))
+      .then(take(All, at(6, All)))
+      .expect(not(carries(block("n2", 6))) and replicas.get("n2").pending)
+      .expect(All.forall(v => replicas.get(v).seen.contains(block("n2", 6))) and safety)
+
+  /// A block of n1 with commands, after `own`, that claims `claims`.
+  action laden(b: Block, past: Set[Block], claims: int -> Claim): bool =
+    faultyPropose(b, { refs: past, claims: claims, load: true, ledger: List() })
+
+  /// n1's blocks of rounds 1 and 2 carry commands. No member takes in
+  /// its block of round 3 with more, which claims nothing; each takes in
+  /// the one without. Nor one of round 4 with more that claims nothing:
+  /// but the one that claims n2's block of round 2 committed, which
+  /// refers to n1's of round 1. After that one, its block of round 5
+  /// carries commands and claims nothing: what a block claimed counts
+  /// for those after it.
+  run aBlockWithCommandsIsRefusedWhileTwoWaitTest = {
+    val swept = 0.to(0).mapBy(_ => CertCommit(block("n2", 2)))
+    val third = Set(second("n1", 3), block("n3", 3))
+    init
+      .then(laden(block("n1", 1), Set(block("n1", 0)), NoClaims))
+      .then(propose(All, 0))
+      .then(take(All, at(1, Replicas)))
+      .then(laden(block("n1", 2), Set(block("n1", 1)), NoClaims))
+      .then(propose(All, 0))
+      .then(take(All, at(2, Replicas)))
+      .expect(All.forall(v => replicas.get(v).seen.contains(block("n1", 2))))
+      .then(laden(block("n1", 3), Set(block("n1", 2), block("n2", 2)), NoClaims))
+      .then(faulty(second("n1", 3), Set(block("n1", 2), block("n2", 2))))
+      .then(propose(All, 0))
+      .then(take(All, at(3, Replicas).union(Set(second("n1", 3)))))
+      .expect(All.forall(v => not(replicas.get(v).seen.contains(block("n1", 3)))))
+      .expect(All.forall(v => replicas.get(v).seen.contains(second("n1", 3))))
+      .then(laden(block("n1", 4), third, NoClaims))
+      .then(faultyPropose(second("n1", 4), bare(third, swept)))
+      .then(propose(All, 0))
+      .then(take(All, at(4, Replicas).union(Set(second("n1", 4)))))
+      .expect(All.forall(v => not(replicas.get(v).seen.contains(block("n1", 4)))))
+      .expect(All.forall(v => replicas.get(v).seen.contains(second("n1", 4))))
+      .then(laden(block("n1", 5), at(4, All).union(Set(second("n1", 4))), NoClaims))
+      .then(take(All, at(5, Replicas)))
+      .expect(All.forall(v => replicas.get(v).seen.contains(block("n1", 5))) and safety)
+  }
+
+  /// n1 makes two blocks of rounds 1 and 2, all with commands, and the
+  /// members take in the second ones first: n2's block of round 2
+  /// refers to the second of round 1. Of n1's blocks of round 4 that
+  /// claim n2's committed, the members take in the one with commands
+  /// after the second ones, of which one is swept up, and not the one
+  /// after the first ones, of which two wait.
+  run theBlocksBesideThoseSweptUpWaitTest = {
+    val swept = 0.to(0).mapBy(_ => CertCommit(block("n2", 2)))
+    val third = { author: "n1", round: 3, version: 1 }
+    init
+      .then(laden(second("n1", 1), Set(block("n1", 0)), NoClaims))
+      .then(propose(All, 0))
+      .then(take(All, at(1, All).union(Set(second("n1", 1)))))
+      .then(laden(block("n1", 1), Set(block("n1", 0)), NoClaims))
+      .then(laden(block("n1", 2), Set(block("n1", 1)), NoClaims))
+      .then(laden(second("n1", 2), Set(second("n1", 1)), NoClaims))
+      .then(propose(All, 1))
+      .expect(refs(block("n2", 2)).contains(second("n1", 1)))
+      .then(take(All, at(2, Replicas).union(Set(block("n1", 1), second("n1", 2)))))
+      .then(faulty(block("n1", 3), Set(block("n1", 2), block("n2", 2))))
+      .then(faulty(third, Set(second("n1", 2), block("n2", 2))))
+      .then(propose(All, 1))
+      .then(take(All, at(3, Replicas).union(Set(third))))
+      .then(laden(block("n1", 4), Set(block("n1", 3), block("n3", 3)), swept))
+      .then(laden(second("n1", 4), Set(third, block("n3", 3)), swept))
+      .then(propose(All, 1))
+      .then(take(All, at(4, Replicas).union(Set(second("n1", 4)))))
+      .expect(All.forall(v => replicas.get(v).seen.contains(block("n1", 3))))
+      .expect(All.forall(v => not(replicas.get(v).seen.contains(block("n1", 4)))))
+      .expect(All.forall(v => replicas.get(v).seen.contains(second("n1", 4))) and safety)
+  }
+}
+
 /// n4f1 without faults: every run is of correct members.
 module n4f0 {
   import schedule.*
@@ -1105,6 +1298,7 @@ module n4f0 {
     Leaders = turns(Four, 6, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1123,6 +1317,7 @@ module n4f1k2 {
     Leaders = turns(Four, 5, 2),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1142,6 +1337,7 @@ module n4f1v {
     Leaders = turns(Four, 6, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1254,6 +1450,7 @@ module n4f1p0 {
     Leaders = turns(Four, 5, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1322,6 +1519,7 @@ module n6f1 {
     Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6"), 4, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1359,6 +1557,7 @@ module n7f2 {
     Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6", "n7"), 4, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1400,6 +1599,7 @@ module n9f2 {
     Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"), 3, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -1420,6 +1620,7 @@ module n4f2 {
     Leaders = turns(Four, 2, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run twoFaultsBreakSafetyTest = {
@@ -1460,6 +1661,7 @@ module n4f1p2 {
     Leaders = turns(Four, 2, 1),
     Drains = false,
     Commands = 0,
+    Window = 16,
   ).*
 
   run tooLargeAPBreaksSafetyTest = {

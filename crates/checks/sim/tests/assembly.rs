@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Command, Decision, Round, Scores, Subdag};
+use oleaph_bft::dag::{Command, Decision, Quota, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -49,6 +49,17 @@ fn resting_seeds() -> Vec<u64> {
 /// ticks late.
 fn weather(rng: &mut Rng) -> Weather {
     Weather::new(rng.between(0, 300), rng.between(0, 5))
+}
+
+/// Runs `assembly` until `count` commands have run: as long as a
+/// whole network is given at most, which may be slow.
+fn run_all(assembly: &mut Assembly, count: usize) {
+    for _ in (0..CALM).step_by(10) {
+        if assembly.commands().len().ge(&count) {
+            return;
+        }
+        assembly.run(10).unwrap();
+    }
 }
 
 /// Runs `assembly` and checks that it commits more than it had.
@@ -136,6 +147,30 @@ mod dag {
                 "{members} members send {carried} blocks, {once} once to each"
             );
         }
+    }
+
+    #[test]
+    fn a_member_given_more_commands_than_may_wait_runs_them_all_in_order() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = *rng.pick(&[4, 7]).unwrap();
+            // Two blocks with commands of a member wait for the leaders
+            // at most: its next carry none, and the others take in none
+            // of its that does.
+            let quota = Quota::new(2, 1 << 30);
+            let mut assembly = Assembly::rationed(seed, members, weather(&mut rng), quota).unwrap();
+            // One every tick, to a member that makes a block every few:
+            // each of its blocks that may carries those that came since.
+            let member = NodeId::new(rng.between(1, members));
+            let given: Vec<Command> = (0..PHASE).map(command).collect();
+            for command in &given {
+                assembly.submit(member, command.clone()).unwrap();
+                assembly.run(1).unwrap();
+            }
+            run_all(&mut assembly, given.len());
+            assert_eq!(assembly.commands(), given, "seed {seed}");
+        })
+        .unwrap();
     }
 
     #[test]

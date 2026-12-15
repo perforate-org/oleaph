@@ -109,6 +109,8 @@ pub struct Header {
     round: Round,
     refs: BTreeSet<BlockId>,
     claims: BTreeMap<Rank, Claim>,
+    /// How many bytes of commands it carries, if any.
+    load: Option<u32>,
 }
 
 impl Header {
@@ -126,7 +128,15 @@ impl Header {
             round,
             refs: refs.into_iter().collect(),
             claims: claims.into_iter().collect(),
+            load: None,
         }
+    }
+
+    /// The same block, which carries `bytes` of commands.
+    #[must_use]
+    pub const fn carrying(mut self, bytes: u32) -> Self {
+        self.load = Some(bytes);
+        self
     }
 
     /// `author`'s block of round 0.
@@ -136,6 +146,7 @@ impl Header {
             round: Round::FIRST,
             refs: BTreeSet::new(),
             claims: BTreeMap::new(),
+            load: None,
         }
     }
 
@@ -165,6 +176,13 @@ impl Header {
     /// What it claims, by the rank of the slot.
     pub fn claims(&self) -> impl Iterator<Item = (Rank, Claim)> + '_ {
         self.claims.iter().map(|(rank, claim)| (*rank, *claim))
+    }
+
+    /// How many bytes of commands it carries: `None` for a block that
+    /// carries none.
+    #[must_use]
+    pub const fn load(&self) -> Option<u32> {
+        self.load
     }
 
     /// What it claims of the slot of `rank`, two rounds before it.

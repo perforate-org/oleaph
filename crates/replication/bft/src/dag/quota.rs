@@ -1,0 +1,130 @@
+//! How far a member's commands may run ahead of what commits.
+//!
+//! A block's commands wait in every member's memory until a leader
+//! block that commits reaches the block. A member whose blocks carry
+//! commands faster than the leaders commit them would fill that memory,
+//! so its blocks carry none once too many wait (`Window` in
+//! `specs/dag/dag.qnt`), and the others take in none that does.
+//!
+//! Every member counts alike, from the blocks alone: an author's
+//! commands wait from the last of its blocks that a leader block refers
+//! to which a later block of the author claims committed. The claim is
+//! one every member checks, and the leader block names what it swept
+//! up, so no member's own view of what is committed comes into it.
+
+use super::{BlockId, Round};
+
+/// How many of a member's commands may wait at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    blocks: u64,
+    bytes: u64,
+}
+
+impl Quota {
+    /// At most `blocks` blocks with commands, of `bytes` bytes in all.
+    #[must_use]
+    pub const fn new(blocks: u64, bytes: u64) -> Self {
+        Self { blocks, bytes }
+    }
+}
+
+impl Default for Quota {
+    /// Sixteen blocks, of 4 MiB in all.
+    fn default() -> Self {
+        Self::new(16, 4 * 1024 * 1024)
+    }
+}
+
+/// Commands: the blocks that carry them, and their bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Load {
+    blocks: u64,
+    bytes: u64,
+}
+
+/// What a block's author has made and seen swept up, as of the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Tally {
+    /// Its author's block of the round before.
+    own: Option<BlockId>,
+    /// The commands of its author's blocks up to this one.
+    made: Load,
+    /// Of those, the commands up to the last block swept up.
+    swept: Load,
+    /// The round of that block.
+    free: Round,
+}
+
+impl Tally {
+    /// The tally of a block of round 0.
+    pub(super) const FIRST: Self = Self {
+        own: None,
+        made: Load {
+            blocks: 0,
+            bytes: 0,
+        },
+        swept: Load {
+            blocks: 0,
+            bytes: 0,
+        },
+        free: Round::FIRST,
+    };
+
+    /// The tally of the block after `own`, whose tally is `self`,
+    /// before what the block claims and carries.
+    pub(super) const fn after(self, own: BlockId) -> Self {
+        Self {
+            own: Some(own),
+            ..self
+        }
+    }
+
+    /// The block's author's block of the round before.
+    pub(super) const fn own(self) -> Option<BlockId> {
+        self.own
+    }
+
+    /// The commands of the author's blocks up to the block.
+    pub(super) const fn made(self) -> Load {
+        self.made
+    }
+
+    /// Notes that a leader block the block claims committed refers to
+    /// the author's block of `round`, up to which its blocks carry
+    /// `made`.
+    pub(super) fn sweep(&mut self, round: Round, made: Load) {
+        // The later of the two: one block of a round is among those the
+        // block comes after.
+        let swept = [(self.free, self.swept), (round, made)];
+        if let Some((free, load)) = swept.into_iter().max_by_key(|(of, _)| *of) {
+            self.free = free;
+            self.swept = load;
+        }
+    }
+
+    /// How many bytes of commands the block may carry within `quota`:
+    /// `None` when it may carry none, however few.
+    pub(super) fn room(self, quota: Quota) -> Option<u64> {
+        let blocks = self.made.blocks.saturating_sub(self.swept.blocks);
+        let bytes = self.made.bytes.saturating_sub(self.swept.bytes);
+        blocks
+            .lt(&quota.blocks)
+            .then(|| quota.bytes.checked_sub(bytes))
+            .flatten()
+    }
+
+    /// Notes that the block carries `bytes` of commands, if it may
+    /// within `quota`: `None` if it may not.
+    pub(super) fn carry(self, bytes: u32, quota: Quota) -> Option<Self> {
+        let bytes = u64::from(bytes);
+        let _room = self.room(quota).filter(|room| bytes.le(room))?;
+        Some(Self {
+            made: Load {
+                blocks: self.made.blocks.saturating_add(1),
+                bytes: self.made.bytes.saturating_add(bytes),
+            },
+            ..self
+        })
+    }
+}
