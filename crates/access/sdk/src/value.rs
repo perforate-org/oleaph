@@ -130,6 +130,11 @@ mod tests {
         );
         assert!(bool::from_bytes(b"1".to_vec()).unwrap(), "one");
         assert_eq!(
+            (true.to_bytes(), false.to_bytes()),
+            (b"1".to_vec(), b"0".to_vec()),
+            "truths"
+        );
+        assert_eq!(
             bool::from_bytes(b"2".to_vec()),
             Err(Malformed::Truth),
             "two"
