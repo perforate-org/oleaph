@@ -271,7 +271,9 @@ impl Seat {
                 .collect();
             // A timer that runs already for the round runs on.
             if let Some(wait) = step.timer()
-                && self.timer.is_none_or(|(waited, _)| waited != wait.round())
+                && self
+                    .timer
+                    .is_none_or(|(waited, _)| waited.ne(&wait.round()))
             {
                 // The first wait lasts `patience`, the longest eight
                 // times that.
