@@ -405,6 +405,10 @@ mod dag {
                     .map(|round| assembly.holds(member, Round::new(round)))
                     .sum();
                 assert_eq!(old, 0, "seed {seed}: {member} keeps {old} old blocks");
+                let new = assembly.holds(member, last);
+                assert!(new > 0, "seed {seed}: {member} holds its last");
+                let stranger = NodeId::new(members + 1);
+                assert_eq!(assembly.holds(stranger, last), 0, "no such member");
             }
         })
         .unwrap();
