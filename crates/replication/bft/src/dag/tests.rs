@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::{
-    BlockId, Cited, Claim, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal,
-    Rota, Round, Scores, Shelf, Slot, Turns,
+    Base, BlockId, Cited, Claim, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota,
+    Refusal, Rota, Round, Scores, Shelf, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
@@ -1070,10 +1071,11 @@ fn a_dag_lets_go_of_the_rounds_its_holder_keeps_none_of_but_its_own_last() {
     let mut member = shallow();
     three(&mut member, 1..=4);
     member.take(of(4, 1), &[of(4, 0)]);
-    assert_eq!(member.dag.forget(of(4, 1)), [], "it keeps every round");
-    // Past a leader block of round 8 it keeps the rounds from 3 on.
-    member.dag.commit(Round::new(8));
-    let mut gone = member.dag.forget(of(4, 1));
+    let none = member.dag.forget(Round::new(5), of(4, 1));
+    assert_eq!(none, [], "it keeps every round");
+    // Past a leader block of round 8 a member keeps the rounds from 3
+    // on.
+    let mut gone = member.dag.forget(Round::new(8), of(4, 1));
     gone.sort_unstable();
     let mut old: Vec<BlockId> = (1..=4).map(|author| of(author, 0)).collect();
     old.extend((1..=2).flat_map(|round| (1..=3).map(move |author| of(author, round))));
@@ -1088,7 +1090,7 @@ fn a_dag_lets_go_of_the_rounds_its_holder_keeps_none_of_but_its_own_last() {
         .abreast(of(4, 1), |ids| ids.first().copied())
         .unwrap();
     assert_eq!(next.cited().collect::<Vec<_>>(), [cited(of(4, 1))]);
-    assert_eq!(member.dag.forget(of(4, 1)), [], "once");
+    assert_eq!(member.dag.forget(Round::new(8), of(4, 1)), [], "once");
 }
 
 #[test]
@@ -1173,4 +1175,75 @@ fn a_block_under_its_leaders_floor_is_in_no_sub_dag() {
             .iter()
             .all(|subdag| !subdag.blocks().contains(&of(4, 2)))
     );
+}
+
+#[test]
+fn a_base_is_the_ledger_as_of_a_height_without_what_came_later_or_is_kept_no_more() {
+    let mut member = shallow();
+    for round in 1..=12 {
+        grow(&mut member, round);
+    }
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(12));
+    let laden = [of(1, 2), of(2, 5), of(3, 8), of(4, 9)];
+    let laden = Loads(laden.into_iter().map(|block| (block, Time::ZERO)).collect());
+    let mut ledger = Ledger::new(turns(), member.tolerance);
+    let committed = ledger.commit(&member.dag, &laden, &decided);
+    let heights: Vec<Option<u64>> = committed
+        .iter()
+        .map(|subdag| subdag.height().map(Height::get))
+        .collect();
+    assert_eq!(heights[0], None, "{heights:?}");
+    assert_eq!(ledger.height(), Height::new(4), "{heights:?}");
+    // No base of a sub-DAG that is no height.
+    assert_eq!(
+        ledger.base(&member.dag, &committed[0], &committed[1..]),
+        None
+    );
+    let at = committed
+        .iter()
+        .position(|subdag| subdag.height() == Some(Height::new(3)))
+        .unwrap();
+    let base = ledger
+        .base(&member.dag, &committed[at], &committed[at + 1..])
+        .unwrap();
+    assert_eq!(base.slot(), committed[at].slot());
+    assert_eq!(base.height(), Height::new(3));
+    // A ledger that goes on from it commits what the first did after.
+    let mut again = Ledger::new(turns(), member.tolerance).resumed(&base);
+    assert_eq!(again.height(), Height::new(3));
+    let round = base.slot().round().get();
+    for id in committed[..=at].iter().flat_map(Subdag::blocks) {
+        let kept = member.dag.get(*id).unwrap().round().get() + 6 > round;
+        assert_eq!(again.holds(*id), kept, "of the rounds kept alone");
+    }
+    let later = &committed[at + 1..];
+    assert!(!later.is_empty());
+    assert!(
+        later
+            .iter()
+            .flat_map(Subdag::blocks)
+            .all(|id| !again.holds(*id))
+    );
+    let after: Vec<(Slot, Decision)> = decided
+        .iter()
+        .filter(|(slot, _)| *slot > base.slot())
+        .copied()
+        .collect();
+    assert_eq!(again.commit(&member.dag, &laden, &after), later);
+    // It reads back as it was written.
+    let mut bytes = Vec::new();
+    base.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(Base::decode(&mut reader), Ok(base));
+    assert_eq!(reader.remaining(), 0);
+    // A rank that is none, or bytes that end early, are no base.
+    let mut ranked = bytes.clone();
+    ranked[8] = u8::MAX;
+    assert!(Base::decode(&mut Reader::new(&ranked)).is_err());
+    for cut in 0..bytes.len() {
+        assert!(
+            Base::decode(&mut Reader::new(&bytes[..cut])).is_err(),
+            "{cut}"
+        );
+    }
 }

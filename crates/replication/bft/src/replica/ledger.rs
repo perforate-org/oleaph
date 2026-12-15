@@ -249,25 +249,29 @@ impl Depot {
         ledger.resume(height, &state)
     }
 
-    /// Keeps the state of `ledger` if a checkpoint falls at its height.
+    /// Keeps the state of `ledger` if a checkpoint falls at its height,
+    /// and returns the height of the state before it, once that one is
+    /// written: the ledger starts again there at the earliest.
     ///
     /// # Errors
     ///
     /// When the state does not encode, or the one before it could not
     /// be written.
-    pub(crate) fn keep(&mut self, ledger: &mut Ledger) -> io::Result<()> {
+    pub(crate) fn keep(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
         let Some(snapshot) = ledger.checkpoint(&Annals::default())? else {
-            return Ok(());
+            return Ok(None);
         };
+        let mut finished = None;
         if let Some(writing) = self.writing.take() {
-            self.written = Some(writing.finish()?.height());
+            finished = Some(writing.finish()?.height());
+            self.written = finished;
         }
         if let Some(written) = self.written {
             self.states.forget_below(written)?;
             self.states.sweep()?;
         }
         self.writing = Some(self.states.keep_behind(snapshot)?);
-        Ok(())
+        Ok(finished)
     }
 }
 

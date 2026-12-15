@@ -24,7 +24,6 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
-use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::io;
 use std::iter;
@@ -127,6 +126,9 @@ pub struct Member {
     beat: Duration,
     /// Which of the others it asks next for what any of them holds.
     turn: usize,
+    /// What the consensus is to learn of before anything else: of the
+    /// ledger it started again with, and of the states written since.
+    due: VecDeque<Event>,
 }
 
 impl Member {
@@ -152,6 +154,11 @@ impl Member {
         let mut depot = Depot::open(dir.join(STATES))?;
         let ledger = depot.resume(ledger)?;
         let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
+        // The consensus learns of the ledger it starts again with: it
+        // may commit no height again that would tell it.
+        let said = Applied::new(ledger.height(), ledger.attested());
+        let due = (ledger.height() > Height::ZERO)
+            .then(|| Event::Applied(Attested::new(said, Applied::NONE)));
         let core = kept.recover(config);
         let node = core.node();
         let others = vouchers.committee().members();
@@ -176,6 +183,7 @@ impl Member {
             pinned: Applied::NONE,
             beat,
             turn: 0,
+            due: due.into_iter().collect(),
         })
     }
 
@@ -286,7 +294,8 @@ impl Member {
         from: Option<NodeId>,
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
-        let mut events = VecDeque::from([event]);
+        let mut events = std::mem::take(&mut self.due);
+        events.push_back(event);
         while let Some(next) = events.pop_front() {
             let step = self.core.handle(next);
             self.journal.keep(&self.core, &step)?;
@@ -299,6 +308,7 @@ impl Member {
                 .flat_map(|whom| iter::repeat(whom).zip(wanted.iter().cloned()));
             done.sends.extend(asked);
             events.extend(self.absorb(&step, done)?);
+            events.append(&mut self.due);
         }
         Ok(())
     }
@@ -322,13 +332,11 @@ impl Member {
                 continue;
             };
             // What it kept it commits again when it starts: the ledger
-            // may hold those heights, and the consensus is to learn of
-            // the last.
-            match height.cmp(&self.ledger.height()) {
-                Ordering::Less => continue,
-                Ordering::Equal => {}
-                Ordering::Greater => done.settled.push((height, self.run(subdag, time)?)),
+            // may hold those heights.
+            if height <= self.ledger.height() {
+                continue;
             }
+            done.settled.push((height, self.run(subdag, time)?));
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
@@ -345,7 +353,8 @@ impl Member {
         if Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
-        self.depot.keep(&mut self.ledger)?;
+        let saved = self.depot.keep(&mut self.ledger)?;
+        self.due.extend(saved.map(Event::Saved));
         Ok(settled)
     }
 
@@ -376,6 +385,7 @@ impl Member {
 
 #[cfg(test)]
 mod tests {
+    use crate::dag::Depth;
     use std::collections::VecDeque;
     use std::num::NonZeroU64;
     use std::time::Duration;
@@ -417,11 +427,19 @@ mod tests {
         certified: Vec<Option<Height>>,
         settled: Vec<Vec<(Height, Vec<Settled>)>>,
         clock: u64,
+        /// What makes a member's configuration of the plain one.
+        shape: fn(Config) -> Config,
     }
 
-    fn open(dir: &TempDir, node: u64, ledger: Ledger) -> Member {
+    fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
         let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
+        let config = shape(config);
         Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap()
+    }
+
+    /// The configuration as it is.
+    const fn plain(config: Config) -> Config {
+        config
     }
 
     fn unwritten() -> Ledger {
@@ -456,10 +474,16 @@ mod tests {
 
         /// The members, each with the ledger `ledger` makes.
         fn of(ledger: fn() -> Ledger) -> Self {
+            Self::shaped(ledger, plain)
+        }
+
+        /// The members, each with the ledger `ledger` makes and the
+        /// configuration `shape` makes of the plain one.
+        fn shaped(ledger: fn() -> Ledger, shape: fn(Config) -> Config) -> Self {
             let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
             let members = (1..)
                 .zip(&dirs)
-                .map(|(node, dir)| open(dir, node, ledger()))
+                .map(|(node, dir)| open(dir, node, ledger(), shape))
                 .collect();
             let mut table = Self {
                 dirs,
@@ -472,6 +496,7 @@ mod tests {
                 timers: vec![None; 4],
                 certified: vec![None; 4],
                 settled: vec![Vec::new(); 4],
+                shape,
                 clock: 0,
             };
             for seat in 0..4 {
@@ -565,9 +590,9 @@ mod tests {
         fn restart(&mut self, seat: usize, kept: fn(Ledger) -> Ledger) {
             let node = self.members[seat].node().get();
             let spare = tempfile::tempdir().unwrap();
-            let spare = open(&spare, node, unwritten());
+            let spare = open(&spare, node, unwritten(), self.shape);
             let ledger = std::mem::replace(&mut self.members[seat], spare).stop();
-            self.members[seat] = open(&self.dirs[seat], node, kept(ledger));
+            self.members[seat] = open(&self.dirs[seat], node, kept(ledger), self.shape);
             self.tell(seat, Told::Start);
         }
 
@@ -803,6 +828,70 @@ mod tests {
         for seat in 0..4 {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
             assert_eq!(kept(&table, seat), [4, 6], "seat {seat}");
+        }
+    }
+
+    /// A member whose blocks have their floors three rounds under
+    /// them, and which lets go of the blocks it does not start again
+    /// with.
+    fn shedding(config: Config) -> Config {
+        config.reaching(Depth::new(3)).shedding()
+    }
+
+    /// How many blocks of round 1 the member at `seat` holds.
+    fn early(table: &Table, seat: usize) -> usize {
+        table.members[seat].core.of(Round::new(1)).count()
+    }
+
+    #[test]
+    fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
+        let mut table = Table::shaped(keeping, shedding);
+        for nonce in 1..=3 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        // The state at two is not written until that at four is begun.
+        assert!((0..4).all(|seat| early(&table, seat) >= 3));
+        for nonce in 4..=9 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        assert_eq!(table.ledger(0).0, Height::new(9));
+        // That at six is written: they start again there, and keep no
+        // block two floors under the leader block that committed it.
+        assert_eq!(kept(&table, 2), [6, 8]);
+        assert!((0..4).all(|seat| early(&table, seat) == 0));
+        table.settled[2].clear();
+        table.restart(2, |_| keeping());
+        table.carry();
+        let ran: Vec<u64> = table.settled[2]
+            .iter()
+            .map(|(height, _)| height.get())
+            .collect();
+        assert_eq!(ran, [9], "what its state lacks");
+        assert_eq!(table.ledger(2), table.ledger(0));
+        assert_eq!(early(&table, 2), 0, "it wrote down none to take in again");
+        for nonce in 10..=13 {
+            table.submit(2, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        assert_eq!(table.ledger(0).0, Height::new(13));
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            assert_eq!(kept(&table, seat), [10, 12], "seat {seat}");
+        }
+    }
+
+    #[test]
+    fn a_member_that_starts_with_no_height_says_it_applied_none() {
+        let mut table = Table::new();
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        assert_eq!(table.ledger(0).0, Height::new(1));
+        for member in &table.members {
+            let mut first = member.core.made(member.node(), Round::new(1));
+            let said = first.next().unwrap().header().latest_applied();
+            assert_eq!(said, Applied::NONE, "{}", member.node());
         }
     }
 

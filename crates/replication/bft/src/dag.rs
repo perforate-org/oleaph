@@ -49,7 +49,7 @@ pub use self::block::{
 pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
-pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns, stamp};
+pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{Done, Member, Told};
 pub use self::propose::Proposer;
 pub use self::quota::Quota;
@@ -235,11 +235,14 @@ impl Dag {
         self.depth.keeps(self.committed, round)
     }
 
-    /// Lets go of the blocks of the rounds its holder keeps none of
-    /// ([`Self::keeps`]), all but `own`, its holder's last, which its
+    /// Lets go of the blocks of the rounds that a holder which
+    /// committed a leader block of `committed` keeps none of
+    /// ([`Depth::keeps`]), all but `own`, its holder's last, which its
     /// next comes after: those it lets go.
-    pub fn forget(&mut self, own: BlockId) -> Vec<BlockId> {
-        let first = self.rounds.keys().copied().find(|round| self.keeps(*round));
+    pub fn forget(&mut self, committed: Round, own: BlockId) -> Vec<BlockId> {
+        let depth = self.depth;
+        let mut rounds = self.rounds.keys().copied();
+        let first = rounds.find(|round| depth.keeps(committed, *round));
         let kept = first.map_or_else(BTreeMap::new, |round| self.rounds.split_off(&round));
         let old = std::mem::replace(&mut self.rounds, kept)
             .into_iter()
@@ -259,6 +262,14 @@ impl Dag {
             let _tally = self.tallies.remove(id);
         }
         gone
+    }
+
+    /// Takes in `id`, its holder's own last block, unchecked: one of a
+    /// round its holder keeps no blocks of, which it kept for its next
+    /// to come after. It counts as a block its author starts again
+    /// with.
+    pub fn hold(&mut self, id: BlockId, header: Header) {
+        self.put(id, header, Tally::FIRST);
     }
 
     /// The block `id` as another refers to it, if the DAG holds it.
