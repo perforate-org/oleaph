@@ -12,7 +12,9 @@ use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_crypto::{Algorithm, SigningKey};
-use oleaph_wal::{Error, Integrity, Lsn, Options, RecoveryReport, Start, Tidy, Wal};
+use oleaph_wal::{
+    Error, Integrity, Keyring, Lsn, Options, Protection, RecoveryReport, Signer, Start, Tidy, Wal,
+};
 use proptest as _;
 
 type Records = Vec<(u64, Vec<u8>)>;
@@ -148,13 +150,24 @@ fn spares_past_the_most_kept_are_purged_on_opening() {
     assert!(files(dir.path(), "purged").is_empty(), "removed");
 }
 
+/// Keys that sign with Ed25519 when the log is `signed-ed25519`, so the
+/// frames below have the sizes they count on.
+fn ring() -> Keyring {
+    Keyring::new(
+        SigningKey::from_seed(Algorithm::MlDsa65Ed25519, [7; 32]),
+        SigningKey::from_seed(Algorithm::Ed25519, [7; 32]),
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_signed_segment_is_written_over_a_checksummed_spare() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = options();
-    options.integrity = Integrity::Keyed(SigningKey::from_seed(Algorithm::Ed25519, [7; 32]));
+    options.integrity = Integrity::Keyed(ring());
     let (mut wal, mut written) = spared(dir.path(), options.clone());
-    wal.protect(oleaph_wal::Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::Classical))
+        .unwrap();
     append(&mut wal, &mut written, &[b"signed"]);
     append(&mut wal, &mut written, &[b"and on"]);
     assert!(files(dir.path(), "spare").is_empty(), "taken");
@@ -168,10 +181,11 @@ fn a_signed_segment_is_written_over_a_checksummed_spare() {
 fn a_frame_left_from_before_inside_a_batch_cuts_the_batch_off() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = options();
-    options.integrity = Integrity::Keyed(SigningKey::from_seed(Algorithm::Ed25519, [7; 32]));
+    options.integrity = Integrity::Keyed(ring());
     let (mut wal, written) = spared(dir.path(), options.clone());
     let before = fs::read(files(dir.path(), "spare").pop().unwrap()).unwrap();
-    wal.protect(oleaph_wal::Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::Classical))
+        .unwrap();
     let _: Option<_> = wal.append_batch([&[6; 100][..], b"signs it"]).unwrap();
     drop(wal);
     let recycled = files(dir.path(), "wal").pop().unwrap();

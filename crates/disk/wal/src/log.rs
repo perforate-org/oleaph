@@ -13,7 +13,9 @@ use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
-use crate::seal::{Digest, Head, Integrity, Opened, Protection, Seal, SealDamage};
+use crate::seal::{
+    Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
+};
 use crate::segment::{self, Format, Header, Purged, Segment, Shrunk, Spare};
 
 /// How a log is laid out.
@@ -125,13 +127,33 @@ impl Mode {
     }
 }
 
-/// How appended records are sealed: the key, how the active segment
+/// The keys a chain signs with.
+#[derive(Debug, Clone)]
+enum Keys {
+    /// One key, of [`Integrity::Signed`].
+    One(SigningKey),
+    /// The ring of [`Integrity::Keyed`], whose protection names the key.
+    Ring(Keyring),
+}
+
+impl Keys {
+    /// The key that signs batches written with `protection`.
+    const fn signing(&self, protection: Protection) -> Option<&SigningKey> {
+        match (self, protection) {
+            (Self::One(key), Protection::Signature(_)) => Some(key),
+            (Self::Ring(ring), Protection::Signature(signer)) => Some(ring.key(signer)),
+            (_, Protection::Checksum) => None,
+        }
+    }
+}
+
+/// How appended records are sealed: the keys, how the active segment
 /// protects them, and the digest of the last signed record.
 #[derive(Debug, Clone)]
 enum Chain {
     Checksummed,
     Keyed {
-        key: SigningKey,
+        keys: Keys,
         /// How the active segment protects its records.
         writes: Protection,
         mode: Mode,
@@ -143,21 +165,27 @@ enum Chain {
 
 impl Chain {
     /// The chain of a log opened with `integrity` whose records end at
-    /// `head`, and whose newest segment is protected as `newest` says.
-    fn new(integrity: Integrity, head: Head, newest: Option<Protection>) -> Self {
+    /// `head`, and whose newest segment is sealed as `newest` says: a
+    /// keyed log goes on signing with its post-quantum key, until
+    /// [`Wal::protect`] names the other.
+    fn new(integrity: Integrity, head: Head, newest: Option<Sealing>) -> Self {
         let mode = Mode::of(&integrity);
         let writes = integrity.protection();
         match integrity {
             Integrity::Checksum => Self::Checksummed,
             Integrity::Signed(key) => Self::Keyed {
-                key,
+                keys: Keys::One(key),
                 writes,
                 mode,
                 head,
             },
-            Integrity::Keyed(key) => Self::Keyed {
-                key,
-                writes: newest.unwrap_or(writes),
+            Integrity::Keyed(ring) => Self::Keyed {
+                keys: Keys::Ring(ring),
+                writes: match newest {
+                    Some(Sealing::Signature) => Protection::Signature(Signer::default()),
+                    Some(Sealing::Checksum) => Protection::Checksum,
+                    None => writes,
+                },
                 mode,
                 head,
             },
@@ -176,7 +204,7 @@ impl Chain {
     const fn format(&self) -> Format {
         match self {
             Self::Keyed {
-                writes: Protection::Signature,
+                writes: Protection::Signature(_),
                 head,
                 ..
             } => Format::Signed {
@@ -223,11 +251,9 @@ impl Chain {
     fn seal(&mut self, lsn: Lsn, payload: &[u8], place: InBatch) -> Option<Seal> {
         match self {
             Self::Keyed {
-                key,
-                writes: Protection::Signature,
-                head,
-                ..
+                keys, writes, head, ..
             } => {
+                let key = keys.signing(*writes)?;
                 let (seal, next) = match place {
                     InBatch::Inside => head.link(lsn.get(), payload),
                     InBatch::Last => head.sign(key, lsn.get(), payload),
@@ -235,11 +261,7 @@ impl Chain {
                 *head = next;
                 Some(seal)
             }
-            Self::Checksummed
-            | Self::Keyed {
-                writes: Protection::Checksum,
-                ..
-            } => None,
+            Self::Checksummed => None,
         }
     }
 }
@@ -260,14 +282,15 @@ enum InBatch {
     Last,
 }
 
-/// How scanned records are checked: what the segments may be, the key,
+/// How scanned records are checked: what the segments may be, the keys,
 /// the digest of the last signed record read, and how the segment being
 /// read protects its records.
 #[derive(Debug, Clone)]
 struct Check {
-    /// How every segment must be protected, unless the log is keyed.
-    fixed: Option<Protection>,
-    key: Option<VerifyingKey>,
+    /// How every segment must be sealed, unless the log is keyed.
+    fixed: Option<Sealing>,
+    /// The keys signatures may be by: none for a checksummed log.
+    keys: Vec<VerifyingKey>,
     /// `None` until the first signed segment, whose anchor is taken on
     /// trust: the records before it are gone, or not signed.
     head: Option<Head>,
@@ -275,23 +298,23 @@ struct Check {
     /// segment's anchor: where reading goes back to when the batch after
     /// it is cut off.
     settled: Option<Head>,
-    /// How the segment being read protects its records.
-    reading: Protection,
+    /// How the segment being read seals its records.
+    reading: Sealing,
 }
 
 impl Check {
     fn new(integrity: &Integrity) -> Self {
-        let (fixed, key) = match integrity {
-            Integrity::Checksum => (Some(Protection::Checksum), None),
-            Integrity::Signed(key) => (Some(Protection::Signature), Some(key.verifying_key())),
-            Integrity::Keyed(key) => (None, Some(key.verifying_key())),
+        let (fixed, keys) = match integrity {
+            Integrity::Checksum => (Some(Sealing::Checksum), Vec::new()),
+            Integrity::Signed(key) => (Some(Sealing::Signature), vec![key.verifying_key()]),
+            Integrity::Keyed(ring) => (None, ring.verifying_keys()),
         };
         Self {
             fixed,
-            key,
+            keys,
             head: None,
             settled: None,
-            reading: integrity.protection(),
+            reading: integrity.protection().sealing(),
         }
     }
 
@@ -302,19 +325,19 @@ impl Check {
             anchor: Digest::GENESIS,
         };
         match self.fixed {
-            Some(Protection::Checksum) => Format::Checksummed.header_len(),
-            Some(Protection::Signature) | None => signed.header_len(),
+            Some(Sealing::Checksum) => Format::Checksummed.header_len(),
+            Some(Sealing::Signature) | None => signed.header_len(),
         }
     }
 
     /// Checks that a segment in `format` whose first record is `first`
     /// may be read here and continues the chain.
     fn enter(&mut self, format: Format, first: Lsn) -> Result<(), Corruption> {
-        let found = format.protection();
+        let found = format.sealing();
         let expected = self.fixed.unwrap_or(found);
-        if expected != found || (found == Protection::Signature && self.key.is_none()) {
+        if expected != found || (found == Sealing::Signature && self.keys.is_empty()) {
             return Err(Corruption::Protection {
-                expected: self.fixed.unwrap_or(Protection::Checksum),
+                expected: self.fixed.unwrap_or(Sealing::Checksum),
                 found,
             });
         }
@@ -338,11 +361,11 @@ impl Check {
     /// Checks record `lsn` and returns its payload without the seal. Every
     /// record of a checksummed segment stands alone, as if signed.
     fn open<'a>(&mut self, lsn: Lsn, record: &'a [u8]) -> Result<Opened<'a>, Corruption> {
-        match (self.reading, &self.key, &mut self.head) {
-            (Protection::Checksum, _, _) => Ok(Opened::Signed(record)),
-            (Protection::Signature, Some(key), Some(head)) => {
+        match (self.reading, self.keys.as_slice(), &mut self.head) {
+            (Sealing::Checksum, _, _) => Ok(Opened::Signed(record)),
+            (Sealing::Signature, keys @ [_, ..], Some(head)) => {
                 let (opened, next) = head
-                    .open(key, lsn.get(), record)
+                    .open(keys, lsn.get(), record)
                     .map_err(|damage| Corruption::Seal { lsn, damage })?;
                 *head = next;
                 if matches!(opened, Opened::Signed(_)) {
@@ -352,9 +375,9 @@ impl Check {
             }
             // `enter` lets in no signed segment without a key, and takes
             // the anchor of the first one.
-            (Protection::Signature, _, _) => Err(Corruption::Protection {
-                expected: Protection::Checksum,
-                found: Protection::Signature,
+            (Sealing::Signature, _, _) => Err(Corruption::Protection {
+                expected: Sealing::Checksum,
+                found: Sealing::Signature,
             }),
         }
     }
@@ -744,7 +767,7 @@ impl Wal {
     pub const fn chain_head(&self) -> Option<Digest> {
         match &self.chain {
             Chain::Keyed {
-                writes: Protection::Signature,
+                writes: Protection::Signature(_),
                 head,
                 ..
             } => Some(head.digest()),

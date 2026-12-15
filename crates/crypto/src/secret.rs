@@ -23,7 +23,9 @@ pub struct NodeSecret([u8; 32]);
 #[non_exhaustive]
 pub enum KeyPurpose {
     /// Signs the node's own Raft logs, of the namespaces that ask for it
-    /// (`oleaph_wal::Integrity::Keyed`).
+    /// (`oleaph_wal::Integrity::Keyed`): with the composite, or, where the
+    /// namespace chose speed, with the purpose's Ed25519 key
+    /// ([`NodeSecret::ed25519_key`]).
     WalSigning,
     /// Authenticates the node to other nodes in the transport's handshake.
     /// Its public half is the key in the node's `Peer`. ML-DSA-65 alone,
@@ -51,9 +53,8 @@ impl KeyPurpose {
     #[must_use]
     pub const fn algorithm(self) -> Algorithm {
         match self {
-            Self::WalSigning => Algorithm::Ed25519,
             Self::Transport => Algorithm::MlDsa65,
-            Self::Consensus | Self::Caller => Algorithm::MlDsa65Ed25519,
+            Self::WalSigning | Self::Consensus | Self::Caller => Algorithm::MlDsa65Ed25519,
         }
     }
 
@@ -107,6 +108,14 @@ impl NodeSecret {
     pub fn signing_key(&self, purpose: KeyPurpose) -> SigningKey {
         let algorithm = purpose.algorithm();
         SigningKey::from_seed(algorithm, self.derive(purpose, algorithm))
+    }
+
+    /// The Ed25519 signing key for `purpose`, whatever its
+    /// [`KeyPurpose::algorithm`]: the key the purpose had before it moved
+    /// on, for what still signs with a classical key by choice.
+    #[must_use]
+    pub fn ed25519_key(&self, purpose: KeyPurpose) -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, self.derive(purpose, Algorithm::Ed25519))
     }
 
     /// What makes the node's Leighton-Micali keys for consensus votes,
@@ -189,26 +198,15 @@ mod tests {
     fn derivation_contexts_are_fixed() {
         // A changed context silently changes every node's keys.
         let secret = NodeSecret::from_seed([0; 32]);
-        // Transport keys are ML-DSA-65 now, consensus keys composites;
-        // the Ed25519 keys derived for those purposes stay what they were.
-        let ed25519 = |purpose| {
-            SigningKey::from_seed(
-                Algorithm::Ed25519,
-                secret.derive(purpose, Algorithm::Ed25519),
-            )
-            .verifying_key()
-            .to_string()
-        };
+        // Transport keys are ML-DSA-65 now, the others composites; the
+        // Ed25519 keys derived for each purpose stay what they were.
+        let ed25519 = |purpose| secret.ed25519_key(purpose).verifying_key().to_string();
         assert_eq!(
             ed25519(KeyPurpose::Transport),
             TRANSPORT_KEY_OF_ZERO_SEED,
             "transport"
         );
-        assert_eq!(
-            secret.public_key(KeyPurpose::WalSigning).to_string(),
-            WAL_KEY_OF_ZERO_SEED,
-            "WAL"
-        );
+        assert_eq!(ed25519(KeyPurpose::WalSigning), WAL_KEY_OF_ZERO_SEED, "WAL");
         assert_eq!(
             ed25519(KeyPurpose::Consensus),
             CONSENSUS_KEY_OF_ZERO_SEED,
