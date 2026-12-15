@@ -224,7 +224,7 @@ mod tests {
     /// Where shard `id` stands, its one member node `id`.
     fn standing(id: u64) -> Standing {
         let seed = u8::try_from(id).unwrap();
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [seed; 32]).verifying_key();
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).verifying_key();
         let committee = Committee::new(BTreeMap::from([(NodeId::new(id), key.clone())])).unwrap();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         Standing::new(
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_region_is_its_operator_s_own() {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]).verifying_key();
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         let entries = BTreeMap::from([(NodeId::new(1), peer)]);
         let region = Region::new(principal(2), 1, entries).unwrap();

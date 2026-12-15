@@ -430,7 +430,7 @@ fn a_follower_names_the_leader() {
 }
 
 fn peer(seed: u8) -> Peer {
-    let key = SigningKey::from_seed(Algorithm::Ed25519, [seed; 32]).verifying_key();
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).verifying_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }
 

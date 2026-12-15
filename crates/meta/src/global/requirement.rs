@@ -372,7 +372,7 @@ mod tests {
             .iter()
             .map(|(id, _)| {
                 let seed = u8::try_from(id.get()).unwrap();
-                let key = SigningKey::from_seed(Algorithm::Ed25519, [seed; 32]).verifying_key();
+                let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).verifying_key();
                 (*id, key)
             })
             .collect::<BTreeMap<_, _>>();
