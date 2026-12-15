@@ -251,7 +251,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
-                    | protection <name> checksummed|signed \
+                    | protection <name> checksummed|signed|signed-ed25519 \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \

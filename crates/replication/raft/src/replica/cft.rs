@@ -25,13 +25,12 @@ use oleaph_cft::{
 use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
-use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Busy, Halves, Load, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
 use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
-use oleaph_wal::{Integrity, Protection};
+use oleaph_wal::{Integrity, Keyring, Protection};
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
@@ -138,7 +137,7 @@ impl<C: Config> Replica<C> {
         let mut options = oleaph_wal::Options::default();
         // Checksummed until its namespace asks for signatures (see
         // `Replica::protect`); a log signed before goes on signed till then.
-        options.integrity = Integrity::Keyed(member.secret().signing_key(KeyPurpose::WalSigning));
+        options.integrity = Integrity::Keyed(Keyring::of(member.secret()));
         let journal = Journal::open(ground.home().log(), options);
         let machine = ShardMachine::open(ground.clone(), shard)?;
         for (peer_id, peer) in machine.peers() {

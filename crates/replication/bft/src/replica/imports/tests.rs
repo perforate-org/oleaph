@@ -17,7 +17,7 @@ use crate::chain::block::{Block, Ingress, Nonce, Order, SignedIngress};
 use crate::chain::vote::Justify;
 use crate::checkpoint::CheckpointCertificate;
 use crate::core::Annals;
-use crate::fixture::{caller, key, vouchers};
+use crate::fixture::{caller, client, vouchers};
 use crate::replica::feeds::Feed;
 use crate::replica::receipts::{Lookup, Receipt};
 use crate::replica::terms::{Setting, Terms};
@@ -85,7 +85,11 @@ pub(crate) fn signed(shard: &Shard, signer: u64, nonce: u8, step: &ImportStep) -
 /// An import of `command` for `shard`, as [`signed`] signs it: the
 /// tests' client's when `signer` is 0.
 fn signed_bytes(shard: &Shard, signer: u64, nonce: u8, command: Vec<u8>) -> Vec<u8> {
-    let by = if signer == 0 { caller() } else { key(signer) };
+    let by = if signer == 0 {
+        caller()
+    } else {
+        client(signer)
+    };
     let sender = Principal::of(&by.verifying_key());
     let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), sender, command);
     Order::Import(SignedIngress::sign(&by, shard, ingress), Vec::new()).encode()
@@ -251,7 +255,9 @@ fn only_an_operator_a_feed_lets_in_opens_an_import_and_only_inside_it() {
     let client = Principal::of(&caller().verifying_key());
     let feed = Feed::new(client, NamespaceId::new(3), span("a", "m"));
     // Writers that leave the client out: an import needs none.
-    let writers = Writers::Only(BTreeSet::from([Principal::of(&key(1).verifying_key())]));
+    let writers = Writers::Only(BTreeSet::from([Principal::of(
+        &crate::fixture::client(1).verifying_key(),
+    )]));
     let mut ledger = Ledger::new(ShardState::default())
         .writers(writers)
         .on(Terms::first().with(Setting::Feed(feed)));
@@ -739,7 +745,7 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
 /// A command of `command` for `shard`, which the key seeded `signer`
 /// signed with `nonce`, as a block holds it.
 fn command_by(shard: &Shard, signer: u64, nonce: u8, command: &Command) -> Vec<u8> {
-    let by = key(signer);
+    let by = client(signer);
     let sender = Principal::of(&by.verifying_key());
     let bytes = command.clone().encode().unwrap().payload().to_vec();
     let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), sender, bytes);

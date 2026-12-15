@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "ic")]
 use crate::ic::{CanisterKey, Rejection, RootKey};
-use crate::{Principal, Signature, SigningKey, VerifyingKey};
+use crate::{Algorithm, Principal, Resistance, Signature, SigningKey, VerifyingKey};
 
 /// What a delegation's signature covers before its hash.
 const DOMAIN: &[u8] = b"\x1Aic-request-auth-delegation";
@@ -167,33 +167,65 @@ impl CanisterRoot {
     }
 }
 
-/// What a node trusts to check chains with: the Internet Computer's root
-/// key, for chains that start at a canister's key.
+/// What a node trusts to check chains with: which algorithms a caller's
+/// keys may be of, and the Internet Computer's root key, for chains that
+/// start at a canister's key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Trust {
+    callers: Callers,
     #[cfg(feature = "ic")]
     internet_computer: Option<RootKey>,
 }
 
+/// Which algorithms the keys of a caller's chain may be of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Callers {
+    /// Only algorithms that stand against a quantum computer
+    /// ([`Resistance::PostQuantum`]), for every key of the chain.
+    #[default]
+    PostQuantum,
+    /// Any algorithm, classical ones too: what a chain from the Internet
+    /// Computer needs, whose canisters and sessions sign classically.
+    AnyAlgorithm,
+}
+
 impl Trust {
-    /// No more than the keys themselves: a chain that starts at a
-    /// canister's key does not check out.
+    /// No more than the keys themselves, each of an algorithm that stands
+    /// against a quantum computer: a chain that starts at a canister's
+    /// key does not check out.
     #[must_use]
     pub const fn keys_only() -> Self {
         Self {
+            callers: Callers::PostQuantum,
             #[cfg(feature = "ic")]
             internet_computer: None,
         }
     }
 
-    /// The same, and the Internet Computer whose root key is `root`.
+    /// The same trust, with callers' keys of the algorithms `callers`
+    /// allows.
+    #[must_use]
+    pub const fn with(self, callers: Callers) -> Self {
+        Self { callers, ..self }
+    }
+
+    /// Keys of any algorithm, and the Internet Computer whose root key is
+    /// `root`.
     #[cfg(feature = "ic")]
     #[must_use]
     pub const fn internet_computer(root: RootKey) -> Self {
         Self {
+            callers: Callers::AnyAlgorithm,
             internet_computer: Some(root),
         }
+    }
+
+    /// Which algorithms callers' keys may be of.
+    #[must_use]
+    pub const fn callers(&self) -> Callers {
+        self.callers
     }
 
     /// The Internet Computer's root key, if it is trusted.
@@ -201,6 +233,16 @@ impl Trust {
     #[must_use]
     pub const fn root_key(&self) -> Option<&RootKey> {
         self.internet_computer.as_ref()
+    }
+
+    /// Whether a caller's chain may hold `key`.
+    const fn admits(&self, key: &VerifyingKey) -> Result<(), Broken> {
+        match (self.callers, key.algorithm().resistance()) {
+            (Callers::PostQuantum, Resistance::Classical) => {
+                Err(Broken::Classical(key.algorithm()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -218,8 +260,12 @@ pub enum Broken {
     /// The delegation at this place, from 0, has ended.
     #[error("delegation {0} has ended")]
     Expired(usize),
+    /// A key of the chain is of this algorithm, which a quantum computer
+    /// could forge, and the node trusts only [`Callers::PostQuantum`].
+    #[error("a key of the chain is {0}, and only post-quantum callers are trusted")]
+    Classical(Algorithm),
     /// The chain starts at a canister's key, and the node does not trust
-    /// the Internet Computer.
+    /// the Internet Computer, or trusts only [`Callers::PostQuantum`].
     #[cfg(feature = "ic")]
     #[error("the chain starts at a canister, and no Internet Computer is trusted")]
     Untrusted,
@@ -289,19 +335,18 @@ impl Chain {
     /// # Errors
     ///
     /// How the chain is [`Broken`].
-    #[cfg_attr(
-        not(feature = "ic"),
-        expect(
-            unused_variables,
-            reason = "only a chain from a canister needs the trust, and this build has none"
-        )
-    )]
     pub fn session(&self, now: u64, trust: &Trust) -> Result<&VerifyingKey, Broken> {
         let (first, places) = match &self.root {
-            Root::Key(key) => (key, 0_usize..),
+            Root::Key(key) => {
+                trust.admits(key)?;
+                (key, 0_usize..)
+            }
             #[cfg(feature = "ic")]
             Root::Canister(root) => {
-                let ic = trust.root_key().ok_or(Broken::Untrusted)?;
+                let ic = trust
+                    .root_key()
+                    .filter(|_| trust.callers == Callers::AnyAlgorithm)
+                    .ok_or(Broken::Untrusted)?;
                 root.key
                     .verify(&root.delegation.signed(), &root.signature, ic)
                     .map_err(Broken::Canister)?;
@@ -318,6 +363,7 @@ impl Chain {
                 if !checked(delegating, &delegation.signed(), &signed.signature) {
                     return Err(Broken::Signature(place));
                 }
+                trust.admits(&delegation.key)?;
                 live(delegation, now, place)
             })
     }
@@ -461,11 +507,14 @@ fn leb128(number: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Broken, Chain, Delegation, REMEMBERED, Recent, SignedDelegation, Trust, Value, checked,
-        leb128, map_hash,
+        Broken, Callers, Chain, Delegation, REMEMBERED, Recent, SignedDelegation, Trust, Value,
+        checked, leb128, map_hash,
     };
     use crate::key::from_hex;
     use crate::{Algorithm, Principal, SigningKey};
+
+    /// Trust in keys of any algorithm.
+    const ANY: Trust = Trust::keys_only().with(Callers::AnyAlgorithm);
 
     fn key(algorithm: Algorithm, seed: u8) -> SigningKey {
         SigningKey::from_seed(algorithm, [seed; 32])
@@ -550,35 +599,31 @@ mod tests {
             "the root's"
         );
         assert_eq!(
-            chain.session(50, &Trust::keys_only()),
+            chain.session(50, &ANY),
             Ok(&session.verifying_key()),
             "the last"
         );
+        assert_eq!(chain.session(51, &ANY), Err(Broken::Expired(1)), "ended");
         assert_eq!(
-            chain.session(51, &Trust::keys_only()),
-            Err(Broken::Expired(1)),
-            "ended"
-        );
-        assert_eq!(
-            chain.session(101, &Trust::keys_only()),
+            chain.session(101, &ANY),
             Err(Broken::Expired(0)),
             "the first ended"
         );
         let direct = Chain::direct(root.verifying_key());
         assert_eq!(
-            direct.session(u64::MAX, &Trust::keys_only()),
+            direct.session(u64::MAX, &ANY),
             Ok(&root.verifying_key()),
             "itself"
         );
         let skipped = Chain::new(root.verifying_key(), vec![second.clone()]);
         assert_eq!(
-            skipped.session(0, &Trust::keys_only()),
+            skipped.session(0, &ANY),
             Err(Broken::Signature(0)),
             "not the root's"
         );
         let reordered = Chain::new(root.verifying_key(), vec![second, first]);
         assert_eq!(
-            reordered.session(0, &Trust::keys_only()),
+            reordered.session(0, &ANY),
             Err(Broken::Signature(0)),
             "out of order"
         );
@@ -588,7 +633,7 @@ mod tests {
         );
         let forged = Chain::new(root.verifying_key(), vec![stretched]);
         assert_eq!(
-            forged.session(0, &Trust::keys_only()),
+            forged.session(0, &ANY),
             Err(Broken::Signature(0)),
             "a later end"
         );
@@ -645,6 +690,58 @@ mod tests {
     }
 
     #[test]
+    fn only_post_quantum_keys_speak_unless_any_algorithm_is_trusted() {
+        let root = key(Algorithm::MlDsa65Ed25519, 1);
+        let session = key(Algorithm::MlDsa65, 2);
+        let classical = key(Algorithm::Ed25519, 3);
+        let resistant = Chain::new(
+            root.verifying_key(),
+            vec![SignedDelegation::sign(
+                &root,
+                Delegation::new(session.verifying_key(), 10),
+            )],
+        );
+        assert_eq!(
+            Trust::keys_only().callers(),
+            Callers::PostQuantum,
+            "the default"
+        );
+        assert_eq!(
+            resistant.session(0, &Trust::keys_only()),
+            Ok(&session.verifying_key()),
+            "post-quantum throughout"
+        );
+        let to_classical = Chain::new(
+            root.verifying_key(),
+            vec![SignedDelegation::sign(
+                &root,
+                Delegation::new(classical.verifying_key(), 10),
+            )],
+        );
+        assert_eq!(
+            to_classical.session(0, &Trust::keys_only()),
+            Err(Broken::Classical(Algorithm::Ed25519)),
+            "a classical session"
+        );
+        assert_eq!(
+            to_classical.session(0, &ANY),
+            Ok(&classical.verifying_key()),
+            "allowed"
+        );
+        let from_classical = Chain::direct(classical.verifying_key());
+        assert_eq!(
+            from_classical.session(0, &Trust::keys_only()),
+            Err(Broken::Classical(Algorithm::Ed25519)),
+            "a classical root"
+        );
+        assert_eq!(
+            ANY.with(Callers::PostQuantum),
+            Trust::keys_only(),
+            "back again"
+        );
+    }
+
+    #[test]
     fn a_chain_holds_at_most_twenty_delegations() {
         let root = key(Algorithm::Ed25519, 1);
         let longest = |count: usize| {
@@ -652,12 +749,12 @@ mod tests {
             Chain::new(root.verifying_key(), vec![link; count])
         };
         assert_eq!(
-            longest(Chain::MAX_DELEGATIONS).session(0, &Trust::keys_only()),
+            longest(Chain::MAX_DELEGATIONS).session(0, &ANY),
             Ok(&root.verifying_key()),
             "twenty"
         );
         assert_eq!(
-            longest(Chain::MAX_DELEGATIONS.checked_add(1).unwrap()).session(0, &Trust::keys_only()),
+            longest(Chain::MAX_DELEGATIONS.checked_add(1).unwrap()).session(0, &ANY),
             Err(Broken::TooLong),
             "twenty-one"
         );
@@ -667,7 +764,7 @@ mod tests {
     mod canister {
         use super::key;
         use crate::delegation::{
-            Broken, CanisterRoot, Chain, Delegation, Root, SignedDelegation, Trust,
+            Broken, Callers, CanisterRoot, Chain, Delegation, Root, SignedDelegation, Trust,
         };
         use crate::ic::testing::{TestSigner, sign};
         use crate::ic::{CanisterKey, Rejection};
@@ -709,6 +806,11 @@ mod tests {
                 chain.session(0, &Trust::keys_only()),
                 Err(Broken::Untrusted),
                 "untrusted"
+            );
+            assert_eq!(
+                chain.session(0, &trust.clone().with(Callers::PostQuantum)),
+                Err(Broken::Untrusted),
+                "trusted, but only for post-quantum callers"
             );
             assert_eq!(
                 chain.session(0, &Trust::internet_computer(TestSigner::new(32).root())),

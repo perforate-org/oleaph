@@ -1301,7 +1301,12 @@ fn a_sleeping_disk_wakes_for_a_witness_record() {
 #[test]
 fn a_sleeping_disk_wakes_for_a_change_of_protection() {
     let slept = woken_by(|disk| {
-        assert!(disk.protect(oleaph_wal::Protection::Signature).is_ok());
+        assert!(
+            disk.protect(oleaph_wal::Protection::Signature(
+                oleaph_wal::Signer::PostQuantum
+            ))
+            .is_ok()
+        );
     });
     assert!(slept < PATIENCE, "the records after it are protected anew");
 }
@@ -1640,12 +1645,14 @@ fn a_loose_replica_syncs_only_once_its_period_is_up() {
 #[test]
 fn a_keyed_replica_signs_its_journal_once_asked() {
     let dir = tempfile::tempdir().unwrap();
-    let key = oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [7; 32]);
+    let ring = oleaph_wal::Keyring::of(&oleaph_crypto::NodeSecret::from_seed([7; 32]));
     let mut options = Options::default();
-    options.integrity = oleaph_wal::Integrity::Keyed(key);
+    options.integrity = oleaph_wal::Integrity::Keyed(ring);
     let started = lone_opened(dir.path(), options.clone(), 10, Record::default());
     first_commit(&started.handle(), b"a");
-    started.handle().protect(oleaph_wal::Protection::Signature);
+    started.handle().protect(oleaph_wal::Protection::Signature(
+        oleaph_wal::Signer::PostQuantum,
+    ));
     assert!(
         matches!(
             started.handle().propose(b"b".to_vec()).settle(),

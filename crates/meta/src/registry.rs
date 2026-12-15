@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{KvStateOn, Medium};
-use oleaph_wal::Protection;
+use oleaph_wal::{Protection, Signer};
 
 use crate::error::Unread;
 
@@ -181,8 +181,8 @@ pub struct Registry {
     mixes: BTreeSet<Mix>,
     /// The durability of each namespace not kept [`Durability::Sync`].
     durabilities: BTreeMap<NamespaceId, Durability>,
-    /// The namespaces whose replicas sign their logs.
-    signed: BTreeSet<NamespaceId>,
+    /// The namespaces whose replicas sign their logs, with which key.
+    signed: BTreeMap<NamespaceId, Signer>,
     placements: BTreeMap<ShardId, Placement>,
     /// Where each node that serves Redis clients serves them.
     gateways: BTreeMap<NodeId, Gateway>,
@@ -225,13 +225,14 @@ impl Registry {
             let (id, durability) = namespaces.keeps(Durability::namespace(&key)?, durability)?;
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
-        let mut signed = BTreeSet::new();
+        let mut signed = BTreeMap::new();
         for entry in kv.range(Bound::Included(SIGNED), Bound::Excluded(SIGNED_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
-            if !value.is_empty() {
-                return Err(DecodeError::Invalid.into());
-            }
-            let _new: bool = signed.insert(namespaces.signs(signing::namespace(&key)?)?);
+            let mut reader = Reader::new(&value);
+            let chosen = signing::decode_signer(&mut reader)?;
+            reader.finish()?;
+            let id = namespaces.signs(signing::namespace(&key)?)?;
+            let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
@@ -287,7 +288,8 @@ impl Registry {
     /// logs hold: those of a crash fault tolerant one
     /// [`Protection::Checksum`] unless the operator said otherwise, and
     /// those of a Byzantine fault tolerant one always
-    /// [`Protection::Signature`].
+    /// [`Protection::Signature`] with a key that stands against a quantum
+    /// computer.
     #[must_use]
     pub fn protection(&self, id: NamespaceId) -> Protection {
         // @ael-label bft-namespaces-sign
@@ -296,10 +298,12 @@ impl Registry {
             .0
             .values()
             .any(|namespace| namespace.id() == id && namespace.assurance() == Assurance::Bft);
-        if byzantine || self.signed.contains(&id) {
-            Protection::Signature
+        if byzantine {
+            Protection::Signature(Signer::PostQuantum)
         } else {
-            Protection::Checksum
+            self.signed.get(&id).map_or(Protection::Checksum, |signer| {
+                Protection::Signature(*signer)
+            })
         }
     }
 
@@ -395,8 +399,9 @@ impl Registry {
         }
         let signed_count = u32::try_from(self.signed.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&signed_count.to_le_bytes());
-        for id in &self.signed {
+        for (id, signer) in &self.signed {
             out.extend_from_slice(&id.get().to_le_bytes());
+            signing::encode_signer(*signer, out);
         }
         let gateway_count = u32::try_from(self.gateways.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&gateway_count.to_le_bytes());
@@ -463,14 +468,15 @@ impl Registry {
             }
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
-        let mut signed = BTreeSet::new();
+        let mut signed = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let id = namespaces.signs(NamespaceId::new(reader.read()?))?;
+            let chosen = signing::decode_signer(reader)?;
             // Above the last, so in order and once.
-            if signed.last().is_some_and(|last| *last >= id) {
+            if signed.last_key_value().is_some_and(|(last, _)| *last >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _new: bool = signed.insert(id);
+            let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
         let mut gateways = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
@@ -515,7 +521,7 @@ mod tests {
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
     use crate::signing;
-    use oleaph_wal::Protection;
+    use oleaph_wal::{Protection, Signer};
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {
         let write = WriteBatch::new().put(key, value);
@@ -744,12 +750,21 @@ mod tests {
         let payments: NamespaceName = "payments".parse().unwrap();
         record(&mut state, 1, namespace_key(&payments), namespace(2));
         let signed = signing::key(NamespaceId::new(2));
-        record(&mut state, 2, signed.clone(), Vec::new());
+        record(&mut state, 2, signed.clone(), vec![1]);
         let registry = Registry::read(&state).unwrap();
         assert_eq!(
             registry.protection(NamespaceId::new(2)),
-            Protection::Signature,
+            Protection::Signature(Signer::PostQuantum),
             "signed"
+        );
+        let mut fast = state.clone();
+        record(&mut fast, 3, signed.clone(), vec![2]);
+        assert_eq!(
+            Registry::read(&fast)
+                .unwrap()
+                .protection(NamespaceId::new(2)),
+            Protection::Signature(Signer::Classical),
+            "signed by Ed25519"
         );
         assert_eq!(
             registry.protection(NamespaceId::DEFAULT),
@@ -764,13 +779,15 @@ mod tests {
             "roundtrip"
         );
         for (key, value, why) in [
-            (signed.clone(), vec![1], "a value"),
+            (signed.clone(), Vec::new(), "no signer"),
+            (signed.clone(), vec![0], "a checksum"),
+            (signed.clone(), vec![1, 1], "more"),
             (
                 signing::key(NamespaceId::new(9)),
-                Vec::new(),
+                vec![1],
                 "no such namespace",
             ),
-            (b"signed/\0\0\x02".to_vec(), Vec::new(), "a short key"),
+            (b"signed/\0\0\x02".to_vec(), vec![1], "a short key"),
         ] {
             let mut bad = state.clone();
             record(&mut bad, 3, key, value);
@@ -787,10 +804,10 @@ mod tests {
             Registry::read(&ledger)
                 .unwrap()
                 .protection(NamespaceId::new(2)),
-            Protection::Signature,
+            Protection::Signature(Signer::PostQuantum),
             "a bft namespace signs without a record"
         );
-        record(&mut ledger, 2, signed, Vec::new());
+        record(&mut ledger, 2, signed, vec![1]);
         assert_eq!(
             Registry::read(&ledger),
             Err(Unread::Record(DecodeError::Invalid)),
@@ -804,6 +821,7 @@ mod tests {
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
+                listed.push(1);
             }
             listed.extend_from_slice(&0_u32.to_le_bytes());
             Registry::decode(&mut Reader::new(&listed))

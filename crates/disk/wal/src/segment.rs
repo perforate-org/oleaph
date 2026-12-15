@@ -20,7 +20,7 @@ use crate::bytes;
 use crate::disk::{self, Appender, sync_dir};
 use crate::frame;
 use crate::lsn::{Lsn, LsnFiles};
-use crate::seal::{Digest, Protection};
+use crate::seal::{Digest, Sealing};
 
 /// Size of the fixed part of the header in bytes.
 const BASE_LEN: usize = 16;
@@ -58,10 +58,10 @@ impl Format {
         }
     }
 
-    pub(crate) const fn protection(self) -> Protection {
+    pub(crate) const fn sealing(self) -> Sealing {
         match self {
-            Self::Checksummed => Protection::Checksum,
-            Self::Signed { .. } => Protection::Signature,
+            Self::Checksummed => Sealing::Checksum,
+            Self::Signed { .. } => Sealing::Signature,
         }
     }
 }
@@ -331,7 +331,7 @@ pub(crate) fn parse_header(buf: &[u8]) -> Option<Header> {
 mod tests {
     use super::{FILES, Format, Header, Purged, STEP, Segment, Shrunk, header, parse_header};
     use crate::lsn::Lsn;
-    use crate::seal::{Digest, Protection};
+    use crate::seal::{Digest, Sealing};
 
     const SIGNED: Format = Format::Signed {
         anchor: Digest::from_bytes([9; 32]),
@@ -352,10 +352,10 @@ mod tests {
         }
         assert_eq!(Format::Checksummed.header_len(), 16, "checksummed length");
         assert_eq!(SIGNED.header_len(), 48, "signed length");
-        assert_eq!(SIGNED.protection(), Protection::Signature, "signed");
+        assert_eq!(SIGNED.sealing(), Sealing::Signature, "signed");
         assert_eq!(
-            Format::Checksummed.protection(),
-            Protection::Checksum,
+            Format::Checksummed.sealing(),
+            Sealing::Checksum,
             "checksummed"
         );
     }

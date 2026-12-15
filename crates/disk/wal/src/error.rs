@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::lsn::Lsn;
-use crate::seal::{Protection, SealDamage};
+use crate::seal::{Protection, SealDamage, Sealing};
 
 /// Result of a log operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -98,9 +98,9 @@ pub enum Corruption {
     #[error("segment is {found}, but the log was opened as {expected}")]
     Protection {
         /// What the log was opened with.
-        expected: Protection,
+        expected: Sealing,
         /// What the segment header says.
-        found: Protection,
+        found: Sealing,
     },
     /// A signed record, or the anchor of a signed segment, does not check
     /// out. A crash cannot cause this: the log was changed.

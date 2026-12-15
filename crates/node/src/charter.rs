@@ -7,6 +7,7 @@
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! writer <principal>
+//! callers classical
 //! ic-root-key <mainnet or DER in hex>
 //! pace <milliseconds>
 //! ```
@@ -29,12 +30,21 @@
 //! writes. Every member must read the same writers, as it reads the same
 //! committee, or the members decide the same blocks and apply them apart.
 //!
-//! A charter with an `ic-root-key` line trusts the Internet Computer
-//! whose root key it names (`mainnet`, or a local replica's DER in hex as
-//! `dfx ping` shows it), so that callers who sign in with Internet
-//! Identity write: their delegations start at a canister's key, which
-//! that root key vouches for. Without one, only callers' own keys count.
-//! Every member must read the same line, as it reads the same writers.
+//! Callers sign with keys that stand against a quantum computer, such as
+//! the composite `oleaph key` prints, and every key of a caller's chain
+//! of delegations must: a classical key, as Ed25519 or ECDSA, could be
+//! forged once there is one. A charter with a `callers classical` line
+//! lets callers sign with classical keys too, as browsers and wallets
+//! sign today.
+//!
+//! A charter with an `ic-root-key` line, which needs `callers classical`,
+//! trusts the Internet Computer whose root key it names (`mainnet`, or a
+//! local replica's DER in hex as `dfx ping` shows it), so that callers
+//! who sign in with Internet Identity write: their delegations start at a
+//! canister's key, which that root key vouches for, and the canister and
+//! the session keys sign classically. Without one, only callers' own keys
+//! count. Every member must read the same lines, as it reads the same
+//! writers.
 //!
 //! A charter with a `pace` line has the committee's ranks take turns
 //! that many milliseconds apart, instead of [`Pace::DEFAULT`]: what a
@@ -71,7 +81,7 @@ use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{
-    KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
+    Callers, KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
 };
 use oleaph_meta::global::{Listings, Registry};
 use oleaph_meta::{Chartered, NamespaceName};
@@ -120,6 +130,10 @@ pub enum CharterError {
     /// The node's secret derives other keys than the charter lists for it.
     #[error("the charter lists other keys for {0} than its secret derives")]
     OtherKeys(NodeId),
+    /// An `ic-root-key` line without `callers classical`: Internet
+    /// Identity signs with classical keys.
+    #[error("an `ic-root-key` line needs `callers classical`: Internet Identity signs classically")]
+    RootKeyWithoutClassical,
 }
 
 /// What is wrong with one line of a charter, a
@@ -166,6 +180,9 @@ pub enum Problem {
     /// A second `pace` line.
     #[error("a charter names one pace")]
     SecondPace,
+    /// A second `callers` line.
+    #[error("a charter says once which callers it trusts")]
+    SecondCallers,
     /// A second line naming what a registration records, or its
     /// operator's signature.
     #[error("a registration records one thing, with one signature of its operator")]
@@ -209,7 +226,8 @@ impl std::fmt::Display for Form {
             Self::Charter => {
                 "`shard <id>`, `registry`, `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
-                 `writer <principal>` or `ic-root-key <mainnet or DER in hex>`"
+                 `writer <principal>`, `callers classical`, \
+                 `ic-root-key <mainnet or DER in hex>` or `pace <milliseconds>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -333,6 +351,7 @@ struct Draft {
     seats: Seats,
     writers: BTreeSet<Principal>,
     root_key: Option<RootKey>,
+    callers: Option<Callers>,
     pace: Option<Pace>,
 }
 
@@ -369,6 +388,10 @@ impl Draft {
                     None => Ok(()),
                 }
             }
+            ["callers", "classical"] => match self.callers.replace(Callers::AnyAlgorithm) {
+                Some(_) => Err(Problem::SecondCallers),
+                None => Ok(()),
+            },
             ["pace", millis] => {
                 let millis = millis.parse().map_err(|_| Problem::Unreadable)?;
                 let pace = Pace::new(Duration::from_millis(millis));
@@ -393,9 +416,12 @@ impl Draft {
         } else {
             Writers::Only(self.writers)
         };
-        let trust = self
-            .root_key
-            .map_or_else(Trust::keys_only, Trust::internet_computer);
+        let callers = self.callers.unwrap_or_default();
+        let trust = match self.root_key {
+            Some(root) if callers == Callers::AnyAlgorithm => Trust::internet_computer(root),
+            Some(_) => return Err(CharterError::RootKeyWithoutClassical),
+            None => Trust::keys_only().with(callers),
+        };
         Ok(Charter {
             shard,
             keeps: self.keeps.unwrap_or_default(),
@@ -705,7 +731,7 @@ mod tests {
 
     use oleaph_bft::Writers;
     use oleaph_crypto::ic::RootKey;
-    use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Trust};
+    use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust};
     use oleaph_meta::Chartered;
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
@@ -845,13 +871,34 @@ mod tests {
             &Trust::keys_only(),
             "keys only, without the line"
         );
-        let mainnet = format!("{open}\nic-root-key mainnet");
+        let classical = format!("{open}\ncallers classical");
+        assert_eq!(
+            Charter::parse(&classical).unwrap().trust(),
+            &Trust::keys_only().with(Callers::AnyAlgorithm),
+            "classical keys too"
+        );
+        assert!(
+            matches!(
+                Charter::parse(&format!("{classical}\ncallers classical")),
+                Err(CharterError::Line {
+                    problem: Problem::SecondCallers,
+                    ..
+                })
+            ),
+            "callers twice"
+        );
+        assert_eq!(
+            Charter::parse(&format!("{open}\nic-root-key mainnet")),
+            Err(CharterError::RootKeyWithoutClassical),
+            "Internet Identity signs classically"
+        );
+        let mainnet = format!("{classical}\nic-root-key mainnet");
         assert_eq!(
             Charter::parse(&mainnet).unwrap().trust(),
             &Trust::internet_computer(RootKey::mainnet()),
             "mainnet"
         );
-        let local = format!("{open}\nic-root-key {}", RootKey::mainnet());
+        let local = format!("{classical}\nic-root-key {}", RootKey::mainnet());
         assert_eq!(
             Charter::parse(&local).unwrap().trust(),
             &Trust::internet_computer(RootKey::mainnet()),

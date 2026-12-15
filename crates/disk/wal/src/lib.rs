@@ -47,7 +47,15 @@
 //! ```
 //!
 //! The signature is as long as the signatures of the algorithm whose
-//! [`oleaph_crypto::Algorithm::id`] follows it: 64 bytes for Ed25519.
+//! [`oleaph_crypto::Algorithm::id`] follows it: 3373 bytes for the
+//! composite of ML-DSA-65 and Ed25519, 64 for Ed25519.
+//!
+//! A log opened with [`Integrity::Keyed`] holds a [`Keyring`] of both
+//! kinds of key, and signs with the one its [`Protection`] names, its
+//! [`Signer`]: the composite, which a quantum computer cannot forge, by
+//! default, or Ed25519, about ten times faster a batch, by choice. Every
+//! signed segment checks against either key, so a log may change its
+//! signer as often as its protection.
 
 mod bytes;
 mod checksum;
@@ -64,4 +72,6 @@ pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::MAX_PAYLOAD_LEN;
 pub use log::{Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
-pub use seal::{BadProtection, Digest, Integrity, Protection, SealDamage};
+pub use seal::{
+    BadProtection, Digest, Integrity, Keyring, Protection, SealDamage, Sealing, Signer,
+};

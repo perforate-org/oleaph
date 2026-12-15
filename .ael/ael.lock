@@ -5,7 +5,7 @@
         "crates::meta::src::registry::tests::a_crash_fault_tolerant_namespace_signs_as_its_record_says": {
           "file": "crates/meta/src/registry.rs",
           "signature_hash": "206bebd687d52e4166aad4157f13e8dd85ef83e184851ddbd5a2f3ab8e93f817",
-          "body_hash": "dc6637e6705e74d109442752637f8a1bfeeb43d9d515c4ffe403a7e0ea62794b"
+          "body_hash": "b7ff370a55e666f5579d16a439ac2c876a5c818edb48a1236ea8b6118c9ddfa1"
         }
       }
     },
@@ -14,22 +14,22 @@
         "crates::disk::wal::tests::signed::a_keyed_log_changes_its_protection_segment_by_segment": {
           "file": "crates/disk/wal/tests/signed.rs",
           "signature_hash": "cfe9976138db730863624a1e986d8f866776a757bdf6887de78ddd290ab38d89",
-          "body_hash": "a4199addfb04f866ce0142ac0b8053eb784f81f325559d3f7a34e89064d8e679"
+          "body_hash": "c1693691b7abd251c5dd471cd7c1af0ce32b5d79de8e37d7fcbed90cb4cf330a"
         },
         "crates::disk::wal::tests::signed::only_a_keyed_log_changes_its_protection": {
           "file": "crates/disk/wal/tests/signed.rs",
           "signature_hash": "d6603e0f50f0da08fcdf855352b93321444a80f99f2a86b216b2807659db387c",
-          "body_hash": "163699ec699522e1dfe5acbb4885df37cf9b0ea9daca6de9047c1a6255ff156a"
+          "body_hash": "aa1a483eebae2d4a363beedfbdaa95f3491ce8a2322a4e9deeec112e564da1ce"
         },
         "crates::disk::wal::tests::signed::the_protection_must_match": {
           "file": "crates/disk/wal/tests/signed.rs",
           "signature_hash": "065557736df7b044b243c531a9f19e173120dd679f21189d8676a141919d38ad",
-          "body_hash": "a9a1ec69c9cc6b7bb51420895b0545daa3ac3d9bf331900e485b24ea5fe45e21"
+          "body_hash": "fce9708551328bba7fd90813e48041fabaad774ee5c111c69f1985b92260ae8a"
         },
         "crates::replication::cft::src::node::tests::a_keyed_replica_signs_its_journal_once_asked": {
           "file": "crates/replication/cft/src/node/tests.rs",
           "signature_hash": "8577486991c707d341b06e247c6b049d5b485134306539705d54152d6768d3f0",
-          "body_hash": "24fd7f9c839f8db1fffd9e82e4af250fb90248f75f1a0c5ce78dd9533045d8d9"
+          "body_hash": "c20597774935f96a64a7f3e69ec41d49ef81857580618983aa4d562550076c08"
         }
       }
     },
@@ -68,7 +68,7 @@
       "labels": {
         "bft-namespaces-sign": {
           "scope_hashes": [
-            "511fefdb3b110bbdc4bdac4ba543a1c5e10d9a126aed959e86c4ec140dbafc24"
+            "720ef3a08dd12933108685defd08b7a14fcf6a3def49ba3e2c4aedb38e85bda2"
           ]
         }
       }

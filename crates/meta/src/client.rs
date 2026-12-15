@@ -328,7 +328,11 @@ async fn try_protect(
     }
     let key = signing::key(namespace.id());
     match protection {
-        Protection::Signature => txn.put(key, Vec::new()),
+        Protection::Signature(signer) => {
+            let mut record = Vec::new();
+            signing::encode_signer(signer, &mut record);
+            txn.put(key, record);
+        }
         Protection::Checksum | _ => txn.delete(key),
     }
     let _version = txn.commit().await?;

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_wal::{
-    Corruption, Digest, Error, Integrity, Lsn, Options, Protection, SealDamage, Start, TailDamage,
-    Wal,
+    Corruption, Digest, Error, Integrity, Keyring, Lsn, Options, Protection, SealDamage, Sealing,
+    Signer, Start, TailDamage, Wal,
 };
 use proptest as _;
 
@@ -162,8 +162,8 @@ fn the_protection_must_match() {
     assert_eq!(
         corruption(open(dir.path(), Options::default(), Start::Oldest)),
         Corruption::Protection {
-            expected: Protection::Checksum,
-            found: Protection::Signature
+            expected: Sealing::Checksum,
+            found: Sealing::Signature
         },
         "signed opened as checksummed"
     );
@@ -174,8 +174,8 @@ fn the_protection_must_match() {
     assert_eq!(
         corruption(open(plain.path(), signed(1), Start::Oldest)),
         Corruption::Protection {
-            expected: Protection::Signature,
-            found: Protection::Checksum
+            expected: Sealing::Signature,
+            found: Sealing::Checksum
         },
         "checksummed opened as signed"
     );
@@ -370,9 +370,14 @@ fn an_older_segment_that_ends_unsigned_is_corrupt() {
     );
 }
 
+fn ring(seed: u8) -> Keyring {
+    let post_quantum = SigningKey::from_seed(Algorithm::MlDsa65Ed25519, [seed; 32]);
+    Keyring::new(post_quantum, key(seed)).unwrap()
+}
+
 fn keyed(seed: u8) -> Options {
     let mut options = Options::default();
-    options.integrity = Integrity::Keyed(key(seed));
+    options.integrity = Integrity::Keyed(ring(seed));
     options.segment_size = 128;
     options
 }
@@ -391,7 +396,8 @@ fn mixed() -> tempfile::TempDir {
     let (mut wal, _) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
     assert_eq!(wal.protection(), Protection::Checksum, "a new keyed log");
     append(&mut wal, &all[..3]);
-    wal.protect(Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::PostQuantum))
+        .unwrap();
     append(&mut wal, &all[3..6]);
     wal.protect(Protection::Checksum).unwrap();
     append(&mut wal, &all[6..]);
@@ -405,7 +411,8 @@ fn a_keyed_log_changes_its_protection_segment_by_segment() {
     assert_eq!(records, payloads(9), "every record, without seals");
     assert_eq!(wal.protection(), Protection::Checksum, "as the newest");
     assert_eq!(wal.chain_head(), None, "checksummed records name none");
-    wal.protect(Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::PostQuantum))
+        .unwrap();
     let head = wal.chain_head();
     assert!(
         head.is_some_and(|head| head != Digest::GENESIS),
@@ -415,7 +422,54 @@ fn a_keyed_log_changes_its_protection_segment_by_segment() {
     drop(wal);
     let (wal, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
     assert_eq!(records.len(), 10, "every record checks out");
-    assert_eq!(wal.protection(), Protection::Signature, "goes on signed");
+    assert_eq!(
+        wal.protection(),
+        Protection::Signature(Signer::PostQuantum),
+        "goes on signed"
+    );
+}
+
+#[test]
+fn a_keyed_log_signs_with_either_key_of_its_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = payloads(6);
+    let (mut wal, _) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    wal.protect(Protection::Signature(Signer::PostQuantum))
+        .unwrap();
+    append(&mut wal, &all[..2]);
+    wal.protect(Protection::Signature(Signer::Classical))
+        .unwrap();
+    assert_eq!(
+        wal.protection(),
+        Protection::Signature(Signer::Classical),
+        "signs with Ed25519 now"
+    );
+    append(&mut wal, &all[2..4]);
+    wal.protect(Protection::Signature(Signer::PostQuantum))
+        .unwrap();
+    append(&mut wal, &all[4..]);
+    drop(wal);
+    // A composite's signature is 3373 bytes, an Ed25519 one 64.
+    let sizes: Vec<u64> = segments(dir.path())
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len())
+        .filter(|len| *len > 0)
+        .collect();
+    assert!(
+        sizes.iter().any(|len| (150..1000).contains(len)),
+        "Ed25519: {sizes:?}"
+    );
+    assert!(sizes.iter().any(|len| *len > 3373), "composite: {sizes:?}");
+    let (_, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    assert_eq!(records, all, "one chain, checked by both keys");
+    assert_eq!(
+        corruption(open(dir.path(), keyed(2), Start::Oldest)),
+        Corruption::Seal {
+            lsn: Lsn::new(1),
+            damage: SealDamage::Signature
+        },
+        "another node's ring"
+    );
 }
 
 #[test]
@@ -446,16 +500,16 @@ fn a_mixed_log_opens_only_keyed() {
     assert_eq!(
         corruption(open(dir.path(), Options::default(), Start::Oldest)),
         Corruption::Protection {
-            expected: Protection::Checksum,
-            found: Protection::Signature
+            expected: Sealing::Checksum,
+            found: Sealing::Signature
         },
         "without a key"
     );
     assert_eq!(
         corruption(open(dir.path(), signed(1), Start::Oldest)),
         Corruption::Protection {
-            expected: Protection::Signature,
-            found: Protection::Checksum
+            expected: Sealing::Signature,
+            found: Sealing::Checksum
         },
         "signed throughout"
     );
@@ -465,11 +519,12 @@ fn a_mixed_log_opens_only_keyed() {
 fn only_a_keyed_log_changes_its_protection() {
     let dir = tempfile::tempdir().unwrap();
     let (mut wal, _) = open(dir.path(), signed(1), Start::Oldest).unwrap();
-    wal.protect(Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::Classical))
+        .unwrap();
     assert!(
         matches!(
             wal.protect(Protection::Checksum),
-            Err(Error::Fixed(Protection::Signature))
+            Err(Error::Fixed(Protection::Signature(Signer::Classical)))
         ),
         "signed for good"
     );
@@ -477,7 +532,7 @@ fn only_a_keyed_log_changes_its_protection() {
     let (mut wal, _) = open(plain.path(), Options::default(), Start::Oldest).unwrap();
     assert!(
         matches!(
-            wal.protect(Protection::Signature),
+            wal.protect(Protection::Signature(Signer::PostQuantum)),
             Err(Error::Fixed(Protection::Checksum))
         ),
         "checksummed for good"
@@ -489,11 +544,16 @@ fn only_a_keyed_log_changes_its_protection() {
 fn a_change_before_any_record_remakes_the_empty_segment() {
     let dir = tempfile::tempdir().unwrap();
     let (mut wal, _) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
-    wal.protect(Protection::Signature).unwrap();
+    wal.protect(Protection::Signature(Signer::PostQuantum))
+        .unwrap();
     assert_eq!(segments(dir.path()).len(), 1, "one segment");
     let _: Option<_> = wal.append_batch([b"first"]).unwrap();
     drop(wal);
     let (wal, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
     assert_eq!(records, [b"first".to_vec()], "signed from the start");
-    assert_eq!(wal.protection(), Protection::Signature, "signed");
+    assert_eq!(
+        wal.protection(),
+        Protection::Signature(Signer::PostQuantum),
+        "signed"
+    );
 }

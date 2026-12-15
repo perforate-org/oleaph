@@ -148,9 +148,15 @@ mod fixture {
         crate::core::Forged::new(forge, recipe, recipe.make(&mint(node)))
     }
 
-    /// The key the tests' client signs with.
+    /// The key the tests' client signs with: post-quantum, as a ledger
+    /// trusts by default.
     pub(crate) fn caller() -> SigningKey {
-        SigningKey::from_seed(Algorithm::Ed25519, [9; 32])
+        SigningKey::from_seed(Algorithm::MlDsa65, [9; 32])
+    }
+
+    /// The key of another client, seeded by `seed`.
+    pub(crate) fn client(seed: u64) -> SigningKey {
+        SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(seed).unwrap(); 32])
     }
 
     /// The shard a default state holds.
