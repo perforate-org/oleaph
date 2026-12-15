@@ -277,10 +277,15 @@ mod dag {
         let done = assembly.given(NodeId::new(1)).unwrap();
         // Back among them, the member says how far it holds blocks, and
         // is sent what it missed, though no block is made to bring it.
+        let before = assembly.carried();
         assembly.heal();
         assembly.run(CALM).unwrap();
         assert_eq!(assembly.round(NodeId::new(1)), Some(there));
         assert!(assembly.given(away).unwrap() >= done);
+        // Each of the three sent it every block the three made, in a
+        // few messages.
+        let came = assembly.carried() - before;
+        assert!(came >= there.get() * 9, "{came} blocks to round {there:?}");
     }
 
     #[test]
