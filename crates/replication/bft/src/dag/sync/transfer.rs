@@ -218,10 +218,12 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
     use oleaph_shard::ShardState;
 
-    use super::{SAID, Transfer};
+    use oleaph_consensus::NodeId;
+
+    use super::{Catchup, SAID, Transfer};
     use crate::chain::block::Block;
     use crate::chain::vote::Justify;
-    use crate::checkpoint::{Height, Interval};
+    use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::core::Annals;
     use crate::dag::{Applied, Certificate, Message, Stated};
     use crate::fixture::vouchers;
@@ -299,5 +301,29 @@ mod tests {
         }
         transfer.certified(&word(third));
         assert_eq!(transfer.shows(Height::new(2)), None, "the oldest went");
+    }
+    #[test]
+    fn it_asks_for_no_chunk_its_own_states_hold() {
+        let chunks: Vec<Vec<u8>> = (0_u8..5).map(|chunk| vec![chunk; 100]).collect();
+        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice));
+        let height = Height::new(9);
+        let state = Milestone::new(height, manifest.root());
+        let others = [NodeId::new(2)];
+        let take = |held: &[Vec<u8>]| {
+            let taking = Some(Catchup::new((), state));
+            let mut transfer = Transfer {
+                taking,
+                ..Transfer::default()
+            };
+            let heard = Message::Manifest(height, manifest.clone());
+            let asks = transfer.hear(heard, (&vouchers(), Height::ZERO, &others), |hash| {
+                let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
+                held.cloned()
+            });
+            (asks.len(), transfer.taken().is_some())
+        };
+        assert_eq!(take(&[]), (5, false), "it asks for each");
+        assert_eq!(take(&chunks[1..]), (1, false), "for the one it lacks");
+        assert_eq!(take(&chunks), (0, true), "for none, and has the state");
     }
 }
