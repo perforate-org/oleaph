@@ -14,7 +14,7 @@ trace_steps="${QUINT_TRACE_STEPS:-$steps}"
 # The scenarios name each step and leave nothing to chance.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 # The instances whose scenarios hold of the protocol.
-instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f1w n4f0 n4f0g n4f1g n6f1 n7f2 n9f2)
+instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f1w n4f0 n4f0g n4f0p n4f1g n6f1 n7f2 n9f2)
 
 if runs mutants; then
   step "typecheck"
@@ -62,22 +62,26 @@ if runs mutants; then
     "stops without a certificate|s/      certified\(s\.seen, s\.applied\),\n    \}\n  \}/    }\n  }/"
     "a certificate of the faulty members' blocks|s/attesters\(dag, ledger\)\.size\(\) >= Quorum/attesters(dag, ledger).size() >= F/"
     "a sub-DAG without commands is a height|s/if \(fresh\.exists\(x => blocks\.get\(x\)\.load\)\) acc\.out\.append\(b\) else acc\.out/acc.out.append(b)/"
-    "takes in a block with commands while too many wait|s/    not\(blocks\.get\(b\)\.load\) or refs\(b\)\n      \.filter\(p => p\.author == b\.author and p\.round == b\.round - 1\)\n      \.forall\(own => affords\(own, blocks\.get\(b\)\.claims\)\),\n//"
-    "proposes commands while too many wait|s/load: s\.pending and affords\(block\(v, s\.round\), claimsIn\(s\.seen, r\)\),/load: s.pending,/"
+    "takes in a block with commands while too many wait|s/    not\(blocks\.get\(b\)\.load\) or refs\(b\)\n      \.filter\(p => p\.author == b\.author and p\.round == b\.round - 1\)\n      \.forall\(own => affords\(dag, last, own, blocks\.get\(b\)\.claims\)\),\n//"
+    "proposes commands while too many wait|s/load: s\.pending and affords\(s\.seen, s\.committed, block\(v, s\.round\), claimsIn\(s\.seen, r\)\),/load: s.pending,/"
     "forgets the command its block does not carry|s/pending: replicas\.get\(v\)\.pending and not\(proposal\(v, pick\)\.content\.load\),/pending: false,/"
     "a leader block that commits sweeps up nothing|s/val free = swept\.fold\(0, \(most, p\) => if \(p\.round > most\) p\.round else most\)/val free = 0/"
     "a block swept up frees those beside it|s/      \.intersect\(before\)\n//"
-    "one more block with commands waits than may|s/waiting\(own, claims\)\.size\(\) < Window/waiting(own, claims).size() <= Window/"
-    "only the claims of the block itself sweep up|s/\.fold\(sweptBy\(own\.author, claims\), \(found, c\) => found\.union\(sweptBy\(c\.author, blocks\.get\(c\)\.claims\)\)\)/.fold(sweptBy(own.author, claims), (found, c) => found)/"
+    "one more block with commands waits than may|s/waiting\(dag, last, own, claims\)\.size\(\) < Window/waiting(dag, last, own, claims).size() <= Window/"
+    "only the claims of the block itself sweep up|s/\.fold\(sweptBy\(dag, own\.author, claims\), \(found, c\) => found\.union\(sweptBy\(dag, c\.author, blocks\.get\(c\)\.claims\)\)\)/.fold(sweptBy(dag, own.author, claims), (found, c) => found)/"
     "a block that starts again carries commands|s/    rooted\(b, content\) or not\(content\.load\),\n//"
     "refers to another's block under its floor|s/    content\.refs\.forall\(p => p\.author == b\.author or above\(b, p\)\),\n//"
     "waits for its author's block under its floor|s/refs\(b\)\.filter\(p => needed\(last, b, p\)\)\.subseteq\(dag\),/refs(b).subseteq(dag),/"
-    "takes a block in without its author's last, which no leader block it committed is past|s/bool = above\(b, p\) or p\.round >= last/bool = above(b, p)/"
+    "takes a block in without its author's last, which no leader block it committed is past|s/\(above\(b, p\) or p\.round >= last\)/above(b, p)/"
     "a leader sweeps up the blocks under its floor|s/ and b\.round > round - Depth\)/)/"
     "a sub-DAG takes the blocks under the floor|s/history\(dag, b\)\.filter\(x => above\(b, x\)\)\.exclude\(done\)/history(dag, b).exclude(done)/"
+    "counts the commands under the floor still|s/if \(floor > gone\(last\)\) floor else gone\(last\)/gone(last)/"
+    "takes a block in of a round it keeps none of|s/    b\.round > gone\(last\),\n//"
+    "needs what a block refers to in the rounds it keeps none of|s/p\.round > gone\(last\) and \(above\(b, p\) or p\.round >= last\)/(above(b, p) or p.round >= last)/"
+    "keeps the blocks of one floor under what it committed|s/gone\(last: int\): int = last - 2 \* Depth/gone(last: int): int = last - Depth/"
     "a floor one round deeper|s/p\.round > b\.round - Depth/p.round >= b.round - Depth/"
   )
-  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f1g
+  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f0p n4f1g
 fi
 
 if runs simulate; then
@@ -123,9 +127,9 @@ if runs replay; then
   # A run takes ten times those of the other specs to record and a state
   # holds a whole DAG: half as many runs of each instance.
   traces=$((traces / 2))
-  record_traces "$spec" n4f0 n4f0g n4f1 n7f2 n4f1w
+  record_traces "$spec" n4f0 n4f0g n4f0p n4f1 n7f2 n4f1w
   cp traces/*.itf.json "$replayed/"
-  step "trace validation: $traces runs of $trace_steps steps of n4f0, of n4f0g, of n4f1, of n7f2 and of n4f1w, and the fixed one, replayed against crates/replication/bft"
+  step "trace validation: $traces runs of $trace_steps steps of n4f0, of n4f0g, of n4f0p, of n4f1, of n7f2 and of n4f1w, and the fixed one, replayed against crates/replication/bft"
   OLEAPH_DAG_TRACES="$replayed" cargo test --locked -q -p oleaph-bft --lib dag::trace
 fi
 

@@ -838,7 +838,20 @@ Apalache を数分で終わらせる工夫:
   もともとそれに耐える。
   3 本の論文(Mysticeti・Bluestreak・FinWhale)はどれも捨て方を決めておらず、Bluestreak は遅れた
   メンバーが欠けたラウンドのブロックを 1 つずつ作る。捨てるとそれができないので、ここだけ
-  論文から外れる。メンバーが実際に捨てること(手元の床、状態転送)はモデルにない。
+  論文から外れる。
+- 手元の床: メンバーは、最後に確定したリーダーブロックのラウンドから床 2 つぶん下(`gone`、
+  `Depth::keeps`・`Dag::keeps`)より上のラウンドのブロックだけを持てばよい。これから確定する
+  リーダーブロックが並べるのは自分の床より上で、それは確定済みのラウンドから床 1 つぶんより下には
+  ならず、そこのブロックの検査に要るのはさらに床 1 つぶんまで、という勘定。持たないラウンドの
+  ブロックは取り込まず(`Refusal::Gone`、核は黙って手放す)、そこへの参照は要らず、直前ラウンドの
+  定足数も、そこのスロットへの主張の裏づけも求めない(スロットはとうに決まっている)。確定が進んだ
+  メンバーほど求めるものが減るだけなので、あるメンバーが取り込んだブロックは他のメンバーも
+  いずれ取り込める。
+- 待っている命令の数え方は、新しいブロックの床より上(かつ手元に持つラウンド)の自分のブロックだけを
+  数える(`waiting`・`chain`、`Dag::sunk`)。床より下のブロックはどのリーダーブロックにも並べられない
+  ので、その命令は待っていない(クライアントが出し直す)。以前は拾われないまま枠を使い続けた。
+  持っているブロックが同じメンバーは同じに数え、確定が進んで少なく持つメンバーは、確定されえない
+  ブロックのぶんだけ少なく数える。実際にメモリとディスクから捨てること、状態転送はモデルにない。
 
 ### dag: 保証すること(`safety`、不変条件)
 
@@ -938,9 +951,15 @@ n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブ
 (`aBlockIsTakenInWithItsAuthorsLastUntilALaterLeaderCommitsTest`)。持たずに取り込む規則だと、
 同じ実行で n2 はそのスロットをスキップし、n3 と食い違う。
 
+床が 2 ラウンド・命令つきのブロックが 1 つまで待てる `n4f0p`(故障なし): ラウンド 6 のリーダー
+ブロックを確定した n1 は、ラウンド 1・2 のブロックをもう取り込まず、n4 のラウンド 3 のブロックを
+それら無しで取り込む(`aMemberKeepsNoBlocksTwoFloorsUnderWhatItCommittedTest`)。命令つきの
+ブロックが拾われないまま床の下に沈むと、その作り手の次のブロックはまた命令を運べる
+(`aCommandUnderTheFloorWaitsNoMoreTest`)。
+
 ### dag: 感度分析
 
-`check.sh` の変異体 41 個は、どれも場面が捕まえる。
+`check.sh` の変異体 45 個は、どれも場面が捕まえる。
 
 | 変異体 | 壊す規則 |
 | --- | --- |
@@ -952,6 +971,10 @@ n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブ
 | takes a block in before its claims are checked / before what it refers to | 取り込みの前の検査 |
 | a leader sweeps less than a quorum | リーダーは定足数ぶんの直前ラウンドを参照する |
 | votes for both blocks of an equivocating leader | 1 つの枠に 1 票 |
+| counts the commands under the floor still | 待っている命令は新しいブロックの床より上だけを数える |
+| takes a block in of a round it keeps none of | 持たないラウンドのブロックは取り込まない |
+| needs what a block refers to in the rounds it keeps none of | 持たないラウンドへの参照は要らない |
+| keeps the blocks of one floor under what it committed | 手元の床は確定から床 2 つぶん下 |
 | a member that passed over the round is not counted | 今のラウンドへ飛んで投票のラウンドを飛び越した台は、投票していない台に数える |
 | eliminated by f + p blocks | 消去は f + p 人ぶんを超えたとき |
 | an equivocating leader's own block eliminates | 二重提案のときはリーダーを数えない(反例 A) |
@@ -1010,7 +1033,7 @@ specs/check.sh
 
 ### dag: 実装の再生
 
-- `specs/dag/check.sh replay` は `n4f0`・`n4f0g`・`n4f1`・`n7f2`・`n4f1w` の実行を記録し、
+- `specs/dag/check.sh replay` は `n4f0`・`n4f0g`・`n4f0p`・`n4f1`・`n7f2`・`n4f1w` の実行を記録し、
   `crates/replication/bft/src/dag/trace.rs` が状態ごとに `Dag` と突き合わせる: 正直なメンバーが
   持つブロックはすべて取り込める、取り込めるだけ取り込んだ直後に残ったブロックはすべて断る、
   提案したブロックは直前に持っていた DAG から作るもの(参照と主張、命令を持っていて上限の内なら命令つき)と同じ、

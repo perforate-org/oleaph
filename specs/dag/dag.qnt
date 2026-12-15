@@ -340,67 +340,92 @@ module dag {
     b.round >= 3 or content.claims == NoClaims,
   }
 
-  /// `b` and its author's blocks it comes after: each block after its
-  /// author's of the round before that it refers to.
-  def chain(b: Block): Set[Block] =
-    range(0, MaxRound).foldl({ reach: Set(b), front: Set(b) }, (acc, _) => {
+  /// The last round that a member which last committed a leader block
+  /// of round `last` keeps no blocks of: twice the depth of a floor
+  /// under it. The leader blocks it has yet to commit take blocks above
+  /// their floors, which are no lower than a floor under `last`, and a
+  /// block there is checked by blocks no further than another floor
+  /// under it.
+  pure def gone(last: int): int = last - 2 * Depth
+
+  /// `b` and its author's blocks it comes after, of those in `dag` after
+  /// round `low`: each block after its author's of the round before that
+  /// it refers to.
+  def chain(dag: Set[Block], low: int, b: Block): Set[Block] = {
+    val first = if (dag.contains(b) and b.round > low) Set(b) else Set()
+    range(0, MaxRound).foldl({ reach: first, front: first }, (acc, _) => {
       val older = acc.front.fold(Set(), (found, x) =>
-        found.union(refs(x).filter(p => p.author == x.author and p.round == x.round - 1)))
+        found.union(refs(x).filter(p => p.author == x.author and p.round == x.round - 1 and p.round > low and dag.contains(p))))
       { reach: acc.reach.union(older), front: older }
     }).reach
+  }
 
-  /// The blocks of `author` that the leader blocks which `claims` claim
-  /// committed refer to: what those sweep up of its blocks.
-  def sweptBy(author: str, claims: int -> Claim): Set[Block] =
+  /// The blocks of `author` that the leader blocks of `dag` which
+  /// `claims` claim committed refer to: what those sweep up of its
+  /// blocks.
+  def sweptBy(dag: Set[Block], author: str, claims: int -> Claim): Set[Block] =
     0.to(Ranks - 1).fold(Set(), (found, k) =>
       match claims.get(k) {
-        | CertCommit(t) => if (blocks.keys().contains(t)) found.union(refs(t).filter(p => p.author == author)) else found
+        | CertCommit(t) => if (dag.contains(t)) found.union(refs(t).filter(p => p.author == author)) else found
         | CertSkip => found
         | NoClaim => found
       })
 
   /// The blocks with commands of an author that wait, as of its block
-  /// with `claims` after `own`: those among `own` and the blocks it comes
-  /// after that are later than the last of them swept up, by a leader
-  /// block that one of them or the new block claims committed. Every
-  /// member checks those claims and reads the same references, so all
-  /// count alike, whatever each has committed. A block the author made
-  /// beside these is another's count: one swept up frees none of these.
-  def waiting(own: Block, claims: int -> Claim): Set[Block] = {
-    val before = chain(own)
+  /// with `claims` after `own`, for a member with `dag` that last
+  /// committed a leader block of round `last`: those among `own` and the
+  /// blocks it comes after, above the floor of the new block, that are
+  /// later than the last of them swept up, by a leader block that one of
+  /// them or the new block claims committed. A block under the floor
+  /// waits no more: no leader block will commit it, and its commands are
+  /// for the client to submit again. Every member checks those claims
+  /// and reads the same references, so all that keep the blocks down to
+  /// the floor count alike, whatever each has committed; one that keeps
+  /// fewer counts fewer, of a block too old to be committed.
+  def waiting(dag: Set[Block], last: int, own: Block, claims: int -> Claim): Set[Block] = {
+    val floor = own.round + 1 - Depth
+    val before = chain(dag, if (floor > gone(last)) floor else gone(last), own)
     val swept = before
-      .fold(sweptBy(own.author, claims), (found, c) => found.union(sweptBy(c.author, blocks.get(c).claims)))
+      .fold(sweptBy(dag, own.author, claims), (found, c) => found.union(sweptBy(dag, c.author, blocks.get(c).claims)))
       .intersect(before)
     val free = swept.fold(0, (most, p) => if (p.round > most) p.round else most)
     before.filter(c => c.round > free and blocks.get(c).load)
   }
 
   /// Whether a block with `claims` after `own` may carry commands.
-  def affords(own: Block, claims: int -> Claim): bool = waiting(own, claims).size() < Window
+  def affords(dag: Set[Block], last: int, own: Block, claims: int -> Claim): bool =
+    waiting(dag, last, own, claims).size() < Window
 
   /// Whether a member that last committed a leader block of round
-  /// `last` needs `p`, which `b` refers to, to take `b` in: `p` is
-  /// above the floor of `b`, or no earlier than what the member
-  /// committed. The slots it has yet to decide are of that round and
+  /// `last` needs `p`, which `b` refers to, to take `b` in: `p` is of
+  /// a round it keeps blocks of, and above the floor of `b` or no
+  /// earlier than what the member committed. The slots it has yet to decide are of that round and
   /// later, and the leader block that decides one reaches the votes for
   /// it through the blocks between, each author's after its last: one
   /// left out there, and the votes that committed a block elsewhere are
   /// out of the leader block's reach.
-  pure def needed(last: int, b: Block, p: Block): bool = above(b, p) or p.round >= last
+  pure def needed(last: int, b: Block, p: Block): bool =
+    p.round > gone(last) and (above(b, p) or p.round >= last)
 
   /// Whether a member with `dag`, which last committed a leader block of
-  /// round `last`, takes `b` in: it holds what `b` refers to that it
-  /// needs and a quorum's blocks of the round before, each claim of `b`
-  /// is true of its own DAG, and `b` carries no commands while too many
-  /// of its author's wait.
+  /// round `last`, takes `b` in: `b` is of a round it keeps blocks of,
+  /// it holds what `b` refers to that it needs and a quorum's blocks of
+  /// the round before, each claim of `b` is true of its own DAG, and `b`
+  /// carries no commands while too many of its author's wait. Of the
+  /// rounds it keeps no blocks of it asks nothing: not the blocks of the
+  /// round before, nor those that would show a claim, which is of a slot
+  /// long decided.
   def acceptable(dag: Set[Block], last: int, b: Block): bool = and {
     wellFormed(b, blocks.get(b)),
+    b.round > gone(last),
     refs(b).filter(p => needed(last, b, p)).subseteq(dag),
-    b.round < 2 or authors(dag.filter(p => p.round == b.round - 1)).size() >= Quorum,
-    0.to(Ranks - 1).forall(k => holds(dag, { round: b.round - 2, rank: k }, claimOf(b, k))),
+    b.round < 2 or b.round - 1 <= gone(last)
+      or authors(dag.filter(p => p.round == b.round - 1)).size() >= Quorum,
+    b.round - 2 <= gone(last)
+      or 0.to(Ranks - 1).forall(k => holds(dag, { round: b.round - 2, rank: k }, claimOf(b, k))),
     not(blocks.get(b).load) or refs(b)
       .filter(p => p.author == b.author and p.round == b.round - 1)
-      .forall(own => affords(own, blocks.get(b).claims)),
+      .forall(own => affords(dag, last, own, blocks.get(b).claims)),
   }
 
   /// `dag` with the blocks of `bs` a member with it takes in, each once
@@ -605,7 +630,7 @@ module dag {
       content: {
         refs: referred(s.seen, block(v, s.round), r, pick),
         claims: claimsIn(s.seen, r),
-        load: s.pending and affords(block(v, s.round), claimsIn(s.seen, r)),
+        load: s.pending and affords(s.seen, s.committed, block(v, s.round), claimsIn(s.seen, r)),
         ledger: s.applied,
       },
     }
@@ -881,13 +906,16 @@ module dag {
     )
 
   /// No more blocks with commands of an author wait than may, as of any
-  /// block a correct member holds. An author makes a block a round, so
-  /// with a window longer than the rounds there are none can wait too
-  /// many, and no chain is walked to see it.
+  /// block a correct member holds, by that member's count. An author
+  /// makes a block a round, so with a window longer than the rounds
+  /// there are none can wait too many, and no chain is walked to see it.
   val rationed: bool =
-    Window > MaxRound or kept.forall(b => refs(b).filter(p => p.author == b.author and p.round == b.round - 1).forall(own =>
-      waiting(own, blocks.get(b).claims).size() + (if (blocks.get(b).load) 1 else 0) <= Window
-    ))
+    Window > MaxRound or Correct.forall(v => {
+      val s = replicas.get(v)
+      s.seen.forall(b => refs(b).filter(p => p.author == b.author and p.round == b.round - 1).forall(own =>
+        waiting(s.seen, s.committed, own, blocks.get(b).claims).size() + (if (blocks.get(b).load) 1 else 0) <= Window
+      ))
+    })
 
   /// Whether no correct member has a step left but a client's: each
   /// holds every block the correct members made, has applied what its
@@ -1533,6 +1561,80 @@ module n4f0g {
       assert(not(wellFormed(block("n1", 5), bare(deep, NoClaims)))),
     }
   }
+}
+
+/// Four correct members whose blocks have their floors two rounds under
+/// them, of whose blocks with commands one may wait: what a member lets
+/// go once it has committed.
+module n4f0p {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set(),
+    F = 1,
+    P = 1,
+    MaxRound = 8,
+    Ranks = 1,
+    Leaders = turns(Four, 8, 1),
+    Drains = false,
+    Commands = 3,
+    Window = 1,
+    Depth = 2,
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  pure val Three: Set[str] = Set("n1", "n2", "n3")
+
+  /// The three go through round `r`, and all hold their blocks of it.
+  action round(r: int): bool =
+    propose(Three, 0).then(take(Replicas, at(r, Three)))
+
+  /// n4 makes blocks of rounds 1 to 3 that reach no one. A member that
+  /// has committed nothing takes the one of round 3 in after those
+  /// before it only. Once n1 has committed the leader block of round 6,
+  /// it keeps no blocks of rounds 1 and 2, two floors under: it takes
+  /// n4's of those rounds in no more, and the one of round 3 without
+  /// them.
+  run aMemberKeepsNoBlocksTwoFloorsUnderWhatItCommittedTest =
+    init
+      .then(propose(Replicas, 0))
+      .then(take(Replicas, at(1, Three)))
+      .then(propose(Replicas, 0))
+      .then(take(Replicas, at(2, Three)))
+      .then(propose(Replicas, 0))
+      .then(take(Replicas, at(3, Three)))
+      .then(round(4))
+      .then(round(5))
+      .then(round(6))
+      .then(round(7))
+      .expect(takes("n1", block("n4", 1)) and not(takes("n1", block("n4", 3))))
+      .then(commit("n1"))
+      .expect(replicas.get("n1").committed == 6 and gone(6) == 2)
+      .expect(not(takes("n1", block("n4", 1))) and not(takes("n1", block("n4", 2))))
+      .expect(takes("n1", block("n4", 3)))
+      .then(take(Set("n1"), Set(block("n4", 3))))
+      .expect(not(replicas.get("n1").seen.contains(block("n4", 2))) and safety)
+
+  /// n4's block of round 1 carries a command and reaches no leader. One
+  /// block with commands may wait, so its block of round 2 carries
+  /// none. The one of round 3 does: the block of round 1 is under its
+  /// floor, where no leader block will commit it, and waits no more. The
+  /// others take the three in.
+  run aCommandUnderTheFloorWaitsNoMoreTest =
+    init
+      .then(submit("n4"))
+      .then(propose(Replicas, 0))
+      .expect(blocks.get(block("n4", 1)).load)
+      .then(take(Replicas, at(1, Three)))
+      .then(submit("n4"))
+      .then(propose(Replicas, 0))
+      .expect(not(blocks.get(block("n4", 2)).load) and replicas.get("n4").pending)
+      .then(take(Replicas, at(2, Three)))
+      .then(propose(Replicas, 0))
+      .expect(blocks.get(block("n4", 3)).load and not(replicas.get("n4").pending))
+      .then(take(Three, at(1, Set("n4")).union(at(2, Set("n4"))).union(at(3, Replicas))))
+      .expect(Three.forall(v => replicas.get(v).seen.contains(block("n4", 3))) and safety)
 }
 
 /// n4f0g with a faulty member, n1, and leaders that make the scenario

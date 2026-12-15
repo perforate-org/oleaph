@@ -11,6 +11,12 @@
 //! to which a later block of the author claims committed. The claim is
 //! one every member checks, and the leader block names what it swept
 //! up, so no member's own view of what is committed comes into it.
+//!
+//! Only the author's blocks above the floor of the new one count: a
+//! block under it is taken by no leader block that commits later, so
+//! its commands wait no more, and are the client's to submit again. A
+//! member that keeps fewer rounds counts fewer, of blocks too old to be
+//! committed.
 
 use super::{BlockId, Round};
 
