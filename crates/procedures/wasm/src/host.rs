@@ -44,43 +44,37 @@ impl Host {
 }
 
 impl oleaph::db::keys::Host for Host {
-    async fn get(&mut self, name: Vec<u8>, rest: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+    async fn get(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::get(session, call, &name, &rest))
+            .ask(move |session, call| serve::get(session, call, &key))
             .await
     }
 
-    async fn put(
-        &mut self,
-        name: Vec<u8>,
-        rest: Vec<u8>,
-        value: Vec<u8>,
-    ) -> Result<Option<Vec<u8>>, Refusal> {
+    async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::put(session, call, &name, &rest, value))
+            .ask(move |session, call| serve::put(session, call, key, value))
             .await
     }
 
-    async fn take(&mut self, name: Vec<u8>, rest: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+    async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::take(session, call, &name, &rest))
+            .ask(move |session, call| serve::take(session, call, key))
             .await
     }
 
-    async fn add(&mut self, name: Vec<u8>, rest: Vec<u8>, by: i64) -> Result<i64, Refusal> {
+    async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::add(session, call, &name, &rest, by))
+            .ask(move |session, call| serve::add(session, call, key, by))
             .await
     }
 
     async fn entries(
         &mut self,
-        name: Vec<u8>,
         start: Vec<u8>,
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        let within = Within::new(name, start, end, limit);
+        let within = Within::new(start, end, limit);
         self.mailbox
             .ask(move |session, call| serve::entries(session, call, &within))
             .await

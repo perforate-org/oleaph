@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::Abort;
-use crate::span::{Reach, Span};
+use crate::span::{End, Reach, Span};
 
 /// A script's digest: SHA-1 of its body, as Redis names scripts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,9 +77,9 @@ pub struct Call {
     body: Option<Vec<u8>>,
     callee: Callee,
     access: Access,
-    /// The first key of its names and the first past them all: what
+    /// The first key it may touch and where they end: what
     /// [`Call::reach`] tells, kept as it borrows.
-    reach: Option<(Vec<u8>, Vec<u8>)>,
+    reach: Option<(Vec<u8>, End)>,
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -90,19 +90,17 @@ impl Call {
     /// names `keys` and is given `args`.
     #[must_use]
     pub fn new(digest: Digest, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
-        let reach = keys
-            .iter()
-            .map(|name| (group::prefix(name), group::end(name)))
-            .reduce(|(first, past), (start, end)| (first.min(start), past.max(end)));
-        Self {
+        let mut call = Self {
             digest,
             keys,
             args,
             body: None,
             callee: Callee::Script,
             access: Access::Write,
-            reach,
-        }
+            reach: None,
+        };
+        call.reach = call.reached();
+        call
     }
 
     /// The call of the function `name` of the library of `digest`, which
@@ -116,19 +114,33 @@ impl Call {
     }
 
     /// The call of the procedure `name` of the Wasm component of
-    /// `digest`, which touches the keys of the names `keys` and is given
-    /// `args`.
+    /// `digest`, which touches the keys that begin with one of `prefixes`
+    /// and is given `args`. Its body lies beside the shard's keys, not
+    /// among them in a slot as a script's does.
     #[must_use]
     pub fn procedure(
         digest: Digest,
         name: Vec<u8>,
-        keys: Vec<Vec<u8>>,
+        prefixes: Vec<Vec<u8>>,
         args: Vec<Vec<u8>>,
     ) -> Self {
-        Self {
+        let mut call = Self {
             callee: Callee::Wasm(name.into_boxed_slice()),
-            ..Self::new(digest, keys, args)
-        }
+            ..Self::new(digest, prefixes, args)
+        };
+        call.reach = call.reached();
+        call
+    }
+
+    /// The first key it may touch and where they end.
+    fn reached(&self) -> Option<(Vec<u8>, End)> {
+        self.groups().reduce(|(first, past), (start, end)| {
+            let past = match (past, end) {
+                (End::Before(past), End::Before(end)) => End::Before(past.max(end)),
+                (End::Unbounded, _) | (_, End::Unbounded) => End::Unbounded,
+            };
+            (first.min(start), past)
+        })
     }
 
     /// The keys it may touch, from the first to past the last, where they
@@ -136,7 +148,10 @@ impl Call {
     #[must_use]
     pub fn reach(&self) -> Option<Reach<'_>> {
         let (first, past) = self.reach.as_ref()?;
-        Reach::of([first.as_slice(), past.as_slice()])
+        match past {
+            End::Before(past) => Reach::of([first.as_slice(), past.as_slice()]),
+            End::Unbounded => Some(Reach::from(first)),
+        }
     }
 
     /// The call carrying the script's body, which its slot keeps once it
@@ -153,7 +168,9 @@ impl Call {
         self.digest
     }
 
-    /// The names of the keys it touches.
+    /// What it declares of the keys it touches: the names of their groups
+    /// for a script or a library's function, the prefixes they begin with
+    /// for a Wasm procedure.
     #[must_use]
     pub fn keys(&self) -> &[Vec<u8>] {
         &self.keys
@@ -200,8 +217,28 @@ impl Call {
         self.access
     }
 
-    /// The slot it runs in: its first name's, or its digest's when it
-    /// names none.
+    /// Whether its body lies beside the shard's keys rather than among
+    /// them: a Wasm component's does.
+    const fn is_beside(&self) -> bool {
+        matches!(self.callee, Callee::Wasm(_))
+    }
+
+    /// A key of the shard that runs it: its body's, or for a Wasm
+    /// procedure, the first it may touch, or the first of all when it may
+    /// touch none.
+    #[must_use]
+    pub fn home(&self) -> Vec<u8> {
+        if self.is_beside() {
+            self.reach
+                .as_ref()
+                .map_or_else(Vec::new, |(first, _past)| first.clone())
+        } else {
+            self.body_key()
+        }
+    }
+
+    /// The slot a script runs in: its first name's, or its digest's when
+    /// it names none.
     #[must_use]
     pub fn slot(&self) -> Slot {
         self.keys.first().map_or_else(
@@ -218,56 +255,68 @@ impl Call {
         group::reserved(self.slot(), &rest)
     }
 
-    /// The keys of each name it declares, from first to past the last.
-    fn groups(&self) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> + '_ {
-        self.keys
-            .iter()
-            .map(|name| (group::prefix(name), group::end(name)))
+    /// The keys of each name or prefix it declares, from the first to
+    /// where they end.
+    fn groups(&self) -> impl Iterator<Item = (Vec<u8>, End)> + '_ {
+        let beside = self.is_beside();
+        self.keys.iter().map(move |declared| {
+            if beside {
+                (declared.clone(), End::past_prefix(declared))
+            } else {
+                (group::prefix(declared), End::Before(group::end(declared)))
+            }
+        })
     }
 
     /// Whether `key` is one it may touch.
-    pub(crate) fn declares(&self, key: &[u8]) -> bool {
+    #[must_use]
+    pub fn declares(&self, key: &[u8]) -> bool {
         self.groups()
-            .any(|(start, end)| key >= start.as_slice() && key < end.as_slice())
+            .any(|(start, end)| key >= start.as_slice() && end.is_after(key))
     }
 
     /// Whether the keys from `start` to `end` lie within the keys of one
-    /// name it declares.
-    fn declares_between(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+    /// name or prefix it declares.
+    #[must_use]
+    pub fn declares_between(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
         self.groups().any(|(first, past)| {
             let after_first = match start {
                 Bound::Included(start) | Bound::Excluded(start) => start >= first.as_slice(),
                 Bound::Unbounded => false,
             };
-            let before_past = match end {
-                Bound::Excluded(end) => end <= past.as_slice(),
-                Bound::Included(end) => end < past.as_slice(),
-                Bound::Unbounded => false,
+            let before_past = match (end, &past) {
+                (_, End::Unbounded) => true,
+                (Bound::Excluded(end), End::Before(past)) => end <= past.as_slice(),
+                (Bound::Included(end), End::Before(past)) => end < past.as_slice(),
+                (Bound::Unbounded, End::Before(_)) => false,
             };
             after_first && before_past
         })
     }
 
     /// What it reads, so that a transaction that holds its keys holds it
-    /// back: every key of each name it declares, and its body.
+    /// back: every key of each name or prefix it declares, and a script's
+    /// body.
     pub(crate) fn reads(&self) -> ReadSet {
         let mut reads = ReadSet::default();
-        reads.add_key(&self.body_key());
+        if !self.is_beside() {
+            reads.add_key(&self.body_key());
+        }
         for (start, end) in self.groups() {
-            reads.add_range(KeyRange::new(
-                Bound::Included(&start),
-                Bound::Excluded(&end),
-            ));
+            reads.add_range(KeyRange::new(Bound::Included(&start), end.bound()));
         }
         reads
     }
 
-    /// Whether every key it may touch, and its body, lie in `span`.
-    pub(crate) fn fits(&self, span: &Span) -> bool {
-        span.contains(&self.body_key())
+    /// Whether every key it may touch, and a script's body, lie in
+    /// `span`: a call that does not fits no one shard, and runs on none
+    /// until calls run across shards.
+    #[must_use]
+    pub fn fits(&self, span: &Span) -> bool {
+        (self.is_beside() || span.contains(&self.body_key()))
             && self
                 .groups()
-                .all(|(start, end)| span.holds(Bound::Included(&start), Bound::Excluded(&end)))
+                .all(|(start, end)| span.holds(Bound::Included(&start), end.bound()))
     }
 
     /// Runs the call at `now` on the keys `holding` holds, with the
@@ -297,7 +346,7 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
-        let beside = matches!(self.callee, Callee::Wasm(_));
+        let beside = self.is_beside();
         if beside
             && self
                 .body()
@@ -415,12 +464,14 @@ impl Call {
             READ => Access::Read,
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self {
+        let mut call = Self {
             body,
             callee,
             access,
             ..Self::new(digest, keys, args)
-        })
+        };
+        call.reach = call.reached();
+        Ok(call)
     }
 }
 

@@ -1,13 +1,14 @@
 package oleaph:db@0.1.0;
 
-/// The keys of the names a call declares, as of the moment it runs at.
+/// The keys a call declares, as of the moment it runs at.
 ///
-/// A key is the rest under a name: the call reaches only the names it
-/// declares, which lie on the shard it runs on, and sees its own writes.
+/// A call declares prefixes: it reaches only the keys that begin with one
+/// of them, which lie on the shard it runs on, and sees its own writes.
 interface keys {
   /// Why the host refused an operation: it wrote nothing.
   enum refusal {
-    /// The name is not one the call declares.
+    /// The key, or a key of the range, begins with no prefix the call
+    /// declares.
     undeclared,
     /// The call may not write: it runs as a query.
     read-only,
@@ -17,18 +18,19 @@ interface keys {
     overflow,
   }
 
-  /// The value `rest` of `name` holds, if it lives.
-  get: func(name: list<u8>, rest: list<u8>) -> result<option<list<u8>>, refusal>;
-  /// Sets `rest` of `name` to `value`: the value it held before.
-  put: func(name: list<u8>, rest: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
-  /// Removes `rest` of `name`: the value it held.
-  take: func(name: list<u8>, rest: list<u8>) -> result<option<list<u8>>, refusal>;
-  /// Adds `by` to the integer `rest` of `name` holds in decimal, none
-  /// being zero, and writes the sum in decimal: the sum.
-  add: func(name: list<u8>, rest: list<u8>, by: s64) -> result<s64, refusal>;
-  /// The first `limit` keys of `name` from `start` up to `end`, or to the
-  /// last of the name, with their values, in order: each as its rest.
-  entries: func(name: list<u8>, start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// The value `key` holds, if it lives.
+  get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Sets `key` to `value`: the value it held before.
+  put: func(key: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Removes `key`: the value it held.
+  take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Adds `by` to the integer `key` holds in decimal, none being zero,
+  /// and writes the sum in decimal: the sum.
+  add: func(key: list<u8>, by: s64) -> result<s64, refusal>;
+  /// The first `limit` keys from `start` up to `end`, or past every key,
+  /// with their values, in order. The range lies within one declared
+  /// prefix's keys.
+  entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
 /// The shard's clock.
@@ -45,8 +47,8 @@ world procedures {
   import keys;
   import clock;
 
-  /// Runs the procedure `name` with the names it declares and its
+  /// Runs the procedure `name` with the prefixes it declares and its
   /// arguments: its reply, or why it failed, and then none of its
   /// writes apply.
-  export call: func(name: string, names: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
+  export call: func(name: string, prefixes: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
 }

@@ -1,3 +1,4 @@
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::Arc;
 
 use oleaph_codec::Reader;
@@ -160,7 +161,7 @@ fn a_call_reaches_and_fits_the_keys_of_its_names() {
     let call = call(&["a", "b"], None);
     let reach = call.reach().unwrap();
     assert!(reach.first() <= group::prefix(b"a").as_slice());
-    assert!(reach.last() >= group::end(b"b").as_slice());
+    assert!(reach.last() >= Some(group::end(b"b").as_slice()));
     assert!(call.declares(&group::key(b"a", b"x")));
     assert!(!call.declares(&group::key(b"c", b"x")));
     assert!(call.fits(&Span::FULL));
@@ -493,5 +494,53 @@ fn a_procedure_whose_body_is_not_of_its_digest_runs_and_keeps_nothing() {
     assert!(
         state.is_empty().unwrap_or_else(|never| match never {}),
         "nothing ran"
+    );
+}
+
+#[test]
+fn a_procedure_declares_the_keys_under_its_prefixes() {
+    let call = |prefixes: &[&[u8]]| {
+        Call::procedure(
+            component(),
+            b"p".to_vec(),
+            prefixes.iter().map(|prefix| prefix.to_vec()).collect(),
+            Vec::new(),
+        )
+    };
+    let two = call(&[b"user:", b"item:"]);
+    assert!(two.declares(b"user:7") && two.declares(b"item:"));
+    assert!(!two.declares(b"user") && !two.declares(b"other"));
+    let reach = two.reach().unwrap();
+    assert_eq!(
+        (reach.first(), reach.last()),
+        (b"item:".as_slice(), Some(b"user;".as_slice()))
+    );
+    assert_eq!(two.home(), b"item:".to_vec(), "the first key it may touch");
+    assert!(two.declares_between(Included(b"user:a"), Excluded(b"user;")));
+    assert!(!two.declares_between(Included(b"item:a"), Excluded(b"user:")));
+    assert!(two.fits(&Span::FULL), "no body among the keys");
+    let left = Span::new(Vec::new(), End::Before(b"m".to_vec())).unwrap();
+    assert!(!two.fits(&left), "user: lies past m");
+    let whole = call(&[b""]);
+    assert_eq!(whole.reach().unwrap().last(), None, "past every key");
+    assert!(whole.declares(&[0xFF; 3]));
+    assert!(whole.declares_between(Included(b"a"), Unbounded));
+    assert!(whole.fits(&Span::FULL) && !whole.fits(&left));
+    let high = call(&[&[0xFF, 0xFF]]);
+    assert!(high.declares(&[0xFF, 0xFF, 0]) && !high.declares(&[0xFF, 0xFE]));
+    assert_eq!(call(&[]).home(), Vec::<u8>::new(), "the first shard's");
+}
+
+#[test]
+fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
+    let reads = procedure(None).reads();
+    let read = |key: &[u8]| {
+        reads.keys().contains(key) || reads.ranges().iter().any(|range| range.contains(key))
+    };
+    assert!(read(b"k") && read(b"kz"));
+    assert!(!read(b"j"), "nothing but its keys");
+    assert!(
+        !read(&procedure(None).body_key()),
+        "its body is beside the keys"
     );
 }

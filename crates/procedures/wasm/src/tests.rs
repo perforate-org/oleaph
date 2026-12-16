@@ -107,8 +107,14 @@ fn an_add_refuses_what_is_no_integer_or_would_overflow() {
 }
 
 #[test]
-fn entries_list_a_names_keys_in_order() {
-    assert_eq!(run("entries", &["k"], &[]), called(1, b"aabb"));
+fn entries_list_a_prefixs_keys_in_order() {
+    assert_eq!(run("entries", &["k"], &[]), called(1, b"kaakbb"));
+}
+
+#[test]
+fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
+    assert_eq!(run("entries", &[""], &[]), called(1, b"aabb"));
+    assert_eq!(run("stray", &[""], &[]), called(1, b""), "nothing stray");
 }
 
 #[test]
@@ -126,7 +132,7 @@ fn a_failed_procedure_writes_nothing() {
 }
 
 #[test]
-fn a_procedure_reaches_only_the_names_it_declares() {
+fn a_procedure_reaches_only_the_prefixes_it_declares() {
     assert_eq!(run("stray", &["k"], &[]), called(1, b"refused: undeclared"));
 }
 

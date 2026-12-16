@@ -1374,9 +1374,7 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
     let moment = Deadline::of(SystemTime::now());
     let read = replica.read(|kv| unwritten_call(kv, &call, moment)).await;
     match read {
-        Ok(Ok(Some(outcome))) if holds_call(replica.shard().span(), &call) => {
-            Reply::Applied(outcome)
-        }
+        Ok(Ok(Some(outcome))) if call.fits(replica.shard().span()) => Reply::Applied(outcome),
         Ok(Ok(None)) => {
             // A call that carries its body writes the body, whatever the
             // script does.
@@ -1389,11 +1387,6 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
         Err(error) => failed(error),
     }
-}
-
-/// Whether `span` holds every key `call` touches, and its body.
-fn holds_call(span: &Span, call: &oleaph_storage::Call) -> bool {
-    span.contains(&call.body_key()) && call.keys().iter().all(|key| span.contains(key))
 }
 
 /// What `call` comes to on `kv`'s newest values, judged at `moment` or

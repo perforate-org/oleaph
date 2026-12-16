@@ -192,6 +192,31 @@ fn a_call_is_one_command_and_gives_its_reply() {
 }
 
 #[test]
+fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
+    let procedure = oleaph_storage::Call::procedure(
+        oleaph_storage::Digest::of(b"component"),
+        b"p".to_vec(),
+        vec![b"a".to_vec(), b"x".to_vec()],
+        Vec::new(),
+    );
+    assert_eq!(procedure.home(), b"a".to_vec(), "its first prefix");
+    let halves = shard()
+        .split(&oleaph_shard::Split::new(
+            b"m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .expect("splits");
+    let shards = Scripted::new([Reply::Misrouted(halves.left().clone())]);
+    let ran = Direct::new(&shards)
+        .run_call(NamespaceId::DEFAULT, &procedure)
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
+    assert_eq!(shards.calls.lock().len(), 1, "not tried again");
+}
+
+#[test]
 fn a_call_refused_is_not_tried_again() {
     let shards = Scripted::new([Reply::Applied(Outcome::Aborted(Abort::Unscripted))]);
     assert_eq!(run_call(&shards), Err(Error::Refused(Abort::Unscripted)));

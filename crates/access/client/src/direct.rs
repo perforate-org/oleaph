@@ -680,7 +680,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// Runs `call`, a script of another language, on `namespace`, on the
-    /// shard that holds its slot, as one command: every replica runs it
+    /// shard that holds its slot or, for a Wasm procedure, the keys it
+    /// declares, as one command: every replica runs it
     /// as it applies it. What it replied, in its interpreter's form.
     ///
     /// # Errors
@@ -688,8 +689,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard holds
     /// no body of its digest and it carries none: send it again with the
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
-    /// it declares; [`Error::Failed`] on a Byzantine fault tolerant
-    /// namespace, whose shards run no such scripts; and as
+    /// or prefix it declares; [`Error::Failed`] on a Byzantine fault
+    /// tolerant namespace, whose shards run no such scripts, or when the
+    /// keys it may touch lie on more than one shard; and as
     /// [`Direct::write`].
     pub async fn run_call(
         self,
@@ -701,7 +703,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
             ));
         }
-        let key = call.body_key();
+        let key = call.home();
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &key)?;
@@ -711,7 +713,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             {
                 Ok(Ok(reply)) => return Ok(reply),
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
-                Err(error) => misrouted(error)?,
+                Err(error) => across(call, &key, misrouted(error)?)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1053,6 +1055,21 @@ impl Slot {
             Self::Read(value) => value,
         }
     }
+}
+
+/// `error`, a misroute of `call`, unless the shard that holds `home`
+/// does not hold every key `call` may touch: then no one shard does,
+/// and the call fails.
+fn across(call: &oleaph_storage::Call, home: &[u8], error: Error) -> Result<Error, Error> {
+    if let Error::Misrouted(held) = &error
+        && held.span().contains(home)
+        && !call.fits(held.span())
+    {
+        return Err(Error::Failed(
+            "the keys the call may touch lie on more than one shard".to_owned(),
+        ));
+    }
+    Ok(error)
 }
 
 /// `error`, if trying again could pass it: the shard split, and the

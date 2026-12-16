@@ -23,18 +23,36 @@ fn first(list: &[Vec<u8>]) -> Vec<u8> {
     list.first().cloned().unwrap_or_default()
 }
 
+/// The key `rest` under `prefix`.
+fn key(prefix: &[u8], rest: &[u8]) -> Vec<u8> {
+    [prefix, rest].concat()
+}
+
+/// Just past the keys under `prefix`, if any key is.
+fn past(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut past = prefix.to_vec();
+    while let Some(last) = past.pop() {
+        if let Some(raised) = last.checked_add(1) {
+            past.push(raised);
+            return Some(past);
+        }
+    }
+    None
+}
+
 impl Guest for Procedures {
-    fn call(name: String, names: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Result<Vec<u8>, Vec<u8>> {
-        let name_ = first(&names);
+    fn call(name: String, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Result<Vec<u8>, Vec<u8>> {
+        let prefix = first(&prefixes);
+        let at = |rest: &[u8]| key(&prefix, rest);
         match name.as_str() {
             // Its arguments, joined.
             "echo" => Ok(args.concat()),
-            // Sets the name's key to the first argument, and reads it back.
+            // Sets the prefix's key to the first argument, and reads it back.
             "set-get" => {
-                keys::put(&name_, b"", &first(&args)).map_err(refused)?;
-                keys::get(&name_, b"").map(Option::unwrap_or_default).map_err(refused)
+                keys::put(&at(b""), &first(&args)).map_err(refused)?;
+                keys::get(&at(b"")).map(Option::unwrap_or_default).map_err(refused)
             }
-            // Adds the first argument to the name's counter, or to the key
+            // Adds the first argument to the prefix's counter, or to the key
             // the second names.
             "add" => {
                 let by = core::str::from_utf8(&first(&args))
@@ -42,45 +60,45 @@ impl Guest for Procedures {
                     .and_then(|by| by.parse().ok())
                     .unwrap_or(1);
                 let rest = args.get(1).map_or(&b"n"[..], Vec::as_slice);
-                keys::add(&name_, rest, by)
+                keys::add(&at(rest), by)
                     .map(|sum| sum.to_string().into_bytes())
                     .map_err(refused)
             }
             // The stamina check of a game: spends the first argument from
-            // the name's counter when enough is left, else replies -1.
+            // the prefix's counter when enough is left, else replies -1.
             "spend" => {
                 let cost: i64 = core::str::from_utf8(&first(&args))
                     .ok()
                     .and_then(|cost| cost.parse().ok())
                     .unwrap_or(0);
-                let held = keys::get(&name_, b"n").map_err(refused)?;
+                let held = keys::get(&at(b"n")).map_err(refused)?;
                 let left: i64 = held
                     .and_then(|held| core::str::from_utf8(&held).ok()?.parse().ok())
                     .unwrap_or(0);
                 if left < cost {
                     return Ok(b"-1".to_vec());
                 }
-                keys::add(&name_, b"n", -cost)
+                keys::add(&at(b"n"), -cost)
                     .map(|sum| sum.to_string().into_bytes())
                     .map_err(refused)
             }
-            // Takes the name's key, and says what it held.
-            "take" => keys::take(&name_, b"").map(Option::unwrap_or_default).map_err(refused),
-            // Writes three keys under the name, then lists the first two.
+            // Takes the prefix's key, and says what it held.
+            "take" => keys::take(&at(b"")).map(Option::unwrap_or_default).map_err(refused),
+            // Writes three keys under the prefix, then lists the first two.
             "entries" => {
                 for rest in [&b"a"[..], b"b", b"c"] {
-                    keys::put(&name_, rest, rest).map_err(refused)?;
+                    keys::put(&at(rest), rest).map_err(refused)?;
                 }
-                let listed = keys::entries(&name_, b"", None, 2).map_err(refused)?;
-                Ok(listed.into_iter().flat_map(|(rest, value)| [rest, value]).flatten().collect())
+                let listed = keys::entries(&prefix, past(&prefix).as_deref(), 2).map_err(refused)?;
+                Ok(listed.into_iter().flat_map(|(key, value)| [key, value]).flatten().collect())
             }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {
-                keys::put(&name_, b"", b"lost").map_err(refused)?;
+                keys::put(&at(b""), b"lost").map_err(refused)?;
                 Err(b"failed on purpose".to_vec())
             }
-            // Reads a name it does not declare.
-            "stray" => keys::get(b"elsewhere", b"").map(|_| Vec::new()).map_err(refused),
+            // Reads a key under no prefix it declares.
+            "stray" => keys::get(b"elsewhere").map(|_| Vec::new()).map_err(refused),
             // The shard's clock.
             "now" => Ok(clock::now().to_string().into_bytes()),
             // A NaN made at run time, as its bits.

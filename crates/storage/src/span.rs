@@ -94,6 +94,32 @@ impl End {
         }
     }
 
+    /// The end of the keys that begin with `prefix`: just before the
+    /// least key greater than all of them, or after every key when no key
+    /// is (`prefix` is empty or all `0xFF`).
+    #[must_use]
+    #[verifier::external]
+    pub fn past_prefix(prefix: &[u8]) -> Self {
+        let mut past = prefix.to_vec();
+        while let Some(last) = past.pop() {
+            if let Some(raised) = last.checked_add(1) {
+                past.push(raised);
+                return Self::Before(past);
+            }
+        }
+        Self::Unbounded
+    }
+
+    /// The bound the end is, as a range's.
+    #[must_use]
+    #[verifier::external]
+    pub fn bound(&self) -> Bound<&[u8]> {
+        match self {
+            Self::Before(end) => Bound::Excluded(end),
+            Self::Unbounded => Bound::Unbounded,
+        }
+    }
+
     /// A copy of the end.
     fn copied(&self) -> (copy: Self)
         ensures
@@ -501,7 +527,7 @@ impl fmt::Display for Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reach<'key> {
     first: &'key [u8],
-    last: &'key [u8],
+    last: Option<&'key [u8]>,
 }
 
 impl<'key> Reach<'key> {
@@ -509,10 +535,19 @@ impl<'key> Reach<'key> {
     pub fn of(keys: impl IntoIterator<Item = &'key [u8]>) -> Option<Self> {
         let mut keys = keys.into_iter();
         let first = keys.next()?;
-        Some(keys.fold(Self { first, last: first }, |reach, key| Self {
-            first: reach.first.min(key),
-            last: reach.last.max(key),
-        }))
+        let (first, last) = keys.fold((first, first), |(least, most), key| {
+            (least.min(key), most.max(key))
+        });
+        Some(Self {
+            first,
+            last: Some(last),
+        })
+    }
+
+    /// The reach of every key from `first` on.
+    #[must_use]
+    pub const fn from(first: &'key [u8]) -> Self {
+        Self { first, last: None }
     }
 
     /// The first key.
@@ -521,10 +556,22 @@ impl<'key> Reach<'key> {
         self.first
     }
 
-    /// The last key.
+    /// The last key, or `None` when it runs past every key.
     #[must_use]
-    pub const fn last(&self) -> &'key [u8] {
+    pub const fn last(&self) -> Option<&'key [u8]> {
         self.last
+    }
+
+    /// Whether `key` lies between its first and its last.
+    #[must_use]
+    pub fn holds(&self, key: &[u8]) -> bool {
+        self.first <= key && self.last.is_none_or(|last| key <= last)
+    }
+
+    /// Whether every key it holds comes before `key`.
+    #[must_use]
+    pub fn is_before(&self, key: &[u8]) -> bool {
+        self.last.is_some_and(|last| last < key)
     }
 }
 
@@ -535,12 +582,12 @@ mod tests {
         let reach = super::Reach::of([b"m".as_slice(), b"b", b"x", b"c"]).unwrap();
         assert_eq!(
             (reach.first(), reach.last()),
-            (b"b".as_slice(), b"x".as_slice())
+            (b"b".as_slice(), Some(b"x".as_slice()))
         );
         let one = super::Reach::of([b"k".as_slice()]).unwrap();
         assert_eq!(
             (one.first(), one.last()),
-            (b"k".as_slice(), b"k".as_slice())
+            (b"k".as_slice(), Some(b"k".as_slice()))
         );
         assert_eq!(super::Reach::of(std::iter::empty::<&[u8]>()), None);
     }
@@ -555,7 +602,7 @@ mod tests {
         let reach = command.reach().unwrap();
         assert_eq!(
             (reach.first(), reach.last()),
-            (b"c".as_slice(), b"x".as_slice())
+            (b"c".as_slice(), Some(b"x".as_slice()))
         );
     }
 
@@ -790,5 +837,33 @@ mod proofs {
             assert!(decoded.encode(&mut out).is_ok(), "small keys");
             assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
         }
+    }
+
+    #[test]
+    fn an_endless_reach_holds_every_key_from_its_first() {
+        let reach = super::Reach::from(b"k");
+        assert_eq!(reach.last(), None);
+        assert!(reach.holds(b"k") && reach.holds(&[0xFF; 9]));
+        assert!(!reach.holds(b"j") && !reach.is_before(&[0xFF; 9]));
+        let bounded = super::Reach::of([b"c".as_slice(), b"e"]).unwrap();
+        assert!(bounded.holds(b"d") && !bounded.holds(b"f"));
+        assert!(bounded.is_before(b"f") && !bounded.is_before(b"e"));
+    }
+
+    #[test]
+    fn the_keys_of_a_prefix_end_where_it_cannot_be_raised_further() {
+        use super::End;
+        assert_eq!(End::past_prefix(b"ab"), End::Before(b"ac".to_vec()));
+        assert_eq!(
+            End::past_prefix(&[b'a', 0xFF, 0xFF]),
+            End::Before(b"b".to_vec())
+        );
+        assert_eq!(End::past_prefix(&[0xFF, 0xFF]), End::Unbounded);
+        assert_eq!(End::past_prefix(b""), End::Unbounded);
+        assert_eq!(End::Unbounded.bound(), std::ops::Bound::Unbounded);
+        assert_eq!(
+            End::Before(b"k".to_vec()).bound(),
+            std::ops::Bound::Excluded(b"k".as_slice())
+        );
     }
 }
