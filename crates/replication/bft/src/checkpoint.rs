@@ -1214,6 +1214,19 @@ mod tests {
     }
 
     #[test]
+    fn a_block_id_is_its_hash() {
+        let mut hash = [7; 32];
+        hash[0] = 0xab;
+        let id = BlockId::new(hash);
+        assert_eq!(id.as_bytes(), &hash);
+        assert_eq!(id.to_string(), "ab070707", "its first four bytes");
+        let mut bytes = Vec::new();
+        id.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, hash);
+        assert_eq!(BlockId::decode(&mut Reader::new(&bytes)), Ok(id));
+    }
+
+    #[test]
     fn heights_and_intervals_count_blocks() {
         let ten = every(10);
         assert!(!ten.at(Height::ZERO), "nothing at zero");

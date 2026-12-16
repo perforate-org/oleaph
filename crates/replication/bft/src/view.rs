@@ -239,7 +239,14 @@ impl Default for Pace {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Height, Time, View};
+    use super::{Height, Pace, Time, View};
+
+    #[test]
+    fn a_pace_is_the_wait_it_was_given() {
+        let wait = Duration::from_millis(30);
+        assert_eq!(Pace::new(wait).rank(), wait);
+        assert_eq!(Pace::default().rank(), Duration::from_millis(200));
+    }
 
     #[test]
     fn heights_count_up_to_the_last() {

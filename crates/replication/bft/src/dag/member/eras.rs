@@ -238,12 +238,39 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::{Eras, KEPT, Tracks};
+    use super::{Eras, KEPT, OWN_TURNS, Track, Tracks};
     use crate::attest::Certificate;
     use crate::checkpoint::Succession;
     use crate::dag::{Applied, Config, Handover, Scores};
     use crate::fixture::{change_in, key, vouchers};
     use crate::view::Epoch;
+
+    #[test]
+    fn a_track_holds_its_last_turns_and_no_more() {
+        let mut track = Track::default().lapsed();
+        for _ in 1..OWN_TURNS {
+            track = track.kept();
+        }
+        assert_eq!((track.turns(), track.missed()), (OWN_TURNS, 1), "full");
+        assert_eq!(Track::new(track.turns(), 1 << 63), Some(track));
+        // One more turn pushes the oldest out, and the count stays.
+        let next = track.kept();
+        assert_eq!((next.turns(), next.missed()), (OWN_TURNS, 0), "the oldest");
+        assert!(next.lapsed().missed_last(1), "the last one");
+        assert!(!next.lapsed().missed_last(2), "not the one before");
+        assert!(!next.missed_last(1), "it kept the last");
+        // Every turn missed: as many as it had, and none is not a turn.
+        let mut never = Track::default();
+        for had in 1..=OWN_TURNS {
+            never = never.lapsed();
+            assert!(never.missed_last(had), "all {had}");
+        }
+        assert!(!never.missed_last(0), "no turns");
+        assert!(
+            !Track::default().lapsed().missed_last(2),
+            "one it never had"
+        );
+    }
 
     /// How each of the `count` epochs after the first began, each with
     /// the committee of the first.
