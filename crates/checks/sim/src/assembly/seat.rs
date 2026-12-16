@@ -1,19 +1,26 @@
 //! One member of an [`Assembly`](super::Assembly), with what its node
 //! keeps for it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use oleaph_bft::dag::{
-    Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Message,
-    Parcel, Reach, Round, Slot, Step, Waits,
+    Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
+    Message, Parcel, Reach, Round, Slot, Step, Subdag, Waits,
 };
-use oleaph_bft::{Height, Time, Vouchers};
+use oleaph_bft::{ChangeCertificate, Epoch, Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::Discord;
 use super::record::{self, Record};
+
+/// Whether a member went on to the next epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Went {
+    Nowhere,
+    On,
+}
 
 /// Whether a member follows the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +57,11 @@ pub(super) struct Seat {
     seen: BTreeSet<BlockId>,
     /// Its last own block.
     last: Option<Block>,
-    /// The block it made of each round, whatever it remembers.
-    made: BTreeMap<Round, BlockId>,
+    /// How many epochs after the first it went on to.
+    era: usize,
+    /// The block it made of each round of each of those, whatever it
+    /// remembers.
+    made: BTreeMap<(usize, Round), BlockId>,
     /// The blocks it lacks.
     wanted: BTreeSet<BlockId>,
     /// The members it lacks blocks of, of a round: those that show what
@@ -93,6 +103,7 @@ impl Seat {
             loose: Vec::new(),
             seen: BTreeSet::new(),
             last: None,
+            era: 0,
             made: BTreeMap::new(),
             wanted: BTreeSet::new(),
             unshown: BTreeSet::new(),
@@ -134,6 +145,11 @@ impl Seat {
     /// The member.
     pub(super) const fn node(&self) -> NodeId {
         self.core.node()
+    }
+
+    /// The epoch it sits in.
+    pub(super) const fn epoch(&self) -> Epoch {
+        self.config.epoch()
     }
 
     /// The height of the highest ledger it got a certificate of.
@@ -215,12 +231,13 @@ impl Seat {
     /// there. Says whether it did. It gives the decisions after `base`,
     /// which `record` has those before.
     pub(super) fn leaps(&mut self, base: &Base, record: &Record) -> bool {
-        let given = record.given().iter();
+        let given = record.given(self.era).iter();
         let ahead = given.filter(|(slot, _)| *slot <= base.slot()).count();
-        if ahead <= self.given {
+        // The committee of another epoch names no state for it.
+        if ahead <= self.given || base.epoch() != self.epoch() {
             return false;
         }
-        let committed = record.committed().iter();
+        let committed = record.committed(self.era).iter();
         self.core.leap(base.clone());
         self.base = Some(base.clone());
         self.kept = self.core.held().cloned().collect();
@@ -294,8 +311,8 @@ impl Seat {
             None => Core::recover(config, kept, parcels),
         };
         let before = |slot: Slot| from.is_some_and(|from| slot <= from);
-        let given = record.given().iter();
-        let committed = record.committed().iter();
+        let given = record.given(self.era).iter();
+        let committed = record.committed(self.era).iter();
         self.loose.clear();
         self.reach = Reach::default();
         self.seen = self.kept.iter().map(|block| block.header().id()).collect();
@@ -350,7 +367,8 @@ impl Seat {
         let saved = due.map(|ledger| Event::Saved(ledger.height()));
         let mut made = Vec::new();
         let mut asked = Vec::new();
-        for told in applied.into_iter().chain(saved).chain([event]) {
+        let mut events: VecDeque<Event> = applied.into_iter().chain(saved).chain([event]).collect();
+        while let Some(told) = events.pop_front() {
             let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);
             // A block that comes has the member look at all that wait.
@@ -383,9 +401,14 @@ impl Seat {
                 let ticks = u64::try_from(lasts).unwrap_or(u64::MAX);
                 self.timer = Some((wait.round(), now.saturating_add(ticks)));
             }
-            self.agree(&step, record)?;
             made.extend(step.made().iter().cloned());
             asked.extend(lacked);
+            // In the next epoch it starts as the committee did, and
+            // asks for no block of the one that ended.
+            if self.agree(&step, record)? == Went::On {
+                asked.clear();
+                events.push_back(Event::Start);
+            }
         }
         Ok((made, asked))
     }
@@ -395,7 +418,7 @@ impl Seat {
     fn keep(&mut self, step: &Step) -> Result<(), Discord> {
         for block in step.made() {
             let round = block.header().round();
-            let second = self.made.insert(round, block.header().id());
+            let second = self.made.insert((self.era, round), block.header().id());
             if let (Some(_), Conduct::Honest) = (second, self.conduct) {
                 return Err(Discord::TwoBlocks {
                     member: self.node(),
@@ -427,12 +450,12 @@ impl Seat {
 
     /// Checks what `step` decides and commits against `record`, which it
     /// adds to: a member with two faces decides nothing that counts.
-    fn agree(&mut self, step: &Step, record: &mut Record) -> Result<(), Discord> {
+    fn agree(&mut self, step: &Step, record: &mut Record) -> Result<Went, Discord> {
         let Conduct::Honest = self.conduct else {
-            return Ok(());
+            return Ok(Went::Nowhere);
         };
         for decision in step.decided() {
-            if !record.decided().agrees(self.given, decision) {
+            if !record.decided(self.era).agrees(self.given, decision) {
                 return Err(Discord::Disagreed {
                     member: self.node(),
                     slot: decision.0,
@@ -441,7 +464,7 @@ impl Seat {
             self.given = self.given.saturating_add(1);
         }
         for subdag in step.committed() {
-            if !record.ordered().agrees(self.committed, subdag) {
+            if !record.ordered(self.era).agrees(self.committed, subdag) {
                 return Err(Discord::Disordered {
                     member: self.node(),
                     slot: subdag.slot(),
@@ -452,9 +475,94 @@ impl Seat {
             let read = subdag.blocks().iter();
             let read = read.filter_map(|id| Some((*id, self.core.block(*id)?.clone())));
             self.ran.extend(read);
+            // What the committee commits after the height that ends
+            // its epoch is no height: the next committee goes on.
+            if let Some((handover, opening)) = self.ended(subdag, record) {
+                self.config = handover.seat(self.config.clone());
+                self.core = Core::resume(self.config.clone(), opening.clone(), [], []);
+                self.enter(opening);
+                return Ok(Went::On);
+            }
         }
-        step.certified()
-            .map_or(Ok(()), |certificate| self.certify(certificate, record))
+        let certified = step.certified();
+        certified.map_or(Ok(()), |certificate| self.certify(certificate, record))?;
+        Ok(Went::Nowhere)
+    }
+
+    /// The epoch after this one and where it begins, if `subdag`, which
+    /// the member committed just now, is the height that runs the
+    /// command that ends this one, as `record` has it.
+    fn ended(&self, subdag: &Subdag, record: &Record) -> Option<(Handover, Base)> {
+        let (command, change) = record.ending()?;
+        let height = subdag.height()?;
+        let mut run = self.core.commands(subdag);
+        if !run.any(|one| one == command.as_bytes()) {
+            return None;
+        }
+        let base = self.core.base(height)?;
+        let handover = Handover::after(&self.config, change, base.scores().clone()).ok()?;
+        let opening = base.opening(handover.epoch());
+        Some((handover, opening))
+    }
+
+    /// Goes on to the epoch `change` starts by the state another
+    /// member's node holds, as a member that was not there when its own
+    /// epoch ended: it starts at `base`, the ledger as of that state,
+    /// which says by which votes the epoch's leaders are picked. Says
+    /// whether it did. It gives the decisions after `base`, which
+    /// `record` has those before.
+    pub(super) fn crosses(
+        &mut self,
+        change: &ChangeCertificate,
+        base: &Base,
+        record: &Record,
+    ) -> bool {
+        let honest = matches!(self.conduct, Conduct::Honest);
+        if !honest || base.epoch() != change.epoch() {
+            return false;
+        }
+        let Ok(handover) = Handover::after(&self.config, change, base.led_by().clone()) else {
+            return false;
+        };
+        self.config = handover.seat(self.config.clone());
+        self.core = Core::resume(self.config.clone(), base.clone(), [], []);
+        self.enter(base.clone());
+        let before = |slot: Slot| slot <= base.slot();
+        let given = record.given(self.era).iter();
+        let committed = record.committed(self.era).iter();
+        self.given = given.filter(|(slot, _)| before(*slot)).count();
+        self.committed = committed.filter(|subdag| before(subdag.slot())).count();
+        self.due = None;
+        true
+    }
+
+    /// Where a member an epoch behind starts in this one: the ledger as
+    /// of the state this member's node holds, if this is not the
+    /// shard's first epoch. A member with two faces has no word for it.
+    pub(super) fn succession(&self) -> Option<Base> {
+        let honest = matches!(self.conduct, Conduct::Honest);
+        self.base.clone().filter(|_| honest && self.era > 0)
+    }
+
+    /// Sits in the next epoch, which its settings are of already, with
+    /// `base` on its disk and none of the blocks of the one that ended.
+    fn enter(&mut self, base: Base) {
+        self.vouchers = self.config.vouchers().clone();
+        self.era = self.era.saturating_add(1);
+        self.base = Some(base);
+        self.kept.clear();
+        self.loose.clear();
+        self.parcels.clear();
+        self.seen.clear();
+        self.last = None;
+        self.reach = Reach::default();
+        self.wanted.clear();
+        self.unshown.clear();
+        self.lacking.clear();
+        self.timer = None;
+        self.waits = Waits::default();
+        self.given = 0;
+        self.committed = 0;
     }
 
     /// Checks that `certificate` holds the word of enough members for a
@@ -470,7 +578,7 @@ impl Seat {
         if certificate.verify(members, domain).is_err() {
             return Err(unsound);
         }
-        let mut ledgers = record.committed().iter().filter_map(record::applied);
+        let mut ledgers = record.run().filter_map(record::applied);
         if !ledgers.any(|one| one.eq(&ledger)) {
             return Err(unsound);
         }
