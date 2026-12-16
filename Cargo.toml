@@ -14,6 +14,7 @@ members = [
     "crates/node",
     "crates/replication/*",
     "crates/resp",
+    "crates/search/*",
     "crates/shard",
     "crates/storage",
     "specs/itf",
@@ -55,6 +56,9 @@ oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
+oleaph-infer = { path = "crates/search/infer" }
+# glev's model runtime: the embedding model and its late-interaction head.
+glev-infer = { git = "https://github.com/perforate-org/glev", rev = "3b9929ff717e0af75eede914f6c53d6c89e7da13", features = ["tokenizer"] }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"
