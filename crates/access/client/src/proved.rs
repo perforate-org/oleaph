@@ -235,9 +235,13 @@ pub(crate) mod fixture {
     use std::collections::BTreeMap;
     use std::num::NonZeroU64;
 
-    use oleaph_bft::{
-        Attestation, Certified, Claim, Committee, Domain, Ledger, StateCertificate, Time, Vouchers,
+    use std::collections::BTreeSet;
+
+    use oleaph_bft::dag::{
+        Applied, Attested, Block, BlockHeader, Certificate as HeaderCertificate, Claims, Origin,
+        Payload, Round,
     };
+    use oleaph_bft::{Certified, Claim, Committee, Domain, Epoch, Ledger, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_shard::{Shard, ShardState};
@@ -277,20 +281,34 @@ pub(crate) mod fixture {
         Ledger::new(ShardState::new(shard, kv))
     }
 
+    /// The word of each of `signers` that it applied `ledger` by `time`:
+    /// the headers of blocks they sign in `domain`, which carry and
+    /// refer to nothing.
+    pub(crate) fn certificate(
+        ledger: &Ledger,
+        signers: impl IntoIterator<Item = (NodeId, SigningKey)>,
+        domain: Domain,
+        time: Time,
+    ) -> HeaderCertificate {
+        let applied = Applied::new(ledger.height(), ledger.attested());
+        let none = BTreeSet::new();
+        let blocks: Vec<Block> = signers
+            .into_iter()
+            .map(|(member, key)| {
+                let origin = Origin::new(member, Epoch::FIRST, Round::FIRST, time);
+                let said = Attested::new(applied, applied);
+                let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
+                Block::sign(&key, domain, header, none.clone())
+            })
+            .collect();
+        HeaderCertificate::of(applied, &blocks)
+    }
+
     /// A proof of `claim` from `ledger`, with the certificate that members
-    /// 1 and 2 attested its state at `time`.
+    /// 1 and 2 said they applied its state at `time`.
     pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
-        let state = (ledger.height(), ledger.attested());
-        let attestations = [1, 2].map(|member| {
-            Attestation::sign(
-                &key(member),
-                DOMAIN,
-                NodeId::new(u64::from(member)),
-                state,
-                time,
-            )
-        });
-        let certificate = StateCertificate::of(attestations).unwrap();
+        let signers = [1, 2].map(|member| (NodeId::new(u64::from(member)), key(member)));
+        let certificate = certificate(ledger, signers, DOMAIN, time);
         Certified::new(ledger.prove(claim), certificate)
     }
 

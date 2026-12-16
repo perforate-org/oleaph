@@ -48,7 +48,7 @@ if runs mutants; then
     "a split past its span|s/ and d.at < endOf\(r, d.shard\)//"
     "a split at its span's start|s/r.starts.get\(d.shard\) < d.at/r.starts.get(d.shard) <= d.at/"
     "a split id handed out twice|s/if \(t > most\) t else most\) \+ 1/if (t > most) t else most)/"
-    "an anchor without its committee|s/a.height > anchorOf\(r, a.shard\)\n        and quorumOf\(r.committees.get\(a.shard\), signers\)/a.height > anchorOf(r, a.shard)/"
+    "an anchor without its committee|s/a.height > anchorOf\(r, a.shard\)\n        and wordOf\(r.committees.get\(a.shard\), signers\)/a.height > anchorOf(r, a.shard)/"
     "an anchor that goes back|s/a.height > anchorOf\(r, a.shard\)\n/a.height != anchorOf(r, a.shard)\n/"
     "an anchor anchored again|s/a.height > anchorOf\(r, a.shard\)\n/a.height >= anchorOf(r, a.shard)\n/"
     "a follower that makes only the latest split|s/if \(mine.gen == g and /if (r.gens.get(s) == g + 1 and /"

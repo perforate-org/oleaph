@@ -1042,10 +1042,9 @@ fn a_proof_of_another_committee_makes_the_client_ask_who_vouches_again() {
     use crate::proved::fixture::{ATTESTED, ledger as fixture};
     let other = oleaph_bft::Domain::new([9; 32]);
     let kept = fixture(ledger());
-    let state = (kept.height(), kept.attested());
     let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]);
-    let attested = oleaph_bft::Attestation::sign(&key, other, NodeId::new(1), state, ATTESTED);
-    let certificate = oleaph_bft::StateCertificate::of([attested]).unwrap();
+    let signers = [(NodeId::new(1), key)];
+    let certificate = crate::proved::fixture::certificate(&kept, signers, other, ATTESTED);
     let claim = oleaph_bft::Claim::Keys(Span::new("a", End::Before(b"a\0".to_vec())).unwrap());
     let certified = oleaph_bft::Certified::new(kept.prove(&claim), certificate);
     let proves = Node::Proves(crate::proved::fixture::encoded(&certified));

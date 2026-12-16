@@ -163,13 +163,17 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
+    use oleaph_bft::dag::{
+        Applied, Attested, Block, BlockHeader, Certificate as HeaderCertificate, Claims, Origin,
+        Payload, Round,
+    };
     use oleaph_bft::{
-        BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Division,
-        Domain, Endorsement, Epoch, Height, Share, Signatures, StateRoot, Succession, View,
-        Vouchers,
+        Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Epoch, Height,
+        Signatures, Succession, Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
+    use oleaph_crypto::merkle::Digest;
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
     use oleaph_meta::{Assurance, Namespace, NamespaceName, Registry};
@@ -209,28 +213,32 @@ mod tests {
     }
 
     /// How `to` succeeds the epoch before, which `signers` decide in
-    /// `domain`.
+    /// `domain`: its members show they went on to it.
     fn succession(domain: Domain, to: Change, signers: &[u64]) -> Succession {
         let endorsements: Vec<_> = signers
             .iter()
             .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &to))
             .collect();
         let certificate = ChangeCertificate::new(to, endorsements);
-        let end = Checkpoint::new(
-            Height::new(1),
-            BlockId::new([7; 32]),
-            View::new(1),
-            StateRoot::new([6; 32]),
-        )
-        .ending(domain.next(&certificate));
-        let signatures = signers
-            .iter()
-            .map(|node| {
-                let share = Share::sign(&key(*node), domain, NodeId::new(*node), end);
-                (NodeId::new(*node), share.signature().clone())
+        let next = domain.next(&certificate);
+        let applied = Applied::new(Height::new(1), Digest::new([6; 32]));
+        let none = BTreeSet::new();
+        let entered: Vec<Block> = certificate
+            .committee()
+            .members()
+            .map(|member| {
+                let origin = Origin::new(
+                    member,
+                    certificate.epoch(),
+                    Round::FIRST,
+                    oleaph_bft::Time::ZERO,
+                );
+                let said = Attested::new(applied, applied);
+                let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
+                Block::sign(&key(member.get()), next, header, none.clone())
             })
             .collect();
-        Succession::new(certificate, CheckpointCertificate::new(end, signatures)).unwrap()
+        Succession::new(certificate, next, HeaderCertificate::of(applied, &entered))
     }
 
     /// The members of the global meta shard: each answers from one

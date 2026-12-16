@@ -35,10 +35,8 @@ use oleaph_wal::{disk, sync_dir};
 use super::imports::Imports;
 use super::receipts::Receipts;
 use super::terms::Terms;
-use crate::checkpoint::BlockId;
-use crate::checkpoint::{Checkpoint, ChunkHash, Framed, Height, Manifest, Milestone};
+use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
 use crate::replica::Annals;
-use crate::view::View;
 
 const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
@@ -92,37 +90,27 @@ impl Piece {
 /// with the chunks it cut afresh, which the store may lack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Snapshot {
-    checkpoint: Checkpoint,
+    milestone: Milestone,
     manifest: Manifest,
     fresh: Vec<(ChunkHash, Vec<u8>)>,
 }
 
 impl Snapshot {
-    /// The state of `parts`, which block `last`, of its view, left at
-    /// `height`, every chunk cut afresh.
+    /// The state of `parts` at `height`, every chunk cut afresh.
     ///
     /// # Errors
     ///
     /// When the state does not encode, as [`Manifest::of`].
     #[cfg(test)]
-    pub(crate) fn take(
-        height: Height,
-        last: (BlockId, View),
-        parts: Parts<'_>,
-    ) -> io::Result<Self> {
+    pub(crate) fn take(height: Height, parts: Parts<'_>) -> io::Result<Self> {
         let (state, receipts, imports, terms, annals) = parts;
         let mut chunks = leading((receipts, imports, terms, annals), &[], Milestone::NONE)?;
         chunks.extend(state.chunks()?);
-        Ok(Self::of(height, last, chunks.into_iter().map(Piece::fresh)))
+        Ok(Self::of(height, chunks.into_iter().map(Piece::fresh)))
     }
 
-    /// The state in `pieces`, in order, which block `last`, of its view,
-    /// left at `height`.
-    pub(crate) fn of(
-        height: Height,
-        (block, view): (BlockId, View),
-        pieces: impl IntoIterator<Item = Piece>,
-    ) -> Self {
+    /// The state in `pieces`, in order, at `height`.
+    pub(crate) fn of(height: Height, pieces: impl IntoIterator<Item = Piece>) -> Self {
         let mut hashes = Vec::new();
         let mut fresh = Vec::new();
         for piece in pieces {
@@ -133,40 +121,29 @@ impl Snapshot {
         }
         let manifest = Manifest::named(hashes);
         Self {
-            checkpoint: Checkpoint::new(height, block, view, manifest.root()),
+            milestone: Milestone::new(height, manifest.root()),
             manifest,
             fresh,
         }
     }
 
-    /// The state framed as `encoded`, which block `last`, of its view,
-    /// left at `height`: a state taken from the others whole.
+    /// The state framed as `encoded`, at `height`: a state taken from
+    /// the others whole.
     ///
     /// # Errors
     ///
     /// When `encoded` is not a frame.
-    pub(crate) fn framed(
-        height: Height,
-        last: (BlockId, View),
-        encoded: &[u8],
-    ) -> Result<Self, DecodeError> {
+    pub(crate) fn framed(height: Height, encoded: &[u8]) -> Result<Self, DecodeError> {
         let chunks = Framed::read(encoded)?.chunks();
         Ok(Self::of(
             height,
-            last,
             chunks.map(|chunk| Piece::fresh(chunk.to_vec())),
         ))
     }
 
     /// The state it is, as a later ledger says it was kept.
     pub(crate) const fn milestone(&self) -> Milestone {
-        Milestone::new(self.checkpoint.height(), self.checkpoint.root())
-    }
-
-    /// The checkpoint that names it.
-    #[cfg(test)]
-    pub(crate) const fn checkpoint(&self) -> &Checkpoint {
-        &self.checkpoint
+        self.milestone
     }
 
     /// The chunks it cut afresh.
@@ -288,13 +265,13 @@ impl States {
         Ok(states)
     }
 
-    /// Writes `snapshot` durably, and returns the checkpoint that names
+    /// Writes `snapshot` durably, and returns the milestone that names
     /// it.
     ///
     /// # Errors
     ///
     /// When it cannot be written, or the store lacks a chunk it kept.
-    pub(crate) fn keep(&self, snapshot: &Snapshot) -> io::Result<Checkpoint> {
+    pub(crate) fn keep(&self, snapshot: &Snapshot) -> io::Result<Milestone> {
         write(&self.dir, snapshot)
     }
 
@@ -309,7 +286,7 @@ impl States {
         let thread = thread::Builder::new()
             .name(format!(
                 "oleaph-bft-state-{}",
-                snapshot.checkpoint.height().get()
+                snapshot.milestone.height().get()
             ))
             .spawn(move || write(&dir, &snapshot))?;
         Ok(Writing {
@@ -480,8 +457,8 @@ fn read_manifest(path: &Path) -> io::Result<Manifest> {
 }
 
 /// Writes `snapshot` durably into `dir`, the chunks the store lacks first,
-/// and returns the checkpoint that names it.
-fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Checkpoint> {
+/// and returns the milestone that names it.
+fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Milestone> {
     let chunks = dir.join(CHUNKS);
     let mut placed = false;
     for (hash, bytes) in &snapshot.fresh {
@@ -504,9 +481,9 @@ fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Checkpoint> {
     }
     let mut manifest = Vec::new();
     snapshot.manifest.encode(&mut manifest)?;
-    let path = path(dir, snapshot.checkpoint.height());
+    let path = path(dir, snapshot.milestone.height());
     disk::replace(dir, &path, TEMP_PREFIX, |file| file.write_all(&manifest))?;
-    Ok(snapshot.checkpoint)
+    Ok(snapshot.milestone)
 }
 
 /// The name of the file of the chunk of hash `hash`: the hash in hex.
@@ -530,21 +507,21 @@ fn path(dir: &Path, height: Height) -> PathBuf {
 #[derive(Debug)]
 pub(crate) struct Writing {
     /// `None` once joined.
-    thread: Option<JoinHandle<io::Result<Checkpoint>>>,
+    thread: Option<JoinHandle<io::Result<Milestone>>>,
 }
 
 impl Writing {
-    /// Waits for the state to be written, and returns the checkpoint that
+    /// Waits for the state to be written, and returns the milestone that
     /// names it.
     ///
     /// # Errors
     ///
     /// When it could not be written, or the thread panicked.
-    pub(crate) fn finish(mut self) -> io::Result<Checkpoint> {
+    pub(crate) fn finish(mut self) -> io::Result<Milestone> {
         self.join()
     }
 
-    fn join(&mut self) -> io::Result<Checkpoint> {
+    fn join(&mut self) -> io::Result<Milestone> {
         let thread = self
             .thread
             .take()
@@ -699,13 +676,9 @@ mod tests {
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::{Depot, Height, Piece, Snapshot, States, decode, name, parse};
-    use crate::checkpoint::BlockId;
     use crate::checkpoint::ChunkHash;
     use crate::replica::Annals;
     use crate::replica::terms::Terms;
-    use crate::view::View;
-
-    const LAST: (BlockId, View) = (BlockId::new([1; 32]), View::new(2));
 
     /// `state`, with no receipts or imports, on the first terms, at
     /// `height`.
@@ -717,7 +690,7 @@ mod tests {
             &Terms::first(),
             &Annals::default(),
         );
-        Snapshot::take(Height::new(height), LAST, parts).unwrap()
+        Snapshot::take(Height::new(height), parts).unwrap()
     }
 
     /// A state of `keys` keys of 64 bytes each, all written at version 1.
@@ -855,7 +828,6 @@ mod tests {
         let states = States::open(dir.path().join("states")).unwrap();
         let lacking = Snapshot::of(
             Height::new(2),
-            LAST,
             [
                 Piece::fresh(b"head".to_vec()),
                 Piece::Kept(ChunkHash::of(b"gone")),
@@ -883,7 +855,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
         let taken = snapshot(5, &state(100_000));
-        let root = taken.checkpoint().root();
+        let root = taken.milestone().root();
         let writing = states.keep_behind(taken).unwrap();
         drop(writing);
         let manifest = states.manifest(Height::new(5)).unwrap();

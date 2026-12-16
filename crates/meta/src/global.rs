@@ -26,8 +26,8 @@
 //! A shard's committee splits its span at a key with a quorum of its
 //! own, and the registry hands the keys from it on to a new shard, which
 //! the same committee decides from its first epoch.
-//! A shard's committee has the registry anchor a checkpoint it certifies:
-//! the meta shard's word for the shard's state at a height, which
+//! A shard's committee has the registry anchor a ledger its members say
+//! they applied: the meta shard's word for the shard's state at a height, which
 //! outlasts the shard's own committees.
 //! A client finds where a namespace lives from its name, key by key
 //! ([`Finding`]).

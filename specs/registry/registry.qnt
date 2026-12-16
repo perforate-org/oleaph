@@ -145,8 +145,8 @@ module registry {
   /// operator on where the node listens; `Require` sets what members
   /// must meet; `Split` hands the keys of shard `shard`'s span from `at`
   /// on to a new shard, as the `gen`th change of its span; `Anchor`
-  /// records the checkpoint of shard `shard` at `height`, which its
-  /// committee certifies (`AnchorCertificate`).
+  /// records the ledger of shard `shard` at `height`, which more than
+  /// `f` of its committee say they applied (`AnchorCertificate`).
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
@@ -186,7 +186,7 @@ module registry {
     // Each split, by the shard and the epoch of the span it split: its
     // key and the new shard (`registry/split`).
     splits: (int, int) -> (int, int),
-    // Each shard with a checkpoint anchored: the height of the last
+    // Each shard with a ledger anchored: the height of the last
     // (`registry/anchor`).
     anchors: int -> int,
   }
@@ -257,6 +257,11 @@ module registry {
   pure def quorumOf(committee: Set[str], signers: Set[str]): bool =
     committee.intersect(signers).size() >= quorum(committee.size())
 
+  /// Whether `signers` hold more than `f` of `committee`: one of them is
+  /// correct while no more than `f` are faulty.
+  pure def wordOf(committee: Set[str], signers: Set[str]): bool =
+    committee.intersect(signers).size() > faults(committee.size())
+
   /// The bound of shard `s`'s span in `r`: the next start in its
   /// namespace, or `End`.
   pure def endOf(r: Registry, s: int): int =
@@ -313,11 +318,12 @@ module registry {
         and r.starts.get(d.shard) < d.at and d.at < endOf(r, d.shard)
         and fresh(r) <= MaxShards + 2
         and quorumOf(r.committees.get(d.shard), signers)
-    // Of any shard, s0 too: its committee of today certifies it, and it
-    // is past the one anchored before.
+    // Of any shard, s0 too: more than `f` of its committee of today say
+    // they applied it, the headers of a DAG certificate, and it is past
+    // the one anchored before.
     | Anchor(a) =>
       r.committees.keys().contains(a.shard) and a.height > anchorOf(r, a.shard)
-        and quorumOf(r.committees.get(a.shard), signers)
+        and wordOf(r.committees.get(a.shard), signers)
   }
 
   /// `r` with `m` made.

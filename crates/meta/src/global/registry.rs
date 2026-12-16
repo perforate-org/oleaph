@@ -107,7 +107,7 @@ fn drawn(seed: &blake3::Hasher, node: NodeId) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-/// Where the last checkpoint anchored of each shard is kept.
+/// Where the last ledger anchored of each shard is kept.
 const ANCHORS: &[u8] = b"registry/anchor/";
 
 /// The key of `shard`'s anchor.
@@ -382,7 +382,7 @@ pub enum Refusal {
     /// or of a span in another epoch than the shard's is in.
     #[error("the split does not fit {0}'s span")]
     Astray(ShardId),
-    /// A checkpoint no later than the one the registry anchors of the
+    /// A ledger no later than the one the registry anchors of the
     /// shard: an anchor never goes back.
     #[error("{shard} is anchored at {height} already")]
     Anchored {
@@ -633,7 +633,7 @@ impl Registry {
         }
     }
 
-    /// The last checkpoint of `shard` that `kv` anchors, if any.
+    /// The last ledger of `shard` that `kv` anchors, if any.
     ///
     /// # Errors
     ///
@@ -646,9 +646,10 @@ impl Registry {
             .map_err(Refusal::Unreadable)
     }
 
-    /// What anchoring the checkpoint of `certificate` writes, if the
-    /// registry in `kv` allows it: a quorum of the shard's committee of
-    /// today certifies it, and it is past the one anchored before.
+    /// What anchoring the ledger of `certificate` writes, if the
+    /// registry in `kv` allows it: more than `f` of the shard's
+    /// committee of today say they applied it, and it is past the one
+    /// anchored before.
     fn anchor_with(
         &self,
         kv: &KvState,
@@ -668,7 +669,7 @@ impl Registry {
         {
             return Err(Refusal::Anchored {
                 shard,
-                height: held.checkpoint().height(),
+                height: held.applied().height(),
             });
         }
         Ok(WriteBatch::new().put(anchor_key(shard), encoded(|out| anchor.encode(out))))

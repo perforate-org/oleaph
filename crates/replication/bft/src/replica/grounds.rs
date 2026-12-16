@@ -208,7 +208,7 @@ fn holds(shard: &Shard, primary: &Primary) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_consensus::NodeId;
+
     use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
     use oleaph_storage::{
         Command, Deadline, Decide, Decision, Draft, End, KvState, NamespaceId, Outcome, Outline,
@@ -216,10 +216,9 @@ mod tests {
     };
 
     use super::{Grounds, Ungrounded};
-    use crate::attest::{Attestation, StateCertificate};
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::Tick;
-    use crate::fixture::{caller, committee, ingress, key, vouchers};
+    use crate::fixture::{caller, certificate, committee, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
     use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
@@ -319,19 +318,9 @@ mod tests {
     }
 
     /// The proof of where the transaction stands on `ledger`, of shard
-    /// `id`, which nodes 1 and 2 attest.
+    /// `id`, which nodes 1 and 2 say they applied.
     fn certified(ledger: &Ledger, id: u64) -> Certified {
-        let attested = (ledger.height(), ledger.attested());
-        let attestations = [1, 2].map(|node| {
-            Attestation::sign(
-                &key(node),
-                domain(id),
-                NodeId::new(node),
-                attested,
-                Time::new(1),
-            )
-        });
-        let certificate = StateCertificate::of(attestations).unwrap();
+        let certificate = certificate(ledger, &[1, 2], domain(id), Time::new(1));
         Certified::new(ledger.prove_txn(ID), certificate)
     }
 

@@ -246,8 +246,8 @@ pub enum Mutation {
     /// into a span of a shard, with the consent of a quorum of the
     /// shard's committee of today.
     Feed(FeedingCertificate),
-    /// Anchors a shard's checkpoint, which a quorum of its committee of
-    /// today certifies.
+    /// Anchors a shard's ledger, which more than `f` of its committee of
+    /// today say they applied.
     Anchor(AnchorCertificate),
 }
 
