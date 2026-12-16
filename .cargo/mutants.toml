@@ -12,6 +12,9 @@ exclude_re = [
     # serde_json words its errors without asking the visitor what it
     # expected, so what it says is never seen.
     "replace <impl Visitor<'de> for Into<'_>>::expecting",
+    # A digest's high nibble is shifted past the low one's four bits, so
+    # or-ing and xor-ing the two are the same.
+    "replace \\| with \\^ in <impl FromStr for Digest>::from_str",
     # The fraction's bits stop twelve short of the exponent's, so or-ing
     # them in and xor-ing them in are the same.
     "replace \\| with \\^ in fraction",
