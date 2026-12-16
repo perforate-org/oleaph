@@ -1,5 +1,10 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A procedure's reads and writes call the host's imports, which only a
+    # Wasm component has: natively they are unreachable stubs. The guest
+    # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
+    # so a mutant of their source never reaches it.
+    "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # A server reads the libraries again once FRESH passed; reading them
     # again at the very instant FRESH passes is the same, as no clock
     # tells the two apart.

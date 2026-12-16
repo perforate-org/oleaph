@@ -200,3 +200,66 @@ impl Update<'_> {
         Ok(keys::add(&map.key(key), by).map_err(Refusal::from)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Call;
+    use crate::error::{Error, Failed, Refusal};
+
+    fn call() -> Call {
+        Call::__new(
+            "spend".to_owned(),
+            vec![b"p".to_vec()],
+            vec![b"alice".to_vec(), b"10".to_vec(), vec![0xFF]],
+        )
+    }
+
+    #[test]
+    fn a_call_gives_its_name_prefixes_and_arguments() {
+        let call = call();
+        assert_eq!(call.name(), "spend");
+        assert_eq!(call.prefixes(), [b"p".to_vec()]);
+        assert_eq!(call.args().len(), 3);
+        assert_eq!(call.arg(1), Ok(b"10".as_slice()));
+        assert_eq!(call.text(0), Ok("alice".to_owned()));
+        assert_eq!(call.value::<i64>(1), Ok(10));
+        assert_eq!(
+            call.arg(3).map_err(Failed::into_bytes),
+            Err(b"no argument 3".to_vec())
+        );
+        assert_eq!(
+            call.text(2).map_err(Failed::into_bytes),
+            Err(b"argument 2 is not text".to_vec())
+        );
+        assert!(call.value::<i64>(0).is_err(), "no integer");
+    }
+
+    #[test]
+    fn a_failure_says_why() {
+        assert_eq!(Failed::with("no").into_bytes(), b"no");
+        assert_eq!(
+            Failed::from(Refusal::ReadOnly).into_bytes(),
+            b"refused: the call may not write"
+        );
+        assert_eq!(
+            Failed::from(oleaph_data::Malformed::Integer).into_bytes(),
+            Error::Malformed(oleaph_data::Malformed::Integer)
+                .to_string()
+                .into_bytes()
+        );
+    }
+
+    #[test]
+    fn each_refusal_of_the_host_is_its_own() {
+        use crate::__bindings::oleaph::db::keys;
+        let pairs = [
+            (keys::Refusal::Undeclared, Refusal::Undeclared),
+            (keys::Refusal::ReadOnly, Refusal::ReadOnly),
+            (keys::Refusal::NotAnInteger, Refusal::NotAnInteger),
+            (keys::Refusal::Overflow, Refusal::Overflow),
+        ];
+        for (host, own) in pairs {
+            assert_eq!(Refusal::from(host), own);
+        }
+    }
+}

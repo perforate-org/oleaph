@@ -223,6 +223,7 @@ mod tests {
         let (high, low) = (5, 4);
         assert_eq!(users().range(&(high..=low)), None);
         let one = users().range(&(5..=5)).unwrap();
+        assert_eq!(one.start(), users().key(&5).as_slice());
         assert_eq!(one.end(), Some(users().after(&5).as_slice()));
     }
 }
