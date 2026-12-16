@@ -194,3 +194,9 @@ fn each_method_goes_as_its_own_verb() {
         .map(Some)
     );
 }
+
+#[test]
+fn a_sender_shows_how_long_it_waits() {
+    let shown = format!("{:?}", Sender::new(Duration::from_secs(10)).unwrap());
+    assert!(shown.starts_with("Sender { patience: 10s"), "{shown}");
+}
