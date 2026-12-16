@@ -39,7 +39,7 @@ use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, 
 
 use super::certified::{Certified, Vouched};
 use super::terms::{Peers, Taking, Terms};
-use crate::chain::block::{Order, SignedIngress};
+use crate::order::{Order, SignedIngress};
 
 /// Whether `here`, a shard that holds `prepared` prepared, if anything,
 /// may take `decide` on `grounds`, on its `terms`.
@@ -217,13 +217,13 @@ mod tests {
 
     use super::{Grounds, Ungrounded};
     use crate::attest::{Attestation, StateCertificate};
-    use crate::chain::block::{Block, Order, SignedIngress};
-    use crate::chain::vote::Justify;
     use crate::committee::{Domain, Vouchers};
+    use crate::fixture::Tick;
     use crate::fixture::{caller, committee, ingress, key, vouchers};
+    use crate::order::{Order, SignedIngress};
     use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
-    use crate::view::{Rank, Time, View};
+    use crate::view::Time;
 
     const ID: TxnId = TxnId::new(7);
     const DEADLINE: Deadline = Deadline::new(1_000);
@@ -297,12 +297,7 @@ mod tests {
     /// What became of `command` alone in the next block of `ledger`.
     fn apply(ledger: &mut Ledger, command: Vec<u8>) -> Settled {
         let view = ledger.height().get().checked_add(1).unwrap();
-        let block = Block::new(
-            (View::new(view), Rank::TOP),
-            Justify::Genesis,
-            Time::new(view),
-            vec![command],
-        );
+        let block = Tick::at(Time::new(view), vec![command]);
         ledger.apply(&block, &vouchers()).remove(0)
     }
 

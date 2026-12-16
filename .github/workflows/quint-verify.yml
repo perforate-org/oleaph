@@ -2,8 +2,7 @@ name: quint model checking
 
 # Apalache's bounded model checking reads only the specs, and some take
 # long at depth 3, so it runs when the specs change, once a night, and on
-# demand. Apalache's checks of the inductive invariant of rounds, which
-# take hours, run after the merge, once a night, and on demand. The rest
+# demand. The rest
 # of the Quint checks, trace validation against the code among them, run
 # in ci.yml, on a pull request those its change concerns; each night,
 # trace validation runs again here with many more and longer runs.
@@ -85,71 +84,13 @@ jobs:
           key: quint-0.35.0-apalache-0.62.4
       # A pull request explores every run of 2 steps; a push to main and
       # the nightly run explore every run of 3, so a violation that needs 3
-      # turns up within the hour after the merge; rounds stays at 2, which
-      # its inductive invariant makes enough (specs/rounds/check.sh).
+      # turns up within the hour after the merge.
       # Random simulations of 40
       # steps run on every pull request that changes the spec, in ci.yml.
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
-          # Apalache's default of 4 GiB runs out on rounds; the runner has 16.
-          JVM_ARGS: -Xmx12g
-
-  # The checks of the inductive invariant of rounds (specs/rounds/check.sh
-  # inductive), each in a job of its own: since the fast path's unlocking,
-  # the slowest take over an hour.
-  # They run after the merge, each night and on demand, not on pull
-  # requests: a pull request that changed rounds held most of the twenty
-  # jobs that run at once, across the organization, for an hour or two,
-  # and every other pull request's checks queued behind it. On demand,
-  # `workflow_dispatch` runs them on a pull request's branch.
-  inductive-checks:
-    name: list the checks of the inductive invariant
-    needs: quint-specs
-    if: github.event_name != 'pull_request' && contains(fromJSON(needs.quint-specs.outputs.specs), 'rounds')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      checks: ${{ steps.list.outputs.checks }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: list
-        run: echo "checks=$(specs/rounds/check.sh inductive list)" >> "$GITHUB_OUTPUT"
-
-  inductive:
-    name: quint inductive invariant (rounds, ${{ matrix.check }})
-    needs: inductive-checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      # A few at a time, so that pull requests' checks still find runners.
-      max-parallel: 5
-      matrix:
-        check: ${{ fromJSON(needs.inductive-checks.outputs.checks) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - name: Install quint
-        run: npm install --global @informalsystems/quint@0.35.0
-      - uses: actions/cache@v4
-        with:
-          path: ~/.quint
-          key: quint-0.35.0-apalache-0.62.4
-      - run: specs/rounds/check.sh inductive "$CHECK"
-        env:
-          CHECK: ${{ matrix.check }}
-          # Apalache's default of 4 GiB runs out; the runner has 16.
+          # Apalache's default of 4 GiB runs out on the larger specs; the runner has 16.
           JVM_ARGS: -Xmx12g
 
   # Trace validation runs in ci.yml, with 100 runs of 40

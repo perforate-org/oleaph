@@ -13,11 +13,11 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
 use oleaph_shard::Shard;
 
-use crate::chain::block::Order;
 use crate::committee::{Change, ChangeCertificate, Division, Domain, Endorsement, Signatures};
-use crate::core::Annals;
 use crate::dag::{Config, Event, Given};
+use crate::order::Order;
 use crate::rejection::Rejection;
+use crate::replica::Annals;
 use crate::replica::{AmendmentCertificate, Ledger, Snapshot, annals};
 
 /// Each member's latest consent in the heights of an epoch, and the
@@ -203,9 +203,9 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Consents;
-    use crate::chain::block::Order;
     use crate::dag::{Config, Event};
     use crate::fixture::{change_to, key, vouchers};
+    use crate::order::Order;
     use crate::view::Epoch;
 
     fn config(node: u64) -> Config {

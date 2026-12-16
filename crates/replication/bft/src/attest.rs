@@ -38,9 +38,9 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
-use crate::chain::vertex::{Applied, Block, BlockHeader};
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
+use crate::vertex::{Applied, Block, BlockHeader};
 use crate::view::{Height, Time};
 use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
 
@@ -293,12 +293,6 @@ impl Attesting {
 /// What an attestation's signature is over, after the domain.
 const ATTESTATION: &[u8] = b"oleaph-bft attestation";
 
-/// How many heights past its own a replica keeps attestations for: a
-/// faulty member cannot fill its memory with attestations of heights the
-/// replica will not reach for long, and an honest one is rarely so far
-/// ahead.
-const AHEAD: u64 = 4;
-
 /// What a member attests: the state at `height` has `root`, as it found
 /// at `time`.
 fn statement(domain: Domain, height: Height, root: Digest, time: Time) -> Vec<u8> {
@@ -374,24 +368,6 @@ impl Attestation {
     pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
         let statement = statement(domain, self.height, self.root, self.time);
         committee.check(self.signer, &statement, &self.signature)
-    }
-
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.height.get().to_le_bytes())?;
-        out.write_all(self.root.as_bytes())?;
-        out.write_all(&self.time.get().to_le_bytes())?;
-        put_node(out, self.signer)?;
-        put_signature(out, &self.signature)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            height: Height::new(reader.read()?),
-            root: Digest::new(reader.read()?),
-            time: Time::new(reader.read()?),
-            signer: read_node(reader)?,
-            signature: read_signature(reader)?,
-        })
     }
 }
 
@@ -525,99 +501,6 @@ impl StateCertificate {
     }
 }
 
-/// The valid attestations a replica collects, the newest of each member
-/// for each height from its own on, and the state it is at itself.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Attestations {
-    /// The domain they were signed in: those of another epoch's do not
-    /// mix with them.
-    domain: Option<Domain>,
-    by_height: BTreeMap<Height, BTreeMap<NodeId, Attestation>>,
-    /// The height its state is at, and that state's attested root.
-    stated: Option<(Height, Digest)>,
-    /// The last state it attested itself.
-    vouched: Option<(Height, Digest)>,
-}
-
-impl Attestations {
-    /// Its state is now at `height`, with attested root `root`.
-    pub(crate) const fn state(&mut self, height: Height, root: Digest) {
-        self.stated = Some((height, root));
-    }
-
-    /// Whether it is at a state it has not attested yet.
-    pub(crate) fn owed(&self) -> bool {
-        self.stated.is_some() && self.stated != self.vouched
-    }
-
-    /// Its own attestation, as `signer`, of the state it is at, by its
-    /// clock `time`: if it is at one.
-    pub(crate) fn sign(
-        &mut self,
-        (key, domain): (&SigningKey, Domain),
-        signer: NodeId,
-        time: Time,
-    ) -> Option<Attestation> {
-        let stated = self.stated?;
-        self.vouched = Some(stated);
-        Some(Attestation::sign(key, domain, signer, stated, time))
-    }
-
-    /// Counts `attestation` against the state it is at, as
-    /// [`Attestations::count`] does.
-    pub(crate) fn take(
-        &mut self,
-        attestation: Attestation,
-        needed: (Domain, usize),
-    ) -> Option<StateCertificate> {
-        let own = self.stated?;
-        self.count(attestation, own, needed)
-    }
-
-    /// Counts `attestation`, one a member signed in `domain`, while the
-    /// replica's own state is at `own`, and gives the certificate of
-    /// `own`'s state it completes or freshens, if `need` members now
-    /// attest that state's root.
-    pub(crate) fn count(
-        &mut self,
-        attestation: Attestation,
-        own: (Height, Digest),
-        (domain, need): (Domain, usize),
-    ) -> Option<StateCertificate> {
-        if self.domain != Some(domain) {
-            self.by_height.clear();
-            self.domain = Some(domain);
-        }
-        let (height, root) = own;
-        self.by_height = self.by_height.split_off(&height);
-        let ahead = attestation.height.get().saturating_sub(height.get());
-        if attestation.height < height || ahead > AHEAD {
-            return None;
-        }
-        let attested = attestation.height;
-        let members = self.by_height.entry(attested).or_default();
-        let newer = members
-            .get(&attestation.signer)
-            .is_none_or(|kept| kept.time < attestation.time);
-        if newer {
-            let _older = members.insert(attestation.signer, attestation);
-        }
-        if attested != height || !newer {
-            return None;
-        }
-        let signed: BTreeMap<NodeId, (Time, Signature)> = members
-            .values()
-            .filter(|kept| kept.root == root)
-            .map(|kept| (kept.signer, (kept.time, kept.signature.clone())))
-            .collect();
-        (signed.len() >= need).then_some(StateCertificate {
-            height,
-            root,
-            signed,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
@@ -625,7 +508,7 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
 
     use super::Height;
-    use super::{Attestation, Attestations, Attesting, StateCertificate, Warrant};
+    use super::{Attestation, Attesting, StateCertificate, Warrant};
     use crate::committee::Domain;
     use crate::fixture::{committee, key};
     use crate::rejection::Rejection;
@@ -710,46 +593,21 @@ mod tests {
     }
 
     #[test]
-    fn two_of_four_alike_certify_a_state() {
+    fn a_certificate_is_as_fresh_as_its_oldest_attestation() {
         let committee = committee();
-        let need = committee.tolerance().one_honest();
-        let own = (Height::new(5), root(7));
-        let mut kept = Attestations::default();
-        assert_eq!(
-            kept.count(attest(1, 5, 7, 10), own, (DOMAIN, need)),
-            None,
-            "one alone"
-        );
-        assert_eq!(
-            kept.count(attest(2, 5, 8, 11), own, (DOMAIN, need)),
-            None,
-            "another root"
-        );
-        let certificate = kept
-            .count(attest(3, 5, 7, 12), own, (DOMAIN, need))
-            .expect("two alike");
+        let certificate =
+            StateCertificate::of([attest(1, 5, 7, 10), attest(3, 5, 7, 12)]).expect("two alike");
         assert_eq!(certificate.height(), Height::new(5), "its height");
         assert_eq!(certificate.root(), root(7), "its root");
         assert_eq!(certificate.time(), Time::new(10), "as fresh as the oldest");
         assert_eq!(certificate.verify(&committee, DOMAIN), Ok(()), "valid");
         assert_eq!(round_trip(&certificate), certificate, "round trip");
-        let fresher = kept
-            .count(attest(1, 5, 7, 20), own, (DOMAIN, need))
-            .expect("freshened");
+        let fresher =
+            StateCertificate::of([attest(1, 5, 7, 20), attest(3, 5, 7, 12)]).expect("freshened");
         assert_eq!(fresher.time(), Time::new(12), "the older one renewed");
         assert!(fresher.supersedes(&certificate), "fresher");
         assert!(!certificate.supersedes(&fresher), "staler");
         assert!(!fresher.supersedes(&fresher), "not itself");
-        assert_eq!(
-            kept.count(attest(1, 5, 7, 20), own, (DOMAIN, need)),
-            None,
-            "the same one again counts not"
-        );
-        assert_eq!(
-            kept.count(attest(1, 5, 7, 15), own, (DOMAIN, need)),
-            None,
-            "an older one counts not"
-        );
         assert!(
             certificate
                 .verify(&committee, Domain::new([2; 32]))
@@ -787,81 +645,16 @@ mod tests {
     }
 
     #[test]
-    fn attestations_of_another_epoch_do_not_mix() {
-        let own = (Height::new(5), root(7));
-        let mut kept = Attestations::default();
-        assert_eq!(
-            kept.count(attest(1, 5, 7, 10), own, (DOMAIN, 2)),
-            None,
-            "one alone"
-        );
-        let next = Domain::new([2; 32]);
-        assert_eq!(
-            kept.count(attest(2, 5, 7, 11), own, (next, 2)),
-            None,
-            "the first of the next epoch"
-        );
-        assert!(
-            kept.count(attest(3, 5, 7, 12), own, (next, 2)).is_some(),
-            "two of the next epoch"
-        );
-    }
-
-    #[test]
-    fn attestations_ahead_wait_and_behind_go() {
-        let need = 2;
-        let mut kept = Attestations::default();
-        let at = |height| (Height::new(height), root(7));
-        assert_eq!(
-            kept.count(attest(1, 6, 7, 10), at(5), (DOMAIN, need)),
-            None,
-            "ahead, kept"
-        );
-        assert_eq!(
-            kept.count(attest(2, 10, 7, 10), at(5), (DOMAIN, need)),
-            None,
-            "too far ahead"
-        );
-        assert_eq!(
-            kept.count(attest(3, 4, 7, 10), at(5), (DOMAIN, need)),
-            None,
-            "behind"
-        );
-        let certificate = kept.count(attest(2, 6, 7, 11), at(6), (DOMAIN, need));
-        assert!(
-            certificate.is_some(),
-            "the one kept counts once the replica is there"
-        );
-        assert_eq!(
-            kept.count(attest(3, 10, 7, 12), at(6), (DOMAIN, need)),
-            None,
-            "within reach now, kept"
-        );
-        let far = kept
-            .count(attest(4, 10, 7, 12), at(10), (DOMAIN, need))
-            .expect("two alike");
-        assert!(
-            !far.signed.contains_key(&NodeId::new(2)),
-            "the one too far ahead was not kept"
-        );
-    }
-
-    #[test]
     fn a_certificate_needs_more_than_f_valid_signatures() {
         let committee = committee();
-        let mut kept = Attestations::default();
-        let own = (Height::new(1), root(7));
-        let lone = kept
-            .count(attest(1, 1, 7, 1), own, (DOMAIN, 1))
-            .expect("need one");
+        let lone = StateCertificate::of([attest(1, 1, 7, 1)]).expect("one");
         assert_eq!(
             lone.verify(&committee, DOMAIN),
             Err(Rejection::Short { have: 1, need: 2 }),
             "f signatures are not enough"
         );
-        let mut forged = kept
-            .count(attest(2, 1, 7, 2), own, (DOMAIN, 2))
-            .expect("two");
+        let mut forged =
+            StateCertificate::of([attest(1, 1, 7, 1), attest(2, 1, 7, 2)]).expect("two");
         let _changed = forged.signed.insert(
             NodeId::new(9),
             (Time::new(3), forged.signed[&NodeId::new(1)].1.clone()),
@@ -904,10 +697,10 @@ mod headers {
     use oleaph_crypto::merkle::Digest;
 
     use super::Certificate;
-    use crate::chain::header::Round;
-    use crate::chain::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::fixture::{DOMAIN, committee, key};
+    use crate::header::Round;
     use crate::rejection::Rejection;
+    use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::view::{Epoch, Height, Time};
 
     fn applied(height: u64) -> Applied {

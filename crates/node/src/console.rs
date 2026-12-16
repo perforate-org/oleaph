@@ -88,7 +88,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use oleaph_bft::{Committee, Settled, Track};
+use oleaph_bft::dag::Track;
+use oleaph_bft::{Committee, Settled};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
@@ -1260,12 +1261,15 @@ mod tests {
             })
             .collect();
         let committee = oleaph_bft::Committee::new(keys).unwrap();
-        let kept = oleaph_bft::Track::new(20, 0).unwrap();
-        let mut tracks: BTreeMap<NodeId, oleaph_bft::Track> =
+        let kept = oleaph_bft::dag::Track::new(20, 0).unwrap();
+        let mut tracks: BTreeMap<NodeId, oleaph_bft::dag::Track> =
             (1..=3).map(|id| (NodeId::new(id), kept)).collect();
         let kv = oleaph_storage::KvState::default();
         assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
-        let _stopped = tracks.insert(NodeId::new(4), oleaph_bft::Track::new(5, 0b111).unwrap());
+        let _stopped = tracks.insert(
+            NodeId::new(4),
+            oleaph_bft::dag::Track::new(5, 0b111).unwrap(),
+        );
         assert_eq!(
             replacing(&kv, &tracks, &committee),
             Ok(vec!["4 stopped: no standby node fits".to_owned()]),

@@ -24,8 +24,8 @@ use oleaph_crypto::{Signature, SigningKey};
 pub use self::batch::{Batch, Command, TooLong};
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
-use super::header::{BlockId, Cited, Claim, Header, Round};
 use crate::committee::{Committee, Domain};
+use crate::header::{BlockId, Cited, Claim, Header, Round};
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Height, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
@@ -598,9 +598,9 @@ mod tests {
 
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
     use super::{Batch, Carried, Command, Parcel, Payload};
-    use crate::chain::header::{BlockId, Cited, Claim, Round};
     use crate::committee::{Committee, Domain};
     use crate::fixture::{DOMAIN, committee, key};
+    use crate::header::{BlockId, Cited, Claim, Round};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, Height, Rank, Time};
 

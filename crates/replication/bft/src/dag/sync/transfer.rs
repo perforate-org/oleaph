@@ -325,14 +325,12 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Catchup, Namer, SAID, Transfer};
-    use crate::chain::block::Block;
-    use crate::chain::vote::Justify;
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
-    use crate::core::Annals;
     use crate::dag::{Applied, Certificate, Message, Stated};
+    use crate::fixture::Tick;
     use crate::fixture::vouchers;
+    use crate::replica::Annals;
     use crate::replica::{Ledger, Outline};
-    use crate::view::View;
 
     /// What a ledger that keeps its state every other height says of
     /// the shard at each of its first `heights`, with its root there.
@@ -340,10 +338,11 @@ mod tests {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         let mut said = Vec::new();
-        for height in 1..=heights {
-            let block = Block::untimed(View::new(height.into()), Justify::Genesis, Vec::new());
-            let _settled = ledger.apply(&block, &vouchers());
-            let _kept = ledger.checkpoint(&Annals::default()).unwrap();
+        for _ in 0..heights {
+            let _settled = ledger.apply(&Tick::untimed(Vec::new()), &vouchers());
+            if ledger.falls() {
+                let _kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+            }
             let applied = Applied::new(ledger.height(), ledger.attested());
             said.push((applied, ledger.outline()));
         }

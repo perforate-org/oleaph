@@ -13,7 +13,6 @@ use oleaph_consensus::NodeId;
 
 use crate::attest::Certificate;
 use crate::checkpoint::Succession;
-use crate::core::Track;
 use crate::dag::Handover;
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
@@ -142,6 +141,94 @@ impl Tracks {
     pub(super) const fn each(&self) -> &BTreeMap<NodeId, Track> {
         &self.each
     }
+}
+
+/// How many of its last turns are kept for each member, to tell how
+/// often it fails: those it kept and those it missed.
+pub const OWN_TURNS: u32 = 64;
+
+/// A member's own last turns on record, up to [`OWN_TURNS`].
+///
+/// It holds how many, and which it missed. Only a member's own turns
+/// count, so that a member that missed and is drawn no more still shows
+/// each turn it had.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Track {
+    turns: u32,
+    /// One bit for each turn, the last the lowest: set where missed.
+    missed: u64,
+}
+
+impl Track {
+    /// `turns` turns on record, of which it missed those whose bits are
+    /// set in `missed`, the last the lowest; or `None` unless the turns
+    /// are at most [`OWN_TURNS`] and only their bits are set.
+    #[must_use]
+    pub fn new(turns: u32, missed: u64) -> Option<Self> {
+        let beyond = u64::MAX.checked_shl(turns).unwrap_or(0);
+        (turns <= OWN_TURNS && missed & beyond == 0).then_some(Self { turns, missed })
+    }
+
+    /// How many of its turns are on record.
+    #[must_use]
+    pub const fn turns(self) -> u32 {
+        self.turns
+    }
+
+    /// How many of them it missed.
+    #[must_use]
+    pub const fn missed(self) -> u32 {
+        self.missed.count_ones()
+    }
+
+    /// Whether it missed each of its last `count` turns, and had as many.
+    #[must_use]
+    pub const fn missed_last(self, count: u32) -> bool {
+        if count > self.turns || count == 0 {
+            return false;
+        }
+        let last = u64::MAX.wrapping_shr(u64::BITS.wrapping_sub(count));
+        self.missed & last == last
+    }
+
+    /// The same, after one more turn, which it kept.
+    pub(crate) const fn kept(self) -> Self {
+        self.after(Kept::Kept)
+    }
+
+    /// The same, after one more turn, which it missed.
+    pub(crate) const fn lapsed(self) -> Self {
+        self.after(Kept::Missed)
+    }
+
+    /// The same, after one more turn.
+    const fn after(self, kept: Kept) -> Self {
+        let missed = matches!(kept, Kept::Missed);
+        // The lowest bit is free after the shift, for the turn taken.
+        let shifted = self.missed.wrapping_shl(1);
+        let turns = if self.turns < OWN_TURNS {
+            self.turns.saturating_add(1)
+        } else {
+            OWN_TURNS
+        };
+        Self {
+            turns,
+            missed: if missed {
+                shifted.saturating_add(1)
+            } else {
+                shifted
+            },
+        }
+    }
+}
+
+/// Whether a member kept its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// It made a block the committee committed about then.
+    Kept,
+    /// It made none.
+    Missed,
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use oleaph_bft::{OWN_TURNS, Track};
+use oleaph_bft::dag::{OWN_TURNS, Track};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
@@ -166,7 +166,7 @@ fn percentile(mut rates: Vec<u32>) -> u32 {
 mod tests {
     use std::collections::BTreeMap;
 
-    use oleaph_bft::{OWN_TURNS, Track};
+    use oleaph_bft::dag::{OWN_TURNS, Track};
     use oleaph_consensus::NodeId;
 
     use super::{Lapses, percentile};

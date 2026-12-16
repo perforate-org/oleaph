@@ -42,10 +42,9 @@ use super::{
     Message, Parcel, Reach, Round, Scores, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::chain::block::{IngressId, Order};
 use crate::checkpoint::{Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
-use crate::core::Track;
+use crate::order::{IngressId, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
     Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Unlisted, start,
@@ -55,6 +54,7 @@ use crate::view::{Epoch, Time};
 pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Eras, Tracks};
+pub use self::eras::{OWN_TURNS, Track};
 pub use self::replica::{Host, Replica, Txn};
 
 mod consents;
@@ -992,7 +992,6 @@ mod tests {
 
     use super::{Done, Handover, Member, Ran, Scores, Told};
     use crate::attest::Attesting;
-    use crate::chain::block::Order;
     use crate::checkpoint::Part;
     use crate::checkpoint::{Height, Interval};
     use crate::dag::Certificate;
@@ -1000,6 +999,7 @@ mod tests {
     use crate::dag::sync::{Namer, Transfer};
     use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, Wait};
     use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
+    use crate::order::Order;
     use crate::rejection::Rejection;
     use crate::replica::{Ledger, Settled};
     use crate::view::{Epoch, Time};

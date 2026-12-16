@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
-    DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Settled,
-    SignedBatch, SignedIngress, Time,
+    Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Settled, SignedBatch,
+    SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
@@ -23,6 +23,10 @@ use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
 pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
+
+/// How far the clocks of honest members differ, at most: the time of a
+/// height lies between two of theirs.
+const DRIFT: Duration = Duration::from_secs(2);
 
 /// How many times a client asks what became of a write before it gives
 /// up: until the write's ingress expired on every member's clock, when an
