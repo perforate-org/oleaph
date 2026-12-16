@@ -1010,7 +1010,7 @@ fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
     let height = replica.height();
     let mut reads = cluster.finish(replica.begin()).unwrap();
     let all = reads.range(Bound::Unbounded, Bound::Unbounded).unwrap();
-    assert_eq!(all.len(), 1);
+    assert_eq!(all, [(b"b".to_vec(), b"2".to_vec())]);
     assert_eq!(cluster.finish(reads.commit()).unwrap(), committed);
     cluster.carry();
     assert_eq!(replica.height(), height);
