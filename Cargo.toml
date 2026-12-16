@@ -13,7 +13,7 @@ members = [
     "crates/net",
     "crates/node",
     "crates/replication/*",
-    "crates/resp",
+    "crates/search/*",
     "crates/shard",
     "crates/storage",
     "specs/itf",
@@ -48,13 +48,16 @@ oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
-oleaph-resp = { path = "crates/resp" }
+oleaph-resp = { path = "crates/access/resp" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
+oleaph-infer = { path = "crates/search/infer" }
+# glev's model runtime: the embedding model and its late-interaction head.
+glev-infer = { git = "https://github.com/perforate-org/glev", rev = "12658b23f034e54ef3732cc5db2374c7edd8cd7b", features = ["tokenizer"] }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"
