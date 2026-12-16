@@ -7,9 +7,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
+use oleaph_bft::dag::{
+    Applied, Attested, Block, BlockHeader, Certificate as HeaderCertificate, Claims, Origin,
+    Payload, Round,
+};
 use oleaph_bft::{
-    Attestation, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger,
-    Listed, Nonce, Order, Settled, Signatures, SignedIngress, StateCertificate, Time, Vouchers,
+    Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger, Listed, Nonce,
+    Order, Settled, Signatures, SignedIngress, Time, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 
@@ -140,20 +144,31 @@ pub(crate) fn settle(
     settled.pop().unwrap()
 }
 
+/// The headers of `attesters`, each of a block that says in `domain`
+/// that its author applied `applied`.
+pub(crate) fn certificate(
+    applied: Applied,
+    attesters: &[u64],
+    domain: Domain,
+) -> HeaderCertificate {
+    let none = std::collections::BTreeSet::new();
+    let blocks: Vec<Block> = attesters
+        .iter()
+        .map(|node| {
+            let origin = Origin::new(NodeId::new(*node), Epoch::FIRST, Round::FIRST, Time::new(1));
+            let said = Attested::new(applied, applied);
+            let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
+            Block::sign(&key(*node), domain, header, none.clone())
+        })
+        .collect();
+    HeaderCertificate::of(applied, &blocks)
+}
+
 /// Proofs of what the meta shard's ledger `meta` lists for shard `here`,
-/// which `attesters` attest in `domain`.
+/// which `attesters` say they applied, in `domain`.
 pub(crate) fn listed(meta: &Ledger, here: ShardId, attesters: &[u64], domain: Domain) -> Listed {
-    let attested = (meta.height(), meta.attested());
-    let attestations = attesters.iter().map(|node| {
-        Attestation::sign(
-            &key(*node),
-            domain,
-            NodeId::new(*node),
-            attested,
-            Time::new(1),
-        )
-    });
-    let certificate = StateCertificate::of(attestations).unwrap();
+    let applied = Applied::new(meta.height(), meta.attested());
+    let certificate = certificate(applied, attesters, domain);
     let proofs = Listings::new()
         .spans(here)
         .iter()

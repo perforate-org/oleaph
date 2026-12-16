@@ -101,9 +101,9 @@ pub struct InvalidDomain;
 /// Who vouches for a shard's state: the committee of an epoch and the
 /// domain its members sign in.
 ///
-/// A reader that trusts these trusts a
-/// [`StateCertificate`](crate::StateCertificate) they signed, and the
-/// proofs that check against it.
+/// A reader that trusts these trusts a header
+/// [`Certificate`](crate::dag::Certificate) they signed, and the proofs
+/// that check against it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vouchers {
     committee: Committee,

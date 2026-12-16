@@ -27,18 +27,13 @@ use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
-use crate::checkpoint::BlockId;
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::Vouchers;
 use crate::order::Order;
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
-use crate::view::{Time, View};
-
-/// The block and view a state names where no chain of blocks made it:
-/// the heights of a DAG have neither.
-const LAST: (BlockId, View) = (BlockId::GENESIS, View::GENESIS);
+use crate::view::Time;
 
 /// What became of one command of a decided block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +161,7 @@ pub enum Admit {
 /// replicates comes later.
 ///
 /// Every [`Interval`] of blocks, it names the state it holds by a
-/// [`Checkpoint`](crate::Checkpoint), for the committee to certify.
+/// [`Milestone`], which the ledgers after it say it kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
     state: ShardState,
@@ -350,7 +345,7 @@ impl Ledger {
     pub(crate) fn resume(self, height: Height, encoded: &[u8]) -> io::Result<Self> {
         let ((state, receipts, imports, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
-        let held = Snapshot::framed(height, LAST, encoded).map_err(undecodable)?;
+        let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
             tree: StateTree::of(state.kv(), &receipts, &imports),
             state,
@@ -467,7 +462,7 @@ impl Ledger {
                 })
                 .transpose()
         })?);
-        let snapshot = Snapshot::of(self.height, LAST, pieces);
+        let snapshot = Snapshot::of(self.height, pieces);
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
     }
@@ -481,7 +476,7 @@ impl Ledger {
     /// When the state is no further than its own, does not decode, or
     /// is not the one `state` names; the ledger is then as it was.
     pub(crate) fn leap(&mut self, state: Milestone, encoded: &[u8]) -> io::Result<Snapshot> {
-        let named = Snapshot::framed(state.height(), LAST, encoded).map_err(undecodable)?;
+        let named = Snapshot::framed(state.height(), encoded).map_err(undecodable)?;
         if named.milestone() != state {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1576,7 +1571,7 @@ mod tests {
         let _second = ledger.apply(&second, &vouchers());
         assert!(ledger.falls(), "at two");
         let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
-        let checkpoint = snapshot.checkpoint();
+        let checkpoint = snapshot.milestone();
         assert_eq!(checkpoint.height(), Height::new(2), "at two");
         assert_eq!(
             checkpoint.root(),
@@ -1653,7 +1648,7 @@ mod tests {
             let _settled = deciding.apply(&block, &vouchers());
             let snapshot = deciding.checkpoint_from(&annals, &[]).unwrap();
             assert_eq!(
-                snapshot.checkpoint().root(),
+                snapshot.milestone().root(),
                 Manifest::of_framed(&deciding.encoded()).unwrap().root(),
                 "as the whole state cut afresh, at {view}"
             );

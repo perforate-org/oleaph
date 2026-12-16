@@ -25,7 +25,7 @@
 //! and a member keeps that state to start again from, or to hand to a
 //! member that fell behind. The members sign what their ledgers hold in
 //! the headers of their blocks, so `f + 1` headers that say the same are
-//! the committee's word for the shard's state ([`Warrant`]), which a
+//! the committee's word for the shard's state ([`dag::Certificate`]), which a
 //! [`Certified`] read rests on.
 //!
 //! An [`Order::Change`] that a quorum of the committee endorsed ends
@@ -47,11 +47,8 @@ mod vertex;
 mod view;
 mod wire;
 
-pub use attest::{Attestation, Attesting, StateCertificate, Warrant};
-pub use checkpoint::{
-    BlockId, Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest,
-    Milestone, Share, StateRoot, Succession,
-};
+pub use attest::Attesting;
+pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Signatures,
     Unfit, Vouchers,
@@ -70,7 +67,7 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
-pub use view::{Epoch, Pace, Rank, Time, View};
+pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one
 /// domain.
@@ -85,12 +82,8 @@ mod fixture {
 
     use crate::order::{Ingress, Nonce, Order, SignedIngress};
 
-    use crate::checkpoint::BlockId;
-    use crate::checkpoint::{
-        Checkpoint, CheckpointCertificate, Height, Share, StateRoot, Succession,
-    };
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
-    use crate::view::{Epoch, Time, View};
+    use crate::view::{Epoch, Time};
 
     /// The commands of one height, and the ledger's time there, as a test
     /// hands them to a ledger.
@@ -128,6 +121,30 @@ mod fixture {
     /// The key of `node`, seeded by its id.
     pub(crate) fn key(node: u64) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+    }
+
+    /// The word of each of `members` that it applied `ledger` by `time`:
+    /// the headers of blocks they sign in `domain`, which carry and
+    /// refer to nothing.
+    pub(crate) fn certificate(
+        ledger: &crate::Ledger,
+        members: &[u64],
+        domain: Domain,
+        time: Time,
+    ) -> crate::dag::Certificate {
+        use crate::dag::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload, Round};
+        let applied = Applied::new(ledger.height(), ledger.attested());
+        let none = std::collections::BTreeSet::new();
+        let blocks: Vec<Block> = members
+            .iter()
+            .map(|member| {
+                let origin = Origin::new(NodeId::new(*member), Epoch::FIRST, Round::FIRST, time);
+                let said = Attested::new(applied, applied);
+                let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
+                Block::sign(&key(*member), domain, header, none.clone())
+            })
+            .collect();
+        crate::dag::Certificate::of(applied, &blocks)
     }
 
     /// The key the tests' client signs with: post-quantum, as a ledger
@@ -210,41 +227,5 @@ mod fixture {
             .map(|node| Endorsement::sign(&key(node), domain, NodeId::new(node), &change))
             .collect();
         ChangeCertificate::new(change, endorsements)
-    }
-
-    /// The epoch `change_to(epoch, members)` starts, after a checkpoint at
-    /// `block` that nodes 1 to 3 certify in [`DOMAIN`].
-    pub(crate) fn succession_to(epoch: u64, members: &[u64], block: BlockId) -> Succession {
-        succession_in(DOMAIN, epoch, members, block)
-    }
-
-    /// The epoch `change_in(domain, epoch, members)` starts, after a
-    /// checkpoint at `block` that nodes 1 to 3 certify in `domain`.
-    pub(crate) fn succession_in(
-        domain: Domain,
-        epoch: u64,
-        members: &[u64],
-        block: BlockId,
-    ) -> Succession {
-        let change = change_in(domain, epoch, members);
-        let end = Checkpoint::new(Height::new(1), block, View::new(1), StateRoot::new([6; 32]))
-            .ending(domain.next(&change));
-        Succession::new(change, certify_in(domain, end)).unwrap()
-    }
-
-    /// A certificate for `checkpoint`, signed by nodes 1 to 3.
-    pub(crate) fn certify(checkpoint: Checkpoint) -> CheckpointCertificate {
-        certify_in(DOMAIN, checkpoint)
-    }
-
-    /// A certificate for `checkpoint`, signed by nodes 1 to 3 in `domain`.
-    pub(crate) fn certify_in(domain: Domain, checkpoint: Checkpoint) -> CheckpointCertificate {
-        let signatures = (1..=3)
-            .map(|node| {
-                let share = Share::sign(&key(node), domain, NodeId::new(node), checkpoint);
-                (NodeId::new(node), share.signature().clone())
-            })
-            .collect();
-        CheckpointCertificate::new(checkpoint, signatures)
     }
 }

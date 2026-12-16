@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
-| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
+| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/access/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
 | `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、リーダーの移譲(`handOver`)、1 台からのシャードの立ち上げ(`found`) |
@@ -181,12 +181,14 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - 決定済みのブロックは合意の仕様(`dag/dag.qnt`)に任せる。正直なレプリカは同じブロックを
   同じ順に適用するので、高さ `h` の状態の attested root は 1 つ(モデルでは `h`)。
   正直なレプリカの台帳は自分のペースで 1 高さずつ進む。
-- 正直なメンバーは高さに着くたびと、ビューのタイムアウトのたびに、自分の時計で
-  (高さ, 根, 時刻) に署名する。故障したメンバーは任意の高さ・根・時刻に署名する。
+- 正直なメンバーは、作るブロックのヘッダで、適用した台帳の (高さ, 根) をブロックを作った時刻つきで
+  言う(ヘッダに署名する)。モデルの「証言」はヘッダ 1 つが言うこと。高さに着いてもブロックを
+  作らなければ何も言わず、後で作るブロックが今いる高さをもう一度言う。故障したメンバーは任意の
+  高さ・根・時刻に署名する。
 - 署名はすべてプールに入り、どのレプリカもいつでも・どの順でも・何度でも受け取れる
   (受け取らなくてもよい)。
-- レプリカは自分の高さ以上の、メンバーと高さごとに最新の証言だけを持つ。先の高さを
-  いくつまで持つか(`AHEAD`)はメモリの話なので落とした。
+- レプリカは自分の高さ以上の、メンバーと高さごとの証言を持つ(`Witnesses::note`)。
+  いくつまで持つかはメモリの話なので落とした。
 
 ### attest: 保証すること(`safety`、不変条件)
 
@@ -352,11 +354,11 @@ feed を残す、feed なしで開く、feed の一部だけで開く、feed な
   鍵で、1 運営者 1 席でだけ座らせる。`Owner` はこの記録の抽象。CFT 名前空間は運営者が
   署名して名乗り出る(`Mutation::Claim`)。`Namespaces` はこの記録の抽象。Mix は
   `Mutation::Leave` で、シャードの今の委員会の定足数と、記録された名前空間の運営者の署名が要る。
-- `Anchor`: シャードの委員会が自分の検査点(高さ)を s0 に記録する。要るのはそのシャードの
-  今の委員会の定足数だけで、高さは前に記録したものより必ず後。実装は `Mutation::Anchor` の
-  `AnchorCertificate`(シャードの `CheckpointCertificate` を運ぶ)で、登録簿は記録したときの
-  エポックと一緒に `Registry::anchor` で返す。高さの間隔(2,000)と、検査点の中身(状態の根)は
-  モデルにない。
+- `Anchor`: シャードの委員が適用した台帳(高さ)を s0 に記録する。要るのはそのシャードの
+  今の委員会の f + 1 台の言葉だけ(故障が f 台までなら 1 台は正しく、その台帳は確定している)で、
+  高さは前に記録したものより必ず後。実装は `Mutation::Anchor` の `AnchorCertificate`
+  (DAG のヘッダの証明書 `dag::Certificate` を運ぶ)で、登録簿は記録したときのエポックと一緒に
+  `Registry::anchor` で返す。台帳の中身(証明つきの状態の根)はモデルにない。
 
 ### registry: 保証すること(`safety`、不変条件)
 
@@ -371,7 +373,7 @@ feed を残す、feed なしで開く、feed の一部だけで開く、feed な
 - `fedByOperator`: シャードが取り込みを受けるのは、CFT 名前空間の運営者その人からだけ。
 - `oneFeed`: 運営者は 1 つの名前空間から 1 つのシャードへ、範囲 1 つだけを持つ(後の Feed が
   前のものと置き換わる)。
-- `anchored`: シャードに記録された検査点の高さは版が進んでも戻らず、動かすのは前より後の
+- `anchored`: シャードに記録された台帳の高さは版が進んでも戻らず、動かすのは前より後の
   高さを名指す `Anchor` だけ。
 
 ### registry: 保証しないこと
@@ -436,7 +438,7 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 
 `check.sh` の変異体(委員会の変更が今の委員会を要らない、同じ id を二度渡す、憲章が s0 を要らない、Mix が
 運営者を要らない、Feed が委員会を要らない・他の運営者の名前空間を許す・s0 に許す・前の Feed を
-残す・分割で引き継がない、取り消しが委員会を要らない・Feed を残す、検査点が委員会を要らない・前の高さへ戻る・同じ高さをもう一度記録する、1 運営者 2 席、エポックの飛ばし、s0 が着いていない版を追う)は、どれも
+残す・分割で引き継がない、取り消しが委員会を要らない・Feed を残す、アンカーが委員会を要らない・前の高さへ戻る・同じ高さをもう一度記録する、1 運営者 2 席、エポックの飛ばし、s0 が着いていない版を追う)は、どれも
 `n4f1` のシナリオが捕まえる。
 
 ## `raft/raft.qnt`

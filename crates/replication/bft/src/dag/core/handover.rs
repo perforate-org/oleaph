@@ -73,7 +73,7 @@ impl Handover {
     /// committee signed in its domain.
     #[must_use]
     pub fn succession(&self, entered: Certificate) -> Succession {
-        Succession::entered(self.change.clone(), self.vouchers.domain(), entered)
+        Succession::new(self.change.clone(), self.vouchers.domain(), entered)
     }
 
     /// Whether `node` sits in the epoch's committee.

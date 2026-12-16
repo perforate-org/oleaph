@@ -11,14 +11,14 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use oleaph_bft::dag::Track;
+use oleaph_bft::dag::{Applied as Said, Track};
 use oleaph_bft::{
-    BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Disallowed,
-    Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Ledger, Listed, Rejection, Setting,
-    Settled, Share as Signed, Signatures, StateRoot, Terms, Time, View, Vouchers,
+    Change, ChangeCertificate, Committee, Disallowed, Division, Domain, Endorsement, Epoch, Feed,
+    Feeds, Height, Ledger, Listed, Rejection, Setting, Settled, Signatures, Terms, Time, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::merkle::Digest;
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
@@ -31,7 +31,7 @@ use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
-use self::fixture::{Operator, change, committee, key, settle, signed};
+use self::fixture::{Operator, certificate, change, committee, key, settle, signed};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -304,28 +304,16 @@ fn splitting(shard: u64, epoch: u64, at: &str, domain: Domain, signers: &[u64]) 
     Mutation::Split(DivisionCertificate::new(division, signatures))
 }
 
-/// The state of a shard at `height`, as its members checkpoint it.
-fn checkpoint(height: u64) -> Checkpoint {
+/// The ledger of a shard at `height`, as its members apply it.
+fn ledger_at(height: u64) -> Said {
     let tag = u8::try_from(height.checked_rem(251).unwrap()).unwrap();
-    Checkpoint::new(
-        Height::new(height),
-        BlockId::new([tag; 32]),
-        View::new(height),
-        StateRoot::new([tag; 32]),
-    )
+    Said::new(Height::new(height), Digest::new([tag; 32]))
 }
 
-/// The checkpoint of `shard` at `height`, to anchor, certified by
-/// `signers` in `domain`.
+/// The ledger of `shard` at `height`, to anchor, which `signers` say in
+/// `domain` that they applied.
 fn anchoring(shard: u64, height: u64, domain: Domain, signers: &[u64]) -> Mutation {
-    let signatures = signers
-        .iter()
-        .map(|node| {
-            let part = Signed::sign(&key(*node), domain, NodeId::new(*node), checkpoint(height));
-            (part.signer(), part.signature().clone())
-        })
-        .collect();
-    let certificate = CheckpointCertificate::new(checkpoint(height), signatures);
+    let certificate = certificate(ledger_at(height), signers, domain);
     Mutation::Anchor(AnchorCertificate::new(ShardId::new(shard), certificate))
 }
 
@@ -1746,7 +1734,7 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
 }
 
 #[test]
-fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
+fn a_committee_anchors_the_ledgers_its_members_applied_each_past_the_last() {
     let (mut meta, domain) = ledger_to_split();
     let shard = ShardId::new(7);
     let anchored = |of: &Meta| Registry::anchor(of.ledger.kv(), shard).unwrap();
@@ -1758,12 +1746,12 @@ fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
             "no such shard",
         ),
         (
-            anchoring(7, 2000, domain, &[11, 12]),
+            anchoring(7, 2000, domain, &[11]),
             Refusal::Unendorsed {
                 side: Side::Committee,
-                rejection: Rejection::Short { have: 2, need: 3 },
+                rejection: Rejection::Short { have: 1, need: 2 },
             },
-            "short of a quorum",
+            "the word of one, who may be the faulty one",
         ),
         (
             anchoring(7, 2000, self::meta().domain(), &[11, 12, 13]),
@@ -1782,7 +1770,7 @@ fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
     assert_eq!(meta.make(&first), meta.applied(6), "anchored");
     let held = anchored(&meta).unwrap();
     assert_eq!(held.epoch(), Epoch::FIRST);
-    assert_eq!(held.checkpoint(), &checkpoint(2000));
+    assert_eq!(held.applied(), ledger_at(2000));
     assert_eq!(
         Registry::anchor(meta.ledger.kv(), ShardId::new(9)),
         Ok(None)
@@ -1797,9 +1785,10 @@ fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
         assert_eq!(meta.make(&again), refused(&stale), "at {height}");
     }
     assert_eq!(anchored(&meta), Some(held), "as it was");
-    let second = anchoring(7, 4000, domain, &[12, 13, 14]);
+    // More than `f` of the committee are enough: one of them is correct.
+    let second = anchoring(7, 4000, domain, &[13, 14]);
     assert_eq!(meta.make(&second), meta.applied(7), "the next");
-    assert_eq!(anchored(&meta).unwrap().checkpoint(), &checkpoint(4000));
+    assert_eq!(anchored(&meta).unwrap().applied(), ledger_at(4000));
 
     // The committee of today certifies: once the shard is handed on, the
     // one before does no more.
@@ -1816,5 +1805,5 @@ fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
     assert_eq!(meta.make(&third), meta.applied(9), "the committee of today");
     let last = anchored(&meta).unwrap();
     assert_eq!(last.epoch(), Epoch::new(1));
-    assert_eq!(last.checkpoint(), &checkpoint(6000));
+    assert_eq!(last.applied(), ledger_at(6000));
 }

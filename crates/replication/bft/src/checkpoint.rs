@@ -1,17 +1,12 @@
-//! Checkpoints: the state a shard's decided blocks made, every so many
-//! blocks, and the committee's word for it.
+//! Checkpoints: the state a shard's decided commands made, every so
+//! many heights, and how a later ledger names it.
 //!
-//! Every honest replica decides the same blocks and applies them alike,
-//! so at every [`Interval`] of decided blocks each holds the same state.
-//! Each signs a [`Checkpoint`] naming that state by its [`StateRoot`], and
-//! a quorum of those [`Share`]s is a [`CheckpointCertificate`]: the
-//! committee's word that the shard's state at that height has that root.
-//! A replica whose own root differs from a certified one has diverged:
-//! its state is not the shard's, and it must stop.
-//!
-//! A vote certifies a block before anyone applies it, so it cannot speak
-//! for the state after it. Checkpoints speak for the state, apart from the
-//! votes, every so often.
+//! Every honest member decides the same commands and applies them alike,
+//! so at every [`Interval`] of heights each holds the same state, named
+//! by its [`StateRoot`]. The ledgers after it say which state the shard
+//! kept last, a [`Milestone`], and members say in their block headers
+//! which ledger they applied: the headers of more than `f` of them are
+//! the committee's word for the ledger, and so for the state it kept.
 //!
 //! A root names the state in chunks: a head, all that is not a key, then
 //! the shard's keys as [`oleaph_storage::KvState::chunks`] cuts them, by
@@ -24,68 +19,19 @@
 //! checkpoint named: a replica cuts and keeps only the chunks they wrote,
 //! and one catching up takes only those its own states lack.
 
-use std::collections::BTreeMap;
-use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::NodeId;
-use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
 
 use crate::attest::Certificate;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
+use crate::view::Epoch;
 pub use crate::view::Height;
-use crate::view::{Epoch, View};
-use crate::wire::{
-    put_count, put_node, put_signature, put_view, read_count, read_node, read_signature, read_view,
-};
-
-/// What a checkpoint share's signature is over, after the domain.
-const SHARE: &[u8] = b"oleaph-bft checkpoint";
-
-/// Names a block: the BLAKE3 hash of its view, its certificate's view and
-/// block, and its commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BlockId([u8; 32]);
-
-impl BlockId {
-    /// The genesis block, which every chain starts from and nobody
-    /// proposes.
-    pub const GENESIS: Self = Self([0; 32]);
-
-    /// Wraps the 32 bytes of a hash.
-    #[must_use]
-    pub const fn new(hash: [u8; 32]) -> Self {
-        Self(hash)
-    }
-
-    /// The 32 bytes.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    pub(crate) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.0)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(reader.read()?))
-    }
-}
-
-impl fmt::Display for BlockId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0.iter().take(4) {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
+use crate::wire::{put_count, read_count};
 
 /// How many decided blocks apart checkpoints are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,376 +146,30 @@ impl Milestone {
     }
 }
 
-/// Whether the epoch goes on after a checkpoint's block, or ends there.
-///
-/// The members sign it with the rest, so a certificate of the checkpoint
-/// at the block that ends an epoch shows, to anyone who trusts that
-/// epoch's committee, where the epoch ended and which domain the next one
-/// decides in: what a replica that missed the end needs to follow on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Boundary {
-    /// More blocks follow in the same epoch.
-    Within,
-    /// The block ends the epoch, and the next decides in this domain.
-    Ends(Domain),
-}
-
-/// The tags of [`Boundary`] on the wire and in signatures.
-const WITHIN: u8 = 0;
-const ENDS: u8 = 1;
-
-impl Boundary {
-    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        match self {
-            Self::Within => out.write_all(&[WITHIN]),
-            Self::Ends(next) => {
-                out.write_all(&[ENDS])?;
-                out.write_all(next.as_bytes())
-            }
-        }
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            WITHIN => Ok(Self::Within),
-            ENDS => Ok(Self::Ends(Domain::new(reader.read()?))),
-            _ => Err(DecodeError::Invalid),
-        }
-    }
-}
-
-/// The state of a shard once it decided `block`, of `view`, its block at
-/// `height`: the state named by `root`, and whether the epoch ends there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Checkpoint {
-    height: Height,
-    block: BlockId,
-    view: View,
-    root: StateRoot,
-    boundary: Boundary,
-}
-
-impl Checkpoint {
-    /// The state named by `root`, after `block` of `view`, decided at
-    /// `height`, with more blocks to follow in the epoch.
-    #[must_use]
-    pub const fn new(height: Height, block: BlockId, view: View, root: StateRoot) -> Self {
-        Self {
-            height,
-            block,
-            view,
-            root,
-            boundary: Boundary::Within,
-        }
-    }
-
-    /// The same state, at the block that ends the epoch, the next deciding
-    /// in `next`.
-    #[must_use]
-    pub const fn ending(self, next: Domain) -> Self {
-        Self {
-            boundary: Boundary::Ends(next),
-            ..self
-        }
-    }
-
-    /// Whether the epoch ends at its block.
-    #[must_use]
-    pub const fn boundary(&self) -> Boundary {
-        self.boundary
-    }
-
-    /// Whether it names the same state as `other`, whatever each says of
-    /// the epoch: the state a replica reaches knows nothing of epochs.
-    #[must_use]
-    pub fn names(&self, other: &Self) -> bool {
-        (self.height, self.block, self.view, self.root)
-            == (other.height, other.block, other.view, other.root)
-    }
-
-    /// How many blocks were decided.
-    #[must_use]
-    pub const fn height(&self) -> Height {
-        self.height
-    }
-
-    /// The last of them.
-    #[must_use]
-    pub const fn block(&self) -> BlockId {
-        self.block
-    }
-
-    /// The view of the last of them.
-    #[must_use]
-    pub const fn view(&self) -> View {
-        self.view
-    }
-
-    /// The state they made.
-    #[must_use]
-    pub const fn root(&self) -> StateRoot {
-        self.root
-    }
-
-    /// The bytes a share of it signs.
-    fn statement(&self, domain: Domain) -> Vec<u8> {
-        let mut statement = [domain.as_bytes().as_slice(), SHARE].concat();
-        // Writing to a vector cannot fail.
-        let _written = self.encode(&mut statement);
-        statement
-    }
-
-    /// Writes it to `out`.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails.
-    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.height.get().to_le_bytes())?;
-        self.block.encode(out)?;
-        put_view(out, self.view)?;
-        out.write_all(&self.root.0)?;
-        self.boundary.encode(out)
-    }
-
-    /// Reads what [`Self::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes end early or a part does not parse.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let height = Height::new(reader.read()?);
-        let block = BlockId::decode(reader)?;
-        let view = read_view(reader)?;
-        let root = StateRoot(reader.read()?);
-        let boundary = Boundary::decode(reader)?;
-        Ok(Self {
-            boundary,
-            ..Self::new(height, block, view, root)
-        })
-    }
-}
-
-/// One member's word for a checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Share {
-    checkpoint: Checkpoint,
-    signer: NodeId,
-    signature: Signature,
-}
-
-impl Share {
-    /// `signer`'s share of `checkpoint`, signed with `key` in `domain`.
-    #[must_use]
-    pub fn sign(key: &SigningKey, domain: Domain, signer: NodeId, checkpoint: Checkpoint) -> Self {
-        Self {
-            checkpoint,
-            signer,
-            signature: key.sign(&checkpoint.statement(domain)),
-        }
-    }
-
-    /// The checkpoint.
-    #[must_use]
-    pub const fn checkpoint(&self) -> &Checkpoint {
-        &self.checkpoint
-    }
-
-    /// Who signed it.
-    #[must_use]
-    pub const fn signer(&self) -> NodeId {
-        self.signer
-    }
-
-    /// The signer's signature on it.
-    #[must_use]
-    pub const fn signature(&self) -> &Signature {
-        &self.signature
-    }
-
-    /// Checks that a member of `committee` signed it in `domain`.
-    ///
-    /// # Errors
-    ///
-    /// When the signer is not a member or the signature is not theirs.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
-        let statement = self.checkpoint.statement(domain);
-        committee.check(self.signer, &statement, &self.signature)
-    }
-}
-
-/// A quorum's word for a checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckpointCertificate {
-    checkpoint: Checkpoint,
-    signatures: BTreeMap<NodeId, Signature>,
-}
-
-impl CheckpointCertificate {
-    /// The checkpoint `signatures` sign.
-    #[must_use]
-    pub const fn new(checkpoint: Checkpoint, signatures: BTreeMap<NodeId, Signature>) -> Self {
-        Self {
-            checkpoint,
-            signatures,
-        }
-    }
-
-    /// The checkpoint.
-    #[must_use]
-    pub const fn checkpoint(&self) -> &Checkpoint {
-        &self.checkpoint
-    }
-
-    /// The height of the checkpoint.
-    #[must_use]
-    pub const fn height(&self) -> Height {
-        self.checkpoint.height
-    }
-
-    /// The block after which it certifies the state.
-    #[must_use]
-    pub const fn block(&self) -> BlockId {
-        self.checkpoint.block
-    }
-
-    /// The view of that block.
-    #[must_use]
-    pub const fn view(&self) -> View {
-        self.checkpoint.view
-    }
-
-    /// The root of the state it certifies.
-    #[must_use]
-    pub const fn root(&self) -> StateRoot {
-        self.checkpoint.root
-    }
-
-    /// Whether it certifies the state `checkpoint` names.
-    #[must_use]
-    pub fn certifies(&self, checkpoint: &Checkpoint) -> bool {
-        self.checkpoint.names(checkpoint)
-    }
-
-    /// Whether the epoch ends at its block.
-    #[must_use]
-    pub const fn boundary(&self) -> Boundary {
-        self.checkpoint.boundary
-    }
-
-    /// Whether it certifies a later checkpoint than `older` does.
-    #[must_use]
-    pub fn supersedes(&self, older: &Self) -> bool {
-        self.height() > older.height()
-    }
-
-    /// Checks that a quorum of `committee` signed it in `domain`.
-    ///
-    /// # Errors
-    ///
-    /// When it has fewer signatures than a quorum, or one is not its
-    /// signer's.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
-        let need = committee.quorum();
-        let have = self.signatures.len();
-        if have < need {
-            return Err(Rejection::Short { have, need });
-        }
-        let statement = self.checkpoint.statement(domain);
-        self.signatures
-            .iter()
-            .try_for_each(|(signer, signature)| committee.check(*signer, &statement, signature))
-    }
-
-    /// Writes it to `out`.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails, or it has more signatures than a count holds.
-    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.checkpoint.encode(out)?;
-        put_count(out, self.signatures.len())?;
-        self.signatures.iter().try_for_each(|(signer, signature)| {
-            put_node(out, *signer)?;
-            put_signature(out, signature)
-        })
-    }
-
-    /// Reads what [`Self::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes end early, a part does not parse, or a member
-    /// signs twice.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let checkpoint = Checkpoint::decode(reader)?;
-        let count = read_count(reader)?;
-        let mut signatures = BTreeMap::new();
-        for _ in 0..count {
-            let signer = read_node(reader)?;
-            if signatures.insert(signer, read_signature(reader)?).is_some() {
-                return Err(DecodeError::Invalid);
-            }
-        }
-        Ok(Self::new(checkpoint, signatures))
-    }
-}
-
 /// How an epoch succeeded the one before.
 ///
 /// It holds the change that epoch's committee made, and what shows the
 /// change is the one that ended it, since a committee may consent to
-/// more than one: either the checkpoint it certified at the block that
-/// holds the change, or headers that more than `f` members of the
-/// committee the change starts signed in the domain it leads to. A
-/// member signs there only once the change ended the epoch before, and
-/// a committee a quorum consented to has no more than `f` that lie.
+/// more than one: headers that more than `f` members of the committee
+/// the change starts signed in the domain it leads to. A member signs
+/// there only once the change ended the epoch before, and a committee a
+/// quorum consented to has no more than `f` that lie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
     change: ChangeCertificate,
-    shown: Shown,
     domain: Domain,
+    entered: Certificate,
 }
-
-/// What shows that a change ended its epoch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Shown {
-    /// The committee before certified the state the epoch ended in.
-    Ended(CheckpointCertificate),
-    /// Members of the committee after signed headers in its domain.
-    Entered(Certificate),
-}
-
-/// The byte that says a succession shows the end of the epoch before.
-const ENDED: u8 = 1;
-
-/// The byte that says a succession shows headers of the epoch it starts.
-const ENTERED: u8 = 2;
 
 impl Succession {
-    /// The epoch `change` starts after `end`, unless `end` says no epoch
-    /// ends at its block.
-    #[must_use]
-    pub fn new(change: ChangeCertificate, end: CheckpointCertificate) -> Option<Self> {
-        match end.boundary() {
-            Boundary::Ends(domain) => Some(Self {
-                change,
-                shown: Shown::Ended(end),
-                domain,
-            }),
-            Boundary::Within => None,
-        }
-    }
-
     /// The epoch `change` starts, decided in `domain`, which the
     /// headers of `entered` show its committee went on to.
     #[must_use]
-    pub const fn entered(change: ChangeCertificate, domain: Domain, entered: Certificate) -> Self {
+    pub const fn new(change: ChangeCertificate, domain: Domain, entered: Certificate) -> Self {
         Self {
             change,
-            shown: Shown::Entered(entered),
             domain,
+            entered,
         }
     }
 
@@ -591,16 +191,6 @@ impl Succession {
         self.change.committee()
     }
 
-    /// The state the epoch starts from, if the committee before
-    /// certified it.
-    #[must_use]
-    pub const fn end(&self) -> Option<&CheckpointCertificate> {
-        match &self.shown {
-            Shown::Ended(end) => Some(end),
-            Shown::Entered(_) => None,
-        }
-    }
-
     /// The domain the epoch decides in.
     #[must_use]
     pub const fn domain(&self) -> Domain {
@@ -615,15 +205,13 @@ impl Succession {
 
     /// Checks that the epoch before, `epoch` decided by `committee` in
     /// `domain`, made the change, that the change leads to the domain it
-    /// names, and that what it shows is that committee's end of its
-    /// epoch there, or the next committee's headers in it.
+    /// names, and that its headers are the next committee's in it.
     ///
     /// # Errors
     ///
     /// When the change is not that committee's, or leads to another
-    /// domain, or the checkpoint is not that committee's, or the headers
-    /// are not those of more than `f` members of the committee it
-    /// starts.
+    /// domain, or the headers are not those of more than `f` members of
+    /// the committee it starts.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -634,10 +222,7 @@ impl Succession {
         if domain.next(&self.change) != self.domain {
             return Err(Rejection::Unended(self.epoch()));
         }
-        match &self.shown {
-            Shown::Ended(end) => end.verify(committee, domain),
-            Shown::Entered(entered) => entered.verify(self.change.committee(), self.domain),
-        }
+        self.entered.verify(self.change.committee(), self.domain)
     }
 
     /// Who decides after `successions`, and the epoch they decide, from
@@ -664,52 +249,28 @@ impl Succession {
         Ok((at, deciding))
     }
 
-    /// Writes the change, then a byte that says what it shows, and that:
-    /// the checkpoint that ends the epoch before, or the domain the
-    /// change leads to and the headers signed in it.
+    /// Writes the change, the domain it leads to and the headers signed
+    /// in it.
     ///
     /// # Errors
     ///
     /// When a part is too long for its prefix, or `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
-        match &self.shown {
-            Shown::Ended(end) => {
-                out.write_all(&[ENDED])?;
-                end.encode(out)
-            }
-            Shown::Entered(entered) => {
-                out.write_all(&[ENTERED])?;
-                out.write_all(self.domain.as_bytes())?;
-                entered.encode(out)
-            }
-        }
+        out.write_all(self.domain.as_bytes())?;
+        self.entered.encode(out)
     }
 
     /// Reads what [`Succession::encode`] wrote.
     ///
     /// # Errors
     ///
-    /// When the bytes end early or do not parse, or the checkpoint ends
-    /// no epoch.
+    /// When the bytes end early or do not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let change = ChangeCertificate::decode(reader)?;
-        match reader.read::<u8>()? {
-            ENDED => {
-                let end = CheckpointCertificate::decode(reader)?;
-                Self::new(change, end).ok_or(DecodeError::Invalid)
-            }
-            ENTERED => {
-                let domain = Domain::new(reader.read()?);
-                let entered = Certificate::decode(reader)?;
-                Ok(Self {
-                    change,
-                    shown: Shown::Entered(entered),
-                    domain,
-                })
-            }
-            _ => Err(DecodeError::Invalid),
-        }
+        let domain = Domain::new(reader.read()?);
+        let entered = Certificate::decode(reader)?;
+        Ok(Self::new(change, domain, entered))
     }
 }
 
@@ -940,126 +501,17 @@ mod tests {
     use oleaph_shard::ShardState;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{
-        Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Share,
-        StateRoot, Succession,
-    };
+    use super::{Framed, Height, Interval, Manifest, Succession};
     use crate::attest::Certificate;
-    use crate::checkpoint::BlockId;
     use crate::committee::{Domain, Vouchers};
-    use crate::fixture::{
-        DOMAIN, certify, change_to, committee, key, succession_in, succession_to, vouchers,
-    };
+    use crate::fixture::{DOMAIN, change_in, change_to, committee, key, vouchers};
     use crate::header::Round;
     use crate::rejection::Rejection;
     use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
-    use crate::view::{Epoch, Time, View};
-
-    fn checkpoint(height: u64, root: u8) -> Checkpoint {
-        Checkpoint::new(
-            Height::new(height),
-            BlockId::new([7; 32]),
-            View::new(3),
-            StateRoot::new([root; 32]),
-        )
-    }
-
-    fn share(node: u64, checkpoint: Checkpoint) -> Share {
-        Share::sign(&key(node), DOMAIN, NodeId::new(node), checkpoint)
-    }
+    use crate::view::{Epoch, Time};
 
     fn every(blocks: u64) -> Interval {
         Interval::new(NonZeroU64::new(blocks).unwrap())
-    }
-
-    #[test]
-    fn a_share_is_its_signers_in_its_domain() {
-        let signed = share(1, checkpoint(10, 1));
-        assert_eq!(signed.verify(&committee(), DOMAIN), Ok(()), "valid");
-        assert_eq!(
-            signed.verify(&committee(), Domain::new([2; 32])),
-            Err(Rejection::Forged(NodeId::new(1))),
-            "another domain"
-        );
-        let stranger = Share::sign(&key(9), DOMAIN, NodeId::new(9), checkpoint(10, 1));
-        assert_eq!(
-            stranger.verify(&committee(), DOMAIN),
-            Err(Rejection::Stranger(NodeId::new(9))),
-            "not a member"
-        );
-    }
-
-    #[test]
-    fn the_end_of_an_epoch_is_signed_with_the_state() {
-        let next = Domain::new([5; 32]);
-        let within = checkpoint(10, 1);
-        let ends = within.ending(next);
-        assert_eq!(within.boundary(), Boundary::Within, "goes on");
-        assert_eq!(ends.boundary(), Boundary::Ends(next), "ends");
-        assert!(ends.names(&within), "the same state");
-        assert!(!ends.names(&checkpoint(10, 2)), "not another");
-
-        let signed = share(1, ends);
-        assert_eq!(signed.verify(&committee(), DOMAIN), Ok(()), "valid");
-        let claimed = Share {
-            checkpoint: within,
-            ..signed
-        };
-        assert_eq!(
-            claimed.verify(&committee(), DOMAIN),
-            Err(Rejection::Forged(NodeId::new(1))),
-            "the signature covers where the epoch ends"
-        );
-
-        let certified = certify(ends);
-        assert_eq!(certified.boundary(), Boundary::Ends(next), "certified");
-        assert!(certified.certifies(&within), "the state the ledger reached");
-    }
-
-    #[test]
-    fn a_succession_is_the_committee_before_its_word() {
-        let change = change_to(1, &[1, 2, 3]);
-        let next = DOMAIN.next(&change);
-        let within = checkpoint(10, 1);
-        assert_eq!(
-            Succession::new(change.clone(), certify(within)),
-            None,
-            "a checkpoint within the epoch ends nothing"
-        );
-        let succession = Succession::new(change.clone(), certify(within.ending(next))).unwrap();
-        assert_eq!(succession.domain(), next, "where the change leads");
-        assert_eq!(succession.epoch(), Epoch::new(1), "the epoch it starts");
-        assert_eq!(
-            succession.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Ok(()),
-            "the charter's committee made it"
-        );
-        assert_eq!(
-            succession.verify(&committee(), Domain::new([2; 32]), Epoch::FIRST),
-            Err(Rejection::Forged(NodeId::new(1))),
-            "another domain"
-        );
-        assert_eq!(
-            succession.verify(&committee(), DOMAIN, Epoch::new(1)),
-            Err(Rejection::OtherEpoch(Epoch::new(1), Epoch::new(1))),
-            "not the epoch after"
-        );
-        let elsewhere =
-            Succession::new(change, certify(within.ending(Domain::new([3; 32])))).unwrap();
-        assert_eq!(
-            elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Unended(Epoch::new(1))),
-            "an end that leads elsewhere"
-        );
-
-        let mut bytes = Vec::new();
-        succession.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(
-            Succession::decode(&mut reader).unwrap(),
-            succession,
-            "round trip"
-        );
     }
 
     /// Headers the members `authors` signed in `domain`, each saying it
@@ -1084,13 +536,20 @@ mod tests {
         Certificate::of(applied, &blocks)
     }
 
+    /// The epoch `change_in(domain, epoch, members)` starts, which the
+    /// first two of `members` show they went on to.
+    fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
+        let change = change_in(domain, epoch, members);
+        let next = domain.next(&change);
+        Succession::new(change, next, headers(next, &members[..2]))
+    }
+
     #[test]
-    fn a_succession_is_the_committee_after_its_word_too() {
+    fn a_succession_is_the_word_of_the_committee_it_starts() {
         let change = change_to(1, &[1, 2, 3, 4]);
         let next = DOMAIN.next(&change);
-        let succession = Succession::entered(change.clone(), next, headers(next, &[2, 3]));
+        let succession = Succession::new(change.clone(), next, headers(next, &[2, 3]));
         assert_eq!(succession.domain(), next, "where the change leads");
-        assert_eq!(succession.end(), None, "no checkpoint ends the epoch");
         assert_eq!(
             succession.verify(&committee(), DOMAIN, Epoch::FIRST),
             Ok(()),
@@ -1099,22 +558,22 @@ mod tests {
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
             Ok((Epoch::new(1), succession.vouchers())),
-            "it leads on as one a checkpoint ends"
+            "it leads on"
         );
-        let alone = Succession::entered(change.clone(), next, headers(next, &[2]));
+        let alone = Succession::new(change.clone(), next, headers(next, &[2]));
         assert_eq!(
             alone.verify(&committee(), DOMAIN, Epoch::FIRST),
             Err(Rejection::Short { have: 1, need: 2 }),
             "one member's word"
         );
-        let before = Succession::entered(change.clone(), next, headers(DOMAIN, &[2, 3]));
+        let before = Succession::new(change.clone(), next, headers(DOMAIN, &[2, 3]));
         assert_eq!(
             before.verify(&committee(), DOMAIN, Epoch::FIRST),
             Err(Rejection::Forged(NodeId::new(2))),
             "headers of the epoch before show nothing"
         );
         let other = Domain::new([3; 32]);
-        let elsewhere = Succession::entered(change, other, headers(other, &[2, 3]));
+        let elsewhere = Succession::new(change, other, headers(other, &[2, 3]));
         assert_eq!(
             elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
             Err(Rejection::Unended(Epoch::new(1))),
@@ -1130,25 +589,18 @@ mod tests {
             "round trip"
         );
         reader.finish().unwrap();
-        let which = bytes.len() - {
-            let mut rest = vec![0];
-            rest.extend(next.as_bytes());
-            headers(next, &[2, 3]).encode(&mut rest).unwrap();
-            rest.len()
-        };
-        bytes[which] = 3;
+        let short = bytes.len() - 1;
         assert_eq!(
-            Succession::decode(&mut Reader::new(&bytes)),
-            Err(DecodeError::Invalid),
-            "neither kind"
+            Succession::decode(&mut Reader::new(&bytes[..short])),
+            Err(DecodeError::Truncated),
+            "cut short"
         );
     }
 
     #[test]
     fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
-        let block = BlockId::new([7; 32]);
-        let first = succession_to(1, &[1, 2, 3], block);
-        let second = succession_in(first.domain(), 2, &[1, 2, 3, 4], block);
+        let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
+        let second = succession_in(first.domain(), 2, &[1, 2, 3, 4]);
         let now = (Epoch::new(2), second.vouchers());
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
@@ -1179,54 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quorum_of_the_same_checkpoint_certifies_it() {
-        let ours = checkpoint(10, 1);
-        let certified = certify(ours);
-        assert_eq!(certified.checkpoint(), &ours, "certified");
-        assert_eq!(certified.verify(&committee(), DOMAIN), Ok(()), "a quorum's");
-        assert_eq!(certified.signatures.len(), 3, "the three that agree");
-
-        let mut bytes = Vec::new();
-        certified.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(
-            CheckpointCertificate::decode(&mut reader).unwrap(),
-            certified,
-            "round trip"
-        );
-    }
-
-    #[test]
-    fn a_short_certificate_is_refused() {
-        let ours = checkpoint(10, 1);
-        let signatures = [1, 2]
-            .into_iter()
-            .map(|node| {
-                let Share { signature, .. } = share(node, ours);
-                (NodeId::new(node), signature)
-            })
-            .collect();
-        assert_eq!(
-            CheckpointCertificate::new(ours, signatures).verify(&committee(), DOMAIN),
-            Err(Rejection::Short { have: 2, need: 3 }),
-            "short"
-        );
-    }
-
-    #[test]
-    fn a_block_id_is_its_hash() {
-        let mut hash = [7; 32];
-        hash[0] = 0xab;
-        let id = BlockId::new(hash);
-        assert_eq!(id.as_bytes(), &hash);
-        assert_eq!(id.to_string(), "ab070707", "its first four bytes");
-        let mut bytes = Vec::new();
-        id.encode(&mut bytes).unwrap();
-        assert_eq!(bytes, hash);
-        assert_eq!(BlockId::decode(&mut Reader::new(&bytes)), Ok(id));
-    }
-
-    #[test]
     fn heights_and_intervals_count_blocks() {
         let ten = every(10);
         assert!(!ten.at(Height::ZERO), "nothing at zero");
@@ -1237,18 +641,6 @@ mod tests {
         assert_eq!(Height::new(42).get(), 42, "counts blocks");
         assert_eq!(Height::new(3).to_string(), "height 3", "shown");
         assert_eq!(Interval::DEFAULT, every(2000), "two thousand");
-    }
-
-    #[test]
-    fn a_newer_certificate_supersedes_an_older_one() {
-        let older = certify(checkpoint(10, 1));
-        let newer = certify(checkpoint(20, 1));
-        assert!(newer.supersedes(&older), "newer");
-        assert!(!older.supersedes(&newer), "older");
-        assert!(!older.supersedes(&older), "the same");
-        assert_eq!(older.height(), Height::new(10), "height");
-        assert!(older.certifies(&checkpoint(10, 1)), "its own");
-        assert!(!older.certifies(&checkpoint(10, 2)), "another");
     }
 
     #[test]

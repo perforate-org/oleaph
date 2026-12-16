@@ -1,13 +1,16 @@
 // -*- mode: Bluespec; -*-
 
-/// Attestations of a BFT shard's state (`crates/replication/bft/src/attest.rs`, and
-/// `Core::attest`, `Core::count_attestation` in `crates/replication/bft/src/core.rs`):
-/// each member signs the attested root its state has at each height, and
-/// `f + 1` alike at a replica's own height are a `StateCertificate`.
+/// The committee's word for a BFT shard's state
+/// (`crates/replication/bft/src/attest.rs`, and `Witnesses` in
+/// `crates/replication/bft/src/dag/core/witnesses.rs`): the header of
+/// each block a member makes says which ledger it has applied, and
+/// `f + 1` headers that say the same are a `Certificate`. An attestation
+/// here is what one header says: its author, the height and the attested
+/// root of the state there, and the time the block was made at.
 ///
 /// The model is at the level of the protocol, not of the bytes:
 ///
-/// - The decided blocks are the consensus's (`specs/rounds`): every correct
+/// - The decided heights are the consensus's (`specs/dag`): every correct
 ///   replica applies the same ones, so the state at height `h` has one
 ///   attested root, here `h` itself. A correct replica's ledger moves up
 ///   one height at a time, each at its own pace.
@@ -16,19 +19,16 @@
 ///   root, at any height, dated any time.
 /// - The network is a pool of every attestation ever signed. Any replica
 ///   may take in any of them, at any time, in any order, or never.
-/// - Each correct replica's clock runs on its own, never back. It attests
-///   when its ledger reaches a height the blocks' times pick
-///   (`Event::Stated` with `Attesting::Now`, the first block of each
-///   `Attesting::WINDOW`, or the height it is at once its view goes
-///   idle, `Core::handle`), and again
-///   whenever a view times out (`Core::expire`), by its clock. Which
-///   heights it attests on reaching them is left open: a ledger may move
-///   up a height without attesting it, and `expire` attests the height it
-///   is at, at any time, as an idle view's attestation does too.
-/// - A replica keeps, for each height from its own on, the newest
-///   attestation of each member (`Attestations::count`); how far ahead it
-///   keeps them (`AHEAD`) is a matter of memory, not safety, and is left
-///   out.
+/// - Each correct replica's clock runs on its own, never back. Its
+///   blocks say the ledger it applied last, and the one it pinned, which
+///   the heights' times pick (`Attesting::Now`, the first height of each
+///   `Attesting::WINDOW`), at the time it made them. Which heights its
+///   blocks say on reaching them is left open: a ledger may move up a
+///   height with no block to say so, and a block made later (`expire`)
+///   says the height it is at, at any time.
+/// - A replica keeps, for each height from its own on, an attestation
+///   of each member (`Witnesses::note`); how many it keeps is a matter
+///   of memory, not safety, and is left out.
 module attest {
   // ------------------------------------------------------------------
   // Parameters
@@ -44,7 +44,7 @@ module attest {
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
   /// `f`: the most with `3f + 1 <= n`, as `committee::faults`.
   pure val F: int = (Replicas.size() - 1) / 3
-  /// `f + 1`, what a certificate needs (`StateCertificate::verify`).
+  /// `f + 1`, what a certificate needs (`Certificate::verify`).
   pure val Need: int = F + 1
   pure val Heights: Set[int] = 0.to(MaxHeight)
   /// The roots a faulty member signs: the true ones and one more.
@@ -67,7 +67,7 @@ module attest {
     root: int,
     // Each signer with the time of its attestation in the certificate.
     signed: str -> int,
-    // The oldest of those times (`StateCertificate::time`).
+    // The oldest of those times (`Certificate::time`).
     time: int,
   }
 
@@ -163,9 +163,8 @@ module attest {
     },
   }
 
-  /// A correct replica's ledger applies the next height, a block in a
-  /// window that one before it was attested in: it attests when a view
-  /// next times out.
+  /// A correct replica's ledger applies the next height with no block
+  /// of its own to say so yet: the next block it makes says it.
   action advanceQuietly(r: str): bool = all {
     Correct.contains(r),
     height.get(r) < MaxHeight,
@@ -176,7 +175,8 @@ module attest {
     certified' = certified,
   }
 
-  /// A correct replica's view times out: it attests again, by its clock.
+  /// A correct replica makes another block: it says the height it is at
+  /// again, by its clock.
   action expire(r: str): bool = all {
     Correct.contains(r),
     height' = height,

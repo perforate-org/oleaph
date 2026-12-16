@@ -50,13 +50,14 @@ use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    BlockId, ChangeCertificate, Checkpoint, CheckpointCertificate, Division, Domain, Endorsement,
-    Epoch, Feed, Feeds, Height, Ledger, Setting, Settled, Share as Signed, StateRoot, Terms, Time,
-    View, Vouchers,
+    ChangeCertificate, Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Ledger, Setting,
+    Settled, Terms, Time, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
+use oleaph_crypto::merkle::Digest;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
@@ -67,7 +68,7 @@ use oleaph_meta::global::{
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
-use self::fixture::{Operator, change, key, listed, settle, signed};
+use self::fixture::{Operator, certificate, change, key, listed, settle, signed};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -827,28 +828,13 @@ impl Replay {
         ))
     }
 
-    /// The anchor of shard `s`'s checkpoint at `height`, certified by
-    /// those of `signers` in its committee.
+    /// The anchor of shard `s`'s ledger at `height`, which those of
+    /// `signers` in its committee say they applied.
     fn anchor(&self, s: u64, height: u64, signers: &BTreeSet<String>) -> Mutation {
-        let checkpoint = Checkpoint::new(
-            Height::new(height),
-            BlockId::new([7; 32]),
-            View::new(height),
-            StateRoot::new([7; 32]),
-        );
-        let domain = self.domain(s);
-        let signatures = self
-            .among(s, signers)
-            .into_iter()
-            .map(|id| {
-                let part = Signed::sign(&key(id), domain, NodeId::new(id), checkpoint);
-                (part.signer(), part.signature().clone())
-            })
-            .collect();
-        Mutation::Anchor(AnchorCertificate::new(
-            ShardId::new(s),
-            CheckpointCertificate::new(checkpoint, signatures),
-        ))
+        let applied = Said::new(Height::new(height), Digest::new([7; 32]));
+        let attesters = self.among(s, signers);
+        let certificate = certificate(applied, &attesters, self.domain(s));
+        Mutation::Anchor(AnchorCertificate::new(ShardId::new(s), certificate))
     }
 
     /// The code's mutation for the model's `proposed`, signed by
@@ -1133,7 +1119,7 @@ impl Replay {
         for s in model.committees.keys() {
             let height = Registry::anchor(kv, ShardId::new(*s))
                 .unwrap()
-                .map_or(0, |anchor| anchor.checkpoint().height().get());
+                .map_or(0, |anchor| anchor.applied().height().get());
             assert_eq!(
                 height,
                 model.anchors.get(s).copied().unwrap_or(0),

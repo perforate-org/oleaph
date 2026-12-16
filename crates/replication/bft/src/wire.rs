@@ -1,5 +1,4 @@
-//! Encoding the parts every message shares: node ids, views, block ids and
-//! signatures.
+//! Encoding the parts every message shares: node ids and signatures.
 
 use std::io::{self, Write};
 
@@ -10,8 +9,6 @@ use oleaph_crypto::{
     CanisterRoot, Chain, Delegation, Root, Signature, SignedDelegation, VerifyingKey,
 };
 
-use crate::view::View;
-
 /// Appends `node` as a `u64`.
 pub(crate) fn put_node(out: &mut dyn Write, node: NodeId) -> io::Result<()> {
     out.write_all(&node.get().to_le_bytes())
@@ -20,16 +17,6 @@ pub(crate) fn put_node(out: &mut dyn Write, node: NodeId) -> io::Result<()> {
 /// Reads a node id written by [`put_node`].
 pub(crate) fn read_node(reader: &mut Reader<'_>) -> Result<NodeId, DecodeError> {
     Ok(NodeId::new(reader.read()?))
-}
-
-/// Appends `view` as a `u64`.
-pub(crate) fn put_view(out: &mut dyn Write, view: View) -> io::Result<()> {
-    out.write_all(&view.get().to_le_bytes())
-}
-
-/// Reads a view written by [`put_view`].
-pub(crate) fn read_view(reader: &mut Reader<'_>) -> Result<View, DecodeError> {
-    Ok(View::new(reader.read()?))
 }
 
 /// Appends `signature` as `algorithm u8 | len u32 | bytes`.

@@ -374,7 +374,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{
         Command, Deadline, Draft, End, KvState, NamespaceId, Prepare, Primary, Span, TxnId,
@@ -382,10 +381,9 @@ mod tests {
     };
 
     use super::{Directory, Listed, Listing, Unlisted};
-    use crate::attest::{Attestation, StateCertificate};
     use crate::committee::Domain;
     use crate::fixture::Tick;
-    use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
+    use crate::fixture::{DOMAIN, certificate, ingress, order, vouchers};
     use crate::order::Order;
     use crate::replica::Parted;
     use crate::replica::certified::Certified;
@@ -484,20 +482,10 @@ mod tests {
         ledger
     }
 
-    /// The proofs of the toy's span of `ledger`, which nodes `by` attest
-    /// in `domain`.
+    /// The proofs of the toy's span of `ledger`, which nodes `by` say
+    /// they applied, in `domain`.
     fn listed(ledger: &Ledger, by: [u64; 2], domain: Domain) -> Listed {
-        let attested = (ledger.height(), ledger.attested());
-        let attestations = by.map(|node| {
-            Attestation::sign(
-                &key(node),
-                domain,
-                NodeId::new(node),
-                attested,
-                Time::new(1),
-            )
-        });
-        let certificate = StateCertificate::of(attestations).unwrap();
+        let certificate = certificate(ledger, &by, domain, Time::new(1));
         let span = Toy.spans(ShardId::new(7)).remove(0);
         Listed::new(vec![Certified::new(ledger.prove_keys(&span), certificate)]).unwrap()
     }
