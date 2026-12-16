@@ -223,3 +223,26 @@ fn a_wasm_interpreter_registers_no_lua_library() {
     assert!(oleaph_storage::Interpret::register(&wasm, b"lib").is_err());
     assert!(format!("{wasm:?}").starts_with("Wasm"), "debug");
 }
+
+#[test]
+fn a_shard_runs_a_component_it_kept_without_its_body() {
+    let mut state = KvState::default();
+    let bare = || {
+        Call::procedure(
+            Digest::of(GUEST),
+            b"echo".to_vec(),
+            Vec::new(),
+            vec![b"a".to_vec()],
+        )
+    };
+    assert_eq!(
+        apply(&mut state, 1, bare()),
+        Outcome::Aborted(oleaph_storage::Abort::Unscripted),
+        "not kept yet"
+    );
+    assert_eq!(
+        apply(&mut state, 2, call("echo", &[], &["b"])),
+        called(2, b"b")
+    );
+    assert_eq!(apply(&mut state, 3, bare()), called(3, b"a"), "kept");
+}

@@ -272,14 +272,24 @@ impl Call {
 
     /// Runs the call at `now` on the keys `holding` holds, with the
     /// process's interpreter: what it replied, what it writes, its body
-    /// with them when it carries it, and the first key of no name it
-    /// declares that it touched, if it did; or why it could not run. A
-    /// script that failed writes only its body.
+    /// when it carries it, and the first key of no name it declares that
+    /// it touched, if it did; or why it could not run. A script that
+    /// failed writes only its body.
+    ///
+    /// A script's body lies among the keys, in [`Call::body_key`]; a Wasm
+    /// component's lies beside them, and `kept` is the body of its digest
+    /// the shard keeps there, if it keeps one: what it ran to then keeps a body
+    /// the call carries, and writes none.
     ///
     /// # Errors
     ///
     /// When `holding` fails.
-    pub fn run<H>(&self, now: Deadline, holding: &mut H) -> Result<Result<Ran, Abort>, H::Error>
+    pub fn run<H>(
+        &self,
+        now: Deadline,
+        holding: &mut H,
+        kept: Option<&[u8]>,
+    ) -> Result<Result<Ran, Abort>, H::Error>
     where
         H: Holding + Send,
         H::Error: Send,
@@ -287,10 +297,22 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
-        let script = match self.body() {
-            Some(carried) => carried.to_vec(),
-            None => match holding.held(&self.body_key())? {
-                Some((kept, _lasting)) => kept,
+        let beside = matches!(self.callee, Callee::Wasm(_));
+        if beside
+            && self
+                .body()
+                .is_some_and(|body| Digest::of(body) != self.digest)
+        {
+            return Ok(Err(Abort::Misdigested));
+        }
+        let script = match (self.body(), beside) {
+            (Some(carried), _) => carried.to_vec(),
+            (None, true) => match kept {
+                Some(kept) => kept.to_vec(),
+                None => return Ok(Err(Abort::Unscripted)),
+            },
+            (None, false) => match holding.held(&self.body_key())? {
+                Some((held, _lasting)) => held,
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };
@@ -313,12 +335,16 @@ impl Call {
             Interpreted::Replied(reply) => (reply, batch),
             Interpreted::Failed(reply) => (reply, WriteBatch::new()),
         };
-        if let Some(body) = self.body() {
-            writes = writes.put(self.body_key(), body.to_vec());
+        let mut keeps = None;
+        match (self.body(), beside) {
+            (Some(body), true) => keeps = Some(body.into()),
+            (Some(body), false) => writes = writes.put(self.body_key(), body.to_vec()),
+            (None, _) => {}
         }
         Ok(Ok(Ran {
             reply,
             writes,
+            keeps,
             strayed: strayed.or(undeclared),
         }))
     }
@@ -403,15 +429,24 @@ impl Call {
 pub struct Ran {
     reply: Vec<u8>,
     writes: WriteBatch,
+    keeps: Option<Box<[u8]>>,
     strayed: Option<Vec<u8>>,
 }
 
 impl Ran {
     /// What it replied, what it writes, and the first key of no name it
-    /// declares that it touched, if it did: then it may write nothing.
+    /// declares that it touched, if it did: then it may write and keep
+    /// nothing.
     #[must_use]
     pub fn into_parts(self) -> (Vec<u8>, WriteBatch, Option<Vec<u8>>) {
         (self.reply, self.writes, self.strayed)
+    }
+
+    /// The Wasm component's body it keeps beside the keys, if it carried
+    /// one.
+    #[must_use]
+    pub fn keeps(&self) -> Option<&[u8]> {
+        self.keeps.as_deref()
     }
 }
 

@@ -1408,15 +1408,19 @@ fn unwritten_call<M: Medium>(
         return Ok(None);
     }
     let mut holding = kv;
-    Ok(match call.run(moment.max(kv.now()), &mut holding)? {
-        Ok(ran) => match ran.into_parts() {
-            (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-            (reply, writes, None) if writes.is_empty() => Some(Outcome::Called {
-                at: kv.version(),
-                reply,
-            }),
-            (_, _, None) => None,
-        },
+    let kept = kv.procedure(call.digest());
+    Ok(match call.run(moment.max(kv.now()), &mut holding, kept)? {
+        Ok(ran) => {
+            let keeps = ran.keeps().is_some();
+            match ran.into_parts() {
+                (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+                (reply, writes, None) if writes.is_empty() && !keeps => Some(Outcome::Called {
+                    at: kv.version(),
+                    reply,
+                }),
+                (_, _, None) => None,
+            }
+        }
         Err(abort) => Some(Outcome::Aborted(abort)),
     })
 }
