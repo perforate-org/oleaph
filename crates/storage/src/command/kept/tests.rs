@@ -96,4 +96,11 @@ fn apps_out_of_order_do_not_decode() {
         Procedures::decode(&mut Reader::new(&swapped)),
         Err(DecodeError::Invalid)
     );
+    let mut twice = out.clone();
+    twice[second + 4] = b'a';
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&twice)),
+        Err(DecodeError::Invalid),
+        "one app twice"
+    );
 }

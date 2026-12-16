@@ -304,14 +304,118 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Bound;
+
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_consensus::Transaction;
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Command, Digest, KvState, Version, WriteBatch, Writers};
+    use oleaph_storage::{
+        Command, Digest, Install, KeyValue, KvState, Version, WriteBatch, Writers,
+    };
 
     use super::{
         APPS, Apps, MODULES, ONLY_APPS, WRITERS, app_key, app_of, id_of, module, module_key,
-        writers_key,
+        record, writers_key,
     };
+
+    /// A transaction that applies each write to the state at once.
+    struct Applying<'a>(&'a mut KvState);
+
+    impl Applying<'_> {
+        fn apply(&mut self, batch: WriteBatch) {
+            let next = Version::new(self.0.version().get().saturating_add(1));
+            let _applied = self
+                .0
+                .apply(next, Command::Kv(batch))
+                .unwrap_or_else(|never| match never {});
+        }
+    }
+
+    impl Transaction for Applying<'_> {
+        fn get(&mut self, key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
+            let value = self.0.get(key).unwrap_or_else(|never| match never {});
+            Ok(value.map(std::borrow::Cow::into_owned))
+        }
+
+        fn range(
+            &mut self,
+            start: Bound<&[u8]>,
+            end: Bound<&[u8]>,
+        ) -> oleaph_consensus::Result<Vec<KeyValue>> {
+            Ok(self
+                .0
+                .range(start, end)
+                .map(|entry| {
+                    let (key, value) = entry.unwrap_or_else(|never| match never {});
+                    (key.into_owned(), value.into_owned())
+                })
+                .collect())
+        }
+
+        fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+            self.apply(WriteBatch::new().put(key, value));
+        }
+
+        fn delete(&mut self, key: impl Into<Vec<u8>>) {
+            self.apply(WriteBatch::new().delete(key));
+        }
+
+        async fn commit(self) -> oleaph_consensus::Result<Version> {
+            Ok(self.0.version())
+        }
+    }
+
+    #[test]
+    fn records_keep_each_body_while_an_app_is_of_it() {
+        let mut kv = KvState::default();
+        let games = NamespaceId::new(2);
+        let installing = |kv: &mut KvState, install: Install| {
+            record(&mut Applying(kv), games, &install).unwrap();
+        };
+        let app = |name: &str, body: &[u8]| Install::App {
+            app: name.parse().unwrap(),
+            body: body.to_vec(),
+        };
+        installing(&mut kv, app("shop", b"one"));
+        installing(&mut kv, app("cart", b"one"));
+        installing(&mut kv, app("shop", b"two"));
+        let kept = |kv: &KvState, body: &[u8]| module(kv, Digest::of(body)).unwrap();
+        assert_eq!(kept(&kv, b"one"), Some(b"one".to_vec()), "cart is of it");
+        assert_eq!(kept(&kv, b"two"), Some(b"two".to_vec()));
+        installing(&mut kv, Install::Removal("cart".parse().unwrap()));
+        assert_eq!(kept(&kv, b"one"), None, "no app is of it");
+        let apps = Apps::read(&kv, installs).unwrap();
+        let names: Vec<_> = apps
+            .of(games)
+            .map(|(app, digest)| (app.clone(), digest))
+            .collect();
+        assert_eq!(names, [(shop(), Digest::of(b"two"))]);
+        assert_eq!(apps.writers(games), Writers::Anyone);
+        installing(&mut kv, Install::Writers(Writers::Apps));
+        let guarded = Apps::read(&kv, installs).unwrap();
+        assert_eq!(guarded.writers(games), Writers::Apps, "only apps");
+        installing(&mut kv, Install::Writers(Writers::Anyone));
+        let open = Apps::read(&kv, installs).unwrap();
+        assert_eq!(open.writers(games), Writers::Anyone, "anyone again");
+    }
+
+    #[test]
+    fn a_namespace_listed_twice_does_not_decode() {
+        let mut kv = KvState::default();
+        let install = Install::App {
+            app: shop(),
+            body: b"one".to_vec(),
+        };
+        record(&mut Applying(&mut kv), NamespaceId::new(2), &install).unwrap();
+        let mut out = Vec::new();
+        Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
+        let listed = out.get(4..out.len() - 4).unwrap();
+        let twice = [&2_u32.to_le_bytes(), listed, listed, &0_u32.to_le_bytes()].concat();
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&twice), installs),
+            Err(DecodeError::Invalid)
+        );
+    }
 
     fn shop() -> oleaph_storage::AppName {
         "shop".parse().unwrap()
