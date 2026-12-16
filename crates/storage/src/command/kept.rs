@@ -136,7 +136,9 @@ impl Procedures {
         for _ in 0..reader.read::<u32>()? {
             let app = AppName::decode(reader)?;
             let digest = Digest::new(reader.read()?);
-            let in_order = apps.last_key_value().is_none_or(|(before, _)| *before < app);
+            let in_order = apps
+                .last_key_value()
+                .is_none_or(|(before, _)| *before < app);
             if !in_order || !bodies.contains_key(&digest) {
                 return Err(DecodeError::Invalid);
             }
