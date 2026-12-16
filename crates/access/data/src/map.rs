@@ -225,6 +225,8 @@ mod tests {
         assert_eq!(users().range(&(high..=low)), None);
         let one = users().range(&(5..=5)).unwrap();
         assert_eq!(one.start(), users().key(&5).as_slice());
+        assert!(one.contains(&users().key(&5)), "its key");
+        assert!(!one.contains(&users().after(&5)), "not its end");
         assert_eq!(one.end(), Some(users().after(&5).as_slice()));
     }
 }
