@@ -31,6 +31,10 @@ pub struct TooLong(usize);
 pub struct Command(Vec<u8>);
 
 impl Command {
+    /// How many bytes a command is at most: what a batch holds of one
+    /// command alone.
+    pub const LIMIT: usize = Batch::LIMIT.saturating_sub(PREFIX);
+
     /// The command of `bytes`.
     ///
     /// # Errors

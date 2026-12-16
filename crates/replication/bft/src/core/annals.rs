@@ -95,22 +95,8 @@ impl Annals {
     pub fn record(&mut self, committee: &Committee, domain: Domain, epoch: Epoch, block: &Block) {
         self.schedule.record(committee, block);
         for command in block.commands() {
+            self.consent(committee, domain, epoch, command);
             match Order::decode(command) {
-                Ok(Order::Endorse(change, endorsement))
-                    if epoch.next() == Some(change.epoch())
-                        && endorsement.verify(committee, domain, &change).is_ok() =>
-                {
-                    let _last = self
-                        .endorsed
-                        .insert(endorsement.signer(), (change, endorsement));
-                }
-                Ok(Order::Divide(division, endorsement))
-                    if division.endorsed(&endorsement, committee, domain).is_ok() =>
-                {
-                    let _last = self
-                        .divided
-                        .insert(endorsement.signer(), (division, endorsement));
-                }
                 Ok(Order::Introduce(introduction))
                     if introduction.verify(committee, domain).is_ok() =>
                 {
@@ -126,6 +112,37 @@ impl Annals {
                 }
                 Ok(_) | Err(_) => {}
             }
+        }
+    }
+
+    /// Records the endorsement `command` holds, if it is one a member
+    /// of `committee` signed in `domain`, of a change that starts the
+    /// epoch after `epoch` or of a split, in place of the member's last
+    /// of its kind.
+    pub(crate) fn consent(
+        &mut self,
+        committee: &Committee,
+        domain: Domain,
+        epoch: Epoch,
+        command: &[u8],
+    ) {
+        match Order::decode(command) {
+            Ok(Order::Endorse(change, endorsement))
+                if epoch.next() == Some(change.epoch())
+                    && endorsement.verify(committee, domain, &change).is_ok() =>
+            {
+                let _last = self
+                    .endorsed
+                    .insert(endorsement.signer(), (change, endorsement));
+            }
+            Ok(Order::Divide(division, endorsement))
+                if division.endorsed(&endorsement, committee, domain).is_ok() =>
+            {
+                let _last = self
+                    .divided
+                    .insert(endorsement.signer(), (division, endorsement));
+            }
+            Ok(_) | Err(_) => {}
         }
     }
 

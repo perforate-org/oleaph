@@ -32,7 +32,6 @@ mod decide;
 mod header;
 mod ledger;
 mod member;
-mod propose;
 mod quota;
 mod rota;
 mod sync;
@@ -43,15 +42,14 @@ use std::ops::Bound;
 use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::block::{
-    Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command,
+    Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command, Given,
     HEADER_LEN, NoParcel, Origin, Parcel, Payload, Stated, TooLong, Unsound, genesis,
 };
-pub use self::core::{Config, Core, Event, Handover, Journal, Kept, Step, Unfit, Wait};
+pub use self::core::{Config, Core, Event, Handover, Journal, Kept, Proposer, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
-pub use self::member::{Done, Member, Told};
-pub use self::propose::Proposer;
+pub use self::member::{Consent, Done, Host, Member, Ran, Replica, Told};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;

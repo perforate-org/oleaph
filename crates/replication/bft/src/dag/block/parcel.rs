@@ -10,7 +10,7 @@
 
 use oleaph_crypto::merkle::Digest;
 
-use super::batch::Batch;
+use super::batch::Command;
 use super::payload::{Carried, Payload};
 
 /// Derives the hash of a parcel from its bytes.
@@ -21,6 +21,33 @@ const PARCEL_CONTEXT: &str = "oleaph 2026-12 bft dag parcel";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{0} bytes are no parcel")]
 pub struct NoParcel(usize);
+
+/// A command as a client gives it to a member: one that travels with
+/// a block, or one that travels apart from the block that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Given {
+    /// It travels with a block.
+    Short(Command),
+    /// It travels apart.
+    Long(Parcel),
+}
+
+impl Given {
+    /// The command of `bytes`, however long, [`Parcel::LIMIT`] at most.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are more than [`Parcel::LIMIT`].
+    pub fn new(bytes: Vec<u8>) -> Result<Self, NoParcel> {
+        let len = bytes.len();
+        if len > Command::LIMIT {
+            return Parcel::new(bytes).map(Self::Long);
+        }
+        let short = Command::new(bytes).map_err(|_long| NoParcel(len))?;
+        Ok(Self::Short(short))
+    }
+}
 
 /// Commands that travel apart from the block that names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +64,7 @@ impl Parcel {
     ///
     /// # Errors
     ///
-    /// When the bytes are no more than [`Batch::LIMIT`], which travel
+    /// When the bytes are no more than [`Command::LIMIT`], which travel
     /// with a block, or more than [`Parcel::LIMIT`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, NoParcel> {
         let len = u32::try_from(bytes.len())
@@ -55,7 +82,7 @@ impl Parcel {
     /// [`Parcel::LIMIT`] at most.
     pub(super) fn fits(len: u32) -> bool {
         usize::try_from(len)
-            .is_ok_and(|len| (Batch::LIMIT.saturating_add(1)..=Self::LIMIT).contains(&len))
+            .is_ok_and(|len| (Command::LIMIT.saturating_add(1)..=Self::LIMIT).contains(&len))
     }
 
     /// Its bytes.
@@ -79,16 +106,18 @@ impl Parcel {
 
 #[cfg(test)]
 mod tests {
-    use super::{NoParcel, Parcel};
-    use crate::dag::{Batch, Payload};
+    use std::collections::VecDeque;
+
+    use super::{Given, NoParcel, Parcel};
+    use crate::dag::{Batch, Command, Payload};
 
     #[test]
     fn a_parcel_is_longer_than_a_batch_and_a_mebibyte_at_most() {
         assert_eq!(Parcel::LIMIT, 1_048_576, "1 MiB");
-        let short = vec![7; Batch::LIMIT];
-        assert_eq!(Parcel::new(short), Err(NoParcel(Batch::LIMIT)));
-        let least = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
-        assert_eq!(least.as_bytes().len(), Batch::LIMIT + 1);
+        let short = vec![7; Command::LIMIT];
+        assert_eq!(Parcel::new(short), Err(NoParcel(Command::LIMIT)));
+        let least = Parcel::new(vec![7; Command::LIMIT + 1]).unwrap();
+        assert_eq!(least.as_bytes().len(), Command::LIMIT + 1);
         let most = Parcel::new(vec![7; Parcel::LIMIT]).unwrap();
         assert_eq!(most.named().size(), 1_048_576);
         let long = vec![7; Parcel::LIMIT + 1];
@@ -106,5 +135,24 @@ mod tests {
         assert_eq!(one.named().size() + 1, longer.named().size());
         let again = Parcel::new(vec![1; Batch::LIMIT + 1]).unwrap();
         assert_eq!(one.named(), again.named());
+    }
+
+    #[test]
+    fn a_command_travels_with_a_block_or_apart_by_its_length() {
+        let short = Given::new(vec![7; Command::LIMIT]).unwrap();
+        let Given::Short(command) = short else {
+            panic!("it fills a batch and no more");
+        };
+        let batch = Batch::fill(&mut VecDeque::from([command]));
+        assert_eq!(batch.encode().len(), Batch::LIMIT);
+        let long = Given::new(vec![7; Command::LIMIT + 1]).unwrap();
+        assert_eq!(
+            long,
+            Given::Long(Parcel::new(vec![7; Command::LIMIT + 1]).unwrap())
+        );
+        let most = Given::new(vec![7; Parcel::LIMIT]);
+        assert!(matches!(most, Ok(Given::Long(_))));
+        let over = Given::new(vec![7; Parcel::LIMIT + 1]);
+        assert_eq!(over, Err(NoParcel(Parcel::LIMIT + 1)));
     }
 }

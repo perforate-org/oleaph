@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::{BlockId, Cited, Dag, Header, Rota, Round, Slot};
+use crate::dag::{BlockId, Cited, Dag, Header, Rota, Round, Slot};
 
 /// A member's next block, from its DAG under a rota and a committee's
 /// sizes.

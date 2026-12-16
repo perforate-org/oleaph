@@ -482,16 +482,21 @@ impl Ledger {
         self.snapshot(annals).map(Some)
     }
 
-    /// The state at the height it reached, with where the committee's
-    /// consensus starts again there, as it writes it: a member that
+    /// The state at the height it reached, with `annals`, the
+    /// endorsements the heights of the epoch hold, and where the
+    /// committee's consensus starts again there, as it writes it: a member that
     /// takes the state from the others starts there, so the state's
     /// manifest covers it.
     ///
     /// # Errors
     ///
     /// As [`Ledger::snapshot`].
-    pub(crate) fn checkpoint_from(&mut self, start: &[u8]) -> io::Result<Snapshot> {
-        self.cut(&Annals::default(), start)
+    pub(crate) fn checkpoint_from(
+        &mut self,
+        annals: &Annals,
+        start: &[u8],
+    ) -> io::Result<Snapshot> {
+        self.cut(annals, start)
     }
 
     /// Whether a checkpoint falls at the height it reached.

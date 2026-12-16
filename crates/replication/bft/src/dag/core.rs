@@ -24,30 +24,34 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Tolerance};
-use oleaph_crypto::SigningKey;
+use oleaph_crypto::{Signature, SigningKey};
 
 use self::freight::Freight;
 use self::rest::Drain;
+use self::witnesses::Witnesses;
+use super::block::Certificate;
 use super::block::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel,
     Payload, Unsound, genesis,
 };
-use super::block::{Certificate, Witnesses};
 use super::{
-    Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal,
-    Rota, Round, Scores, Slot, Subdag, Turns,
+    Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
+    Round, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
-use crate::committee::Vouchers;
+use crate::committee::{Change, Division, Domain, Endorsement, Vouchers};
 use crate::view::{Epoch, Rank, Time};
 
 mod freight;
 mod handover;
 mod journal;
+mod propose;
 mod rest;
+mod witnesses;
 
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
+pub use self::propose::Proposer;
 
 /// Who a member is, and the committee it sits in.
 #[derive(Debug, Clone)]
@@ -164,6 +168,27 @@ impl Config {
     #[must_use]
     pub const fn vouchers(&self) -> &Vouchers {
         &self.vouchers
+    }
+
+    /// The consent of `signer`, the member, to `change`, signed in its
+    /// committee's domain.
+    #[must_use]
+    pub fn endorse(&self, signer: NodeId, change: &Change) -> Endorsement {
+        Endorsement::sign(&self.key, self.vouchers.domain(), signer, change)
+    }
+
+    /// The consent of `signer`, the member, to `division`, signed in
+    /// its committee's domain.
+    #[must_use]
+    pub fn divide(&self, signer: NodeId, division: &Division) -> Endorsement {
+        Endorsement::new(signer, self.sign(|domain| division.statement(domain)))
+    }
+
+    /// The member's signature on what `statement` makes of its
+    /// committee's domain.
+    #[must_use]
+    pub fn sign(&self, statement: impl FnOnce(Domain) -> Vec<u8>) -> Signature {
+        self.key.sign(&statement(self.vouchers.domain()))
     }
 
     /// The same member, which makes every block it may, with commands to

@@ -9,7 +9,7 @@
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 
 use super::Config;
 use crate::committee::{ChangeCertificate, Vouchers};
@@ -53,6 +53,11 @@ impl Handover {
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
         self.change.epoch()
+    }
+
+    /// Where the members of the epoch's committee are.
+    pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
+        self.change.peers()
     }
 
     /// The consent of the committee before to the epoch: what shows a
