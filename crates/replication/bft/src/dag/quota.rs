@@ -18,7 +18,7 @@
 //! member that keeps fewer rounds counts fewer, of blocks too old to be
 //! committed.
 
-use super::{BlockId, Round};
+use super::{BlockId, Parcel, Round};
 
 /// How many of a member's commands may wait at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,9 +36,10 @@ impl Quota {
 }
 
 impl Default for Quota {
-    /// Sixteen blocks, of 4 MiB in all.
+    /// Sixteen blocks, of as many bytes in all as the largest parcel.
     fn default() -> Self {
-        Self::new(16, 4 * 1024 * 1024)
+        let bytes = u64::try_from(Parcel::LIMIT).unwrap_or(u64::MAX);
+        Self::new(16, bytes)
     }
 }
 

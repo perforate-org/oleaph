@@ -3,7 +3,7 @@
 //!
 //! The committee keeps the one shard of a namespace that a cluster's meta
 //! shard charters, on the meta shard's voters. Its members are real
-//! [`oleaph_bft::Replica`]s that journal to a temporary directory, and
+//! [`oleaph_bft::dag::Replica`]s that journal to a temporary directory, and
 //! their messages cross a [`Network`] of their own, with its losses,
 //! delays and cuts. A client reaches them as a [`Reach`]: the registry
 //! the meta shard held when the committee started, and each member's
@@ -17,14 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use oleaph_bft::dag::{Config, Host, Member, Message, Round};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Config, Core, Division, Domain, Feed, Forge, Host, Ingress,
-    Journal, LIFETIME, Ledger, Message, Nonce, Parted, Recipe, Setting, Settled, SignedIngress,
-    Time, View,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, LIFETIME, Ledger,
+    Nonce, Pace, Parted, Setting, Settled, SignedIngress, Time, Vouchers,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
-use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::{Created, NamespaceName, Registry};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -58,7 +57,14 @@ const SILENCE: Duration = Duration::from_secs(10);
 const WRITER: u8 = 200;
 
 /// A BFT replica on the simulator.
-type SimReplica = oleaph_bft::Replica<Wire>;
+type SimReplica = oleaph_bft::dag::Replica<Wire>;
+
+/// How long a member waits for what it asked for before it asks again:
+/// past a message there and its answer back.
+const BEAT: Duration = Duration::from_millis(100);
+
+/// How long a member waits for the leaders of a round the first time.
+const PACE: Pace = Pace::new(Duration::from_secs(1));
 
 /// How a member of the committee lies to clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,8 +146,8 @@ impl Committee {
             let config = Config::new(
                 *id,
                 secret(*id).signing_key(KeyPurpose::Consensus),
-                committee.clone(),
-                domain,
+                Vouchers::new(committee.clone(), domain),
+                Epoch::FIRST,
             );
             let speech = match liar {
                 Some((node, Lie::Silence)) if node == *id => Speech::Silent,
@@ -159,7 +165,6 @@ impl Committee {
                     replica: Weak::new(),
                     timer: Arc::default(),
                     caller: secret(*id).signing_key(KeyPurpose::Caller),
-                    mint: secret(*id).mint(),
                     speech,
                 },
             )?;
@@ -492,7 +497,8 @@ impl Reach for Carrier<'_> {
 /// The client's end of the network: no member's.
 const CLIENT: NodeId = NodeId::new(0);
 
-/// Starts the replica `config` names, journaling in `home`, on `wire`.
+/// Starts the replica `config` names, journaling in `home`, on `wire`,
+/// and a task that has it ask again, beat by beat, while it lives.
 fn start(
     home: &Path,
     config: Config,
@@ -500,18 +506,28 @@ fn start(
     peers: &BTreeMap<NodeId, Peer>,
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
-    let (journal, recovered) = Journal::open(home.join("bft"), oleaph_wal::Options::default())
-        .map_err(io::Error::other)?;
     let state = ShardState::new(shard.clone(), KvState::default());
-    let ledger = Ledger::new(state).replay(&recovered, config.vouchers())?;
-    let core = Core::recover(config, recovered);
-    Ok(Arc::new_cyclic(|replica| {
+    let options = oleaph_wal::Options::default();
+    let member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
+        .map_err(io::Error::other)?;
+    let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),
             ..wire
         };
-        oleaph_bft::Replica::start(core, journal, ledger, peers.clone(), wire)
-    }))
+        oleaph_bft::dag::Replica::start(member, peers.clone(), PACE, wire)
+    });
+    let beating = Arc::downgrade(&replica);
+    drop(SimRuntime::spawn(async move {
+        loop {
+            SimRuntime::sleep(BEAT).await;
+            match beating.upgrade() {
+                Some(held) => held.beat(),
+                None => return,
+            }
+        }
+    }));
+    Ok(replica)
 }
 
 /// Where each member's replica is, for the messages sent to it.
@@ -549,14 +565,8 @@ struct Wire {
     /// armed.
     timer: Arc<AtomicU64>,
     caller: SigningKey,
-    /// What makes its LMS keys.
-    mint: Mint,
     speech: Speech,
 }
-
-/// How tall a tree each simulated member's LMS keys grow: one lasts
-/// eight views, so a run renews keys many times over.
-const LEAF_HEIGHT: Height = Height::H10;
 
 impl Host for Wire {
     /// Encodes `message`, and delivers it decoded once the network carried
@@ -565,9 +575,10 @@ impl Host for Wire {
         if self.speech == Speech::Silent {
             return;
         }
-        let Ok(encoded) = message.encode() else {
+        let mut encoded = Vec::new();
+        if message.encode(&mut encoded).is_err() {
             return;
-        };
+        }
         let (from, network, directory) = (self.node, self.network.clone(), self.directory.clone());
         let (again, echoed) = (encoded.clone(), directory.clone());
         network.echo(from, to, move || async move {
@@ -585,7 +596,7 @@ impl Host for Wire {
         }));
     }
 
-    fn wake(&self, view: View, after: Duration) {
+    fn wake(&self, round: Round, after: Duration) {
         let armed = self.timer.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let (timer, replica) = (Arc::clone(&self.timer), Weak::clone(&self.replica));
         drop(SimRuntime::spawn(async move {
@@ -593,7 +604,7 @@ impl Host for Wire {
             if timer.load(Ordering::Relaxed) == armed
                 && let Some(replica) = replica.upgrade()
             {
-                replica.expire(view);
+                replica.expire(round);
             }
         }));
     }
@@ -610,23 +621,6 @@ impl Host for Wire {
 
     fn now(&self) -> Time {
         replica_now()
-    }
-
-    /// Makes the key as a task of its own. A new key's nonce is the
-    /// member and the simulated time: unique to the key, as no member
-    /// asks for two keys at once, and the same in every run of a seed.
-    fn forge(&self, forge: Forge) {
-        let (mint, replica) = (self.mint.clone(), Weak::clone(&self.replica));
-        let mut nonce = [0; 16];
-        let (time, node) = nonce.split_at_mut(8);
-        time.copy_from_slice(&replica_now().get().to_le_bytes());
-        node.copy_from_slice(&self.node.get().to_le_bytes());
-        drop(SimRuntime::spawn(async move {
-            let fresh = || Some(Recipe::new(nonce, LEAF_HEIGHT));
-            if let (Some(forged), Some(replica)) = (forge.make(&mint, fresh), replica.upgrade()) {
-                replica.forged(forged);
-            }
-        }));
     }
 }
 
@@ -677,23 +671,6 @@ mod tests {
             let client = committee.client(1);
             assert!(client.learn().await, "learned");
             assert!(write(&client, b"a").await, "one silent");
-            // The members that speak vote with LMS keys their hosts made,
-            // once blocks decide them.
-            let introduced = |member: NodeId| {
-                committee.members[&member]
-                    .introductions()
-                    .last(member)
-                    .is_some()
-            };
-            let mut writes = 0;
-            while writes < 20 && ![one, two, three].into_iter().all(introduced) {
-                assert!(write(&client, b"a").await, "again");
-                writes += 1;
-            }
-            assert!(
-                [one, two, three].into_iter().all(introduced),
-                "keys decided"
-            );
             committee.isolate(three);
             assert!(!write(&client, b"b").await, "one silent, one cut off");
             committee.heal();

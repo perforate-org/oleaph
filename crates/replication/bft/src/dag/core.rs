@@ -87,6 +87,10 @@ enum Keep {
 /// them.
 const BEHIND: u64 = 4;
 
+/// How many blocks a member makes in a step at most: with more to make
+/// it goes on in the next.
+const SPURT: usize = 64;
+
 /// Whether a member stops making blocks when it wants nothing more of
 /// the DAG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,7 +954,8 @@ impl Core {
     /// last block says so (`idle` in `specs/dag/dag.qnt`). It holds no
     /// command that is not committed, it has applied all that is, its
     /// last block and a quorum's say they applied that ledger, and it
-    /// holds no block of a later round than its last. Without its own
+    /// holds no block of a later round than its last. And the committee
+    /// of an epoch after the first has made a height. Without its own
     /// word a member could stop on that of a faulty one whose block
     /// others lack, and they would miss its word for theirs.
     fn idle(&self) -> bool {
@@ -964,6 +969,7 @@ impl Core {
             });
         let said = Attested::new(ledger, pinned);
         self.config.rest == Rest::Idle
+            && !self.ledger.opens()
             && self.pending.is_empty()
             && self.freight.idle()
             && said == self.attested
@@ -972,10 +978,10 @@ impl Core {
     }
 
     /// Makes its next blocks, as far as the blocks it holds let it, and
-    /// while it does not rest.
+    /// while it does not rest: no more than [`SPURT`] in a step.
     fn advance(&mut self, step: &mut Step) {
         let tolerance = self.config.tolerance();
-        loop {
+        for _ in 0..SPURT {
             if self.idle() {
                 self.wake = Wake::Rested;
                 return;
@@ -1025,7 +1031,24 @@ impl Core {
                 // The block it made is its last, or it makes no more.
                 return;
             }
+            // The blocks of a committee of one are a quorum's each: it
+            // would make them without end. Once those it made commit
+            // all it holds, it waits for its node to apply that.
+            if tolerance.quorum() == 1 && self.spent(step) {
+                return;
+            }
         }
+    }
+
+    /// Decides, and tells whether the blocks it holds leave nothing to
+    /// commit: no command waits, none it holds is not committed, and
+    /// its committee has made the first height of its epoch.
+    fn spent(&mut self, step: &mut Step) -> bool {
+        self.decide(step);
+        self.pending.is_empty()
+            && self.freight.idle()
+            && self.drain.unladen()
+            && !self.ledger.opens()
     }
 
     /// The block of `rules`, dated and signed, with the commands that

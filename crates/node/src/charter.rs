@@ -73,13 +73,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_bft::dag::{Config, Member};
 use oleaph_bft::{
-    Change, Committee, Config, Core, Domain, Epoch, Journal, Keeping, Ledger, Pace, Recovered,
-    Setting, Terms, Unfit, Vouchers, Writers,
+    Change, Committee, Domain, Epoch, Ledger, Pace, Setting, Terms, Unfit, Vouchers, Writers,
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{
     Callers, KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
 };
@@ -572,7 +571,6 @@ impl Seat<'_> {
             pace,
         } = self.charter;
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
-        let (journal, recovered) = open_journal(dir)?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
         let domain = Domain::of(shard, &committee);
@@ -581,14 +579,14 @@ impl Seat<'_> {
             node: self.node,
             consensus: key.clone(),
             caller: self.secret.signing_key(KeyPurpose::Caller),
-            mint: self.secret.mint(),
             writers: writers.clone(),
             trust: trust.clone(),
             quic: quic.clone(),
             births: births.clone(),
             pace,
         };
-        let config = Config::new(self.node, key, committee, domain).paced(pace);
+        let vouchers = Vouchers::new(committee, domain);
+        let config = Config::new(self.node, key, vouchers, Epoch::FIRST);
         let ledger = Ledger::new(state)
             .on(Terms::first().with(Setting::Prove))
             .writers(writers)
@@ -596,23 +594,12 @@ impl Seat<'_> {
         let ledger = match keeps {
             Keeps::Data => ledger.listed(Arc::new(Listings::new())),
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
-        }
-        .replay_parting(&recovered, config.vouchers(), |parted| {
-            // A node that stops listening starts no replica of it.
-            drop(births.send(Birth::new(shard, parted)));
-        })?;
-        let core = Core::recover(config, recovered);
-        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?
-            .forging(kin.mint.clone(), LEAF_HEIGHT);
-        Ok((wiring.start(core, journal, ledger, peers), kin))
+        };
+        let member = open_member(dir, config, ledger, pace)?;
+        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?;
+        Ok((wiring.start(member, peers, pace), kin))
     }
 }
-
-/// How tall a tree each LMS key a replica signs its votes with grows:
-/// 2^15 leaves, four a view, last 8192 views, and take about a second to
-/// make. Making a key costs the same for each leaf at any height; a taller
-/// tree only introduces keys less often.
-const LEAF_HEIGHT: Height = Height::H15;
 
 /// How a node starts its replicas of the shards a chartered shard's
 /// splits make.
@@ -626,7 +613,6 @@ pub struct Kin {
     node: NodeId,
     consensus: SigningKey,
     caller: SigningKey,
-    mint: Mint,
     writers: Writers,
     trust: Trust,
     quic: Quic,
@@ -691,37 +677,39 @@ impl Kin {
         peers: BTreeMap<NodeId, Peer>,
     ) -> Result<Arc<BftReplica>, NodeError> {
         let shard = ledger.shard().id();
-        let committee = vouchers.committee().clone();
-        let config = Config::new(
-            self.node,
-            self.consensus.clone(),
-            committee,
-            vouchers.domain(),
-        )
-        .paced(self.pace);
-        let (journal, recovered) = open_journal(dir)?;
+        let key = self.consensus.clone();
+        let config = Config::new(self.node, key, vouchers.clone(), Epoch::FIRST);
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
-            .listed(Arc::new(Listings::new()))
-            .replay_parting(&recovered, config.vouchers(), |parted| {
-                // A node that stops listening starts no replica of it.
-                drop(self.births.send(Birth::new(shard, parted)));
-            })?;
-        let core = Core::recover(config, recovered);
+            .listed(Arc::new(Listings::new()));
+        let member = open_member(dir, config, ledger, self.pace)?;
         let (quic, births) = (self.quic.clone(), self.births.clone());
-        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?
-            .forging(self.mint.clone(), LEAF_HEIGHT);
-        Ok(wiring.start(core, journal, ledger, peers))
+        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?;
+        Ok(wiring.start(member, peers, self.pace))
     }
 }
 
-/// Opens the journal of a replica in `dir`. A node writes the states of
-/// checkpoints behind its decisions, so that a replica never stops to.
-fn open_journal(dir: &Path) -> oleaph_wal::Result<(Journal, Recovered)> {
+/// Opens the member of `config` that keeps its blocks and the states of
+/// `ledger` in `dir`, and asks again for what does not come within
+/// `pace`. A member writes the states of checkpoints behind what it
+/// applies, so that it never stops to; one that ran before goes on from
+/// what it kept, and tells its node again of the shards the heights it
+/// applies anew split off.
+fn open_member(
+    dir: &Path,
+    config: Config,
+    ledger: Ledger,
+    pace: Pace,
+) -> oleaph_wal::Result<Member> {
     // @ael-label bft-journal-checksummed
-    let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
-    Ok((journal.keeping(Keeping::Behind), recovered))
+    Member::open(
+        dir,
+        oleaph_wal::Options::default(),
+        config,
+        ledger,
+        pace.rank(),
+    )
 }
 
 #[cfg(test)]

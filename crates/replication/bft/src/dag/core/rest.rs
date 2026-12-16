@@ -70,6 +70,11 @@ impl Drain {
         }
     }
 
+    /// Whether every block held that carries commands is committed.
+    pub(super) fn unladen(&self) -> bool {
+        self.loads.is_empty()
+    }
+
     /// Whether a member that applied `ledger`, and made its last block
     /// in `round`, wants nothing more of the DAG: every command it holds
     /// is committed, a quorum's last blocks say they applied that ledger

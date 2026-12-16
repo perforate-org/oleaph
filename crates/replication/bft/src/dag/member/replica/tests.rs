@@ -23,12 +23,15 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{FIRST_WAIT, Host, LONGEST_WAIT, Replica};
+use super::{Host, LONGEST_WAIT, Replica};
 use crate::chain::block::{Order, SignedIngress};
 use crate::checkpoint::{Height, Interval, Succession};
-use crate::committee::{Change, Division, Domain, Vouchers};
+use crate::committee::{
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Vouchers,
+};
+use crate::core::Pace;
 use crate::dag::{Config, Depth, Member, Message, Parcel, Round};
-use crate::fixture::{caller, change_in, change_to, ingress, key, shard, vouchers};
+use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Ledger,
@@ -37,6 +40,9 @@ use crate::replica::{
 use crate::view::{Epoch, Time};
 
 const BEAT: Duration = Duration::from_nanos(8);
+
+/// How long the tests' replicas wait for the leaders of a round first.
+const PACE: Pace = Pace::new(Duration::from_secs(1));
 
 /// When the tests' ingresses expire.
 const EXPIRY: u64 = 1_000_000_000;
@@ -130,7 +136,7 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
         key: caller(),
         net: Arc::clone(net),
     };
-    Replica::start(member, BTreeMap::new(), bus)
+    Replica::start(member, BTreeMap::new(), PACE, bus)
 }
 
 /// The tests' client's `nonce`th ingress, which puts `value` at `key`.
@@ -212,7 +218,7 @@ impl Cluster {
                 break;
             };
             carried = carried.saturating_add(1);
-            assert!(carried < 5_000, "the replicas never rest");
+            assert!(carried < 1_500, "the replicas never rest");
             let lost = |node: NodeId| self.net.cut.lock().contains(&node.get());
             let seat = usize::try_from(to.get()).unwrap().saturating_sub(1);
             if lost(from) || lost(to) {
@@ -385,8 +391,9 @@ fn a_replica_waits_for_the_leaders_of_a_round_no_longer_than_its_host_lets_it() 
             rounds = rounds.saturating_add(1);
             assert!(rounds < 64, "the three never commit");
             let timers = cluster.net.timers.lock().clone();
-            let lasts =
-                |(_, after): &(Round, Duration)| (FIRST_WAIT..=LONGEST_WAIT).contains(after);
+            let lasts = |(_, after): &(Round, Duration)| {
+                (PACE.rank()..=PACE.rank() * LONGEST_WAIT).contains(after)
+            };
             assert!(timers.values().all(lasts));
             cluster.expire(&[1, 2, 3]);
         }
@@ -1190,4 +1197,52 @@ fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
     let dir = tempfile::tempdir().unwrap();
     let fifth = open(&dir, 5, &cluster.net, PLAIN);
     assert_eq!(fifth.duty(), Duty::Others);
+}
+
+#[test]
+fn a_committee_of_one_runs_the_commands_it_is_given() {
+    let net = Arc::new(Net::default());
+    let dir = tempfile::tempdir().unwrap();
+    let one = NodeId::new(1);
+    let members = [(one, key(1).verifying_key())].into();
+    let alone = Vouchers::new(Committee::new(members).unwrap(), Domain::new([1; 32]));
+    let config = Config::new(one, key(1), alone, Epoch::FIRST);
+    let ledger = Ledger::new(ShardState::default());
+    let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap();
+    let bus = Bus {
+        node: one,
+        key: caller(),
+        net: Arc::clone(&net),
+    };
+    let replica = Replica::start(member, BTreeMap::new(), PACE, bus);
+    // Each of its blocks is a quorum's: it makes those that commit the
+    // command, with no other's to wait for, and no more.
+    for (nonce, key) in (1..).zip(["a", "b"]) {
+        let mut waited: Waited<'_> = Box::pin(replica.offer(put(nonce, key, b"1")));
+        assert!(applied(&mut waited), "{key}");
+        assert_eq!(replica.height().get(), u64::from(nonce));
+    }
+    let round = replica.inner.lock().member.core.round();
+    assert!(round < Round::new(16), "{round:?}");
+    let held = |kv: &KvState| kv.get(b"b").sure().map(|value| value.to_vec());
+    let mut read = std::pin::pin!(replica.read(held));
+    let mut context = Context::from_waker(noop_waker_ref());
+    let Poll::Ready(read) = read.as_mut().poll(&mut context) else {
+        panic!("it reads what it ran");
+    };
+    assert_eq!(read.unwrap().as_deref(), Some(b"1".as_slice()));
+    // It ends its epoch by its own word, and makes the first height of
+    // the next with no command.
+    let same = Committee::new([(one, key(1).verifying_key())].into()).unwrap();
+    let made = Change::new(Epoch::new(1), same, peers(&[1])).unwrap();
+    let consent = Endorsement::sign(&key(1), Domain::new([1; 32]), one, &made);
+    let change = ChangeCertificate::new(made, vec![consent]);
+    let mut changed = std::pin::pin!(replica.change(change));
+    let Poll::Ready(epoch) = changed.as_mut().poll(&mut context) else {
+        panic!("it makes the change");
+    };
+    assert_eq!(epoch.unwrap(), Epoch::new(1));
+    assert_eq!(replica.epoch(), Epoch::new(1));
+    assert_eq!(replica.height().get(), 4);
+    assert!(replica.attested().is_some());
 }

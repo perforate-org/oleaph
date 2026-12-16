@@ -26,7 +26,7 @@ use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Division, Domain, Endorsement, Signatures, Vouchers,
 };
-use crate::core::Track;
+use crate::core::{Pace, Track};
 use crate::dag::{Certificate, Given, Message, Round, Wait};
 use crate::rejection::Rejection;
 use crate::replica::{
@@ -35,11 +35,9 @@ use crate::replica::{
 };
 use crate::view::{Epoch, Time};
 
-/// How long a member waits for the leaders of a round the first time.
-const FIRST_WAIT: Duration = Duration::from_secs(1);
-
-/// How long it waits for them at most, after waits that ran out.
-const LONGEST_WAIT: Duration = Duration::from_secs(8);
+/// How many times as long as the first time a member waits for the
+/// leaders of a round at most, after waits that ran out.
+const LONGEST_WAIT: u32 = 8;
 
 /// What a replica needs from the node it runs on.
 ///
@@ -171,13 +169,17 @@ impl Inner {
 #[derive(Debug)]
 pub struct Replica<H> {
     host: H,
+    /// How long it waits for the leaders of a round the first time.
+    pace: Pace,
     inner: Mutex<Inner>,
 }
 
 impl<H: Host> Replica<H> {
     /// Starts `member` on `host`. `peers` are where the node knows the
-    /// members of the committee are.
-    pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, host: H) -> Self {
+    /// members of the committee are. It waits for the leaders of a
+    /// round as long as `pace` says the first time, and up to eight
+    /// times as long after waits that ran out.
+    pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, pace: Pace, host: H) -> Self {
         let inner = Inner {
             member,
             peers,
@@ -188,6 +190,7 @@ impl<H: Host> Replica<H> {
         };
         let replica = Self {
             host,
+            pace,
             inner: Mutex::new(inner),
         };
         {
@@ -667,10 +670,13 @@ impl<H: Host> Replica<H> {
         let waits = done
             .timer()
             .filter(|wait| inner.timed != Some(wait.round()));
+        let first = self.pace.rank();
         if let Some(wait) = waits {
             inner.timed = Some(wait.round());
-            self.host
-                .wake(wait.round(), wait.lasts(FIRST_WAIT, LONGEST_WAIT));
+            self.host.wake(
+                wait.round(),
+                wait.lasts(first, first.saturating_mul(LONGEST_WAIT)),
+            );
         }
         if let Some(certificate) = done.certified() {
             inner.attested = Some(certificate.clone());
