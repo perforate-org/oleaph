@@ -1550,6 +1550,11 @@ mod tests {
             ledger,
             "its state, receipts, terms and height"
         );
+        // One that awaited the state holds it once it starts from it.
+        let awaited = Ledger::awaiting(oleaph_shard::ShardId::new(1))
+            .resume(ledger.height(), &ledger.encoded())
+            .unwrap();
+        assert!(!awaited.awaits(), "it holds the state");
         assert!(
             Ledger::new(ShardState::default())
                 .resume(ledger.height(), b"garbage")
