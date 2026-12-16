@@ -24,7 +24,7 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::iter;
 use std::path::PathBuf;
@@ -341,6 +341,14 @@ impl Member {
     #[must_use]
     pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {
         self.tracks.each()
+    }
+
+    /// The members that lead its epoch's rounds in turn: all of the
+    /// committee in the first epoch, and after it those that helped the
+    /// epoch before on most.
+    #[must_use]
+    pub fn leading(&self) -> BTreeSet<NodeId> {
+        self.core.leading().collect()
     }
 
     /// How each epoch after `epoch` began, in order, as far as the

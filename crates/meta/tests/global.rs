@@ -1073,9 +1073,10 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
             .map(|(node, track)| (NodeId::new(node), track))
             .collect::<BTreeMap<_, _>>()
     };
+    let all: BTreeSet<NodeId> = (1..=14).map(NodeId::new).collect();
     let shard = ShardId::new(7);
     let handed = standby
-        .change(shard, Epoch::FIRST, &tracks(stopped))
+        .change(shard, Epoch::FIRST, &tracks(stopped), &all)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1104,12 +1105,12 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         "the others where the registry has them"
     );
     assert_eq!(
-        standby.change(shard, Epoch::FIRST, &tracks(kept)),
+        standby.change(shard, Epoch::FIRST, &tracks(kept), &all),
         Ok(None),
         "none stopped"
     );
     assert_eq!(
-        kept_here.change(shard, Epoch::FIRST, &tracks(stopped)),
+        kept_here.change(shard, Epoch::FIRST, &tracks(stopped), &all),
         Ok(Some(handed)),
         "alike, read from the registry's own replica"
     );
@@ -1118,19 +1119,48 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         .into_iter()
         .collect();
     assert_eq!(
-        standby.change(ShardId::META, Epoch::FIRST, &first),
+        standby.change(ShardId::META, Epoch::FIRST, &first, &all),
         Ok(None),
         "the meta shard's first committee is recorded with the first record"
     );
     assert_eq!(
-        standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped)),
+        standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped), &all),
         Err(Refusal::Unknown(ShardId::new(8))),
         "no such shard"
     );
     assert_eq!(
-        standby.change(shard, Epoch::new(1), &tracks(stopped)),
+        standby.change(shard, Epoch::new(1), &tracks(stopped), &all),
         Err(Refusal::Behind(shard, Epoch::FIRST)),
         "the registry has not recorded the shard's last change"
+    );
+}
+
+#[test]
+fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped() {
+    let meta = Meta::new();
+    let standby = Standby::kept(meta.ledger.kv());
+    let (kept, stopped) = (Track::new(8, 0).unwrap(), Track::new(8, 0b111).unwrap());
+    let all: BTreeSet<NodeId> = (1..=4).map(NodeId::new).collect();
+    let halted: BTreeMap<NodeId, Track> = [(1, kept), (2, stopped), (3, kept), (4, kept)]
+        .into_iter()
+        .map(|(node, track)| (NodeId::new(node), track))
+        .collect();
+    let founders = change(0, &[1, 2, 3, 4]);
+    let again = standby
+        .change(ShardId::META, Epoch::FIRST, &halted, &all)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.epoch(), Epoch::new(1), "the epoch after");
+    assert_eq!(
+        (again.committee(), again.peers()),
+        (founders.committee(), founders.peers()),
+        "no node stands by: the same committee, to lead without it"
+    );
+    let others: BTreeSet<NodeId> = [1, 3, 4].map(NodeId::new).into_iter().collect();
+    assert_eq!(
+        standby.change(ShardId::META, Epoch::FIRST, &halted, &others),
+        Ok(None),
+        "it leads no round already"
     );
 }
 

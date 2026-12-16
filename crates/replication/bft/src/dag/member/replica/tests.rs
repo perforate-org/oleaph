@@ -765,6 +765,40 @@ fn a_replica_tells_which_member_makes_no_blocks() {
 }
 
 #[test]
+fn the_committee_that_goes_on_itself_is_led_without_the_member_that_made_no_blocks() {
+    let cluster = Cluster::new();
+    let led = |by: &[u64]| by.iter().copied().map(NodeId::new).collect();
+    let leading = cluster.replica(1).leading();
+    assert_eq!(leading, led(&[1, 2, 3, 4]), "all lead the first epoch");
+    cluster.cut(&[4]);
+    without_the_fourth(&cluster, 1, 4);
+    let next = change(&[1, 2, 3, 4]);
+    for node in [1, 2, 3] {
+        let mut seconded: Waited<'_> = Box::pin(async {
+            let seconded = cluster.replica(node).second(next.clone()).await;
+            seconded.map(|()| Settled::Endorsed)
+        });
+        let became = cluster.settle(&mut seconded, &[1, 2, 3]);
+        assert_eq!(became, Settled::Endorsed, "{node}");
+    }
+    for _ in 0..8 {
+        cluster.carry();
+        cluster.expire(&[1, 2, 3]);
+    }
+    for node in [1, 2, 3] {
+        assert_eq!(cluster.replica(node).epoch(), Epoch::new(1), "{node}");
+        let now = cluster.replica(node).leading();
+        assert_eq!(now, led(&[1, 2, 3]), "{node}");
+    }
+    // No round of the epoch waits for the member that is away.
+    let sent = cluster.sent(1);
+    let mut waited = cluster.put(1, put(9, "after", b"1"));
+    cluster.carry();
+    assert!(applied(&mut waited), "no timer ran");
+    assert!(cluster.sent(1) > sent);
+}
+
+#[test]
 fn the_committee_makes_the_change_its_members_signed() {
     let cluster = Cluster::new();
     // One the committee did not make is refused before it is offered.
