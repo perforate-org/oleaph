@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
+use oleaph_client::{Across, Client, Coordinator, Direct, Signer, Transacted};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
@@ -177,6 +177,84 @@ impl Inside {
     #[must_use]
     pub const fn addr(&self) -> SocketAddr {
         self.addr
+    }
+}
+
+/// Answers HTTP requests that call the apps namespaces installed, from
+/// inside a node, as [`oleaph_http`] says: what the node's own replicas
+/// answer goes no further. It stops when dropped.
+#[derive(Debug)]
+pub struct Web {
+    task: tokio::task::JoinHandle<()>,
+    addr: SocketAddr,
+}
+
+impl Web {
+    /// Starts answering the HTTP requests of the connections to
+    /// `listener` through `client`.
+    ///
+    /// # Errors
+    ///
+    /// When the listener has no address.
+    pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
+        let addr = listener.local_addr()?;
+        let apps = Arc::new(Apps(client));
+        let looks = Arc::clone(&apps);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = oleaph_http::serve(listener, apps) => {}
+                () = looks.look() => {}
+            }
+        });
+        Ok(Self { task, addr })
+    }
+
+    /// Where it listens.
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The apps a node's client reaches, by the names of their namespaces.
+struct Apps(Client<Near, Wall>);
+
+impl Apps {
+    /// Learns the namespaces and where their shards are again every
+    /// [`LOOK_EVERY`], for good.
+    async fn look(&self) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            // A look that learned nothing new routes as before.
+            let _learned = self.0.learn().await;
+        }
+    }
+}
+
+impl oleaph_http::Apps for Apps {
+    async fn namespace(&self, name: &str) -> Option<NamespaceId> {
+        let name: NamespaceName = name.parse().ok()?;
+        if let Some(id) = self.0.namespace(&name) {
+            return Some(id);
+        }
+        // A namespace made since the client last looked.
+        let _learned = self.0.learn().await;
+        self.0.namespace(&name)
+    }
+
+    async fn call(
+        &self,
+        namespace: NamespaceId,
+        call: oleaph_storage::Call,
+    ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
+        Direct::new(&self.0).run_call(namespace, &call).await
     }
 }
 

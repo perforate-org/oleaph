@@ -53,8 +53,8 @@ mod version;
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Access, Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, Target, Unread,
-    Unregistered, interpret_with, register,
+    Access, Body, Call, Callee, Calling, Digest, Interpret, Language, Target, Unread, Unregistered,
+    interpret_with, register,
 };
 pub use command::install::{AppName, BadAppName, BadWriters, Install, Writers, is_label};
 pub use command::library::{Library, Registered, Writes};
@@ -76,7 +76,7 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Freezing, Merged, Merging, Pages, PagesError, Written};
 pub use oleaph_tree::{Checkpoints, Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Failure, Outcome, Stale};
+pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
 
 pub use span::{End, NamespaceId, Reach, Span};
 pub use state::{

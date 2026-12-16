@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -53,6 +53,9 @@
 //! each `--redis-db` names the namespace a client reaches once it selects
 //! database `n`, from 1 on: database 0 is the default namespace, and the
 //! only one a node of a Redis Cluster serves, as in Redis Cluster.
+//!
+//! `--http` answers HTTP requests that call the apps namespaces
+//! installed, from inside the node: see [`oleaph_http`].
 //!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
@@ -265,6 +268,7 @@ pub struct Settings {
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
+    http: Option<SocketAddr>,
     waiting: Waiting,
     start: Start,
 }
@@ -383,6 +387,12 @@ impl Settings {
         self.redis.as_ref()
     }
 
+    /// Where it answers HTTP requests that call apps, if it does.
+    #[must_use]
+    pub const fn http(&self) -> Option<SocketAddr> {
+        self.http
+    }
+
     /// How a task that awaits a CFT replica's answer waits.
     #[must_use]
     pub const fn waiting(&self) -> Waiting {
@@ -481,6 +491,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut heat = Heat::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
+    let mut http = None;
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut start = Start::Wait;
@@ -514,6 +525,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let text = value("--redis-db")?;
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
+            "--http" => http = Some(read("--http", &value("--http")?, addr)?),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
@@ -535,6 +547,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         ceilings: Ceilings::new(memory, pages).heated(heat),
         metrics,
         redis,
+        http,
         waiting,
         start,
     })
@@ -861,6 +874,25 @@ mod tests {
         assert!(matches!(
             parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
             Err(UsageError::Missing("--redis-cluster"))
+        ));
+    }
+
+    #[test]
+    fn a_node_answers_http_requests_that_call_apps() {
+        let Ok(Invocation::Run(settings)) = parse(args(
+            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080",
+        )) else {
+            panic!("parses");
+        };
+        assert_eq!(settings.http(), Some("127.0.0.1:8080".parse().unwrap()));
+        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(without.http(), None, "none unless asked");
+        assert!(matches!(
+            parse(args("run --id 4 --dir d --listen [::1]:1 --http here")),
+            Err(UsageError::Value { .. })
         ));
     }
 

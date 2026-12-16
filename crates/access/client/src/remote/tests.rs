@@ -1039,14 +1039,20 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         read,
         Reply::Applied(Outcome::Called {
             at: kept,
-            reply: b"1".to_vec()
+            reply: oleaph_storage::Interpreted::Replied(b"1".to_vec())
         })
     );
     let failed = ask(
         &replica,
         Call::Propose(Command::Call(script_call("fail", &[]))),
     );
-    assert!(matches!(failed, Reply::Applied(Outcome::Called { .. })));
+    assert!(matches!(
+        failed,
+        Reply::Applied(Outcome::Called {
+            reply: oleaph_storage::Interpreted::Failed(_),
+            ..
+        })
+    ));
     assert_eq!(applied(&replica), kept, "reads and failures write nothing");
     let _set = ask(
         &replica,

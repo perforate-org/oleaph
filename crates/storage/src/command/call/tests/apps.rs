@@ -10,7 +10,7 @@ use crate::command::install::{AppName, Install, Writers};
 use crate::command::script::{Lives, Op, Script, When};
 use crate::command::txn::{ReadSet, Transaction};
 use crate::group;
-use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::state::{KvState, Memory};
 use crate::version::Version;
 
@@ -65,7 +65,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
         apply(&mut state, 3, of_shop()),
         Outcome::Called {
             at: Version::new(3),
-            reply: echoed
+            reply: Interpreted::Replied(echoed)
         }
     );
     assert_eq!(

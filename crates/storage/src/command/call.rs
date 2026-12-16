@@ -30,7 +30,7 @@ use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
-use crate::outcome::Abort;
+use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Span};
 
 /// A script's digest: SHA-1 of its body, as Redis names scripts.
@@ -463,9 +463,9 @@ impl Call {
             .map(KvOp::key)
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
-        let (reply, mut writes) = match interpreted {
-            Interpreted::Replied(reply) => (reply, batch),
-            Interpreted::Failed(reply) => (reply, WriteBatch::new()),
+        let mut writes = match interpreted {
+            Interpreted::Replied(_) => batch,
+            Interpreted::Failed(_) => WriteBatch::new(),
         };
         let mut keeps = None;
         match (self.body(), beside) {
@@ -474,7 +474,7 @@ impl Call {
             (None, _) => {}
         }
         Ok(Ok(Ran {
-            reply,
+            reply: interpreted,
             writes,
             keeps,
             strayed: strayed.or(undeclared),
@@ -578,7 +578,7 @@ impl Call {
 /// What a call that ran came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
-    reply: Vec<u8>,
+    reply: Interpreted,
     writes: WriteBatch,
     keeps: Option<Box<[u8]>>,
     strayed: Option<Vec<u8>>,
@@ -589,7 +589,7 @@ impl Ran {
     /// declares that it touched, if it did: then it may write and keep
     /// nothing.
     #[must_use]
-    pub fn into_parts(self) -> (Vec<u8>, WriteBatch, Option<Vec<u8>>) {
+    pub fn into_parts(self) -> (Interpreted, WriteBatch, Option<Vec<u8>>) {
         (self.reply, self.writes, self.strayed)
     }
 
@@ -703,16 +703,6 @@ pub trait Interpret: Send + Sync {
 
 /// The session a script runs on.
 pub type Calling<'session, 'held> = Session<'held, dyn Holding<Error = Unread> + Send + 'session>;
-
-/// What a script came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Interpreted {
-    /// It ended well: its writes apply, and it replies this.
-    Replied(Vec<u8>),
-    /// It failed: none of its writes apply, and it replies this.
-    Failed(Vec<u8>),
-}
 
 /// Why a script could not read a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -92,7 +92,14 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 fn called(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
         at: Version::new(at),
-        reply: reply.as_bytes().to_vec(),
+        reply: Interpreted::Replied(reply.as_bytes().to_vec()),
+    }
+}
+
+fn failed(at: u64, reply: &str) -> Outcome {
+    Outcome::Called {
+        at: Version::new(at),
+        reply: Interpreted::Failed(reply.as_bytes().to_vec()),
     }
 }
 
@@ -117,10 +124,10 @@ fn a_failed_call_writes_its_body_and_nothing_else() {
     interpreting();
     let mut state = KvState::default();
     let failing = call(&["k"], Some("set k 1\nnonsense"));
-    assert_eq!(apply(&mut state, 1, failing), called(1, "failed"));
+    assert_eq!(apply(&mut state, 1, failing), failed(1, "failed"));
     assert_eq!(
         apply(&mut state, 2, call(&["k"], None)),
-        called(2, "failed"),
+        failed(2, "failed"),
         "the body stayed"
     );
     let reading =

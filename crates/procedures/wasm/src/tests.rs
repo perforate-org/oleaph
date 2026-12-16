@@ -2,7 +2,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Access, Call, Command, Deadline, Digest, KvState, Language, Outcome, Version, interpret_with,
+    Access, Call, Command, Deadline, Digest, Interpreted, KvState, Language, Outcome, Version,
+    interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -43,7 +44,15 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 fn called(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
         at: Version::new(at),
-        reply: reply.to_vec(),
+        reply: Interpreted::Replied(reply.to_vec()),
+    }
+}
+
+/// What a call that failed, and so wrote nothing, came to.
+fn failed(at: u64, reply: &[u8]) -> Outcome {
+    Outcome::Called {
+        at: Version::new(at),
+        reply: Interpreted::Failed(reply.to_vec()),
     }
 }
 
@@ -122,7 +131,7 @@ fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
     assert_eq!(
         apply(&mut state, 1, call("write-then-fail", &["k"], &[])),
-        called(1, b"failed on purpose")
+        failed(1, b"failed on purpose")
     );
     assert_eq!(
         apply(&mut state, 2, call("take", &["k"], &[])),
@@ -171,7 +180,7 @@ fn a_nan_is_canonical() {
 fn a_procedure_runs_until_its_fuel_ends() {
     assert_eq!(
         run("spin", &[], &[]),
-        called(1, b"ERR the procedure ran out of fuel")
+        failed(1, b"ERR the procedure ran out of fuel")
     );
 }
 
@@ -180,7 +189,10 @@ fn a_procedure_holds_no_more_memory_than_it_may() {
     let Outcome::Called { reply, .. } = run("grow", &[], &[]) else {
         panic!("a call that trapped still replies");
     };
-    assert!(reply.starts_with(b"ERR the procedure trapped"), "{reply:?}");
+    assert!(
+        matches!(&reply, Interpreted::Failed(said) if said.starts_with(b"ERR the procedure trapped")),
+        "{reply:?}"
+    );
 }
 
 #[test]
@@ -194,17 +206,17 @@ fn what_is_no_component_or_names_no_procedure_fails() {
     .with_body(b"nothing".to_vec());
     assert_eq!(
         apply(&mut KvState::default(), 1, not_component),
-        called(
+        failed(
             1,
             b"ERR the body is not a component of oleaph:db procedures"
         )
     );
-    assert_eq!(run("missing", &[], &[]), called(1, b"no such procedure"));
+    assert_eq!(run("missing", &[], &[]), failed(1, b"no such procedure"));
     let unnamed = Call::procedure(Digest::of(GUEST), vec![0xFF], Vec::new(), Vec::new())
         .with_body(GUEST.to_vec());
     assert_eq!(
         apply(&mut KvState::default(), 1, unnamed),
-        called(1, b"ERR the procedure's name is not UTF-8")
+        failed(1, b"ERR the procedure's name is not UTF-8")
     );
 }
 
@@ -277,7 +289,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     assert_eq!(apply(&mut state, 2, spend("10")), called(2, b"15"));
     assert_eq!(
         apply(&mut state, 3, spend("20")),
-        called(3, b"not enough stamina"),
+        failed(3, b"not enough stamina"),
         "fails, and writes nothing"
     );
     let held = state
@@ -293,7 +305,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     );
     assert_eq!(
         apply(&mut state, 4, elsewhere),
-        called(4, b"refused: the call declares no prefix of the key"),
+        failed(4, b"refused: the call declares no prefix of the key"),
         "a map it does not declare"
     );
 }

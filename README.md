@@ -87,6 +87,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す |
+| `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422 |
 | `crates/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/replication/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/replication/raft` | Raft ログストア・状態機械・スナップショット・`Replica`、シャードごとのレプリカを束ねる `Store` (`crates/replication/cft` の核の上) |
@@ -283,6 +284,32 @@ QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノ�
 `CROSSSLOT`。`READONLY`・`READWRITE`・`ASKING` は何も変えず `OK`。リーダーが Redis を配らない
 シャードのスロットは受けたノードが自分の分として転送する。console の `split slot <n>` は
 スロット `n` の始まりで既定の名前空間のシャードを割る。
+
+### アプリを HTTP で呼ぶ
+
+名前空間は Wasm の手続きの束(アプリ)を入れられる(CFT の名前空間だけ)。運営者が console で
+入れ、各シャードのリーダーが 5 秒ごとにメタシャードの記録と比べて入れ替える。
+
+```text
+install default shop shop.wasm    # 入れる・版を差し替える
+uninstall default shop            # 外す
+writers default apps              # アプリの呼び出しだけが書ける(anyone で戻す)
+apps                              # 名前空間ごとのアプリと版、書ける者
+```
+
+ノードは `--http <addr>` で、アプリの手続きを HTTP で呼べるようにする。パスが名前空間・アプリ・
+手続き、クエリの `key` が呼び出しの触れるキー接頭辞、`arg` が引数で(どちらも繰り返せ、
+パーセント符号を外したバイト列)、空でない本文は最後の引数になる。`GET` は読むだけの
+呼び出し(リーダーが合意なしに答える)、`POST`・`PUT`・`PATCH`・`DELETE` は書く呼び出し
+(全レプリカが適用時に実行)。手続きの返事が本文で、うまく終われば 200、失敗すれば 422
+(何も書かない)。
+
+```sh
+curl 'http://127.0.0.1:8080/default/shop/stock?key=item%2F&arg=sword'
+curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'sword'
+```
+
+接頭辞が複数のシャードにまたがる呼び出しはまだ断る(400)。
 
 ## BFT シャードを動かす(試作)
 

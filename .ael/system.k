@@ -110,6 +110,11 @@ ael.Component("resp") {
     statement = "RESP2 and RESP3 and the Redis commands on one namespace's keys."
 }
 
+ael.Component("http") {
+    title = "HTTP entry point"
+    statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
+}
+
 ael.Component("lua") {
     title = "Lua scripts"
     statement = "EVAL and FUNCTION in Lua 5.1, run as a shard applies a call, alike on every replica."
@@ -225,6 +230,7 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
+impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }

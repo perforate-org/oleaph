@@ -1033,13 +1033,13 @@ async fn install(
         Installation::Removal(app) => Install::Removal(app),
         Installation::Writers(writers) => Install::Writers(writers),
     };
-    match Box::pin(Meta::new(&meta, ask).install(name, install)).await {
-        Ok(Installing::Installed(namespace)) => format!(
-            "ok: {namespace}'s shards install it within {}s",
+    match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
+        Ok(Installing::Installed(_)) => format!(
+            "ok: {name}'s shards install it within {}s",
             namespace::KEPT_EVERY.as_secs()
         ),
-        Ok(Installing::Uninstalled(namespace)) => {
-            format!("error: {namespace}'s apps are its controllers' to install")
+        Ok(Installing::Uninstalled(_)) => {
+            format!("error: {name}'s apps are its controllers' to install")
         }
         Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),

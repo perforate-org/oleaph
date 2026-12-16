@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Answer, Call, KeyValue, Script, Span, Version, WriteBatch};
+use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, Version, WriteBatch};
 
 mod cluster;
 #[cfg(test)]
@@ -187,7 +187,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
     }
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
-        self.direct().run_call(self.namespace, &call).await
+        self.direct()
+            .run_call(self.namespace, &call)
+            .await
+            .map(Interpreted::into_bytes)
     }
 
     fn shard(&self, key: &[u8]) -> Option<ShardId> {

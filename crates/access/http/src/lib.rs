@@ -1,0 +1,123 @@
+//! OleaphDB's HTTP entry point: a request calls a procedure of an app a
+//! namespace installed.
+//!
+//! A request names the namespace, the app and the procedure in its path,
+//! and the key prefixes the call may touch and its arguments in its
+//! query:
+//!
+//! ```text
+//! GET  /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
+//! POST /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
+//! ```
+//!
+//! Each `key` and `arg` may repeat, and is percent-decoded into bytes
+//! (`+` stays `+`). A body that is not empty is the last argument. `GET`
+//! is a query: the call may only read, so a node that leads the shard
+//! answers it without the log. `POST`, `PUT`, `PATCH` and `DELETE` are
+//! updates: every replica runs the call as it applies it.
+//!
+//! The answer is the procedure's reply, `200 OK` when it ended well and
+//! `422 Unprocessable Content` when it failed and wrote nothing. A call
+//! the database could not run answers another status and says why:
+//!
+//! | Status | Why |
+//! |--------|-----|
+//! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares, or its keys lie on several shards |
+//! | 403 | only apps may write the namespace (not an app's call) |
+//! | 404 | there is no such namespace, or it has not installed the app |
+//! | 405 | another method |
+//! | 409 | other writes came first, every time it tried |
+//! | 413 | the body is longer than [`MOST_BODY`] |
+//! | 500 | the shard failed |
+//! | 503 | no leader answered: the call did not apply |
+//! | 504 | no leader answered once it was sent: the call may or may not have applied |
+
+mod answer;
+mod asked;
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use http_body_util::{BodyExt as _, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use oleaph_client::Error;
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{Call, Interpreted};
+use tokio::net::TcpListener;
+
+use crate::answer::Answer;
+use crate::asked::Asked;
+
+/// The most bytes a request's body may hold.
+pub const MOST_BODY: usize = 1 << 20;
+
+/// How long [`serve`] pauses after it fails to accept a connection, so a
+/// listener out of file descriptors does not spin.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+
+/// The namespaces and the calls of their apps a server reaches.
+pub trait Apps: Send + Sync + 'static {
+    /// The namespace called `name`, if there is one.
+    fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
+
+    /// Runs `call` on `namespace`: whether it ended well, and what it
+    /// replied.
+    fn call(
+        &self,
+        namespace: NamespaceId,
+        call: Call,
+    ) -> impl Future<Output = Result<Interpreted, Error>> + Send;
+}
+
+/// Answers the HTTP/1.1 requests of every connection to `listener` with
+/// the calls they ask `apps` for, until the task that runs it is
+/// dropped.
+pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_PAUSE).await;
+            continue;
+        };
+        let apps = Arc::clone(&apps);
+        let service = service_fn(move |request| answer(Arc::clone(&apps), request));
+        drop(tokio::spawn(async move {
+            // A connection that breaks ends; the others go on.
+            let _ended = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        }));
+    }
+}
+
+/// The response to `request`.
+async fn answer<A: Apps>(
+    apps: Arc<A>,
+    request: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let (parts, body) = request.into_parts();
+    let answer = match Limited::new(body, MOST_BODY).collect().await {
+        Ok(body) => match Asked::new(&parts.method, &parts.uri, body.to_bytes().to_vec()) {
+            Ok(asked) => called(apps.as_ref(), asked).await,
+            Err(unasked) => Answer::unasked(unasked),
+        },
+        Err(_) => Answer::too_long(),
+    };
+    Ok(answer.into_response())
+}
+
+/// The answer to `asked` that `apps` gives.
+async fn called(apps: &impl Apps, asked: Asked) -> Answer {
+    let (name, call) = asked.into_parts();
+    let Some(namespace) = apps.namespace(&name).await else {
+        return Answer::unnamed(&name);
+    };
+    Answer::of(apps.call(namespace, call).await)
+}
+
+#[cfg(test)]
+mod tests;

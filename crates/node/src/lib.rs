@@ -149,6 +149,10 @@ async fn announce(
         out.write_all(format!("serving default to Redis clients at {addr}\n").as_bytes())
             .await?;
     }
+    if let Some(web) = &serving.http {
+        out.write_all(format!("calling apps over HTTP at http://{}\n", web.addr()).as_bytes())
+            .await?;
+    }
     if let Some(addr) = scrapes.local_addr()? {
         out.write_all(format!("metrics at http://{addr}/metrics\n").as_bytes())
             .await?;
@@ -320,6 +324,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
 struct Serving {
     _server: Server,
     redis: Option<client::Inside>,
+    http: Option<client::Web>,
 }
 
 impl Serving {
@@ -367,6 +372,32 @@ async fn redis(
     Ok(Some(client::Inside::start(
         listener, client, clustering, numbered, publishing,
     )?))
+}
+
+/// Starts answering HTTP requests that call apps from inside the node,
+/// if `settings` ask for it.
+async fn http(
+    settings: &Settings,
+    me: Peer,
+    server: &Server,
+) -> Result<Option<client::Web>, NodeError> {
+    let Some(addr) = settings.http() else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(addr).await?;
+    let entry = settings
+        .peers()
+        .iter()
+        .cloned()
+        .chain([(settings.id(), me)])
+        .collect();
+    let client = oleaph_client::Client::new(
+        server.near(settings.id()),
+        oleaph_net::Wall::default(),
+        entry,
+        client::origin()?,
+    );
+    Ok(Some(client::Web::start(listener, client)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -497,6 +528,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
     let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
+    let http = http(settings, me.clone(), &server).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -518,6 +550,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         server: Serving {
             _server: server,
             redis,
+            http,
         },
         replicas,
         lineage,

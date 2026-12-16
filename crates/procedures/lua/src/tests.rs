@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use oleaph_resp::{Protocol, Refusal, Reply};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, KvState, Language, Outcome, Version, interpret_with,
+    Abort, Call, Command, Deadline, Interpreted, KvState, Language, Outcome, Version,
+    interpret_with,
 };
 
 use oleaph_storage::Digest;
@@ -36,7 +37,17 @@ fn replied(at: u64, reply: &Reply) -> Outcome {
     reply.encode(Protocol::Resp3, &mut out);
     Outcome::Called {
         at: Version::new(at),
-        reply: out,
+        reply: Interpreted::Replied(out),
+    }
+}
+
+/// What a script that failed, and so wrote nothing, came to.
+fn failed(at: u64, reply: &Reply) -> Outcome {
+    let mut out = Vec::new();
+    reply.encode(Protocol::Resp3, &mut out);
+    Outcome::Called {
+        at: Version::new(at),
+        reply: Interpreted::Failed(out),
     }
 }
 
@@ -118,7 +129,7 @@ fn an_error_reply_keeps_the_writes_and_a_failure_drops_them() {
     let failing = call("redis.call('SET', KEYS[1], '2') error('boom')", &["k"], &[]);
     assert_eq!(
         apply(&mut state, 2, failing),
-        replied(2, &error("ERR user_script:1: boom")),
+        failed(2, &error("ERR user_script:1: boom")),
         "named as Redis names it, without the traceback"
     );
     let reading = call("return redis.call('GET', KEYS[1])", &["k"], &[]);
@@ -138,8 +149,10 @@ fn a_refused_command_raises_unless_called_in_protection() {
         run(body, &["k"], &[]),
         replied(1, &bulk("ERR value is not an integer or out of range"))
     );
-    let Outcome::Called { reply, .. } =
-        run("return redis.call('INCR', KEYS[1], 'extra')", &["k"], &[])
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+        ..
+    } = run("return redis.call('INCR', KEYS[1], 'extra')", &["k"], &[])
     else {
         panic!("a refusal replies");
     };
@@ -169,7 +182,11 @@ fn a_script_reads_no_clock_file_or_process() {
         "return loadstring('return 1')()",
         "print('x')",
     ] {
-        let Outcome::Called { reply, .. } = run(body, &[], &[]) else {
+        let Outcome::Called {
+            reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+            ..
+        } = run(body, &[], &[])
+        else {
             panic!("{body} replies");
         };
         assert!(
@@ -199,7 +216,11 @@ fn a_script_stops_at_its_instruction_limit() {
         replied(1, &Reply::Integer(1)),
         "within the limit"
     );
-    let Outcome::Called { reply, .. } = run("while true do end", &[], &[]) else {
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+        ..
+    } = run("while true do end", &[], &[])
+    else {
         panic!("a script that never ends fails");
     };
     assert!(
@@ -283,7 +304,7 @@ fn a_refused_allocation_cannot_be_caught() {
     ] {
         assert_eq!(
             run(body, &[], &[]),
-            replied(1, &error("ERR script ran past its memory limit")),
+            failed(1, &error("ERR script ran past its memory limit")),
             "{body}"
         );
     }
@@ -338,7 +359,10 @@ fn cjson_writes_and_reads_json_as_redis_does() {
         "{f = print or type}",
         "{[true] = 1}",
     ] {
-        let Outcome::Called { reply, .. } = run(&format!("return {}", encoded(refused)), &[], &[])
+        let Outcome::Called {
+            reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+            ..
+        } = run(&format!("return {}", encoded(refused)), &[], &[])
         else {
             panic!("replies");
         };
@@ -350,7 +374,11 @@ fn cjson_writes_and_reads_json_as_redis_does() {
         run(decoded, &[], &[]),
         replied(1, &texts(&["table", "2.5", "true", "x/y"]))
     );
-    let Outcome::Called { reply, .. } = run("return cjson.decode('[1,')", &[], &[]) else {
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+        ..
+    } = run("return cjson.decode('[1,')", &[], &[])
+    else {
         panic!("replies");
     };
     assert!(reply.starts_with(b"-"), "bad JSON fails");
@@ -359,8 +387,10 @@ fn cjson_writes_and_reads_json_as_redis_does() {
 #[test]
 fn cmsgpack_packs_and_unpacks_as_redis_does() {
     let packed = |values: &str| {
-        let Outcome::Called { reply, .. } =
-            run(&format!("return cmsgpack.pack({values})"), &[], &[])
+        let Outcome::Called {
+            reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+            ..
+        } = run(&format!("return cmsgpack.pack({values})"), &[], &[])
         else {
             panic!("replies");
         };
@@ -407,7 +437,11 @@ fn cmsgpack_packs_and_unpacks_as_redis_does() {
         "cmsgpack.unpack('\\193')",
         "cmsgpack.pack()",
     ] {
-        let Outcome::Called { reply, .. } = run(&format!("return {bad}"), &[], &[]) else {
+        let Outcome::Called {
+            reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+            ..
+        } = run(&format!("return {bad}"), &[], &[])
+        else {
             panic!("replies");
         };
         assert!(reply.starts_with(b"-"), "{bad}");
@@ -447,11 +481,15 @@ fn bit_works_on_32_bit_integers() {
 
 #[test]
 fn a_long_list_crosses_whole() {
-    let Outcome::Called { reply, .. } = run(
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply) | Interpreted::Failed(reply),
+        ..
+    } = run(
         "local t = {} for i = 1, 100000 do t[i] = i end return t",
         &[],
         &[],
-    ) else {
+    )
+    else {
         panic!("replies");
     };
     assert!(
