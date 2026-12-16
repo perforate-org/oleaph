@@ -112,7 +112,11 @@ mod tests {
     use oleaph_consensus::Duty;
     use oleaph_shard::ShardId;
 
-    use super::sends;
+    use std::time::Duration;
+
+    use oleaph_storage::{OutcallId, Version};
+
+    use super::{Sending, sends};
 
     #[test]
     fn only_the_leader_of_a_shard_that_runs_apps_sends() {
@@ -121,5 +125,15 @@ mod tests {
         assert!(!sends(shard, Some(Duty::Others)), "a follower");
         assert!(!sends(shard, None), "a replica with no state yet");
         assert!(!sends(ShardId::META, Some(Duty::Mine)), "the meta shard");
+    }
+
+    #[tokio::test]
+    async fn an_outcall_in_flight_is_not_sent_again() {
+        let sending = Sending::new(oleaph_http::Sender::new(Duration::from_secs(1)).unwrap());
+        let shard = ShardId::new(3);
+        let id = OutcallId::new(Version::new(5), 0);
+        assert!(sending.take_off(shard, id), "first");
+        assert!(!sending.take_off(shard, id), "already flying");
+        assert!(sending.take_off(ShardId::new(4), id), "another shard's");
     }
 }
