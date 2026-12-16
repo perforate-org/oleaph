@@ -26,10 +26,8 @@
 //! these rules is built on them, and runs of the model replay against
 //! them.
 
-mod block;
 mod core;
 mod decide;
-mod header;
 mod ledger;
 mod member;
 mod quota;
@@ -41,19 +39,20 @@ use std::ops::Bound;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-pub use self::block::{
-    Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command, Given,
-    HEADER_LEN, NoParcel, Origin, Parcel, Payload, Stated, TooLong, Unsound, genesis,
-};
 pub use self::core::{Config, Core, Event, Handover, Journal, Kept, Proposer, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
-pub use self::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
-pub use self::member::{Consent, Done, Host, Member, Ran, Replica, Told};
+pub use self::member::{Consent, Done, Host, Member, Ran, Replica, Told, Txn};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
-pub use self::sync::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
+pub use self::sync::{AUTHORS, BURST, Message, Reach, Stated, Waits, answer, asks};
+pub use crate::attest::Certificate;
+pub use crate::chain::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
+pub use crate::chain::vertex::{
+    Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
+    NoParcel, Origin, Parcel, Payload, TooLong, Unsound,
+};
 use crate::view::Rank;
 
 /// Why a [`Dag`] does not take a block in.

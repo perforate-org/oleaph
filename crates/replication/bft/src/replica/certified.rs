@@ -44,7 +44,7 @@ use oleaph_storage::{
 
 use super::imports::{ImportId, Imports, moment};
 use super::terms::Terms;
-use crate::attest::StateCertificate;
+use crate::attest::Warrant;
 use crate::chain::block::IngressId;
 use crate::checkpoint::Milestone;
 use crate::committee::Vouchers;
@@ -863,13 +863,14 @@ pub enum Claim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certified {
     proof: Proof,
-    certificate: StateCertificate,
+    certificate: Warrant,
 }
 
 impl Certified {
     /// `proof`, with `certificate` of the state it checks against.
     #[must_use]
-    pub const fn new(proof: Proof, certificate: StateCertificate) -> Self {
+    pub fn new(proof: Proof, certificate: impl Into<Warrant>) -> Self {
+        let certificate = certificate.into();
         Self { proof, certificate }
     }
 
@@ -877,7 +878,7 @@ impl Certified {
     ///
     /// # Errors
     ///
-    /// As [`StateCertificate::verify`].
+    /// As [`Warrant::verify`].
     pub fn open(&self, vouchers: &Vouchers) -> Result<Vouched<'_>, Rejection> {
         self.certificate
             .verify(vouchers.committee(), vouchers.domain())?;
@@ -911,7 +912,7 @@ impl Certified {
     /// When the bytes end early or a part does not decode.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let proof = Proof::decode(reader)?;
-        let certificate = StateCertificate::decode(reader)?;
+        let certificate = Warrant::decode(reader)?;
         Ok(Self { proof, certificate })
     }
 }

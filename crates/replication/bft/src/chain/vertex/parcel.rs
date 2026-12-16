@@ -109,7 +109,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::{Given, NoParcel, Parcel};
-    use crate::dag::{Batch, Command, Payload};
+    use crate::chain::vertex::{Batch, Command, Payload};
 
     #[test]
     fn a_parcel_is_longer_than_a_batch_and_a_mebibyte_at_most() {

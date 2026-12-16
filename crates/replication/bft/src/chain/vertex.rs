@@ -22,18 +22,15 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
 pub use self::batch::{Batch, Command, TooLong};
-pub use self::certificate::{Certificate, Stated};
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
-use super::{BlockId, Cited, Claim, Header, Round};
-use crate::checkpoint::Height;
+use super::header::{BlockId, Cited, Claim, Header, Round};
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
-use crate::view::{Epoch, Rank, Time};
+use crate::view::{Epoch, Height, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 mod batch;
-mod certificate;
 mod parcel;
 mod payload;
 
@@ -66,20 +63,6 @@ const ID_CONTEXT: &str = "oleaph 2026-12 bft dag block";
 
 /// Derives the hash of the blocks a block refers to.
 const PARENTS_CONTEXT: &str = "oleaph 2026-12 bft dag parents";
-
-/// Derives the name of a member's block of round 0, which no one makes.
-const GENESIS_CONTEXT: &str = "oleaph 2026-12 bft dag genesis";
-
-/// The name of `author`'s block of round 0 in `epoch` of `domain`: the
-/// block every member holds from the start, and no one signs.
-#[must_use]
-pub fn genesis(domain: Domain, epoch: Epoch, author: NodeId) -> BlockId {
-    let mut hasher = blake3::Hasher::new_derive_key(GENESIS_CONTEXT);
-    let _domain = hasher.update(domain.as_bytes());
-    let _epoch = hasher.update(&epoch.get().to_le_bytes());
-    let _author = hasher.update(&author.get().to_le_bytes());
-    BlockId::new(*hasher.finalize().as_bytes())
-}
 
 /// What a block's author signs, after the domain: nothing else a member
 /// signs starts so.
@@ -398,7 +381,7 @@ impl BlockHeader {
     /// # Errors
     ///
     /// When the author is no member, or the signature is not its.
-    fn check(
+    pub fn check(
         &self,
         committee: &Committee,
         domain: Domain,
@@ -550,7 +533,7 @@ impl Block {
     }
 
     /// What the rules read of it.
-    pub(super) fn rules(&self) -> Header {
+    pub(crate) fn rules(&self) -> Header {
         self.header.rules(&self.refs)
     }
 
@@ -614,12 +597,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
-    use crate::checkpoint::Height;
+    use super::{Batch, Carried, Command, Parcel, Payload};
+    use crate::chain::header::{BlockId, Cited, Claim, Round};
     use crate::committee::{Committee, Domain};
-    use crate::dag::{Batch, BlockId, Carried, Cited, Claim, Command, Parcel, Payload, Round};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
-    use crate::view::{Epoch, Rank, Time};
+    use crate::view::{Epoch, Height, Rank, Time};
 
     /// The blocks of `names`, each of the round and the author of its
     /// name.
@@ -1047,8 +1030,8 @@ mod tests {
 mod proofs {
     use oleaph_codec::Reader;
 
+    use super::Payload;
     use super::{BlockHeader, HASH_LEN, HEADER_LEN, put_claim, read_claim};
-    use crate::dag::Payload;
 
     /// Reading a header never panics, whatever the bytes and however
     /// many, and one read took a header's bytes.

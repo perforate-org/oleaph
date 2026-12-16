@@ -29,17 +29,17 @@ use oleaph_crypto::{Signature, SigningKey};
 use self::freight::Freight;
 use self::rest::Drain;
 use self::witnesses::Witnesses;
-use super::block::Certificate;
-use super::block::{
-    Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel,
-    Payload, Unsound, genesis,
-};
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
     Round, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
 use crate::committee::{Change, Division, Domain, Endorsement, Vouchers};
+use crate::dag::Certificate;
+use crate::dag::{
+    Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel,
+    Payload, Unsound,
+};
 use crate::view::{Epoch, Rank, Time};
 
 mod freight;
@@ -458,7 +458,7 @@ impl Core {
             .vouchers
             .committee()
             .members()
-            .map(|member| (genesis(domain, config.epoch, member), member))
+            .map(|member| (BlockId::genesis(domain, config.epoch, member), member))
             .collect();
         let turns = Turns::new(config.vouchers.committee().members(), domain);
         let ledger = Ledger::new(turns, config.tolerance()).of(config.epoch, config.led.clone());
@@ -466,7 +466,7 @@ impl Core {
         let members = config.vouchers.committee().members();
         let drain = Drain::new(members, config.tolerance());
         Self {
-            own: genesis(domain, config.epoch, config.node),
+            own: BlockId::genesis(domain, config.epoch, config.node),
             dag: Dag::founded(first)
                 .within(config.quota)
                 .reaching(config.depth),

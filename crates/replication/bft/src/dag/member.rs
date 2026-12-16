@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::{Ceiling, Shard, Split};
+use oleaph_storage::KvState;
 use oleaph_storage::Sure as _;
 use oleaph_wal::Options;
 
@@ -45,12 +46,14 @@ use crate::chain::block::{IngressId, Order};
 use crate::checkpoint::{Height, Milestone, Part};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::rejection::Rejection;
-use crate::replica::{Depot, Ledger, Listed, Lookup, Settled, Terms, Unlisted, start};
+use crate::replica::{
+    Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Unlisted, start,
+};
 use crate::view::{Epoch, Time};
 
 pub use self::consents::Consent;
 use self::consents::Consents;
-pub use self::replica::{Host, Replica};
+pub use self::replica::{Host, Replica, Txn};
 
 mod consents;
 mod replica;
@@ -292,6 +295,30 @@ impl Member {
     #[must_use]
     pub const fn height(&self) -> Height {
         self.ledger.height()
+    }
+
+    /// The ledger it is at, as its blocks say it: the height, and the
+    /// attested root of the state there.
+    #[must_use]
+    pub fn applied(&self) -> Applied {
+        Applied::new(self.ledger.height(), self.ledger.attested())
+    }
+
+    /// A proof of `claim`, against the attested root of
+    /// [`Member::applied`].
+    #[must_use]
+    pub fn prove(&self, claim: &Shown) -> Proof {
+        self.ledger.prove(claim)
+    }
+
+    /// What `read` makes of the keys and values its ledger holds.
+    pub fn read<R>(&self, read: impl FnOnce(&KvState) -> R) -> R {
+        read(self.ledger.kv())
+    }
+
+    /// The members of the committee of its epoch.
+    pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.vouchers.committee().members()
     }
 
     /// The shard its ledger is of.

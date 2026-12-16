@@ -25,7 +25,6 @@
 //! and one catching up takes only those its own states lack.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -38,6 +37,7 @@ use oleaph_shard::ShardState;
 use crate::chain::vote::BlockId;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
+pub use crate::view::Height;
 use crate::view::{Epoch, View};
 use crate::wire::{
     put_count, put_node, put_signature, put_view, read_count, read_node, read_signature, read_view,
@@ -51,39 +51,6 @@ const SHARE: &[u8] = b"oleaph-bft checkpoint";
 /// memory with shares for heights the shard will not reach for long, and
 /// an honest one is never that far ahead.
 const AHEAD: usize = 4;
-
-/// How many blocks a shard has decided.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Height(u64);
-
-impl Height {
-    /// No block decided yet.
-    pub const ZERO: Self = Self(0);
-
-    /// The height `height`.
-    #[must_use]
-    pub const fn new(height: u64) -> Self {
-        Self(height)
-    }
-
-    /// The number.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The height one more block makes, unless there is none.
-    #[must_use]
-    pub fn next(self) -> Option<Self> {
-        self.0.checked_add(1).map(Self)
-    }
-}
-
-impl fmt::Display for Height {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "height {}", self.0)
-    }
-}
 
 /// How many decided blocks apart checkpoints are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +81,7 @@ impl Interval {
     /// Whether a checkpoint falls at `height`.
     #[must_use]
     pub const fn at(self, height: Height) -> bool {
-        height.0 != 0 && height.0.is_multiple_of(self.0.get())
+        height.get() != 0 && height.get().is_multiple_of(self.0.get())
     }
 }
 
@@ -324,7 +291,7 @@ impl Checkpoint {
     ///
     /// When `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.height.0.to_le_bytes())?;
+        out.write_all(&self.height.get().to_le_bytes())?;
         self.block.encode(out)?;
         put_view(out, self.view)?;
         out.write_all(&self.root.0)?;
@@ -337,7 +304,7 @@ impl Checkpoint {
     ///
     /// When the bytes end early or a part does not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let height = Height(reader.read()?);
+        let height = Height::new(reader.read()?);
         let block = BlockId::decode(reader)?;
         let view = read_view(reader)?;
         let root = StateRoot(reader.read()?);

@@ -2,7 +2,7 @@
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::header::{Round, Slot};
+use crate::dag::{Round, Slot};
 use crate::view::Rank;
 
 /// The leaders of every round: the members in turn, the first leading

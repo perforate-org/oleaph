@@ -173,11 +173,54 @@ impl Rank {
     }
 }
 
+/// How many blocks a shard has decided.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Height(u64);
+
+impl Height {
+    /// No block decided yet.
+    pub const ZERO: Self = Self(0);
+
+    /// The height `height`.
+    #[must_use]
+    pub const fn new(height: u64) -> Self {
+        Self(height)
+    }
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The height one more block makes, unless there is none.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
+impl fmt::Display for Height {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "height {}", self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Time, View};
+    use super::{Height, Time, View};
+
+    #[test]
+    fn heights_count_up_to_the_last() {
+        assert_eq!(Height::ZERO, Height::new(0));
+        assert_eq!(Height::new(3).get(), 3);
+        assert_eq!(Height::new(3).next(), Some(Height::new(4)));
+        assert_eq!(Height::new(u64::MAX).next(), None, "the last");
+        assert_eq!(Height::new(3).to_string(), "height 3");
+        assert!(Height::new(3) < Height::new(4));
+    }
 
     #[test]
     fn time_counts_nanoseconds_from_the_epoch_and_saturates() {
