@@ -16,13 +16,16 @@
 //! them, and a member that lacks them asks the block's author.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 
 use oleaph_bft::dag::{
     Base, Block, BlockId, Command, Config, Decision, Depth, Event, Message, Parcel, Quota, Round,
     Scores, Slot, Subdag,
 };
-use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
-use oleaph_consensus::NodeId;
+use oleaph_bft::{
+    Change, ChangeCertificate, Committee, Domain, Endorsement, Epoch, Height, Vouchers,
+};
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_shard::ShardId;
 
@@ -129,6 +132,9 @@ pub struct Assembly {
     record: Record,
     /// How many times a member took the state another's node holds.
     leaps: u64,
+    /// Who vouches for the shard in the newest epoch a change was made
+    /// to.
+    vouchers: Vouchers,
 }
 
 impl Assembly {
@@ -242,6 +248,7 @@ impl Assembly {
             cut: BTreeSet::new(),
             record: Record::new(),
             leaps: 0,
+            vouchers,
         };
         for seat in 0..assembly.seats.len() {
             assembly.act(seat, Event::Start)?;
@@ -307,6 +314,49 @@ impl Assembly {
             .map_or(Ok(()), |seat| self.act(*seat, Event::Submitted(command)))
     }
 
+    /// The committee consents to go on as it is in the next epoch, and
+    /// a client gives `member` the command that ends this one,
+    /// `command`: the height that runs it is the epoch's last, and what
+    /// the committee commits after it is no height. The members then
+    /// start in the next epoch, led by those that voted most in this
+    /// one. A member with two faces stays behind.
+    ///
+    /// # Errors
+    ///
+    /// When a member that follows the rules breaks one.
+    pub fn end_epoch(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
+        let members: Vec<NodeId> = self.vouchers.committee().members().collect();
+        let key = |id: &NodeId| secret(*id).signing_key(KeyPurpose::Consensus);
+        let listens = |id: &NodeId| {
+            let port = u16::try_from(id.get()).unwrap_or(u16::MAX);
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            (*id, Peer::new(addr, key(id).verifying_key()))
+        };
+        let peers = members.iter().map(listens).collect();
+        let next = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
+        let next = next.next().unwrap_or(next);
+        let committee = self.vouchers.committee().clone();
+        let Some(change) = Change::new(next, committee, peers) else {
+            return Ok(());
+        };
+        let domain = self.vouchers.domain();
+        let consent = |id: &NodeId| Endorsement::sign(&key(id), domain, *id, &change);
+        let endorsements: Vec<Endorsement> = members.iter().map(consent).collect();
+        let change = ChangeCertificate::new(change, endorsements);
+        self.vouchers = self.vouchers.after(&change);
+        self.record.ends(command.clone(), change);
+        self.submit(member, command)
+    }
+
+    /// The epoch `member` sits in.
+    #[must_use]
+    pub fn epoch(&self, member: NodeId) -> Option<Epoch> {
+        self.seats
+            .iter()
+            .find(|seat| seat.node() == member)
+            .map(Seat::epoch)
+    }
+
     /// A client gives `member` commands too long to travel with a
     /// block: its next block with room names them, after the commands
     /// it was given before, unless it loses power before. Of a member
@@ -322,11 +372,11 @@ impl Assembly {
     }
 
     /// The sub-DAGs the members that follow the rules committed, in
-    /// order: no two of them committed different ones, or at other
-    /// heights or times.
+    /// order, those of an epoch up to the one that ended it: no two of
+    /// them committed different ones, or at other heights or times.
     #[must_use]
-    pub fn committed(&self) -> &[Subdag] {
-        self.record.committed()
+    pub fn committed(&self) -> Vec<Subdag> {
+        self.record.run().cloned().collect()
     }
 
     /// The height of the highest ledger a member that follows the rules
@@ -341,8 +391,7 @@ impl Assembly {
     #[must_use]
     pub fn commands(&self) -> Vec<Command> {
         self.record
-            .committed()
-            .iter()
+            .run()
             .flat_map(Subdag::blocks)
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
             .flat_map(|block| block.batch().commands().iter().cloned())
@@ -353,7 +402,7 @@ impl Assembly {
     /// order they run.
     #[must_use]
     pub fn parcels(&self) -> Vec<Parcel> {
-        let blocks = self.record.committed().iter().flat_map(Subdag::blocks);
+        let blocks = self.record.run().flat_map(Subdag::blocks);
         blocks
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
             .filter_map(|block| block.header().payload().apart())
@@ -416,11 +465,12 @@ impl Assembly {
             .map_or(0, |seat| seat.count(round))
     }
 
-    /// The decisions the members that follow the rules gave, in order:
-    /// no two of them gave different ones.
+    /// The decisions the members that follow the rules gave in the
+    /// newest epoch one of them sits in, in order: no two of them gave
+    /// different ones.
     #[must_use]
     pub fn decided(&self) -> &[(Slot, Decision)] {
-        self.record.given()
+        self.record.given(self.record.newest())
     }
 
     /// How many slots `member` has given the decisions of since it last
@@ -568,6 +618,11 @@ impl Assembly {
             if let Some(base) = offer {
                 self.leap(from, &base);
             }
+            // One that says so from the epoch before takes the state
+            // too, and goes on to this one.
+            if matches!(message, Message::Holds(_)) {
+                self.cross(from, seat)?;
+            }
             let found = self.seats.get_mut(seat);
             let reply = found.and_then(|found| found.answers(from, message));
             if let Some(reply) = reply {
@@ -588,6 +643,27 @@ impl Assembly {
                 .is_some_and(|found| found.leaps(base, &self.record));
             self.leaps = self.leaps.saturating_add(u64::from(leapt));
         }
+    }
+
+    /// Has `member` go on to the epoch the member in the seat `ahead`
+    /// sits in, by the ledger as of the state that one's node holds, if
+    /// `member` sits in the epoch before.
+    fn cross(&mut self, member: NodeId, ahead: usize) -> Result<(), Discord> {
+        let Some(change) = self.record.ending().map(|(_, change)| change.clone()) else {
+            return Ok(());
+        };
+        let base = self.seats.get(ahead).and_then(Seat::succession);
+        let Some(base) = base.cloned() else {
+            return Ok(());
+        };
+        for seat in self.seated(member) {
+            let found = self.seats.get_mut(seat);
+            if found.is_some_and(|found| found.crosses(&change, &base, &self.record)) {
+                self.leaps = self.leaps.saturating_add(1);
+                self.act(seat, Event::Start)?;
+            }
+        }
+        Ok(())
     }
 
     /// Hands the member in `seat` the blocks or the parcel `message`

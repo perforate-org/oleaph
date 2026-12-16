@@ -1,7 +1,10 @@
 //! What the members of an [`Assembly`](super::Assembly) that follow the
 //! rules decided and committed, as the first of them to say so said it.
 
-use oleaph_bft::dag::{Applied, Decision, Slot, Subdag};
+use std::collections::BTreeMap;
+
+use oleaph_bft::ChangeCertificate;
+use oleaph_bft::dag::{Applied, Command, Decision, Slot, Subdag};
 use oleaph_crypto::merkle::Digest;
 
 /// What members said one after another, each from its own start: all
@@ -36,40 +39,85 @@ pub(super) fn applied(subdag: &Subdag) -> Option<Applied> {
     subdag.height().map(|height| Applied::new(height, root))
 }
 
-/// The decisions and the sub-DAGs they commit, in order.
+/// The decisions of one epoch and the sub-DAGs they commit, in order.
 #[derive(Debug)]
-pub(super) struct Record {
+struct Era {
     decided: Said<(Slot, Decision)>,
     ordered: Said<Subdag>,
+}
+
+/// The decisions and the sub-DAGs they commit, in order, epoch by
+/// epoch, and what ends an epoch.
+#[derive(Debug)]
+pub(super) struct Record {
+    /// By how many epochs after the first each is.
+    eras: BTreeMap<usize, Era>,
+    /// The command that ends an epoch at the height that runs it, and
+    /// the committee's consent to the next.
+    ending: Option<(Command, ChangeCertificate)>,
 }
 
 impl Record {
     /// Nothing decided yet.
     pub(super) const fn new() -> Self {
         Self {
-            decided: Said(Vec::new()),
-            ordered: Said(Vec::new()),
+            eras: BTreeMap::new(),
+            ending: None,
         }
     }
 
-    /// The decisions given so far, in order.
-    pub(super) fn given(&self) -> &[(Slot, Decision)] {
-        self.decided.all()
+    /// The epoch `era` after the first, to add to.
+    fn era(&mut self, era: usize) -> &mut Era {
+        self.eras.entry(era).or_insert_with(|| Era {
+            decided: Said(Vec::new()),
+            ordered: Said(Vec::new()),
+        })
     }
 
-    /// The sub-DAGs committed so far, in order.
-    pub(super) fn committed(&self) -> &[Subdag] {
-        self.ordered.all()
+    /// How many epochs after the first a member went on to.
+    pub(super) fn newest(&self) -> usize {
+        self.eras.keys().next_back().copied().unwrap_or(0)
     }
 
-    /// The decisions.
-    pub(super) const fn decided(&mut self) -> &mut Said<(Slot, Decision)> {
-        &mut self.decided
+    /// The decisions given so far in the epoch `era` after the first,
+    /// in order.
+    pub(super) fn given(&self, era: usize) -> &[(Slot, Decision)] {
+        self.eras.get(&era).map_or(&[], |era| era.decided.all())
     }
 
-    /// The sub-DAGs the decisions commit, block for block in order.
-    pub(super) const fn ordered(&mut self) -> &mut Said<Subdag> {
-        &mut self.ordered
+    /// The sub-DAGs committed so far in the epoch `era` after the
+    /// first, in order.
+    pub(super) fn committed(&self, era: usize) -> &[Subdag] {
+        self.eras.get(&era).map_or(&[], |era| era.ordered.all())
+    }
+
+    /// The sub-DAGs committed so far, in order, whatever their epochs.
+    pub(super) fn run(&self) -> impl Iterator<Item = &Subdag> {
+        self.eras.values().flat_map(|era| era.ordered.all())
+    }
+
+    /// The decisions of the epoch `era` after the first.
+    pub(super) fn decided(&mut self, era: usize) -> &mut Said<(Slot, Decision)> {
+        &mut self.era(era).decided
+    }
+
+    /// The sub-DAGs the decisions of the epoch `era` after the first
+    /// commit, block for block in order.
+    pub(super) fn ordered(&mut self, era: usize) -> &mut Said<Subdag> {
+        &mut self.era(era).ordered
+    }
+
+    /// From now on `command` ends the epoch `change` is the consent to
+    /// leave, at the height that runs it.
+    pub(super) fn ends(&mut self, command: Command, change: ChangeCertificate) {
+        self.ending = Some((command, change));
+    }
+
+    /// The command that ends an epoch, and the consent to the next.
+    pub(super) fn ending(&self) -> Option<(&Command, &ChangeCertificate)> {
+        self.ending
+            .as_ref()
+            .map(|(command, change)| (command, change))
     }
 }
 

@@ -12,6 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_bft::Epoch;
 use oleaph_bft::dag::{Batch, Command, Decision, Depth, Parcel, Quota, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
@@ -465,6 +466,84 @@ mod dag {
     }
 
     #[test]
+    fn the_members_go_on_to_the_next_epoch_and_one_that_was_cut_off_follows() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = 4;
+            // Every other seed, the members let old blocks go: one a
+            // member of the next epoch shows a state then takes none
+            // of another epoch's as its own.
+            let weather = weather(&mut rng);
+            let mut assembly = if seed.is_multiple_of(2) {
+                Assembly::new(seed, members, weather).unwrap()
+            } else {
+                Assembly::reaching(seed, members, weather, Depth::new(4)).unwrap()
+            };
+            let late = NodeId::new(rng.between(1, members));
+            let other = NodeId::new(late.get() % members + 1);
+            let third = NodeId::new(other.get() % members + 1);
+            // One member hears nothing while the others commit, and
+            // end the epoch.
+            let next = Some(Epoch::new(1));
+            assembly.isolate(late);
+            for count in 0..4 {
+                assembly.submit(other, command(count)).unwrap();
+                assembly.run(PHASE).unwrap();
+            }
+            assembly.end_epoch(other, command(100)).unwrap();
+            run_until(&mut assembly, |so_far| so_far.epoch(other) == next);
+            run_until(&mut assembly, |so_far| so_far.epoch(third) == next);
+            assert_eq!(assembly.epoch(other), next, "seed {seed}");
+            assert_eq!(assembly.epoch(third), next, "seed {seed}");
+            assert_eq!(assembly.epoch(late), Some(Epoch::FIRST), "seed {seed}");
+            // They commit in the next epoch, and one of them starts
+            // again in it after it lost power.
+            for count in 4..8 {
+                assembly.submit(other, command(count)).unwrap();
+                assembly.run(PHASE).unwrap();
+            }
+            let _lost = assembly.power_loss(third).unwrap();
+            commits_on(&mut assembly, seed);
+            assert_eq!(assembly.epoch(third), next, "seed {seed}");
+            // One of them may have been behind when the epoch ended,
+            // and have taken the state already.
+            let before = assembly.leaps();
+            // No block of the epoch that ended brings the member that
+            // was cut off up: it takes the state the others hold, and
+            // sits in the next epoch with their leaders.
+            assembly.heal();
+            assembly.run(2 * CALM).unwrap();
+            assert_eq!(assembly.epoch(late), next, "seed {seed}");
+            assert!(assembly.leaps() > before, "seed {seed}");
+            // A command it is given runs. Where the floor is shallow
+            // and blocks are lost, no leader may reach the block that
+            // carries one before it sinks under the floor: the client
+            // gives the command again, as another.
+            let given = (200..204).any(|count| {
+                assembly.submit(late, command(count)).unwrap();
+                assembly.run(CALM).unwrap();
+                assembly.commands().contains(&command(count))
+            });
+            assert!(given, "seed {seed}");
+            // The heights go on from the epoch that ended, and each
+            // command ran once.
+            let run = ledger(&assembly, seed);
+            for count in [4, 5, 6, 7, 100] {
+                assert!(run.contains(&command(count)), "seed {seed}: {count}");
+            }
+            // It keeps up from there: a block or two may be lost on
+            // the way just now.
+            let last = assembly.round(late).unwrap();
+            let top = assembly.round(other).unwrap();
+            assert!(
+                last.get() + 8 > top.get(),
+                "seed {seed}: {last:?} of {top:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();
@@ -650,7 +729,7 @@ mod dag {
         assembly.isolate(silent);
         assembly.run(200).unwrap();
         let mut scores = Scores::default();
-        for subdag in assembly.committed() {
+        for subdag in &assembly.committed() {
             scores.count(subdag);
         }
         // The silent member voted for no leader block, and the others
