@@ -22,9 +22,12 @@ use parking_lot::Mutex;
 
 use super::{Done, Member, Told};
 use crate::chain::block::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-use crate::checkpoint::Height;
-use crate::committee::{Change, ChangeCertificate, Division, Domain, Endorsement, Signatures};
-use crate::dag::{Certificate, Given, Message, Round};
+use crate::checkpoint::{Height, Succession};
+use crate::committee::{
+    Change, ChangeCertificate, Division, Domain, Endorsement, Signatures, Vouchers,
+};
+use crate::core::Track;
+use crate::dag::{Certificate, Given, Message, Round, Wait};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
@@ -108,6 +111,8 @@ struct Inner {
     /// The highest ledger it knows a committee certified, the last
     /// it learned of.
     attested: Option<Certificate>,
+    /// The round whose leaders it waits for with a timer of the host.
+    timed: Option<Round>,
     health: Health,
 }
 
@@ -122,6 +127,11 @@ impl Inner {
         if let Some(epoch) = self.member.retired() {
             return Err(Error::Failed(
                 format!("the replica retired: the committee of {epoch} leaves it out").into(),
+            ));
+        }
+        if self.member.awaits() {
+            return Err(Error::Failed(
+                "the replica awaits the state of its shard".into(),
             ));
         }
         if !self.member.seated() {
@@ -173,6 +183,7 @@ impl<H: Host> Replica<H> {
             peers,
             waiting: BTreeMap::new(),
             attested: None,
+            timed: None,
             health: Health::Running,
         };
         let replica = Self {
@@ -210,7 +221,9 @@ impl<H: Host> Replica<H> {
 
     /// Waits for the leaders of `round` no longer.
     pub fn expire(&self, round: Round) {
-        self.handle(&mut self.inner.lock(), Told::Expired(round));
+        let inner = &mut self.inner.lock();
+        inner.timed = inner.timed.filter(|timed| timed.ne(&round));
+        self.handle(inner, Told::Expired(round));
     }
 
     /// Asks again for what did not come, and tells the others what the
@@ -232,6 +245,28 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         self.inner.lock().member.epoch()
+    }
+
+    /// Who vouches for the shard's state now: the committee of the epoch
+    /// the replica follows, and the epoch's domain.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        self.inner.lock().member.vouchers().clone()
+    }
+
+    /// Each member's last turns in the epoch the replica follows, as
+    /// [`Member::tracks`] counts them.
+    #[must_use]
+    pub fn tracks(&self) -> BTreeMap<NodeId, Track> {
+        self.inner.lock().member.tracks().clone()
+    }
+
+    /// How each epoch after `epoch` began, as far as the replica knows:
+    /// for a client that believes the committee of `epoch` to learn who
+    /// decides now.
+    #[must_use]
+    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
+        self.inner.lock().member.successions(epoch)
     }
 
     /// The height its ledger is at.
@@ -627,7 +662,13 @@ impl<H: Host> Replica<H> {
         for (to, message) in done.sends() {
             self.host.send(*to, message);
         }
-        if let Some(wait) = done.timer() {
+        // The member names the round it waits for with every step: the
+        // timer that runs for it already runs on.
+        let waits = done
+            .timer()
+            .filter(|wait| inner.timed != Some(wait.round()));
+        if let Some(wait) = waits {
+            inner.timed = Some(wait.round());
             self.host
                 .wake(wait.round(), wait.lasts(FIRST_WAIT, LONGEST_WAIT));
         }
@@ -635,6 +676,8 @@ impl<H: Host> Replica<H> {
             inner.attested = Some(certificate.clone());
         }
         if done.succeeded().is_some() {
+            // The rounds of the next epoch count from the first again.
+            inner.timed = done.timer().map(Wait::round);
             self.meet(inner);
         }
         let heights = done.settled().iter();

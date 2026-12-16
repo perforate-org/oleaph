@@ -25,7 +25,7 @@ use tempfile::TempDir;
 
 use super::{FIRST_WAIT, Host, LONGEST_WAIT, Replica};
 use crate::chain::block::{Order, SignedIngress};
-use crate::checkpoint::Interval;
+use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{Change, Division, Domain, Vouchers};
 use crate::dag::{Config, Depth, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, shard, vouchers};
@@ -47,6 +47,8 @@ const EXPIRY: u64 = 1_000_000_000;
 struct Net {
     flights: Mutex<VecDeque<(NodeId, NodeId, Message)>>,
     timers: Mutex<BTreeMap<NodeId, (Round, Duration)>>,
+    /// Each timer each node armed.
+    armed: Mutex<Vec<(NodeId, Round)>>,
     /// How many messages each node sent.
     sent: Mutex<Vec<NodeId>>,
     /// Where each node learned each member is.
@@ -82,6 +84,7 @@ impl Host for Bus {
 
     fn wake(&self, round: Round, after: Duration) {
         let _before = self.net.timers.lock().insert(self.node, (round, after));
+        self.net.armed.lock().push((self.node, round));
     }
 
     fn caller(&self) -> &SigningKey {
@@ -400,6 +403,40 @@ fn a_replica_waits_for_the_leaders_of_a_round_no_longer_than_its_host_lets_it() 
 }
 
 #[test]
+fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
+    let cluster = Cluster::new();
+    cluster.cut(&[4]);
+    let mut waited = cluster.put(1, put(1, "a", b"1"));
+    // Whatever the first hears while it waits, and each beat, has the
+    // member name the round again.
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let armed = || {
+        let armed = cluster.net.armed.lock().clone();
+        let own = armed.into_iter().filter(|(node, _)| node.get() == 1);
+        own.map(|(_, round)| round).collect::<Vec<Round>>()
+    };
+    let first = armed();
+    let mut once = first.clone();
+    once.dedup();
+    assert!(!first.is_empty(), "it waits for the fourth's round");
+    assert_eq!(first, once, "one timer a round");
+    // Once it ran out, the next wait is a timer of its own.
+    let settled = cluster.settle(&mut waited, &[1, 2, 3]);
+    assert!(matches!(settled, Settled::Applied(_)));
+    without_the_fourth(&cluster, 2, 3);
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let all = armed();
+    let mut each = all.clone();
+    each.dedup();
+    assert!(all.len() > first.len(), "{all:?}");
+    assert_eq!(all, each, "one timer a round");
+}
+
+#[test]
 fn a_replica_that_cannot_write_down_what_it_did_stops() {
     let cluster = Cluster::new();
     cluster.run(1, put(1, "a", b"1"));
@@ -591,6 +628,133 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
         assert_eq!(cluster.replica(node).epoch(), Epoch::new(1), "{node}");
         assert!(!cluster.replica(node).seconded(&next), "{node}");
     }
+}
+
+#[test]
+fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
+    let mut cluster = Cluster::shaped(SHEDDING);
+    cluster.cut(&[4]);
+    without_the_fourth(&cluster, 1, 5);
+    // The fourth starts with nothing of the shard, as one does whose
+    // node missed the split that made it.
+    let blank: Shape = (|_| SHEDDING.0(Ledger::awaiting(shard().id())), SHEDDING.1);
+    let dir = tempfile::tempdir().unwrap();
+    let awaiting = open(&dir, 4, &cluster.net, blank);
+    let mut refused: Waited<'_> = Box::pin(awaiting.offer(put(90, "z", b"1")));
+    assert!(failed(&mut refused).contains("awaits"));
+    drop(refused);
+    let sent = cluster.net.flights.lock().clone();
+    let asks = |(from, _, message): &(NodeId, NodeId, Message)| {
+        from.get() == 4 && !matches!(message, Message::Awaits)
+    };
+    assert!(!sent.iter().any(asks), "it makes no block and names none");
+    cluster.replicas[3] = awaiting;
+    cluster.dirs[3] = dir;
+    // What the others send it of their blocks, it lets pass.
+    cluster.cut(&[]);
+    cluster.replica(1).beat();
+    cluster.carry();
+    assert_eq!(cluster.replica(4).height(), Height::ZERO);
+    for _ in 0..6 {
+        cluster.beat();
+    }
+    assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
+    assert_eq!(cluster.read(4, "1"), Some(b"1".to_vec()));
+    // It is a member like the others from there.
+    cluster.run(4, put(91, "y", b"1"));
+    assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
+}
+
+#[test]
+fn a_replica_that_awaits_the_state_of_its_shard_applies_no_block_before_it() {
+    // The others keep every block and no state yet.
+    let mut cluster = Cluster::new();
+    cluster.cut(&[4]);
+    without_the_fourth(&cluster, 1, 3);
+    let blank: Shape = (|_| Ledger::awaiting(shard().id()), PLAIN.1);
+    let dir = tempfile::tempdir().unwrap();
+    cluster.replicas[3] = open(&dir, 4, &cluster.net, blank);
+    cluster.dirs[3] = dir;
+    cluster.cut(&[]);
+    // The blocks the others make from here on are sent to it too.
+    without_the_fourth(&cluster, 50, 2);
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    // The blocks would run on a state that is not the shard's.
+    assert_eq!(cluster.replica(4).height(), Height::ZERO);
+    assert_eq!(cluster.read(4, "1"), None);
+    assert_eq!(cluster.read(1, "1"), Some(b"1".to_vec()));
+}
+
+#[test]
+fn a_replica_shows_how_the_epoch_it_follows_began() {
+    let cluster = Cluster::new();
+    assert_eq!(cluster.replica(1).vouchers(), vouchers());
+    assert!(cluster.replica(1).successions(Epoch::FIRST).is_empty());
+    let next = change(&[1, 2, 3, 4]);
+    for node in [1, 2, 3] {
+        cluster
+            .finish(cluster.replica(node).second(next.clone()))
+            .unwrap();
+    }
+    cluster.carry();
+    cluster.run(4, put(1, "a", b"1"));
+    cluster.run(4, put(2, "b", b"1"));
+    let cluster = cluster.again(PLAIN);
+    {
+        for node in 1..=4 {
+            let replica = cluster.replica(node);
+            assert_eq!(replica.epoch(), Epoch::new(1), "{node}");
+            let began = replica.successions(Epoch::FIRST);
+            assert_eq!(began.len(), 1, "{node}");
+            // One that believes the first committee learns who decides.
+            assert_eq!(
+                Succession::chain(&vouchers(), Epoch::FIRST, &began),
+                Ok((Epoch::new(1), replica.vouchers())),
+                "{node}"
+            );
+            assert_ne!(replica.vouchers(), vouchers(), "{node}: another domain");
+            assert!(replica.successions(Epoch::new(1)).is_empty(), "{node}");
+        }
+    }
+}
+
+#[test]
+fn a_replica_tells_which_member_makes_no_blocks() {
+    let cluster = Cluster::new();
+    assert!(cluster.replica(1).tracks().is_empty(), "no turn yet");
+    cluster.cut(&[4]);
+    without_the_fourth(&cluster, 1, 4);
+    let tracks = cluster.replica(1).tracks();
+    let members: Vec<u64> = tracks.keys().map(|member| member.get()).collect();
+    assert_eq!(members, [1, 2, 3, 4]);
+    for member in [1, 2, 3] {
+        let track = tracks[&NodeId::new(member)];
+        assert!(
+            track.turns() >= 3,
+            "{member}: a turn for each sub-DAG but one"
+        );
+        assert_eq!(track.missed(), 0, "{member}");
+    }
+    let cut = tracks[&NodeId::new(4)];
+    assert_eq!(cut.missed(), cut.turns(), "it made none of their blocks");
+    assert!(cut.missed_last(3));
+    // The turns are those of an epoch: the next starts with none.
+    cluster.cut(&[]);
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let next = change(&[1, 2, 3, 4]);
+    for node in [1, 2, 3] {
+        cluster
+            .finish(cluster.replica(node).second(next.clone()))
+            .unwrap();
+    }
+    cluster.carry();
+    assert_eq!(cluster.replica(1).epoch(), Epoch::new(1));
+    let fresh = cluster.replica(1).tracks();
+    assert!(fresh.values().all(|track| track.missed() == 0), "{fresh:?}");
 }
 
 #[test]

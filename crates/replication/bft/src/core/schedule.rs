@@ -98,6 +98,16 @@ impl Track {
         self.missed & last == last
     }
 
+    /// The same, after one more turn, which it kept.
+    pub(crate) const fn kept(self) -> Self {
+        self.after(Kept::Kept)
+    }
+
+    /// The same, after one more turn, which it missed.
+    pub(crate) const fn lapsed(self) -> Self {
+        self.after(Kept::Missed)
+    }
+
     /// The same, after one more turn.
     const fn after(self, kept: Kept) -> Self {
         let missed = matches!(kept, Kept::Missed);

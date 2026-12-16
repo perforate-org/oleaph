@@ -1588,7 +1588,7 @@ fn a_replica_follows_only_successions_its_committees_made() {
     let end = behind.follow(&[first.clone(), second.clone()], None);
     assert_eq!(
         end,
-        Ok(Some(Following::End(second.end().clone()))),
+        Ok(Some(Following::End(second.end().unwrap().clone()))),
         "the state to take"
     );
     assert_eq!(behind.epoch(), Epoch::new(1), "the epoch between");
@@ -1616,7 +1616,7 @@ fn a_replica_takes_the_newest_state_of_the_epoch_it_follows_to() {
         let mut behind = core(NodeId::new(4));
         assert_eq!(
             behind.follow(std::slice::from_ref(&first), Some(&stale)),
-            Ok(Some(Following::End(first.end().clone()))),
+            Ok(Some(Following::End(first.end().unwrap().clone()))),
             "{why}"
         );
     }

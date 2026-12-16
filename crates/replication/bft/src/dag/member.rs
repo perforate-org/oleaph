@@ -24,7 +24,7 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::iter;
 use std::path::PathBuf;
@@ -43,8 +43,9 @@ use super::{
 };
 use crate::attest::Attesting;
 use crate::chain::block::{IngressId, Order};
-use crate::checkpoint::{Height, Milestone, Part};
+use crate::checkpoint::{Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
+use crate::core::Track;
 use crate::rejection::Rejection;
 use crate::replica::{
     Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Unlisted, start,
@@ -53,9 +54,11 @@ use crate::view::{Epoch, Time};
 
 pub use self::consents::Consent;
 use self::consents::Consents;
+use self::eras::{Eras, Tracks};
 pub use self::replica::{Host, Replica, Txn};
 
 mod consents;
+mod eras;
 mod replica;
 
 /// Where a member keeps the blocks it writes down, in its directory.
@@ -63,6 +66,9 @@ const BLOCKS: &str = "blocks";
 
 /// Where it keeps the states of its ledger.
 const STATES: &str = "states";
+
+/// Where it keeps how the epochs it sat in began.
+const ERAS: &str = "eras";
 
 /// What a member is told of.
 #[derive(Debug)]
@@ -202,6 +208,10 @@ pub struct Member {
     /// What the heights of its epoch hold of the members' consent to a
     /// change of the committee, and to a split of the shard.
     consents: Consents,
+    /// How the epochs it sat in began.
+    eras: Eras,
+    /// How each member keeps up in the sub-DAGs of its epoch.
+    tracks: Tracks,
 }
 
 impl Member {
@@ -228,6 +238,7 @@ impl Member {
             Some((height, state)) => (ledger.resume(height, &state)?, Consents::kept(&state)),
             None => (ledger, Consents::default()),
         };
+        let eras = Eras::open(dir.join(ERAS))?;
         let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
         // The consensus learns of the ledger it starts again with: it
         // may commit no height again that would tell it.
@@ -275,6 +286,8 @@ impl Member {
             handover,
             ahead: None,
             consents,
+            eras,
+            tracks: Tracks::default(),
             config,
         })
     }
@@ -314,6 +327,27 @@ impl Member {
     /// What `read` makes of the keys and values its ledger holds.
     pub fn read<R>(&self, read: impl FnOnce(&KvState) -> R) -> R {
         read(self.ledger.kv())
+    }
+
+    /// Who decides its epoch: the committee, in the epoch's domain.
+    #[must_use]
+    pub const fn vouchers(&self) -> &Vouchers {
+        &self.vouchers
+    }
+
+    /// Each member's last turns in its epoch: a turn for each sub-DAG
+    /// this member saw commit since it started, kept by those that
+    /// made a block of it.
+    #[must_use]
+    pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {
+        self.tracks.each()
+    }
+
+    /// How each epoch after `epoch` began, in order, as far as the
+    /// member knows.
+    #[must_use]
+    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
+        self.eras.since(epoch)
     }
 
     /// The members of the committee of its epoch.
@@ -400,6 +434,14 @@ impl Member {
         self.vouchers.committee().key(self.core.node()).is_some()
     }
 
+    /// Whether it awaits the state of its shard, as a ledger of
+    /// [`Ledger::awaiting`] does: it asks the others for the last state
+    /// they hold whole, and takes in nothing else until it has one.
+    #[must_use]
+    pub const fn awaits(&self) -> bool {
+        self.ledger.awaits()
+    }
+
     /// The epoch whose committee leaves the member out, once the shard
     /// went on to it: the member does nothing from then on.
     #[must_use]
@@ -426,6 +468,17 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        // One that awaits the state of its shard takes that and no more.
+        let taking = matches!(
+            told,
+            Told::Heard(
+                _,
+                Message::State(_) | Message::Manifest(..) | Message::Chunk(..)
+            )
+        );
+        if self.ledger.awaits() && !taking {
+            return Ok(done);
+        }
         match told {
             Told::Start => self.tell(Event::Start, None, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
@@ -480,6 +533,11 @@ impl Member {
                 let asks = self.transfer.hear(heard, member, |hash| depot.held(hash));
                 done.sends.extend(asks);
                 self.take(now, &mut done)?;
+            }
+            Told::Heard(from, Message::Awaits) => {
+                let written = self.depot.written();
+                let state = written.and_then(|written| self.transfer.shows(written));
+                done.sends.extend(state.map(|state| (from, state)));
             }
             Told::Heard(from, Message::Sits(epoch)) => {
                 done.sends
@@ -629,6 +687,11 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        if self.ledger.awaits() {
+            let parts = self.transfer.beat(self.ledger.height());
+            done.sends.extend(parts);
+            return Ok(done);
+        }
         // Starting is looking at all that waits: it names what lacks.
         let step = self.core.handle(Event::Start);
         self.journal.keep(&self.core, &step)?;
@@ -654,6 +717,10 @@ impl Member {
     /// each member's blocks, to be sent what it missed.
     #[must_use]
     pub fn says(&self) -> Vec<(NodeId, Message)> {
+        if self.ledger.awaits() {
+            let others = self.others.iter();
+            return others.map(|other| (*other, Message::Awaits)).collect();
+        }
         let said = [
             Message::holds(&self.core),
             Message::Sits(self.config.epoch()),
@@ -705,9 +772,14 @@ impl Member {
         done.certified = step.certified().cloned().or_else(|| done.certified.take());
         if let Some(certificate) = step.certified() {
             self.transfer.certified(certificate);
+            if let Some(handover) = &self.handover {
+                self.eras.entered(handover, certificate)?;
+            }
         }
         let mut applied = Vec::new();
         for subdag in step.committed() {
+            let members = self.vouchers.committee().members();
+            self.tracks.count(members, self.core.authors(subdag));
             let Some((height, time)) = subdag.height().zip(subdag.time()) else {
                 continue;
             };
@@ -761,6 +833,7 @@ impl Member {
         self.handover = Some(handover);
         self.ahead = None;
         self.consents = Consents::default();
+        self.tracks = Tracks::default();
         let node = self.core.node();
         let others = self.vouchers.committee().members();
         self.others = others.filter(|other| other.ne(&node)).collect();
