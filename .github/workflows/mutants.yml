@@ -64,14 +64,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants,cargo-nextest
+      # The whole workspace's tests take some 260 seconds at two jobs a
+      # runner, and the first test a mutant fails may be among the last to
+      # run: a timeout near that length called such mutants hung.
       - name: Mutants in the diff (pull requests)
         if: github.event_name == 'pull_request'
         run: |
           git diff "origin/${{ github.base_ref }}.." > pr.diff
-          cargo mutants --workspace --in-diff pr.diff --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          cargo mutants --workspace --in-diff pr.diff --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: All mutants
         if: github.event_name != 'pull_request'
-        run: cargo mutants --workspace --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo mutants --workspace --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

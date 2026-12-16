@@ -234,7 +234,10 @@ impl Seat {
         let given = record.given(self.era).iter();
         let ahead = given.filter(|(slot, _)| *slot <= base.slot()).count();
         // The committee of another epoch names no state for it.
-        if ahead <= self.given || base.epoch() != self.epoch() {
+        if base.epoch() != self.epoch() {
+            return false;
+        }
+        if ahead <= self.given {
             return false;
         }
         let committed = record.committed(self.era).iter();
@@ -405,9 +408,12 @@ impl Seat {
             asked.extend(lacked);
             // In the next epoch it starts as the committee did, and
             // asks for no block of the one that ended.
-            if self.agree(&step, record)? == Went::On {
-                asked.clear();
-                events.push_back(Event::Start);
+            match self.agree(&step, record)? {
+                Went::On => {
+                    asked.clear();
+                    events.push_back(Event::Start);
+                }
+                Went::Nowhere => {}
             }
         }
         Ok((made, asked))
@@ -537,11 +543,11 @@ impl Seat {
     }
 
     /// Where a member an epoch behind starts in this one: the ledger as
-    /// of the state this member's node holds, if this is not the
-    /// shard's first epoch. A member with two faces has no word for it.
-    pub(super) fn succession(&self) -> Option<Base> {
-        let honest = matches!(self.conduct, Conduct::Honest);
-        self.base.clone().filter(|_| honest && self.era > 0)
+    /// of the state this member's node holds, which says its epoch. A
+    /// member with two faces goes on to no epoch, and has none but the
+    /// first to show.
+    pub(super) const fn succession(&self) -> Option<&Base> {
+        self.base.as_ref()
     }
 
     /// Sits in the next epoch, which its settings are of already, with

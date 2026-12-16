@@ -620,10 +620,8 @@ impl Assembly {
             }
             // One that says so from the epoch before takes the state
             // too, and goes on to this one.
-            let holds = matches!(message, Message::Holds(_));
-            let ahead = self.seats.get(seat).and_then(Seat::succession);
-            if let Some(base) = ahead.filter(|_| holds) {
-                self.cross(from, &base)?;
+            if matches!(message, Message::Holds(_)) {
+                self.cross(from, seat)?;
             }
             let found = self.seats.get_mut(seat);
             let reply = found.and_then(|found| found.answers(from, message));
@@ -647,16 +645,20 @@ impl Assembly {
         }
     }
 
-    /// Has `member` go on to the epoch of `base`, the ledger as of a
-    /// state the node of a member there holds, if `member` sits in the
-    /// epoch before.
-    fn cross(&mut self, member: NodeId, base: &Base) -> Result<(), Discord> {
+    /// Has `member` go on to the epoch the member in the seat `ahead`
+    /// sits in, by the ledger as of the state that one's node holds, if
+    /// `member` sits in the epoch before.
+    fn cross(&mut self, member: NodeId, ahead: usize) -> Result<(), Discord> {
         let Some(change) = self.record.ending().map(|(_, change)| change.clone()) else {
+            return Ok(());
+        };
+        let base = self.seats.get(ahead).and_then(Seat::succession);
+        let Some(base) = base.cloned() else {
             return Ok(());
         };
         for seat in self.seated(member) {
             let found = self.seats.get_mut(seat);
-            if found.is_some_and(|found| found.crosses(&change, base, &self.record)) {
+            if found.is_some_and(|found| found.crosses(&change, &base, &self.record)) {
                 self.leaps = self.leaps.saturating_add(1);
                 self.act(seat, Event::Start)?;
             }
