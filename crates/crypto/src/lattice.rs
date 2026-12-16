@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ml_dsa::{MlDsa65, MlDsaParams};
 use sha2::Digest as _;
 use shake::{ExtendableOutput as _, Shake256, Update as _, XofReader as _};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Algorithm;
 
@@ -74,20 +74,76 @@ impl Context {
     }
 }
 
+/// A parameter set the faster signer signs with too. Its signatures are
+/// those of `ml_dsa`, byte for byte: both make the deterministic
+/// `ML-DSA.Sign`.
+pub(crate) trait Swift: MlDsaParams {
+    /// The signing key as FIPS 204 encodes it, which that signer reads.
+    type Key: Clone + Zeroize;
+
+    /// The key whose seed is `seed`.
+    fn key(seed: [u8; 32]) -> Self::Key;
+
+    /// The signature of `key` over `message` under `context`, unless the
+    /// signer gave up.
+    fn sign(key: &Self::Key, context: &[u8], message: &[u8]) -> Option<Box<[u8]>>;
+}
+
+/// Makes `$params` [`Swift`] with the functions of `$module`, and `$key`
+/// the key they read.
+macro_rules! swift {
+    ($params:ty, $key:ident, $module:ident, $encoded:ident) => {
+        /// An encoded signing key of its parameter set.
+        #[derive(Clone)]
+        pub(crate) struct $key(libcrux_ml_dsa::$module::$encoded);
+
+        impl Zeroize for $key {
+            fn zeroize(&mut self) {
+                self.0.as_mut_slice().zeroize();
+            }
+        }
+
+        impl Swift for $params {
+            type Key = $key;
+
+            fn key(seed: [u8; 32]) -> $key {
+                $key(libcrux_ml_dsa::$module::generate_key_pair(seed).signing_key)
+            }
+
+            fn sign(key: &$key, context: &[u8], message: &[u8]) -> Option<Box<[u8]>> {
+                // All zeroes for the randomness is the deterministic
+                // variant of FIPS 204.
+                libcrux_ml_dsa::$module::sign(&key.0, message, context, [0; 32])
+                    .ok()
+                    .map(|signature| Box::from(signature.as_slice()))
+            }
+        }
+    };
+}
+
+swift!(MlDsa65, Key65, ml_dsa_65, MLDSA65SigningKey);
+swift!(ml_dsa::MlDsa87, Key87, ml_dsa_87, MLDSA87SigningKey);
+
 /// An ML-DSA secret key of parameter set `P`, ML-DSA-65 unless named,
 /// alone or as a composite's half. It does not hold its public key:
 /// whoever holds the secret keeps that, so that a composite does not hold
 /// the 30 KiB expanded key twice.
+///
+/// It signs with the faster of two implementations, and checks
+/// signatures with the other ([`LatticePublic`]): a signature the first
+/// got wrong fails there.
 #[derive(Clone)]
-pub(crate) struct LatticeSecret<P: MlDsaParams = MlDsa65> {
+pub(crate) struct LatticeSecret<P: Swift = MlDsa65> {
     seed: Zeroizing<[u8; 32]>,
     expanded: ml_dsa::ExpandedSigningKey<P>,
+    /// The same key, as the faster signer reads it.
+    swift: Zeroizing<P::Key>,
     /// FIPS 204's `tr`: the hash of the public key that every `μ` starts
     /// with.
     tr: [u8; 64],
 }
 
-impl<P: MlDsaParams> LatticeSecret<P> {
+impl<P: Swift> LatticeSecret<P> {
     /// The key whose seed, FIPS 204's `ξ`, is `seed`, and its public key.
     pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic<P>) {
         let expanded = ml_dsa::ExpandedSigningKey::<P>::from_seed(&seed.into());
@@ -100,6 +156,7 @@ impl<P: MlDsaParams> LatticeSecret<P> {
         let lattice = Self {
             seed: Zeroizing::new(seed),
             expanded,
+            swift: Zeroizing::new(P::key(seed)),
             tr,
         };
         (lattice, public)
@@ -115,8 +172,15 @@ impl<P: MlDsaParams> LatticeSecret<P> {
         self.sign_in(Context::Bare, message)
     }
 
-    /// The deterministic `ML-DSA.Sign` of `message` under `context`.
+    /// The deterministic `ML-DSA.Sign` of `message` under `context`: the
+    /// faster signer's, or this one's where that gave up.
     fn sign_in(&self, context: Context, message: &[u8]) -> Box<[u8]> {
+        P::sign(&self.swift, context.bytes(), message)
+            .unwrap_or_else(|| self.steady(context, message))
+    }
+
+    /// That signature as `ml_dsa` makes it.
+    fn steady(&self, context: Context, message: &[u8]) -> Box<[u8]> {
         let mut mu = [0; 64];
         Shake256::default()
             .chain(self.tr)
@@ -130,14 +194,14 @@ impl<P: MlDsaParams> LatticeSecret<P> {
     }
 }
 
-impl<P: MlDsaParams> PartialEq for LatticeSecret<P> {
+impl<P: Swift> PartialEq for LatticeSecret<P> {
     /// `ml_dsa` compares expanded keys in constant time.
     fn eq(&self, other: &Self) -> bool {
         self.expanded == other.expanded
     }
 }
 
-impl<P: MlDsaParams> Eq for LatticeSecret<P> {}
+impl<P: Swift> Eq for LatticeSecret<P> {}
 
 /// An ML-DSA public key of parameter set `P`, ML-DSA-65 unless named,
 /// with its FIPS 204 encoding. The key holds its expanded matrix (about
@@ -379,9 +443,10 @@ mod tests {
     use ml_dsa::MlDsa65;
 
     use super::{
-        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECALLED,
+        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECALLED, Swift,
         representative,
     };
+    use zeroize::Zeroize as _;
 
     #[test]
     fn a_key_decoded_lately_is_shared_until_others_push_it_out() {
@@ -473,6 +538,38 @@ mod tests {
             signature.encode().as_slice(),
             "the same bytes"
         );
+    }
+
+    /// Checks that the two signers of `P` make the same signatures under
+    /// both contexts, and that the public key checks them.
+    fn agree<P: Swift>() {
+        let (secret, public) = LatticeSecret::<P>::from_seed([5; 32]);
+        for context in [Context::Bare, Context::Composite] {
+            for message in 0_u8..16 {
+                let steady = secret.steady(context, &[message; 40]);
+                let swift = P::sign(&secret.swift, context.bytes(), &[message; 40]);
+                assert_eq!(swift.as_ref(), Some(&steady), "{context:?} {message}");
+                assert_eq!(secret.sign_in(context, &[message; 40]), steady, "signs so");
+                assert!(public.verify_in(context, &[message; 40], &steady), "checks");
+            }
+        }
+    }
+
+    #[test]
+    fn both_signers_make_the_same_signatures() {
+        agree::<MlDsa65>();
+        agree::<ml_dsa::MlDsa87>();
+    }
+
+    #[test]
+    fn the_faster_signer_s_key_is_wiped() {
+        let mut key = MlDsa65::key([6; 32]);
+        assert!(key.0.as_slice().iter().any(|byte| *byte != 0), "a key");
+        key.zeroize();
+        assert!(key.0.as_slice().iter().all(|byte| *byte == 0), "wiped");
+        let mut longer = ml_dsa::MlDsa87::key([6; 32]);
+        longer.zeroize();
+        assert!(longer.0.as_slice().iter().all(|byte| *byte == 0), "wiped");
     }
 
     #[test]

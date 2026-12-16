@@ -25,6 +25,7 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 oleaph-codec.workspace = true
 k256.workspace = true
+libcrux-ml-dsa.workspace = true
 ml-dsa.workspace = true
 p256.workspace = true
 sha2.workspace = true
