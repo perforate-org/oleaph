@@ -6,6 +6,7 @@ pub mod balance;
 pub mod endorse;
 pub mod follow;
 pub mod install;
+pub mod outcall;
 pub mod reap;
 pub mod record;
 pub mod report;

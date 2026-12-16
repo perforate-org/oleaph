@@ -35,7 +35,10 @@
 //!                          have only the namespace's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
 //!                          (a hundred million by default); a call that runs out fails and writes nothing
-//! apps                     every namespace with who writes it, the fuel of a call, and its apps with the digests of their versions
+//! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
+//!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
+//! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
+//!                          and its apps with the digests of their versions
 //! protection <name> checksummed
 //!                          have a cft namespace's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -102,7 +105,7 @@ use oleaph_raft::Backup;
 use oleaph_shard::Applied;
 use oleaph_shard::{Busy, NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, Fuel, Install, KvState, Outcome, WriteBatch, Writers};
+use oleaph_storage::{AppName, Destinations, Fuel, Install, KvState, Outcome, WriteBatch, Writers};
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
@@ -265,7 +268,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | apps \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -316,6 +319,10 @@ impl Command {
             ["fuel", name, fuel] => {
                 Self::Install(name.parse().ok()?, Installation::Fuel(fuel.parse().ok()?))
             }
+            ["outcalls", name, places @ ..] => Self::Install(
+                name.parse().ok()?,
+                Installation::Destinations(places.join(" ").parse().ok()?),
+            ),
             ["apps"] => Self::Apps,
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
@@ -1020,6 +1027,8 @@ pub enum Installation {
     Writers(Writers),
     /// The fuel a call in the namespace may burn.
     Fuel(Fuel),
+    /// Where the namespace's apps may call out to.
+    Destinations(Destinations),
 }
 
 /// Has the shards of the namespace `name` install `installation`.
@@ -1040,6 +1049,7 @@ async fn install(
         Installation::Removal(app) => Install::Removal(app),
         Installation::Writers(writers) => Install::Writers(writers),
         Installation::Fuel(fuel) => Install::Fuel(fuel),
+        Installation::Destinations(destinations) => Install::Destinations(destinations),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
         Ok(Installing::Installed(_)) => format!(
@@ -1056,7 +1066,8 @@ async fn install(
 }
 
 /// Every namespace's apps, each with the digest of its version, who may
-/// write the namespace, and the fuel a call in it may burn.
+/// write the namespace, the fuel a call in it may burn, and where its
+/// apps may call out to.
 async fn apps(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store) else {
         return no_meta();
@@ -1071,9 +1082,10 @@ async fn apps(store: &Store, ask: &Quic) -> String {
                     .map(|(app, digest)| format!("{app} {}", digest.hex()))
                     .collect();
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel",
+                    "{name} {} writes {} fuel calls {}",
                     registry.writers(id),
-                    registry.fuel(id)
+                    registry.fuel(id),
+                    registry.destinations(id)
                 ))
                 .chain(installed)
                 .collect::<Vec<String>>()
@@ -1327,6 +1339,24 @@ mod tests {
             ))
         );
         assert_eq!(Command::parse("fuel games lots"), None);
+        assert_eq!(
+            Command::parse("outcalls games api.example.com:443 [::1]:8080"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Destinations(
+                    "[::1]:8080 api.example.com:443".parse().unwrap()
+                )
+            ))
+        );
+        assert_eq!(
+            Command::parse("outcalls games none"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Destinations(oleaph_storage::Destinations::NONE)
+            ))
+        );
+        assert_eq!(Command::parse("outcalls games"), None);
+        assert_eq!(Command::parse("outcalls games Bad_Host"), None);
         assert_eq!(Command::parse("apps"), Some(Command::Apps));
         assert_eq!(Command::parse("install games Shop! shop.wasm"), None);
         assert_eq!(Command::parse("writers games some"), None);

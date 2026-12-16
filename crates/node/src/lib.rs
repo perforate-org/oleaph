@@ -42,7 +42,7 @@ use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{balance, endorse, follow, install, reap, report, split, sweep};
+use crate::chores::{balance, endorse, follow, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -90,6 +90,9 @@ pub enum NodeError {
     #[cfg(feature = "wasm")]
     #[error(transparent)]
     Wasm(#[from] oleaph_wasm::Unmade),
+    /// The client that sends an app's outcalls could not be made.
+    #[error(transparent)]
+    Outcalls(#[from] oleaph_http::Unmade),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -207,6 +210,10 @@ async fn keep_namespaces(store: &Store) {
 /// # Errors
 ///
 /// When the node cannot start, or the console fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the node's one loop: an arm per chore, which reads best in one place"
+)]
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let caller = secret.signing_key(KeyPurpose::Caller);
@@ -234,6 +241,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
+    let mut sending = outcall::Sending::new(oleaph_http::Sender::new(outcall::PATIENCE)?);
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -252,12 +260,12 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 flushes.next(&store, &quic).await;
                 continue;
             }
+            () = sending.look(&store) => continue,
             _ = reaps.tick() => {
                 // A value left unreaped is found again on the next pass.
                 let _proposed = reaping.next(&store).await;
                 continue;
             }
-
             _ = sweeps.tick() => {
                 // A sweep that did not finish is made again on the next one.
                 let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic).await;

@@ -17,7 +17,10 @@ hyper-util.workspace = true
 oleaph-client.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }

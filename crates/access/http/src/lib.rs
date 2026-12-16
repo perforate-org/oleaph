@@ -34,6 +34,7 @@
 
 mod answer;
 mod asked;
+mod outcall;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -52,6 +53,8 @@ use tokio::net::TcpListener;
 
 use crate::answer::Answer;
 use crate::asked::Asked;
+
+pub use outcall::{Sender, Unmade, is_public};
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;

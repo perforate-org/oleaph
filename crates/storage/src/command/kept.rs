@@ -18,6 +18,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::call::{Call, Digest, Kept};
+use crate::command::install::Destinations;
 use crate::command::install::{AppName, Fuel, Install, Writers};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
@@ -31,6 +32,7 @@ pub(crate) struct Procedures {
     apps: BTreeMap<AppName, Digest>,
     writers: Writers,
     fuel: Fuel,
+    destinations: Destinations,
     outbox: BTreeMap<OutcallId, Sent>,
 }
 
@@ -42,6 +44,7 @@ impl Procedures {
         apps: BTreeMap::new(),
         writers: Writers::Anyone,
         fuel: Fuel::DEFAULT,
+        destinations: Destinations::NONE,
         outbox: BTreeMap::new(),
     };
 
@@ -67,6 +70,11 @@ impl Procedures {
         self.fuel
     }
 
+    /// Where the shard's apps may call out to.
+    pub(crate) const fn destinations(&self) -> &Destinations {
+        &self.destinations
+    }
+
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.writers
@@ -90,6 +98,7 @@ impl Procedures {
             }
             Install::Writers(writers) => self.writers = writers,
             Install::Fuel(fuel) => self.fuel = fuel,
+            Install::Destinations(destinations) => self.destinations = destinations,
         }
     }
 
@@ -141,7 +150,8 @@ impl Procedures {
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
     /// name order, then who may write, as [`Writers`] encodes it, the
-    /// fuel of a call, and `count u32 | (id | sent)*` in id order.
+    /// fuel of a call, where apps may call out to, as [`Destinations`]
+    /// encodes them, and `count u32 | (id | sent)*` in id order.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -161,6 +171,9 @@ impl Procedures {
         }
         self.writers.encode(&mut buffer);
         self.fuel.encode(&mut buffer);
+        self.destinations
+            .encode(&mut buffer)
+            .map_err(io::Error::other)?;
         let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&outbox.to_le_bytes());
         for (id, sent) in &self.outbox {
@@ -202,6 +215,7 @@ impl Procedures {
         }
         let writers = Writers::decode(reader)?;
         let fuel = Fuel::decode(reader)?;
+        let destinations = Destinations::decode(reader)?;
         let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
@@ -218,6 +232,7 @@ impl Procedures {
             apps,
             writers,
             fuel,
+            destinations,
             outbox,
         })
     }

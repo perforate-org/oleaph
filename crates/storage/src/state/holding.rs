@@ -8,6 +8,7 @@ use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
+use crate::command::install::Destinations;
 use crate::command::install::{AppName, Fuel, Writers};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
@@ -86,6 +87,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn fuel(&self) -> Fuel {
         self.procedures.fuel()
+    }
+
+    /// Where the apps here may call out to.
+    #[must_use]
+    pub const fn destinations(&self) -> &Destinations {
+        self.procedures.destinations()
     }
 
     /// Who may write the keys here.

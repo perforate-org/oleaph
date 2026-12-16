@@ -464,8 +464,8 @@ fn malformed_states_are_rejected() {
         // burns at most a hundred million fuel.
         out.extend_from_slice(&[0; 25]);
         out.extend_from_slice(&100_000_000_u64.to_le_bytes());
-        // No outcalls awaited.
-        out.extend_from_slice(&[0; 4]);
+        // No destinations an app may call, and no outcalls awaited.
+        out.extend_from_slice(&[0; 8]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");

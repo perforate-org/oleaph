@@ -91,7 +91,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
     let apps = console.ask("apps", 1);
     assert!(
-        apps.starts_with("default anyone writes 100000000 fuel shop "),
+        apps.starts_with("default anyone writes 100000000 fuel calls none shop "),
         "{apps}"
     );
     // Only apps write the default namespace's shards, but not the meta
@@ -100,7 +100,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_until(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes 100000000 fuel shop "),
+        guarding.starts_with("default apps writes 100000000 fuel calls none shop "),
         "{guarding}"
     );
     std::thread::sleep(Duration::from_secs(6));
@@ -114,7 +114,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_until(&mut console, "fuel default 100", 1, "ok"));
     let starving = console.ask("apps", 1);
     assert!(
-        starving.starts_with("default apps writes 100 fuel shop "),
+        starving.starts_with("default apps writes 100 fuel calls none shop "),
         "{starving}"
     );
     let starved = http_until(addr, "GET", "/default/shop/echo?arg=a", "HTTP/1.1 422 ");
@@ -134,5 +134,90 @@ fn an_app_the_operator_installs_answers_http_requests() {
         "/default/shop/echo",
         "HTTP/1.1 404 ",
     ));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A server on this machine that answers one request with `price`, and
+/// hands back the request it read.
+fn price_server() -> (u16, std::thread::JoinHandle<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut asked = Vec::new();
+        let mut buffer = [0; 1024];
+        while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).unwrap();
+            asked.extend_from_slice(buffer.get(..read).unwrap());
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nprice")
+            .unwrap();
+        String::from_utf8(asked).unwrap()
+    });
+    (port, serving)
+}
+
+#[test]
+fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    let (port, serving) = price_server();
+    drop(ask_until(
+        &mut console,
+        &format!("install default shop {GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    drop(ask_until(
+        &mut console,
+        &format!("outcalls default 127.0.0.1:{port}"),
+        1,
+        "ok",
+    ));
+    let apps = console.ask("apps", 1);
+    assert!(
+        apps.starts_with(&format!(
+            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} shop "
+        )),
+        "{apps}"
+    );
+    // Once the shard installed the app and learned where it may call, the
+    // call asks; the leader sends, and the answer goes to `fetched`,
+    // which writes it under the call's prefix.
+    let target = format!("/default/shop/fetch?key=k&arg=http://127.0.0.1:{port}/price");
+    let asked = http_until(addr, "POST", &target, "HTTP/1.1 200 ");
+    assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    let started = Instant::now();
+    loop {
+        let taken = http(addr, "POST", "/default/shop/take?key=k", "");
+        if taken.ends_with("\r\n\r\nctx 200 price") {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{taken}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let request = serving.join().unwrap().to_ascii_lowercase();
+    assert!(request.starts_with("get /price http/1.1\r\n"), "{request}");
+    assert!(request.contains("idempotency-key: "), "{request}");
+    assert!(request.contains("accept: text/plain\r\n"), "{request}");
+    drop(ask_until(&mut console, "outcalls default none", 1, "ok"));
     assert!(console.quit().is_empty(), "nothing more");
 }
