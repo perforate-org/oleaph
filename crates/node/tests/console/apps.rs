@@ -96,8 +96,11 @@ fn an_app_the_operator_installs_answers_http_requests() {
     // shards had a round to switch, the meta shard still takes writes.
     drop(ask_until(&mut console, "writers default apps", 1, "ok"));
     std::thread::sleep(Duration::from_secs(6));
-    let set = http(addr, "POST", "/default/shop/set-get?key=k", "x");
-    assert!(set.ends_with("\r\n\r\nx"), "apps still write: {set}");
+    let guarded = http(addr, "POST", "/default/shop/set-get?key=k", "x");
+    assert!(
+        guarded.ends_with("\r\n\r\nx"),
+        "apps still write: {guarded}"
+    );
     drop(ask_until(&mut console, "uninstall default shop", 1, "ok"));
     drop(ask_until(&mut console, "writers default anyone", 1, "ok"));
     drop(http_until(
