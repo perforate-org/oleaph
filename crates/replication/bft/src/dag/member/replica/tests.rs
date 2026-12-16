@@ -881,3 +881,27 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
     assert_eq!(told(&follower).len(), 4);
     assert_eq!(follower.replica(1).listing(&listed).ok(), None, "taken");
 }
+
+#[test]
+fn a_replica_takes_in_what_its_transport_gathered_as_it_does_each_alone() {
+    let cluster = Cluster::new();
+    let mut waited = cluster.put(1, put(1, "a", b"1"));
+    assert!(poll(&mut waited).is_none());
+    // Every message on its way goes to the member it is for with the
+    // others for that member, until none is on its way.
+    for _ in 0..64 {
+        let flights: Vec<_> = cluster.net.flights.lock().drain(..).collect();
+        if flights.is_empty() {
+            break;
+        }
+        for node in 1..=4 {
+            let gathered = flights.iter().filter(|(_, to, _)| to.get() == node);
+            let gathered = gathered.map(|(from, _, message)| (*from, message.clone()));
+            cluster.replica(node).receive_all(gathered);
+        }
+    }
+    assert!(applied(&mut waited));
+    for node in 1..=4 {
+        assert_eq!(cluster.read(node, "a").as_deref(), Some(b"1".as_slice()));
+    }
+}
