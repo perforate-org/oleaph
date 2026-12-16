@@ -12,10 +12,11 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_bft::dag::{Config, Member};
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Config, Core, Directory, Disallowed, Domain, Endorsement,
-    Epoch, Granted, Ingress, Journal, LIFETIME, Ledger, Listing, Nonce, Order, Peers, Setting,
-    SignedIngress, Terms, Time,
+    Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement, Epoch,
+    Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress,
+    Terms, Time, Vouchers,
 };
 use oleaph_client::{Call, Reach as _, Reply, Request, Status};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -65,8 +66,7 @@ impl Directory for Itself {
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
         let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
         let committee = committee_of(&FIRST);
-        let vouchers =
-            |shard| oleaph_bft::Vouchers::new(committee.clone(), Domain::of(shard, &committee));
+        let vouchers = |shard| Vouchers::new(committee.clone(), Domain::of(shard, &committee));
         let peers = Peers::none()
             .with(here, vouchers(here))
             .with(SPLIT, vouchers(SPLIT));
@@ -113,6 +113,9 @@ fn committee_of(ids: &[u64]) -> Committee {
     Committee::new(voters).unwrap()
 }
 
+/// How long a member waits for the leaders of a round.
+const PACE: Pace = Pace::new(Duration::from_millis(500));
+
 /// The first committee: nodes 1 to 4.
 const FIRST: [u64; 4] = [1, 2, 3, 4];
 
@@ -128,38 +131,32 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         .collect();
     let node = NodeId::new(id);
     let home = dir.path().join(id.to_string());
-    let (journal, recovered) =
-        Journal::open(home.join("bft"), oleaph_wal::Options::default()).unwrap();
     let state = ShardState::new(
         Shard::whole(NamespaceId::DEFAULT, SHARD),
         KvState::default(),
     );
     let key = secret(id).signing_key(KeyPurpose::Consensus);
-    let config = Config::new(node, key, committee, domain);
+    let vouchers = Vouchers::new(committee, domain);
+    let config = Config::new(node, key, vouchers.clone(), Epoch::FIRST);
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()
-        .with(Setting::Peer(SHARD, config.vouchers()))
+        .with(Setting::Peer(SHARD, vouchers))
         .with(Setting::Follow(SHARD));
-    let ledger = Ledger::new(state)
-        .on(terms)
-        .listed(Arc::new(Itself))
-        .replay(&recovered, config.vouchers())
-        .unwrap();
-    let core = Core::recover(config, recovered);
+    let ledger = Ledger::new(state).on(terms).listed(Arc::new(Itself));
+    let options = oleaph_wal::Options::default();
+    let member = Member::open(home.join("bft"), options, config, ledger, PACE.rank()).unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
-    // Short LMS keys, so that members introduce new ones as they run.
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, births)
         .unwrap()
-        .forging(secret(id).mint(), oleaph_crypto::lms::Height::H5)
-        .start(core, journal, ledger, charter);
+        .start(member, charter, PACE);
     let replicas = Replicas::default();
     let taken = replicas.insert(SHARD, Arc::clone(&replica)).unwrap();
     assert_eq!(taken, Taken::New, "a replica of a shard it served none of");
-    let member = oleaph_raft::Member::new(node, secret(id)).at(endpoint.local_addr().unwrap());
+    let raft = oleaph_raft::Member::new(node, secret(id)).at(endpoint.local_addr().unwrap());
     let store = Store::open(
-        member,
+        raft,
         &home,
         oleaph_raft::Settings::default(),
         endpoint.transport(),
@@ -246,23 +243,6 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
     panic!("{key} never reached every replica");
 }
 
-/// Polls until every replica of `nodes` decided an LMS key of its own,
-/// which its node made.
-async fn introduced(nodes: &BTreeMap<u64, Node>) {
-    for _ in 0..500 {
-        if nodes.iter().all(|(id, node)| {
-            node.replica
-                .introductions()
-                .last(NodeId::new(*id))
-                .is_some()
-        }) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("a member never introduced a key");
-}
-
 /// How long the test may take: a broken replica hangs instead of
 /// failing. A view whose leader is down costs a timeout of a second or
 /// two.
@@ -345,7 +325,6 @@ async fn decides() {
     let client = client();
     put(&client, &nodes, 2, "a").await;
     everywhere(&nodes, "a").await;
-    introduced(&nodes).await;
 
     // One of four may fail: the other three go on deciding.
     drop(nodes.remove(&4));

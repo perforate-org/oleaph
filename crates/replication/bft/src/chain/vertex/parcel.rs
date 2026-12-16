@@ -57,8 +57,11 @@ pub struct Parcel {
 }
 
 impl Parcel {
-    /// How many bytes a parcel is at most: 1 MiB.
-    pub const LIMIT: usize = 1024 * 1024;
+    /// How many bytes a parcel is at most: 4 MiB, the bytes of commands
+    /// a member may have waiting to commit by default, so that the
+    /// largest goes when none of its others wait. It holds a chunk of
+    /// keys a shard hands another, with what proves it.
+    pub const LIMIT: usize = 4 * 1024 * 1024;
 
     /// The parcel of `bytes`.
     ///
@@ -112,14 +115,14 @@ mod tests {
     use crate::chain::vertex::{Batch, Command, Payload};
 
     #[test]
-    fn a_parcel_is_longer_than_a_batch_and_a_mebibyte_at_most() {
-        assert_eq!(Parcel::LIMIT, 1_048_576, "1 MiB");
+    fn a_parcel_is_longer_than_a_batch_and_four_mebibytes_at_most() {
+        assert_eq!(Parcel::LIMIT, 4_194_304, "4 MiB");
         let short = vec![7; Command::LIMIT];
         assert_eq!(Parcel::new(short), Err(NoParcel(Command::LIMIT)));
         let least = Parcel::new(vec![7; Command::LIMIT + 1]).unwrap();
         assert_eq!(least.as_bytes().len(), Command::LIMIT + 1);
         let most = Parcel::new(vec![7; Parcel::LIMIT]).unwrap();
-        assert_eq!(most.named().size(), 1_048_576);
+        assert_eq!(most.named().size(), 4_194_304);
         let long = vec![7; Parcel::LIMIT + 1];
         assert_eq!(Parcel::new(long), Err(NoParcel(Parcel::LIMIT + 1)));
     }

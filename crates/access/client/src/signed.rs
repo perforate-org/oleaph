@@ -9,9 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
-    DRIFT, Epoch, Grounds, Host, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Replica,
-    Settled, SignedBatch, SignedIngress, Time,
+    DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Settled,
+    SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
