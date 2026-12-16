@@ -425,7 +425,7 @@ impl Core {
 
     /// Moves on to the epoch that `succession` starts.
     fn adopt(&mut self, succession: Succession) {
-        self.config.committee = succession.change().committee().clone();
+        self.config.committee = succession.committee().clone();
         self.config.domain = succession.domain();
         self.eras.push(succession);
         self.reknow();
@@ -518,7 +518,7 @@ impl Core {
     /// Starts the epoch `succession` starts: afresh, in the first view of
     /// a committee of its own, with only the commands it holds kept.
     fn begin(&mut self, succession: Succession) {
-        self.tally = Tally::since(Some(succession.end().clone()));
+        self.tally = Tally::since(succession.end().cloned());
         self.adopt(succession);
         self.view = View::GENESIS;
         self.noted.clear();
@@ -571,6 +571,7 @@ impl Core {
         let Some((last, before)) = new.split_last() else {
             return Ok(None);
         };
+        let end = last.end().ok_or_else(|| Rejection::Unended(last.epoch()))?;
         // Every one checked before any is taken on.
         let today = Vouchers::new(self.config.committee.clone(), self.config.domain);
         let (_, after) = Succession::chain(&today, epoch, new.iter().copied())?;
@@ -582,10 +583,10 @@ impl Core {
         // Once the last committee certified a checkpoint of its own, the
         // state at the end may be gone: the replica takes the newer one.
         let newer = newest.filter(|certificate| {
-            certificate.verify(committee, domain).is_ok() && certificate.supersedes(last.end())
+            certificate.verify(committee, domain).is_ok() && certificate.supersedes(end)
         });
         Ok(Some(newer.map_or_else(
-            || Following::End(last.end().clone()),
+            || Following::End(end.clone()),
             |certificate| Following::Past(Box::new((*last).clone()), certificate.clone()),
         )))
     }

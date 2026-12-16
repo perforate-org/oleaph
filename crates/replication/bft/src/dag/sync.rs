@@ -66,6 +66,7 @@ const MANIFEST_TAG: u8 = 9;
 const CHUNK_TAG: u8 = 10;
 const SITS_TAG: u8 = 11;
 const SUCCEEDED_TAG: u8 = 12;
+const AWAITS_TAG: u8 = 13;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, and for a chunk.
@@ -111,6 +112,10 @@ pub enum Message {
     /// the next. It goes to a member that still sits in that epoch,
     /// before the state it is to take.
     Succeeded(Box<ChangeCertificate>),
+    /// The sender holds no state of the shard and can apply no block:
+    /// a receiver shows it the last state it holds whole
+    /// ([`Message::State`]).
+    Awaits,
 }
 
 impl Message {
@@ -230,6 +235,7 @@ impl Message {
                 out.write_all(&[SUCCEEDED_TAG])?;
                 change.encode(out)
             }
+            Self::Awaits => out.write_all(&[AWAITS_TAG]),
         }
     }
 
@@ -287,6 +293,7 @@ impl Message {
             }
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
             SUCCEEDED_TAG => Self::Succeeded(Box::new(ChangeCertificate::decode(&mut reader)?)),
+            AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -365,7 +372,8 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
         | Message::Manifest(..)
         | Message::Chunk(..)
         | Message::Sits(_)
-        | Message::Succeeded(_) => Vec::new(),
+        | Message::Succeeded(_)
+        | Message::Awaits => Vec::new(),
         Message::Want(names) => names
             .iter()
             .filter_map(|name| core.block(*name))

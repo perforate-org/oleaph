@@ -12,6 +12,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 
 use super::Config;
+use crate::attest::Certificate;
+use crate::checkpoint::Succession;
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::dag::ledger::Scores;
 use crate::rejection::Rejection;
@@ -65,6 +67,13 @@ impl Handover {
     #[must_use]
     pub const fn change(&self) -> &ChangeCertificate {
         &self.change
+    }
+
+    /// How the epoch began, as `entered` shows it: headers its
+    /// committee signed in its domain.
+    #[must_use]
+    pub fn succession(&self, entered: Certificate) -> Succession {
+        Succession::entered(self.change.clone(), self.vouchers.domain(), entered)
     }
 
     /// Whether `node` sits in the epoch's committee.

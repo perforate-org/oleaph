@@ -39,10 +39,9 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
 use crate::chain::vertex::{Applied, Block, BlockHeader};
-use crate::checkpoint::Height;
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
-use crate::view::Time;
+use crate::view::{Height, Time};
 use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
 
 /// The headers of blocks, one of each author, that say their authors

@@ -381,7 +381,7 @@ impl Inner {
     fn committee(&self) -> &Committee {
         self.leap
             .as_ref()
-            .map_or_else(|| self.core.committee(), |leap| leap.change().committee())
+            .map_or_else(|| self.core.committee(), |leap| leap.committee())
     }
 
     /// Takes in the manifest of the state it catches up to, and the
@@ -491,12 +491,7 @@ impl Inner {
             Ok(Some(Following::Past(succession, newest))) => {
                 // Left out of that epoch's committee, it has nothing to
                 // take.
-                if succession
-                    .change()
-                    .committee()
-                    .key(self.core.node())
-                    .is_none()
-                {
+                if succession.committee().key(self.core.node()).is_none() {
                     self.halt(Health::Retired(succession.epoch()));
                     return;
                 }

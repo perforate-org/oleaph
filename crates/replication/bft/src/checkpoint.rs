@@ -34,6 +34,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
 
+use crate::attest::Certificate;
 use crate::chain::vote::BlockId;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
@@ -497,15 +498,34 @@ impl CheckpointCertificate {
 
 /// How an epoch succeeded the one before.
 ///
-/// It holds the change that epoch's committee made, and the checkpoint it
-/// certified at the block that holds the change, which ends it. The next
-/// epoch starts from that state, in the domain the checkpoint names.
+/// It holds the change that epoch's committee made, and what shows the
+/// change is the one that ended it, since a committee may consent to
+/// more than one: either the checkpoint it certified at the block that
+/// holds the change, or headers that more than `f` members of the
+/// committee the change starts signed in the domain it leads to. A
+/// member signs there only once the change ended the epoch before, and
+/// a committee a quorum consented to has no more than `f` that lie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
     change: ChangeCertificate,
-    end: CheckpointCertificate,
+    shown: Shown,
     domain: Domain,
 }
+
+/// What shows that a change ended its epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shown {
+    /// The committee before certified the state the epoch ended in.
+    Ended(CheckpointCertificate),
+    /// Members of the committee after signed headers in its domain.
+    Entered(Certificate),
+}
+
+/// The byte that says a succession shows the end of the epoch before.
+const ENDED: u8 = 1;
+
+/// The byte that says a succession shows headers of the epoch it starts.
+const ENTERED: u8 = 2;
 
 impl Succession {
     /// The epoch `change` starts after `end`, unless `end` says no epoch
@@ -515,10 +535,21 @@ impl Succession {
         match end.boundary() {
             Boundary::Ends(domain) => Some(Self {
                 change,
-                end,
+                shown: Shown::Ended(end),
                 domain,
             }),
             Boundary::Within => None,
+        }
+    }
+
+    /// The epoch `change` starts, decided in `domain`, which the
+    /// headers of `entered` show its committee went on to.
+    #[must_use]
+    pub const fn entered(change: ChangeCertificate, domain: Domain, entered: Certificate) -> Self {
+        Self {
+            change,
+            shown: Shown::Entered(entered),
+            domain,
         }
     }
 
@@ -534,15 +565,25 @@ impl Succession {
         &self.change
     }
 
+    /// The committee it starts.
+    #[must_use]
+    pub const fn committee(&self) -> &Committee {
+        self.change.committee()
+    }
+
     /// Where each member of the committee it starts is.
     pub(crate) fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
         self.change.peers()
     }
 
-    /// The state the epoch starts from.
+    /// The state the epoch starts from, if the committee before
+    /// certified it.
     #[must_use]
-    pub const fn end(&self) -> &CheckpointCertificate {
-        &self.end
+    pub const fn end(&self) -> Option<&CheckpointCertificate> {
+        match &self.shown {
+            Shown::Ended(end) => Some(end),
+            Shown::Entered(_) => None,
+        }
     }
 
     /// The domain the epoch decides in.
@@ -558,13 +599,16 @@ impl Succession {
     }
 
     /// Checks that the epoch before, `epoch` decided by `committee` in
-    /// `domain`, made the change and certified its end, and that the end
-    /// leads where the change does.
+    /// `domain`, made the change, that the change leads to the domain it
+    /// names, and that what it shows is that committee's end of its
+    /// epoch there, or the next committee's headers in it.
     ///
     /// # Errors
     ///
-    /// When the change or the checkpoint is not that committee's, or the
-    /// checkpoint names another domain.
+    /// When the change is not that committee's, or leads to another
+    /// domain, or the checkpoint is not that committee's, or the headers
+    /// are not those of more than `f` members of the committee it
+    /// starts.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -572,11 +616,13 @@ impl Succession {
         epoch: Epoch,
     ) -> Result<(), Rejection> {
         self.change.verify(committee, domain, epoch)?;
-        self.end.verify(committee, domain)?;
         if domain.next(&self.change) != self.domain {
             return Err(Rejection::Unended(self.epoch()));
         }
-        Ok(())
+        match &self.shown {
+            Shown::Ended(end) => end.verify(committee, domain),
+            Shown::Entered(entered) => entered.verify(self.change.committee(), self.domain),
+        }
     }
 
     /// Who decides after `successions`, and the epoch they decide, from
@@ -603,14 +649,26 @@ impl Succession {
         Ok((at, deciding))
     }
 
-    /// Writes the change, then the checkpoint that ends the epoch before.
+    /// Writes the change, then a byte that says what it shows, and that:
+    /// the checkpoint that ends the epoch before, or the domain the
+    /// change leads to and the headers signed in it.
     ///
     /// # Errors
     ///
     /// When a part is too long for its prefix, or `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
-        self.end.encode(out)
+        match &self.shown {
+            Shown::Ended(end) => {
+                out.write_all(&[ENDED])?;
+                end.encode(out)
+            }
+            Shown::Entered(entered) => {
+                out.write_all(&[ENTERED])?;
+                out.write_all(self.domain.as_bytes())?;
+                entered.encode(out)
+            }
+        }
     }
 
     /// Reads what [`Succession::encode`] wrote.
@@ -621,8 +679,22 @@ impl Succession {
     /// no epoch.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let change = ChangeCertificate::decode(reader)?;
-        let end = CheckpointCertificate::decode(reader)?;
-        Self::new(change, end).ok_or(DecodeError::Invalid)
+        match reader.read::<u8>()? {
+            ENDED => {
+                let end = CheckpointCertificate::decode(reader)?;
+                Self::new(change, end).ok_or(DecodeError::Invalid)
+            }
+            ENTERED => {
+                let domain = Domain::new(reader.read()?);
+                let entered = Certificate::decode(reader)?;
+                Ok(Self {
+                    change,
+                    shown: Shown::Entered(entered),
+                    domain,
+                })
+            }
+            _ => Err(DecodeError::Invalid),
+        }
     }
 }
 
@@ -968,11 +1040,12 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
 
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
-
+    use oleaph_crypto::merkle::Digest;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Version, WriteBatch};
 
@@ -980,6 +1053,9 @@ mod tests {
         Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Own,
         Share, StateRoot, Succession, Tally, Verdict,
     };
+    use crate::attest::Certificate;
+    use crate::chain::header::Round;
+    use crate::chain::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::chain::vote::BlockId;
     use crate::committee::{Domain, Vouchers};
     use crate::core::Effects;
@@ -987,7 +1063,7 @@ mod tests {
         DOMAIN, certify, change_to, committee, key, succession_in, succession_to, vouchers,
     };
     use crate::rejection::Rejection;
-    use crate::view::{Epoch, View};
+    use crate::view::{Epoch, Time, View};
 
     fn checkpoint(height: u64, root: u8) -> Checkpoint {
         Checkpoint::new(
@@ -1101,6 +1177,88 @@ mod tests {
             Succession::decode(&mut reader).unwrap(),
             succession,
             "round trip"
+        );
+    }
+
+    /// Headers the members `authors` signed in `domain`, each saying it
+    /// applied the same ledger.
+    fn headers(domain: Domain, authors: &[u64]) -> Certificate {
+        let applied = Applied::new(Height::new(4), Digest::new([7; 32]));
+        let refs = BTreeSet::new();
+        let blocks: Vec<Block> = authors
+            .iter()
+            .map(|author| {
+                let origin = Origin::new(
+                    NodeId::new(*author),
+                    Epoch::new(1),
+                    Round::new(2),
+                    Time::new(5),
+                );
+                let said = Attested::new(applied, applied);
+                let header = BlockHeader::new(origin, &refs, Claims::NONE, Payload::Empty, said);
+                Block::sign(&key(*author), domain, header, refs.clone())
+            })
+            .collect();
+        Certificate::of(applied, &blocks)
+    }
+
+    #[test]
+    fn a_succession_is_the_committee_after_its_word_too() {
+        let change = change_to(1, &[1, 2, 3, 4]);
+        let next = DOMAIN.next(&change);
+        let succession = Succession::entered(change.clone(), next, headers(next, &[2, 3]));
+        assert_eq!(succession.domain(), next, "where the change leads");
+        assert_eq!(succession.end(), None, "no checkpoint ends the epoch");
+        assert_eq!(
+            succession.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Ok(()),
+            "two of the four it starts signed there"
+        );
+        assert_eq!(
+            Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
+            Ok((Epoch::new(1), succession.vouchers())),
+            "it leads on as one a checkpoint ends"
+        );
+        let alone = Succession::entered(change.clone(), next, headers(next, &[2]));
+        assert_eq!(
+            alone.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Err(Rejection::Short { have: 1, need: 2 }),
+            "one member's word"
+        );
+        let before = Succession::entered(change.clone(), next, headers(DOMAIN, &[2, 3]));
+        assert_eq!(
+            before.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Err(Rejection::Forged(NodeId::new(2))),
+            "headers of the epoch before show nothing"
+        );
+        let other = Domain::new([3; 32]);
+        let elsewhere = Succession::entered(change, other, headers(other, &[2, 3]));
+        assert_eq!(
+            elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Err(Rejection::Unended(Epoch::new(1))),
+            "a domain the change does not lead to"
+        );
+
+        let mut bytes = Vec::new();
+        succession.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(
+            Succession::decode(&mut reader).unwrap(),
+            succession,
+            "round trip"
+        );
+        reader.finish().unwrap();
+        let which = bytes.len() - {
+            let mut rest = vec![0];
+            rest.extend(next.as_bytes());
+            headers(next, &[2, 3]).encode(&mut rest).unwrap();
+            rest.len()
+        };
+        bytes[which] = 3;
+        assert_eq!(
+            Succession::decode(&mut Reader::new(&bytes)),
+            Err(DecodeError::Invalid),
+            "neither kind"
         );
     }
 

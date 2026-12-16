@@ -282,7 +282,8 @@ impl Transfer {
             | Message::Need(_)
             | Message::Part(..)
             | Message::Sits(_)
-            | Message::Succeeded(_) => {}
+            | Message::Succeeded(_)
+            | Message::Awaits => {}
         }
         self.asks()
     }

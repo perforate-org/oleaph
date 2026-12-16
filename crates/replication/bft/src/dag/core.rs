@@ -651,6 +651,14 @@ impl Core {
         })
     }
 
+    /// The members that made the blocks of `subdag`, of those blocks
+    /// this member holds: all of them, as for [`Core::commands`].
+    #[must_use]
+    pub fn authors(&self, subdag: &Subdag) -> BTreeSet<NodeId> {
+        let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
+        blocks.map(|block| block.header().author()).collect()
+    }
+
     /// The blocks `author` made in `round` that this member took in:
     /// more than one if the author made two of a round.
     pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = &Block> {
