@@ -252,3 +252,48 @@ fn a_shard_runs_a_component_it_kept_without_its_body() {
     );
     assert_eq!(apply(&mut state, 3, bare()), called(3, b"a"), "kept");
 }
+
+#[test]
+fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
+    let stamina: oleaph_data::Map<String, i64> = oleaph_data::Map::named("stamina");
+    let alice = "alice".to_owned();
+    let mut state = KvState::default();
+    let written = state
+        .apply(
+            Version::new(1),
+            Command::Kv(oleaph_storage::WriteBatch::new().put(stamina.key(&alice), b"25".to_vec())),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(written, Outcome::Committed(Version::new(1)));
+    let spend = |cost: &str| {
+        Call::procedure(
+            Digest::of(GUEST),
+            b"stamina".to_vec(),
+            vec![stamina.prefix().to_vec()],
+            vec![b"alice".to_vec(), cost.as_bytes().to_vec()],
+        )
+        .with_body(GUEST.to_vec())
+    };
+    assert_eq!(apply(&mut state, 2, spend("10")), called(2, b"15"));
+    assert_eq!(
+        apply(&mut state, 3, spend("20")),
+        called(3, b"not enough stamina"),
+        "fails, and writes nothing"
+    );
+    let held = state
+        .get(&stamina.key(&alice))
+        .unwrap_or_else(|never| match never {})
+        .map(std::borrow::Cow::into_owned);
+    assert_eq!(held, Some(b"15".to_vec()), "what a client reads");
+    let elsewhere = Call::procedure(
+        Digest::of(GUEST),
+        b"stamina".to_vec(),
+        vec![b"other".to_vec()],
+        vec![b"alice".to_vec(), b"1".to_vec()],
+    );
+    assert_eq!(
+        apply(&mut state, 4, elsewhere),
+        called(4, b"refused: the call declares no prefix of the key"),
+        "a map it does not declare"
+    );
+}

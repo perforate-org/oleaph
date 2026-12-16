@@ -120,6 +120,11 @@ ael.Component("wasm") {
     statement = "Components of the oleaph:db world, run in a new instance per call as a shard applies it, metered by fuel, alike on every replica."
 }
 
+ael.Component("procedure") {
+    title = "Procedures in Rust"
+    statement = "Write Wasm procedures with the typed maps clients use: queries read, updates also write, and the component exports one entry."
+}
+
 ael.Component("sdk") {
     title = "Typed data API"
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
@@ -222,6 +227,7 @@ impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**"
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
+impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }

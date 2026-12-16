@@ -1,0 +1,104 @@
+//! OleaphDB procedures in Rust.
+//!
+//! A procedure runs inside the database, as a shard applies a call: on
+//! every replica alike, on the keys under the prefixes the call declares,
+//! and its writes apply together or, when it fails, not at all. This
+//! crate builds one into a Wasm component of the `oleaph:db` world.
+//!
+//! It reads and writes the same [`Map`]s a client does, laid out as
+//! `oleaph-data` says, so what one writes the other reads. A procedure
+//! is a [`Query`], which only reads, or an [`Update`], which also writes;
+//! a call that may not write is refused every write.
+//!
+//! ```no_run
+//! use oleaph_procedure::{Call, Failed, Map, Procedures};
+//!
+//! struct Game;
+//!
+//! fn stamina() -> Map<String, i64> {
+//!     Map::named("stamina")
+//! }
+//!
+//! impl Procedures for Game {
+//!     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
+//!         let player = call.text(0)?;
+//!         match call.name() {
+//!             // Spends 10 stamina when the player has that much.
+//!             "spend" => {
+//!                 let mut update = call.update();
+//!                 let left = update.get(&stamina(), &player)?.unwrap_or(0);
+//!                 if left < 10 {
+//!                     return Err(Failed::with("not enough stamina"));
+//!                 }
+//!                 Ok(update.add(&stamina(), &player, -10)?.to_string().into_bytes())
+//!             }
+//!             _ => Err(Failed::with("no such procedure")),
+//!         }
+//!     }
+//! }
+//!
+//! oleaph_procedure::procedures!(Game);
+//! ```
+//!
+//! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
+//! module a component with `wasm-tools component new`.
+
+mod call;
+mod error;
+
+#[doc(hidden)]
+#[expect(
+    clippy::exhaustive_enums,
+    clippy::mem_forget,
+    clippy::same_length_and_capacity,
+    clippy::too_many_arguments,
+    reason = "wit-bindgen generates this code, which lends and takes back the guest's memory"
+)]
+pub mod __bindings {
+    wit_bindgen::generate!({
+        path: "../wasm/wit",
+        world: "procedures",
+        pub_export_macro: true,
+        export_macro_name: "__export",
+        default_bindings_module: "oleaph_procedure::__bindings",
+    });
+}
+
+pub use call::{Call, Query, Update};
+pub use error::{Error, Failed, Refusal};
+pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
+
+/// A component's procedures: each call runs [`Procedures::call`] in a new
+/// instance, so it keeps nothing between calls but what it writes.
+pub trait Procedures {
+    /// Runs the procedure `call` names: its reply, or why it failed, and
+    /// then none of its writes apply.
+    ///
+    /// # Errors
+    ///
+    /// Whatever it fails with, which the caller gets as the call's error.
+    fn call(call: Call) -> Result<Vec<u8>, Failed>;
+}
+
+/// Exports `$procedures`, a type that implements [`Procedures`], as the
+/// component's procedures. A component exports one.
+#[macro_export]
+macro_rules! procedures {
+    ($procedures:ty) => {
+        #[doc(hidden)]
+        struct __OleaphProcedures;
+
+        impl $crate::__bindings::Guest for __OleaphProcedures {
+            fn call(
+                name: ::std::string::String,
+                prefixes: ::std::vec::Vec<::std::vec::Vec<u8>>,
+                args: ::std::vec::Vec<::std::vec::Vec<u8>>,
+            ) -> ::std::result::Result<::std::vec::Vec<u8>, ::std::vec::Vec<u8>> {
+                <$procedures as $crate::Procedures>::call($crate::Call::__new(name, prefixes, args))
+                    .map_err($crate::Failed::into_bytes)
+            }
+        }
+
+        $crate::__bindings::__export!(__OleaphProcedures);
+    };
+}

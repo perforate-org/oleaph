@@ -41,6 +41,7 @@ oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
 oleaph-client = { path = "crates/access/client" }
 oleaph-data = { path = "crates/access/data" }
+oleaph-procedure = { path = "crates/procedures/guest" }
 oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
 oleaph-history = { path = "crates/checks/history" }
@@ -85,6 +86,7 @@ mlua = { version = "0.12", features = ["lua51", "vendored"] }
 wasmtime = { version = "51.0.1", default-features = false, features = ["async", "component-model", "cranelift", "pooling-allocator", "runtime", "std"] }
 sha1_smol = "1"
 thiserror = "2.0.17"
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
 criterion = "0.8"
 tempfile = "3.20"
 proptest = "1.7"
