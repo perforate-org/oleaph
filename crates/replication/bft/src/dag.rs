@@ -685,13 +685,21 @@ impl Dag {
             .or_else(|| self.passed(slot, rota, tolerance).then_some(Claim::Skip))
     }
 
-    /// `block` and every block it reaches through references.
-    fn history(&self, block: BlockId) -> BTreeSet<BlockId> {
+    /// `block` and every block it reaches through references to blocks
+    /// that `within` holds.
+    ///
+    /// A block refers only to blocks of earlier rounds, and where a
+    /// reference says its block lies is checked as the block comes in:
+    /// a walk that leaves out the blocks under a round, or those a
+    /// sub-DAG took with all they reach, misses none above them, and
+    /// does not cross the whole DAG each time.
+    fn history(&self, block: BlockId, within: impl Fn(Cited) -> bool) -> BTreeSet<BlockId> {
         let mut reached = BTreeSet::from([block]);
         let mut front = vec![block];
         while let Some(id) = front.pop() {
-            let refs = self.blocks.get(&id).into_iter().flat_map(Header::refs);
-            front.extend(refs.filter(|to| reached.insert(*to)));
+            let refs = self.blocks.get(&id).into_iter().flat_map(Header::cited);
+            let further = refs.filter(|to| within(*to) && reached.insert(to.id()));
+            front.extend(further.map(Cited::id));
         }
         reached
     }
