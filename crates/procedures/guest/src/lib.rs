@@ -45,10 +45,12 @@
 
 mod call;
 mod error;
+mod outcall;
 
 #[doc(hidden)]
 #[expect(
     clippy::exhaustive_enums,
+    clippy::exhaustive_structs,
     clippy::mem_forget,
     clippy::same_length_and_capacity,
     clippy::too_many_arguments,
@@ -67,6 +69,7 @@ pub mod __bindings {
 pub use call::{Call, Query, Update};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
+pub use outcall::{Answer, Method, Request, Response, Unanswered};
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.

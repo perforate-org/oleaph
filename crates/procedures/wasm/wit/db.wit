@@ -40,12 +40,55 @@ interface clock {
   now: func() -> u64;
 }
 
+/// Calls out of the shard, to HTTP servers.
+///
+/// A call never waits on the world outside: it asks for a request, which
+/// the shard sends once the call's writes apply, and the answer comes
+/// later as a call of the procedure the request names, of the same app,
+/// on every replica alike. That call declares the request's prefixes and
+/// is given `context`, then a status: `0` and the status code in two
+/// bytes, big-endian, then the body and each header's name and value in
+/// turn for an answer; or a byte that tells why there was none: `1` the
+/// server did not answer in time, `2` the namespace does not let its apps
+/// call there, `3` the answer was larger than `limit`, `4` it could not be
+/// sent or read. Only a call of an app may call out.
+interface outcalls {
+  enum method { get, head, post, put, patch, delete }
+
+  record request {
+    method: method,
+    url: string,
+    headers: list<tuple<string, list<u8>>>,
+    body: list<u8>,
+    /// The most bytes the answer's body may hold.
+    limit: u32,
+    /// The procedure of the same app that takes the answer.
+    handler: string,
+    /// The prefixes of the keys the handler declares.
+    prefixes: list<list<u8>>,
+    /// What the handler is given along with the answer.
+    context: list<u8>,
+  }
+
+  /// Why the host refused to send a request.
+  enum refusal {
+    /// The call may not write, so may not call out: it runs as a query.
+    read-only,
+  }
+
+  /// Asks for `request` once the call's writes apply, with the
+  /// `Idempotency-Key` the shard gives it: a server may get it more than
+  /// once.
+  send: func(request: request) -> result<_, refusal>;
+}
+
 /// A component of procedures: each call runs one in a new instance, on
 /// every replica of the shard alike, so it keeps nothing between calls
 /// but what it writes.
 world procedures {
   import keys;
   import clock;
+  import outcalls;
 
   /// Runs the procedure `name` with the prefixes it declares and its
   /// arguments: its reply, or why it failed, and then none of its

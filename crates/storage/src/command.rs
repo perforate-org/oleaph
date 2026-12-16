@@ -6,6 +6,7 @@ pub(crate) mod call;
 pub(crate) mod install;
 pub(crate) mod kept;
 pub(crate) mod library;
+pub(crate) mod outcall;
 pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;
@@ -15,6 +16,7 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::command::batch::WriteBatch;
 use crate::command::call::Call;
 use crate::command::install::Install;
+use crate::command::outcall::Outcalled;
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
@@ -48,6 +50,9 @@ pub enum Command {
     /// A change to the apps the shard has installed, or to who may write
     /// its keys.
     Install(Install),
+    /// The answer to an outcall the shard awaits, for the procedure that
+    /// takes it.
+    Outcalled(Outcalled),
 }
 
 /// A [`Command`] together with its log payload, ready to be committed.
@@ -102,6 +107,7 @@ const KIND_COLLECT: u8 = 5;
 const KIND_SCRIPT: u8 = 6;
 const KIND_CALL: u8 = 7;
 const KIND_INSTALL: u8 = 8;
+const KIND_OUTCALLED: u8 = 9;
 
 impl Command {
     /// Whether everything the command reads or writes is in `span` of
@@ -117,7 +123,10 @@ impl Command {
             Self::Prepare(prepare) => prepare.fits(namespace, span),
             Self::Script(script) => script.fits(span),
             Self::Call(call) => call.fits(span),
-            Self::Decide(_) | Self::Collect(_) | Self::Install(_) => true,
+            // An answer runs on the shard that awaits it, which holds the
+            // keys its handler declares: a split leaves the outcall with
+            // the half that holds the first of them.
+            Self::Decide(_) | Self::Collect(_) | Self::Install(_) | Self::Outcalled(_) => true,
         }
     }
 
@@ -134,7 +143,8 @@ impl Command {
             | Self::Prepare(_)
             | Self::Decide(_)
             | Self::Collect(_)
-            | Self::Install(_) => None,
+            | Self::Install(_)
+            | Self::Outcalled(_) => None,
         }
     }
 
@@ -142,7 +152,8 @@ impl Command {
     /// write batch, as [`WriteBatch`] encodes it, kind 2 a transaction,
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
-    /// kind 7 a [`Call`] and kind 8 an [`Install`].
+    /// kind 7 a [`Call`], kind 8 an [`Install`] and kind 9 an
+    /// [`Outcalled`].
     ///
     /// # Errors
     ///
@@ -208,6 +219,10 @@ impl Command {
                 payload.push(KIND_INSTALL);
                 install.encode(&mut payload)?;
             }
+            Self::Outcalled(outcalled) => {
+                payload.push(KIND_OUTCALLED);
+                outcalled.encode(&mut payload)?;
+            }
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::BatchTooLarge);
@@ -239,6 +254,7 @@ impl Command {
             KIND_SCRIPT => Self::Script(Script::decode(&mut reader)?),
             KIND_CALL => Self::Call(Call::decode(&mut reader)?),
             KIND_INSTALL => Self::Install(Install::decode(&mut reader)?),
+            KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

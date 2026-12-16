@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Call, Error, Failed, Map, Procedures, Raw, Refusal};
+use oleaph_procedure::{Answer, Call, Error, Failed, Map, Method, Procedures, Raw, Refusal, Request};
 
 struct Guest;
 
@@ -141,6 +141,28 @@ impl Procedures for Guest {
             "nan" => {
                 let zero = core::hint::black_box(0.0_f64);
                 Ok((zero / zero).to_bits().to_be_bytes().to_vec())
+            }
+            // Asks for a GET of the first argument, whose answer goes to
+            // `fetched` with the call's prefixes and the context `ctx`.
+            "fetch" => {
+                let url = call.text(0)?;
+                let request = Request::new(Method::Get, &url, 1024, "fetched")
+                    .header("accept", b"text/plain")
+                    .prefixes(call.prefixes().to_vec())
+                    .context(b"ctx".to_vec());
+                let mut update = call.update();
+                replied(update.call_out(request).map(|()| b"asked".to_vec()))
+            }
+            // Takes an answer: writes the status and the body, or why there
+            // was none, to the prefix's key.
+            "fetched" => {
+                let answer = Answer::of(call.args())?;
+                let said = match &answer.fetched {
+                    Ok(response) => [answer.context, b" ", response.status.to_string().as_bytes(), b" ", response.body].concat(),
+                    Err(unanswered) => [answer.context, b" ", format!("{unanswered:?}").as_bytes()].concat(),
+                };
+                let mut update = call.update();
+                replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
             }
             // Runs until its fuel ends.
             "spin" => loop {

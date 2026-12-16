@@ -4,8 +4,9 @@ use std::ops::{Deref, RangeBounds};
 
 use oleaph_data::{Counter, Key, Map, Value};
 
-use crate::__bindings::oleaph::db::{clock, keys};
+use crate::__bindings::oleaph::db::{clock, keys, outcalls};
 use crate::error::{Error, Failed, Refusal};
+use crate::outcall::Request;
 
 /// A call of a procedure: its name, the prefixes it declares, and its
 /// arguments.
@@ -198,6 +199,18 @@ impl Update<'_> {
         by: i64,
     ) -> Result<i64, Error> {
         Ok(keys::add(&map.key(key), by).map_err(Refusal::from)?)
+    }
+
+    /// Asks for `request` once the call's writes apply: its answer comes
+    /// later, as a call of the procedure it names. A server may get it
+    /// more than once, with the same `Idempotency-Key`.
+    ///
+    /// # Errors
+    ///
+    /// When the call may not write.
+    pub fn call_out(&mut self, request: Request) -> Result<(), Error> {
+        outcalls::send(&request.into_inner()).map_err(|_read_only| Refusal::ReadOnly)?;
+        Ok(())
     }
 }
 

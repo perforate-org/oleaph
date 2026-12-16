@@ -3,7 +3,9 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::command::call::Digest;
-use crate::command::install::{Fuel, Install};
+use crate::command::install::{AppName, Fuel, Install};
+use crate::command::outcall::{Method, Outcall, OutcallId};
+use crate::version::Version;
 
 proptest! {
     #[test]
@@ -69,6 +71,7 @@ fn an_app_of_a_body_not_kept_does_not_decode() {
     out.extend_from_slice(Digest::of(b"x").bytes());
     out.push(0);
     out.extend_from_slice(&Fuel::DEFAULT.get().to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
     assert_eq!(
         Procedures::decode(&mut Reader::new(&out)),
         Err(DecodeError::Invalid)
@@ -88,7 +91,7 @@ fn apps_out_of_order_do_not_decode() {
     procedures.encode(&mut out).unwrap();
     let decoded = Procedures::decode(&mut Reader::new(&out)).unwrap();
     assert_eq!(decoded, procedures, "kept in order");
-    let at = out.len() - 9 - 2 * (4 + 1 + 20);
+    let at = out.len() - 13 - 2 * (4 + 1 + 20);
     let (first, second) = (at, at + 25);
     let mut swapped = out.clone();
     swapped[first + 4] = b'b';
@@ -125,4 +128,60 @@ fn a_shard_burns_the_fuel_installed_last() {
     );
     let (_, kept) = procedures.resolve(&call).unwrap();
     assert_eq!((kept.fuel(), kept.body()), (Fuel::new(7), None));
+}
+
+#[test]
+fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
+    let mut procedures = Procedures::EMPTY;
+    let asked = |prefix: &[u8]| {
+        Outcall::new(Method::Get, "https://x", 1, b"h").with_prefixes(vec![prefix.to_vec()])
+    };
+    procedures.send(
+        Version::new(3),
+        &"shop".parse::<AppName>().unwrap(),
+        vec![asked(b"a"), asked(b"m")],
+    );
+    procedures.send(
+        Version::new(4),
+        &"cart".parse::<AppName>().unwrap(),
+        vec![Outcall::new(Method::Get, "", 1, b"h")],
+    );
+    let ids: Vec<OutcallId> = procedures.outbox().map(|(id, _)| id).collect();
+    let (first, second, third) = (
+        OutcallId::new(Version::new(3), 0),
+        OutcallId::new(Version::new(3), 1),
+        OutcallId::new(Version::new(4), 0),
+    );
+    assert_eq!(ids, [first, second, third]);
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&out)),
+        Ok(procedures.clone())
+    );
+    let mut low = procedures.clone();
+    let high = low.split_off(b"m");
+    let awaited = |half: &Procedures| half.outbox().map(|(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(awaited(&low), [first, third], "below the split, or no keys");
+    assert_eq!(awaited(&high), [second]);
+    let taken = procedures.answered(second).unwrap();
+    assert_eq!(taken.app().as_str(), "shop");
+    assert_eq!(procedures.answered(second), None, "once");
+    let mut one = Procedures::EMPTY;
+    one.send(
+        Version::new(1),
+        &"shop".parse::<AppName>().unwrap(),
+        vec![asked(b"a")],
+    );
+    let mut bytes = Vec::new();
+    one.encode(&mut bytes).unwrap();
+    // No bodies, no apps, anyone writes, the fuel: then the outbox.
+    let (head, outbox) = bytes.split_at(4 + 4 + 1 + 8);
+    let entry = &outbox[4..];
+    let twice = [head, &2_u32.to_le_bytes(), entry, entry].concat();
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&twice)),
+        Err(DecodeError::Invalid),
+        "an id twice"
+    );
 }

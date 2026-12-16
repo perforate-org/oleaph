@@ -211,7 +211,8 @@ impl Keyspace for Memory {
         let ran: Result<_, Infallible> =
             call.run(self.now(), &mut held, Kept::new(None, Fuel::DEFAULT));
         let Ok(ran) = ran;
-        let (reply, writes, strayed) = ran.map_err(Error::Refused)?.into_parts();
+        // Its scripts are Lua, which asks for no outcalls.
+        let (reply, writes, _outcalls, strayed) = ran.map_err(Error::Refused)?.into_parts();
         if let Some(key) = strayed {
             return Err(Error::Refused(Abort::Undeclared(key)));
         }

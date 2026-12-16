@@ -327,3 +327,97 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
         "a map it does not declare"
     );
 }
+
+#[test]
+fn an_app_calls_out_and_takes_the_answer_once() {
+    use oleaph_storage::{
+        Abort, AppName, Install, Method, OutcallId, Outcalled, Response, Unanswered,
+    };
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, version: u64, command: Command| {
+        interpreting();
+        shard
+            .apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, 1, Command::Install(install));
+    let fetch = |shard: &mut KvState, version: u64| {
+        let call = Call::app(
+            shop.clone(),
+            b"fetch".to_vec(),
+            vec![b"p".to_vec()],
+            vec![b"https://example.com/price".to_vec()],
+        );
+        command(shard, version, Command::Call(call))
+    };
+    assert_eq!(fetch(&mut state, 2), called(2, b"asked"));
+    let sent: Vec<_> = state.outbox().collect();
+    let [(id, sent)] = sent.as_slice() else {
+        panic!("one outcall: {sent:?}");
+    };
+    assert_eq!(*id, OutcallId::new(Version::new(2), 0));
+    assert_eq!(sent.app(), &shop);
+    let outcall = sent.outcall();
+    assert_eq!(
+        (outcall.method(), outcall.url(), outcall.limit()),
+        (Method::Get, "https://example.com/price", 1024)
+    );
+    assert_eq!(
+        outcall.headers(),
+        [("accept".into(), b"text/plain".to_vec())]
+    );
+    let answer = Outcalled::new(*id, Ok(Response::new(200, Vec::new(), b"42".to_vec())));
+    assert_eq!(
+        command(&mut state, 3, Command::Outcalled(answer.clone())),
+        called(3, b"ctx 200 42"),
+        "the handler takes the answer"
+    );
+    assert_eq!(state.outbox().count(), 0, "awaited no more");
+    assert_eq!(
+        state.get(b"p").unwrap().as_deref(),
+        Some(&b"ctx 200 42"[..])
+    );
+    assert_eq!(
+        command(&mut state, 4, Command::Outcalled(answer)),
+        Outcome::Aborted(Abort::Unawaited),
+        "an answer sent again changes nothing"
+    );
+    assert_eq!(fetch(&mut state, 5), called(5, b"asked"));
+    let timed_out = Outcalled::new(
+        OutcallId::new(Version::new(5), 0),
+        Err(Unanswered::TimedOut),
+    );
+    assert_eq!(
+        command(&mut state, 6, Command::Outcalled(timed_out)),
+        called(6, b"ctx TimedOut")
+    );
+    let by_digest = Call::procedure(
+        Digest::of(GUEST),
+        b"fetch".to_vec(),
+        vec![b"p".to_vec()],
+        vec![b"https://example.com".to_vec()],
+    );
+    assert_eq!(
+        command(&mut state, 7, Command::Call(by_digest)),
+        Outcome::Aborted(Abort::Unanswerable),
+        "only an app takes answers"
+    );
+    let query = Call::app(
+        shop,
+        b"fetch".to_vec(),
+        vec![b"p".to_vec()],
+        vec![b"https://example.com".to_vec()],
+    )
+    .with_access(Access::Read);
+    assert_eq!(
+        command(&mut state, 8, Command::Call(query)),
+        called(8, b"refused: read-only"),
+        "a query may not call out"
+    );
+    assert_eq!(state.outbox().count(), 0);
+}
