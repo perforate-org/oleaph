@@ -369,17 +369,17 @@ mod tests {
     fn records_keep_each_body_while_an_app_is_of_it() {
         let mut kv = KvState::default();
         let games = NamespaceId::new(2);
-        let installing = |kv: &mut KvState, install: Install| {
-            record(&mut Applying(kv), games, &install).unwrap();
+        let installing = |state: &mut KvState, install: Install| {
+            record(&mut Applying(state), games, &install).unwrap();
         };
-        let app = |name: &str, body: &[u8]| Install::App {
+        let version = |name: &str, body: &[u8]| Install::App {
             app: name.parse().unwrap(),
             body: body.to_vec(),
         };
-        installing(&mut kv, app("shop", b"one"));
-        installing(&mut kv, app("cart", b"one"));
-        installing(&mut kv, app("shop", b"two"));
-        let kept = |kv: &KvState, body: &[u8]| module(kv, Digest::of(body)).unwrap();
+        installing(&mut kv, version("shop", b"one"));
+        installing(&mut kv, version("cart", b"one"));
+        installing(&mut kv, version("shop", b"two"));
+        let kept = |state: &KvState, body: &[u8]| module(state, Digest::of(body)).unwrap();
         assert_eq!(kept(&kv, b"one"), Some(b"one".to_vec()), "cart is of it");
         assert_eq!(kept(&kv, b"two"), Some(b"two".to_vec()));
         installing(&mut kv, Install::Removal("cart".parse().unwrap()));
@@ -409,7 +409,7 @@ mod tests {
         record(&mut Applying(&mut kv), NamespaceId::new(2), &install).unwrap();
         let mut out = Vec::new();
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
-        let listed = out.get(4..out.len() - 4).unwrap();
+        let listed = &out[4..out.len() - 4];
         let twice = [&2_u32.to_le_bytes(), listed, listed, &0_u32.to_le_bytes()].concat();
         assert_eq!(
             Apps::decode(&mut Reader::new(&twice), installs),
