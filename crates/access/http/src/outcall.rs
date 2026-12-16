@@ -87,11 +87,7 @@ impl Sender {
 
     async fn fetch(&self, id: OutcallId, outcall: &Outcall, allowed: &Destinations) -> Fetched {
         let uri: Uri = outcall.url().parse().map_err(|_| Unanswered::Failed)?;
-        let secure = match uri.scheme_str() {
-            Some("https") => Secure::Tls,
-            Some("http") => Secure::Plain,
-            _ => return Err(Unanswered::Failed),
-        };
+        let secure = Secure::of(&uri).ok_or(Unanswered::Failed)?;
         let host = uri.host().ok_or(Unanswered::Failed)?;
         let port = uri.port_u16().unwrap_or_else(|| secure.port());
         let destination = allowed.admitting(host, port).ok_or(Unanswered::Forbidden)?;
@@ -128,6 +124,16 @@ enum Secure {
 }
 
 impl Secure {
+    /// How `uri` goes: over TLS for `https`, plain for `http`, and not at
+    /// all for any other scheme.
+    fn of(uri: &Uri) -> Option<Self> {
+        match uri.scheme_str() {
+            Some("https") => Some(Self::Tls),
+            Some("http") => Some(Self::Plain),
+            _ => None,
+        }
+    }
+
     /// The port a URL that names none means.
     const fn port(self) -> u16 {
         match self {

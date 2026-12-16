@@ -163,6 +163,15 @@ fn a_url_that_names_no_port_means_the_scheme_s_own() {
 }
 
 #[test]
+fn https_goes_over_tls_and_http_plain() {
+    let of = |url: &str| Secure::of(&url.parse().unwrap());
+    assert!(matches!(of("https://example.com/"), Some(Secure::Tls)));
+    assert!(matches!(of("http://example.com/"), Some(Secure::Plain)));
+    assert!(of("ftp://example.com/").is_none());
+    assert!(of("/relative").is_none());
+}
+
+#[test]
 fn each_method_goes_as_its_own_verb() {
     let methods = [
         Method::Get,

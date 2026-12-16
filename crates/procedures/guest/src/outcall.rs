@@ -139,3 +139,53 @@ impl<'call> Answer<'call> {
         Ok(Self { context, fetched })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Answer, Response, Unanswered};
+
+    #[test]
+    fn an_answer_reads_as_its_handler_is_called() {
+        let args = [
+            b"ctx".to_vec(),
+            vec![0, 1, 0xF4],
+            b"body".to_vec(),
+            b"etag".to_vec(),
+            b"7".to_vec(),
+        ];
+        let answer = Answer::of(&args).unwrap();
+        assert_eq!(answer.context, b"ctx");
+        assert_eq!(
+            answer.fetched,
+            Ok(Response {
+                status: 500,
+                body: b"body",
+                headers: vec![(&b"etag"[..], &b"7"[..])],
+            })
+        );
+        let unanswered = [
+            (1, Unanswered::TimedOut),
+            (2, Unanswered::Forbidden),
+            (3, Unanswered::TooLarge),
+            (4, Unanswered::Failed),
+        ];
+        for (tag, why) in unanswered {
+            let failed = [b"ctx".to_vec(), vec![tag]];
+            assert_eq!(Answer::of(&failed).unwrap().fetched, Err(why), "{tag}");
+        }
+        for broken in [
+            vec![],
+            vec![b"ctx".to_vec()],
+            vec![b"ctx".to_vec(), vec![5]],
+            vec![b"ctx".to_vec(), vec![0, 2, 0]],
+            vec![
+                b"ctx".to_vec(),
+                vec![0, 2, 0],
+                b"body".to_vec(),
+                b"odd".to_vec(),
+            ],
+        ] {
+            assert!(Answer::of(&broken).is_err(), "{broken:?}");
+        }
+    }
+}

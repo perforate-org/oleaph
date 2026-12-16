@@ -693,6 +693,26 @@ mod tests {
             Err(DecodeError::Invalid),
             "fuel out of order"
         );
+        let place = |id: u32| [&id.to_le_bytes()[..], &3_u32.to_le_bytes(), b"a.b"].concat();
+        let places = |ids: &[u32]| {
+            let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
+            let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 12][..], &count, &listed].concat()
+        };
+        assert!(
+            Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
+            "places in order"
+        );
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&places(&[3, 3])), installs),
+            Err(DecodeError::Invalid),
+            "places twice"
+        );
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&places(&[3, 2])), installs),
+            Err(DecodeError::Invalid),
+            "places out of order"
+        );
     }
 
     #[test]
