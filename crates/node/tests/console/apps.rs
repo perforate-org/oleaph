@@ -91,7 +91,15 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
     let apps = console.ask("apps", 1);
     assert!(apps.starts_with("default anyone writes shop "), "{apps}");
+    // Only apps write the default namespace's shards, but not the meta
+    // shard, which holds the default namespace's first keys: once the
+    // shards had a round to switch, the meta shard still takes writes.
+    drop(ask_until(&mut console, "writers default apps", 1, "ok"));
+    std::thread::sleep(Duration::from_secs(6));
+    let set = http(addr, "POST", "/default/shop/set-get?key=k", "x");
+    assert!(set.ends_with("\r\n\r\nx"), "apps still write: {set}");
     drop(ask_until(&mut console, "uninstall default shop", 1, "ok"));
+    drop(ask_until(&mut console, "writers default anyone", 1, "ok"));
     drop(http_until(
         addr,
         "GET",
