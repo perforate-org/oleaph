@@ -1,7 +1,8 @@
 //! Installing on each shard the apps its namespace's records say.
 //!
-//! The operator records the apps of a namespace, who may write it, and
-//! the fuel a call in it may burn, in the meta shard. The leader of each shard compares what its shard has
+//! The operator records the apps of a namespace, who may write it, the
+//! fuel a call in it may burn and where its apps may call out to, in the
+//! meta shard. The leader of each shard compares what its shard has
 //! installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
@@ -14,7 +15,7 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
-use oleaph_storage::{AppName, Command, Digest, Fuel, Install, Outcome, Writers};
+use oleaph_storage::{AppName, Command, Destinations, Digest, Fuel, Install, Outcome, Writers};
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
 /// this node leads those its namespace's records say.
@@ -45,37 +46,36 @@ fn led(replica: &Replica) -> bool {
 }
 
 /// Proposes on `replica`, which this node leads, what makes its shard
-/// have the apps, the writers and the fuel `registry` records: how many
-/// applied.
+/// as `registry` records its namespace: how many changes applied.
 async fn install_on(
     replica: &Replica,
     registry: &Registry,
     body: impl Fn(Digest) -> Option<Vec<u8>>,
 ) -> usize {
-    let (namespace, installed, writers, fuel) = replica.read_local(|state| {
+    let (namespace, installed) = replica.read_local(|state| {
         let kv = state.kv();
-        let installed: BTreeMap<AppName, Digest> = kv
-            .apps()
-            .map(|(app, digest)| (app.clone(), digest))
-            .collect();
-        (
-            state.shard().namespace(),
-            installed,
-            kv.writers(),
-            kv.fuel(),
-        )
+        let installed = Shape {
+            apps: kv
+                .apps()
+                .map(|(app, digest)| (app.clone(), digest))
+                .collect(),
+            writers: kv.writers(),
+            fuel: kv.fuel(),
+            destinations: kv.destinations().clone(),
+        };
+        (state.shard().namespace(), installed)
     });
-    let recorded: BTreeMap<AppName, Digest> = registry
-        .apps(namespace)
-        .map(|(app, digest)| (app.clone(), digest))
-        .collect();
-    let wanted = (
-        &recorded,
-        registry.writers(namespace),
-        registry.fuel(namespace),
-    );
+    let recorded = Shape {
+        apps: registry
+            .apps(namespace)
+            .map(|(app, digest)| (app.clone(), digest))
+            .collect(),
+        writers: registry.writers(namespace),
+        fuel: registry.fuel(namespace),
+        destinations: registry.destinations(namespace),
+    };
     let mut applied = 0_usize;
-    for change in changes(wanted, (&installed, writers, fuel), body) {
+    for change in changes(recorded, &installed, body) {
         if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
             applied = applied.saturating_add(1);
         }
@@ -83,18 +83,32 @@ async fn install_on(
     applied
 }
 
-/// What makes a shard that has `installed`, lets `writers` write it and
-/// gives each call `fuel` have the apps, the writers and the fuel its
-/// namespace's records say, with the body of each version `body` finds:
-/// a version whose body it does not find is left for a later round.
+/// What a shard has installed, or what its namespace's records say it
+/// should.
+#[derive(Debug, Clone, Default)]
+struct Shape {
+    /// The apps, each with the digest of its version.
+    apps: BTreeMap<AppName, Digest>,
+    /// Who may write the shard.
+    writers: Writers,
+    /// The fuel a call may burn.
+    fuel: Fuel,
+    /// Where its apps may call out to.
+    destinations: Destinations,
+}
+
+/// What makes a shard that is as `installed` says as `recorded` says,
+/// with the body of each version `body` finds: a version whose body it
+/// does not find is left for a later round.
 fn changes(
-    (recorded, kept, given): (&BTreeMap<AppName, Digest>, Writers, Fuel),
-    (installed, writers, fuel): (&BTreeMap<AppName, Digest>, Writers, Fuel),
+    recorded: Shape,
+    installed: &Shape,
     body: impl Fn(Digest) -> Option<Vec<u8>>,
 ) -> Vec<Install> {
     let mut changes: Vec<Install> = recorded
+        .apps
         .iter()
-        .filter(|&(app, digest)| installed.get(app) != Some(digest))
+        .filter(|&(app, digest)| installed.apps.get(app) != Some(digest))
         .filter_map(|(app, &digest)| {
             Some(Install::App {
                 app: app.clone(),
@@ -104,15 +118,19 @@ fn changes(
         .collect();
     changes.extend(
         installed
+            .apps
             .keys()
-            .filter(|app| !recorded.contains_key(*app))
+            .filter(|app| !recorded.apps.contains_key(*app))
             .map(|app| Install::Removal(app.clone())),
     );
-    if kept != writers {
-        changes.push(Install::Writers(kept));
+    if recorded.writers != installed.writers {
+        changes.push(Install::Writers(recorded.writers));
     }
-    if given != fuel {
-        changes.push(Install::Fuel(given));
+    if recorded.fuel != installed.fuel {
+        changes.push(Install::Fuel(recorded.fuel));
+    }
+    if recorded.destinations != installed.destinations {
+        changes.push(Install::Destinations(recorded.destinations));
     }
     changes
 }

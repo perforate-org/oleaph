@@ -8,7 +8,9 @@ use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
+use crate::command::install::Destinations;
 use crate::command::install::{AppName, Fuel, Writers};
+use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -87,6 +89,12 @@ impl<M> KvStateOn<M> {
         self.procedures.fuel()
     }
 
+    /// Where the apps here may call out to.
+    #[must_use]
+    pub const fn destinations(&self) -> &Destinations {
+        self.procedures.destinations()
+    }
+
     /// Who may write the keys here.
     #[must_use]
     pub const fn writers(&self) -> Writers {
@@ -147,7 +155,7 @@ impl<M: Medium> KvStateOn<M> {
         call: &Call,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let by_app = call.app_name().is_some();
+        let by_app = call.app_name().cloned();
         let (call, kept) = match self.procedures.resolve(call) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -158,15 +166,20 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let keeps = ran.keeps().map(Box::<[u8]>::from);
-        let (reply, writes, strayed) = ran.into_parts();
+        let (reply, writes, outcalls, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if self.procedures.writers() == Writers::Apps && !writes.is_empty() && !by_app {
+        if self.procedures.writers() == Writers::Apps && !writes.is_empty() && by_app.is_none() {
             return Ok(Outcome::Aborted(Abort::Guarded));
+        }
+        match (by_app, outcalls.is_empty()) {
+            (_, true) => {}
+            (Some(app), false) => self.procedures.send(version, &app, outcalls),
+            (None, false) => return Ok(Outcome::Aborted(Abort::Unanswerable)),
         }
         if let (Some(body), Some(digest)) = (keeps, call.digest()) {
             self.procedures.keep(digest, &body);
@@ -175,5 +188,24 @@ impl<M: Medium> KvStateOn<M> {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         Ok(Outcome::Called { at: version, reply })
+    }
+
+    /// Hands `outcalled` to the procedure that awaits it, at `version`.
+    pub(super) fn answer(
+        &mut self,
+        version: Version,
+        outcalled: &Outcalled,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        self.procedures.answered(outcalled.id()).map_or_else(
+            || Ok(Outcome::Aborted(Abort::Unawaited)),
+            |sent| self.call(version, &Call::answering(outcalled, sent), noted),
+        )
+    }
+
+    /// The outcalls the shard awaits answers to, in the order they were
+    /// asked for.
+    pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
+        self.procedures.outbox()
     }
 }

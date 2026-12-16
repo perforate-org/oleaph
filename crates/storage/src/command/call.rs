@@ -24,6 +24,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use super::batch::{KvOp, WriteBatch};
 use super::install::{AppName, Fuel};
 use super::library::Library;
+use super::outcall::{Outcall, Outcalled, Sent};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -190,6 +191,12 @@ impl Call {
                 Ok((Cow::Owned(call), digest))
             }
         }
+    }
+
+    /// The call that hands `outcalled` to the handler `sent` names.
+    pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+        let (app, handler, prefixes, args) = outcalled.handing(sent);
+        Self::app(app, handler, prefixes, args)
     }
 
     /// The first key it may touch and where they end.
@@ -454,7 +461,7 @@ impl Call {
         let mut session = Session::new(now, keys);
         let interpreted =
             language.interpret(Body::new(digest, &script, kept.fuel()), self, &mut session);
-        let batch = session.into_batch();
+        let (batch, mut outcalls) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -467,7 +474,10 @@ impl Call {
             .map(<[u8]>::to_vec);
         let mut writes = match interpreted {
             Interpreted::Replied(_) => batch,
-            Interpreted::Failed(_) => WriteBatch::new(),
+            Interpreted::Failed(_) => {
+                outcalls.clear();
+                WriteBatch::new()
+            }
         };
         let mut keeps = None;
         match (self.body(), beside) {
@@ -480,6 +490,7 @@ impl Call {
             writes,
             keeps,
             strayed: strayed.or(undeclared),
+            outcalls,
         }))
     }
 
@@ -584,15 +595,16 @@ pub struct Ran {
     writes: WriteBatch,
     keeps: Option<Box<[u8]>>,
     strayed: Option<Vec<u8>>,
+    outcalls: Vec<Outcall>,
 }
 
 impl Ran {
-    /// What it replied, what it writes, and the first key of no name it
-    /// declares that it touched, if it did: then it may write and keep
-    /// nothing.
+    /// What it replied, what it writes, the outcalls it asked for, none
+    /// when it failed, and the first key of no name it declares that it
+    /// touched, if it did: then it may write, ask for and keep nothing.
     #[must_use]
-    pub fn into_parts(self) -> (Interpreted, WriteBatch, Option<Vec<u8>>) {
-        (self.reply, self.writes, self.strayed)
+    pub fn into_parts(self) -> (Interpreted, WriteBatch, Vec<Outcall>, Option<Vec<u8>>) {
+        (self.reply, self.writes, self.outcalls, self.strayed)
     }
 
     /// The Wasm component's body it keeps beside the keys, if it carried

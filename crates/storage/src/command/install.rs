@@ -14,6 +14,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 
+mod destinations;
+
+pub use destinations::{BadDestination, Destination, Destinations};
+
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
 
@@ -239,6 +243,8 @@ pub enum Install {
     Writers(Writers),
     /// How many instructions each call may run from now on.
     Fuel(Fuel),
+    /// Where the shard's apps may call out to from now on.
+    Destinations(Destinations),
 }
 
 /// The tag of [`Install::App`].
@@ -249,11 +255,14 @@ const REMOVAL: u8 = 1;
 const WRITERS: u8 = 2;
 /// The tag of [`Install::Fuel`].
 const FUEL: u8 = 3;
+/// The tag of [`Install::Destinations`].
+const DESTINATIONS: u8 = 4;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
-    /// `2 | writers` for who may write or `3 | budget u64` for how much a
-    /// call may run, the name and the body length prefixed.
+    /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
+    /// may run, or `4 | destinations` for where apps may call out to, the
+    /// name and the body length prefixed.
     ///
     /// # Errors
     ///
@@ -273,9 +282,13 @@ impl Install {
                 out.push(WRITERS);
                 writers.encode(out);
             }
-            Self::Fuel(budget) => {
+            Self::Fuel(fuel) => {
                 out.push(FUEL);
-                budget.encode(out);
+                fuel.encode(out);
+            }
+            Self::Destinations(destinations) => {
+                out.push(DESTINATIONS);
+                destinations.encode(out)?;
             }
         }
         Ok(())
@@ -295,6 +308,7 @@ impl Install {
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
+            DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

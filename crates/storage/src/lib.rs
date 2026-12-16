@@ -57,9 +57,13 @@ pub use command::call::{
     Unregistered, interpret_with, register,
 };
 pub use command::install::{
-    AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Writers, is_label,
+    AppName, BadAppName, BadDestination, BadFuel, BadWriters, Destination, Destinations, Fuel,
+    Install, Writers, is_label,
 };
 pub use command::library::{Library, Registered, Writes};
+pub use command::outcall::{
+    Fetched, Header, Method, Outcall, OutcallId, Outcalled, Response, Sent, Unanswered,
+};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,

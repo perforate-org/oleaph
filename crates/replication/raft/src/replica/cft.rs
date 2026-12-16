@@ -907,7 +907,8 @@ impl Effect {
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
-            | Command::Call(_) => Self::Writes,
+            | Command::Call(_)
+            | Command::Outcalled(_) => Self::Writes,
             // A command this does not know may lock keys too.
             Command::Prepare(_) | Command::Install(_) | _ => Self::Reshapes,
         }

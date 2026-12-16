@@ -8,10 +8,10 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, Bounds, Call, Calling, Ends, Failure, Lives, Op, Unread, When,
+    Access, Answer, Bounds, Call, Calling, Ends, Failure, Lives, Method, Op, Outcall, Unread, When,
 };
 
-use crate::host::Refusal;
+use crate::host::{Asked, Refusal, Request, Unsent};
 
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
@@ -126,6 +126,44 @@ fn reaches(call: &Call, key: &[u8], reach: Reach) -> Result<(), Refusal> {
         (Reach::Write, Access::Read) => Err(Refusal::ReadOnly),
         _ => Ok(()),
     }
+}
+
+/// Asks for `request` once the call's writes apply, unless the call
+/// may not write.
+pub(crate) fn send(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    request: Request,
+) -> Result<(), Unsent> {
+    if call.access() == Access::Read {
+        return Err(Unsent::ReadOnly);
+    }
+    let method = match request.method {
+        Asked::Get => Method::Get,
+        Asked::Head => Method::Head,
+        Asked::Post => Method::Post,
+        Asked::Put => Method::Put,
+        Asked::Patch => Method::Patch,
+        Asked::Delete => Method::Delete,
+    };
+    let headers = request
+        .headers
+        .into_iter()
+        .map(|(name, value)| (name.into_boxed_str(), value))
+        .collect();
+    session.call_out(
+        Outcall::new(
+            method,
+            &request.url,
+            request.limit,
+            request.handler.as_bytes(),
+        )
+        .with_headers(headers)
+        .with_body(request.body)
+        .with_prefixes(request.prefixes)
+        .with_context(request.context),
+    );
+    Ok(())
 }
 
 /// Runs `op`, which writes its key, on the session.

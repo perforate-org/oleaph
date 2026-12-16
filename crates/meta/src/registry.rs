@@ -7,7 +7,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{AppName, Digest, Fuel, KvStateOn, Medium, Writers};
+use oleaph_storage::{AppName, Destinations, Digest, Fuel, KvStateOn, Medium, Writers};
 use oleaph_wal::{Protection, Signer};
 
 use crate::apps::Apps;
@@ -349,6 +349,13 @@ impl Registry {
     #[must_use]
     pub fn fuel(&self, namespace: NamespaceId) -> Fuel {
         self.apps.fuel(namespace)
+    }
+
+    /// Where the apps of `namespace` may call out to: nowhere unless the
+    /// operator said where.
+    #[must_use]
+    pub fn destinations(&self, namespace: NamespaceId) -> Destinations {
+        self.apps.destinations(namespace)
     }
 
     /// The namespace called `name`, if there is one.
@@ -698,13 +705,13 @@ mod tests {
         );
         let mut twice = wire(&[("ledger", 3)]);
         // Everything after the namespaces: the mixes, and nothing else.
-        let at = twice.len().saturating_sub(28);
+        let at = twice.len().saturating_sub(32);
         twice.truncate(at);
         twice.extend_from_slice(&2_u32.to_le_bytes());
         for _ in 0..2 {
             mix.encode(&mut twice);
         }
-        twice.extend_from_slice(&[0; 24]);
+        twice.extend_from_slice(&[0; 28]);
         assert_eq!(
             Registry::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
@@ -773,14 +780,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(24);
+            let at = listed.len().saturating_sub(28);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 20]);
+            listed.extend_from_slice(&[0; 24]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -865,14 +872,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(20);
+            let at = listed.len().saturating_sub(24);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 16]);
+            listed.extend_from_slice(&[0; 20]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -949,9 +956,9 @@ mod tests {
             put_bytes(&mut out, &namespace(*id)).unwrap();
         }
         // No pairs mix, every namespace syncs, none signs, none has apps,
-        // anyone writes each, every call burns the default fuel, and no
-        // node serves Redis clients.
-        out.extend_from_slice(&[0; 28]);
+        // anyone writes each, every call burns the default fuel, no app
+        // calls out, and no node serves Redis clients.
+        out.extend_from_slice(&[0; 32]);
         out
     }
 

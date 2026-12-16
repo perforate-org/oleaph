@@ -60,6 +60,8 @@ const UNINTERPRETED: u8 = 14;
 const MISDIGESTED: u8 = 15;
 const UNINSTALLED: u8 = 16;
 const GUARDED: u8 = 17;
+const UNANSWERABLE: u8 = 18;
+const UNAWAITED: u8 = 19;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -348,6 +350,14 @@ pub enum Abort {
     /// fails the same way while the shard is so kept.
     #[error("only the shard's apps may write its keys")]
     Guarded,
+    /// The call asked for an outcall but is not a call of an app, which
+    /// alone can name a procedure to take the answer: it wrote nothing.
+    #[error("only a call of an app may call out")]
+    Unanswerable,
+    /// The answer is to an outcall the shard does not await: it was
+    /// answered before. Nothing changed.
+    #[error("the shard awaits no such outcall")]
+    Unawaited,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -448,6 +458,8 @@ impl Abort {
             Self::Misdigested => out.push(MISDIGESTED),
             Self::Uninstalled => out.push(UNINSTALLED),
             Self::Guarded => out.push(GUARDED),
+            Self::Unanswerable => out.push(UNANSWERABLE),
+            Self::Unawaited => out.push(UNAWAITED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -496,6 +508,8 @@ impl Abort {
             MISDIGESTED => Self::Misdigested,
             UNINSTALLED => Self::Uninstalled,
             GUARDED => Self::Guarded,
+            UNANSWERABLE => Self::Unanswerable,
+            UNAWAITED => Self::Unawaited,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -755,6 +769,8 @@ mod tests {
             Just(Abort::Misdigested),
             Just(Abort::Uninstalled),
             Just(Abort::Guarded),
+            Just(Abort::Unanswerable),
+            Just(Abort::Unawaited),
         ]
     }
 

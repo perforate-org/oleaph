@@ -1410,12 +1410,18 @@ fn unwritten_call<M: Medium>(
         Ok(ran) => {
             let keeps = ran.keeps().is_some();
             match ran.into_parts() {
-                (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-                (reply, writes, None) if writes.is_empty() && !keeps => Some(Outcome::Called {
-                    at: kv.version(),
-                    reply,
-                }),
-                (_, _, None) => None,
+                (_, _, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+                // A call that asks for outcalls goes through the log, which
+                // keeps them, even when it writes nothing.
+                (reply, writes, outcalls, None)
+                    if writes.is_empty() && outcalls.is_empty() && !keeps =>
+                {
+                    Some(Outcome::Called {
+                        at: kv.version(),
+                        reply,
+                    })
+                }
+                (_, _, _, None) => None,
             }
         }
         Err(abort) => Some(Outcome::Aborted(abort)),

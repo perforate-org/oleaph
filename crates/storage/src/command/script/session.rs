@@ -8,6 +8,7 @@ use super::holding::{Holding, Overlay};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::outcall::Outcall;
 use crate::command::txn::KeyRange;
 use crate::outcome::{Answer, Failure};
 
@@ -22,6 +23,7 @@ type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 pub struct Session<'held, H: ?Sized> {
     keys: Overlay<'held, H>,
     now: Deadline,
+    outcalls: Vec<Outcall>,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -39,6 +41,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         Self {
             keys: Overlay::new(holding),
             now,
+            outcalls: Vec::new(),
         }
     }
 
@@ -202,5 +205,16 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     #[must_use]
     pub fn into_batch(self) -> WriteBatch {
         self.keys.into_batch()
+    }
+
+    /// Asks for `outcall` once the session's writes apply.
+    pub fn call_out(&mut self, outcall: Outcall) {
+        self.outcalls.push(outcall);
+    }
+
+    /// What the operations run so far wrote, and the outcalls asked for.
+    #[must_use]
+    pub fn into_parts(self) -> (WriteBatch, Vec<Outcall>) {
+        (self.keys.into_batch(), self.outcalls)
     }
 }

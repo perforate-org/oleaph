@@ -333,6 +333,7 @@ impl<M: Keys> KvStateOn<M> {
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, &call, noted),
+            Command::Outcalled(outcalled) => return self.answer(version, &outcalled, noted),
             Command::Install(install) => {
                 self.procedures.install(install);
                 WriteBatch::new()
@@ -578,7 +579,7 @@ impl<M: Keys> KvStateOn<M> {
             retention: self.retention,
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
-            procedures: self.procedures.clone(),
+            procedures: self.procedures.split_off(at),
             held: None,
             due: self.due.split_off(at),
         })

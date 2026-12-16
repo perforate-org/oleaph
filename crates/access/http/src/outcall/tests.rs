@@ -1,0 +1,205 @@
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use oleaph_storage::{Destinations, Method, Outcall, OutcallId, Response, Unanswered, Version};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use super::{Secure, Sender, Verb, is_public, verb};
+
+/// A server on this machine that answers one request with `answer`, and
+/// hands back what it was sent; or, given no answer, never answers.
+async fn server(answer: Option<&'static str>) -> (SocketAddr, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut asked = Vec::new();
+        let mut buffer = [0; 1024];
+        while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).await.unwrap();
+            asked.extend_from_slice(buffer.get(..read).unwrap());
+        }
+        match answer {
+            Some(answer) => stream.write_all(answer.as_bytes()).await.unwrap(),
+            None => tokio::time::sleep(Duration::from_secs(60)).await,
+        }
+        String::from_utf8(asked).unwrap()
+    });
+    (addr, serving)
+}
+
+fn allowing(places: &str) -> Destinations {
+    places.parse().unwrap()
+}
+
+fn id() -> OutcallId {
+    OutcallId::new(Version::new(5), 1)
+}
+
+fn sender() -> Sender {
+    Sender::new(Duration::from_millis(500)).unwrap()
+}
+
+#[tokio::test]
+async fn an_outcall_brings_back_the_answer_and_names_itself() {
+    let (addr, serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
+    let outcall = Outcall::new(
+        Method::Get,
+        &format!("http://{addr}/price?item=7"),
+        1024,
+        b"priced",
+    );
+    let fetched = sender()
+        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .await;
+    let headers = vec![("content-length".into(), b"2".to_vec())];
+    assert_eq!(fetched, Ok(Response::new(200, headers, b"hi".to_vec())));
+    let asked = serving.await.unwrap().to_ascii_lowercase();
+    assert!(
+        asked.starts_with("get /price?item=7 http/1.1\r\n"),
+        "{asked}"
+    );
+    assert!(asked.contains("idempotency-key: 5.1\r\n"), "{asked}");
+}
+
+#[tokio::test]
+async fn an_answer_longer_than_asked_for_is_too_large() {
+    let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")).await;
+    let outcall = Outcall::new(Method::Get, &format!("http://{addr}/"), 4, b"priced");
+    let fetched = sender()
+        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .await;
+    assert_eq!(fetched, Err(Unanswered::TooLarge));
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_times_out() {
+    let (addr, _serving) = server(None).await;
+    let outcall = Outcall::new(Method::Get, &format!("http://{addr}/"), 4, b"priced");
+    let fetched = sender()
+        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .await;
+    assert_eq!(fetched, Err(Unanswered::TimedOut));
+}
+
+#[tokio::test]
+async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
+    let (addr, _serving) = server(Some("HTTP/1.1 204 No Content\r\n\r\n")).await;
+    let port = addr.port();
+    let to = |host: &str| Outcall::new(Method::Get, &format!("http://{host}:{port}/"), 4, b"h");
+    let sender = sender();
+    assert_eq!(
+        sender
+            .send(id(), &to("127.0.0.1"), &Destinations::NONE)
+            .await,
+        Err(Unanswered::Forbidden),
+        "no place named"
+    );
+    assert_eq!(
+        sender
+            .send(id(), &to("127.0.0.1"), &allowing("127.0.0.1:1"))
+            .await,
+        Err(Unanswered::Forbidden),
+        "another port"
+    );
+    assert_eq!(
+        sender
+            .send(id(), &to("localhost"), &allowing("localhost"))
+            .await,
+        Err(Unanswered::Forbidden),
+        "a name that leads to this machine"
+    );
+    let unsupported = Outcall::new(Method::Get, &format!("ftp://127.0.0.1:{port}/"), 4, b"h");
+    assert_eq!(
+        sender
+            .send(id(), &unsupported, &allowing("127.0.0.1"))
+            .await,
+        Err(Unanswered::Failed),
+        "neither http nor https"
+    );
+}
+
+#[test]
+fn only_addresses_the_world_reaches_are_public() {
+    let public = [
+        "8.8.8.8",
+        "1.1.1.1",
+        "100.1.2.3",
+        "100.128.0.1",
+        "8.100.0.1",
+        "2606:4700:4700::1111",
+        "::ffff:8.8.8.8",
+    ];
+    for address in public {
+        assert!(is_public(address.parse::<IpAddr>().unwrap()), "{address}");
+    }
+    let inside = [
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "240.0.0.1",
+        "192.0.2.1",
+        "224.0.0.1",
+        "::1",
+        "::",
+        "fd00::1",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:127.0.0.1",
+    ];
+    for address in inside {
+        assert!(!is_public(address.parse::<IpAddr>().unwrap()), "{address}");
+    }
+}
+
+#[test]
+fn a_url_that_names_no_port_means_the_scheme_s_own() {
+    assert_eq!(Secure::Plain.port(), 80);
+    assert_eq!(Secure::Tls.port(), 443);
+}
+
+#[test]
+fn https_goes_over_tls_and_http_plain() {
+    let of = |url: &str| Secure::of(&url.parse().unwrap());
+    assert!(matches!(of("https://example.com/"), Some(Secure::Tls)));
+    assert!(matches!(of("http://example.com/"), Some(Secure::Plain)));
+    assert!(of("ftp://example.com/").is_none());
+    assert!(of("/relative").is_none());
+}
+
+#[test]
+fn each_method_goes_as_its_own_verb() {
+    let methods = [
+        Method::Get,
+        Method::Head,
+        Method::Post,
+        Method::Put,
+        Method::Patch,
+        Method::Delete,
+    ];
+    assert_eq!(
+        methods.map(verb),
+        [
+            Verb::GET,
+            Verb::HEAD,
+            Verb::POST,
+            Verb::PUT,
+            Verb::PATCH,
+            Verb::DELETE
+        ]
+        .map(Some)
+    );
+}
+
+#[test]
+fn a_sender_shows_how_long_it_waits() {
+    let shown = format!("{:?}", Sender::new(Duration::from_secs(10)).unwrap());
+    assert!(shown.starts_with("Sender { patience: 10s"), "{shown}");
+}
