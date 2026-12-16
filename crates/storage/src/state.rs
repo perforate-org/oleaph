@@ -14,6 +14,7 @@ use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::Digest;
+use crate::command::kept::Procedures;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
@@ -37,7 +38,6 @@ use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
-use self::procedures::Procedures;
 pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Spans, Strata, StrataRange, Stratified};
 
@@ -50,7 +50,6 @@ mod locks;
 mod medium;
 mod paged;
 mod parcel;
-mod procedures;
 mod standing;
 mod strata;
 

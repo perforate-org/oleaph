@@ -17,29 +17,29 @@ use crate::command::call::Digest;
 
 /// The bodies a shard keeps: see the module docs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Procedures {
+pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
 }
 
 impl Procedures {
     /// None kept.
-    pub(super) const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         bodies: BTreeMap::new(),
     };
 
     /// The body of `digest`, if kept.
-    pub(super) fn get(&self, digest: Digest) -> Option<&[u8]> {
+    pub(crate) fn get(&self, digest: Digest) -> Option<&[u8]> {
         self.bodies.get(&digest).map(AsRef::as_ref)
     }
 
     /// Keeps `body` as the body of `digest`, unless it keeps one already.
-    pub(super) fn keep(&mut self, digest: Digest, body: &[u8]) {
+    pub(crate) fn keep(&mut self, digest: Digest, body: &[u8]) {
         let _kept = self.bodies.entry(digest).or_insert_with(|| body.into());
     }
 
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed.
-    pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+    pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         let mut buffer = Vec::new();
@@ -58,7 +58,7 @@ impl Procedures {
     ///
     /// [`DecodeError::Invalid`] when the digests are out of order or one
     /// is not its body's.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut bodies = BTreeMap::new();
         let mut last = None;
         for _ in 0..reader.read::<u32>()? {

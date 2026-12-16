@@ -745,6 +745,5 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         self.kept(read)
     }
 }
-
 #[cfg(test)]
 mod tests;
