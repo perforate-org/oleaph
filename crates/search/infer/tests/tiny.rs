@@ -136,3 +136,9 @@ fn an_image_cut_short_or_with_bytes_past_its_end_is_malformed() {
         );
     }
 }
+
+#[test]
+fn one_model_serves_every_thread() {
+    fn shared<T: Send + Sync>(_: &T) {}
+    shared(&model().unwrap());
+}
