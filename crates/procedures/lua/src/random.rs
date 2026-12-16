@@ -3,11 +3,11 @@
 
 use std::cell::Cell;
 
-use oleaph_storage::Call;
+use oleaph_storage::{Call, Digest};
 
 /// The seed of `call`'s draws, run at `now`: of its digest, keys,
 /// arguments and moment.
-pub(crate) fn seed(call: &Call, now: u64) -> u64 {
+pub(crate) fn seed(digest: Digest, call: &Call, now: u64) -> u64 {
     let mut state = 0xCBF2_9CE4_8422_2325_u64 ^ now;
     let mut mix = |bytes: &[u8]| {
         for &byte in bytes {
@@ -17,7 +17,7 @@ pub(crate) fn seed(call: &Call, now: u64) -> u64 {
         state ^= 0xFF;
         state = state.wrapping_mul(0x0100_0000_01B3);
     };
-    mix(call.digest().bytes());
+    mix(digest.bytes());
     for word in call.keys().iter().chain(call.args()) {
         mix(word);
     }

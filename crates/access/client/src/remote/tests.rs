@@ -973,13 +973,13 @@ struct Words;
 impl oleaph_storage::Interpret for Words {
     fn interpret(
         &self,
-        body: &[u8],
+        body: oleaph_storage::Body<'_>,
         call: &oleaph_storage::Call,
         session: &mut oleaph_storage::Calling<'_, '_>,
     ) -> oleaph_storage::Interpreted {
         let name = call.keys().first().cloned().unwrap_or_default();
         let key = oleaph_storage::group::key(&name, b"");
-        match body {
+        match body.bytes() {
             b"set" => {
                 let value = call.args().first().cloned().unwrap_or_default();
                 session.write(WriteBatch::new().put(key, value));

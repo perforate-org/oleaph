@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_storage::{
-    Call, Callee, Calling, Digest, Interpret, Interpreted, Language, Library, Registered, Writes,
-    interpret_with,
+    Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, Library, Registered,
+    Writes, interpret_with,
 };
 
 use crate::connection::{Connection, Local, Server};
@@ -17,7 +17,8 @@ use crate::reply::{Protocol, Reply};
 struct Words;
 
 impl Interpret for Words {
-    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let body = body.bytes();
         let word = match call.callee() {
             Callee::Function(name) => match self.register(body) {
                 Ok(library) if library.function(name).is_some() => &**name,

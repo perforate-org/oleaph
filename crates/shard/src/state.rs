@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
     Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
-    Version, WriteBatch,
+    Version, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -21,6 +21,8 @@ pub enum Admission {
     Misrouted,
     /// A transaction across shards prepared here holds a key.
     Locked,
+    /// Only the apps installed on the shard may write it.
+    Guarded,
 }
 
 /// A shard's state as the newest checkpoint of the pages its keys are
@@ -172,13 +174,16 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Whether a write of `batch` would apply to the state as it is now:
-    /// not when a key is outside the shard's span, nor when a transaction
-    /// across shards prepared here holds one. Only an entry that splits
-    /// the shard or prepares a transaction changes that.
+    /// not when a key is outside the shard's span, when a transaction
+    /// across shards prepared here holds one, nor when only apps may write
+    /// the shard. Only an entry that splits the shard, prepares a
+    /// transaction or installs apps changes that.
     #[must_use]
     pub fn admits(&self, batch: &WriteBatch) -> Admission {
         if !batch.fits(self.shard.span()) {
             Admission::Misrouted
+        } else if self.kv.writers() == Writers::Apps {
+            Admission::Guarded
         } else if self.kv.blocks(batch).is_some() {
             Admission::Locked
         } else {
@@ -652,8 +657,8 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_storage::Sure as _;
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, Noted, Outcome, Prepare, Primary,
-        Span, TxnId, Version, WriteBatch,
+        Abort, Command, Deadline, Decide, Decision, Draft, End, Install, KvState, Noted, Outcome,
+        Prepare, Primary, Span, TxnId, Version, WriteBatch, Writers,
     };
 
     use super::{Admission, Applied, Cursor, ShardState, ShardStateOn, Taken, Uncut, Unsplit};
@@ -896,6 +901,24 @@ mod tests {
             Applied::Data(Outcome::Aborted(
                 state.kv().blocks(&write("apple")).unwrap()
             )),
+            "as it applies"
+        );
+    }
+
+    #[test]
+    fn a_write_is_not_admitted_where_only_apps_write() {
+        let mut state = ShardState::default();
+        let write = WriteBatch::new().put("apple", "v");
+        let _guarded = state
+            .apply(
+                Version::new(1),
+                Command::Install(Install::Writers(Writers::Apps)),
+            )
+            .sure();
+        assert_eq!(state.admits(&write), Admission::Guarded);
+        assert_eq!(
+            state.apply(Version::new(2), Command::Kv(write)).sure(),
+            Applied::Data(Outcome::Aborted(Abort::Guarded)),
             "as it applies"
         );
     }

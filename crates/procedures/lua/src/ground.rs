@@ -29,7 +29,7 @@ use mlua::{
     Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value, Variadic, VmState,
 };
 use oleaph_resp::{Local, Reply};
-use oleaph_storage::{Call, Callee, Digest, Registered, Writes};
+use oleaph_storage::{Body, Call, Callee, Digest, Registered, Writes};
 
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
@@ -275,13 +275,13 @@ enum Code<'code> {
 /// in milliseconds, it runs at.
 #[derive(Clone, Copy)]
 pub(crate) struct Task<'task> {
-    body: &'task [u8],
+    body: Body<'task>,
     call: &'task Call,
     now: u64,
 }
 
 impl<'task> Task<'task> {
-    pub(crate) const fn new(body: &'task [u8], call: &'task Call, now: u64) -> Self {
+    pub(crate) const fn new(body: Body<'task>, call: &'task Call, now: u64) -> Self {
         Self { body, call, now }
     }
 }
@@ -396,7 +396,8 @@ impl Ground {
     ) -> mlua::Result<Value> {
         let Task { body, call, now } = task;
         let lua = &self.lua;
-        random::begin(lua, random::seed(call, now));
+        let (digest, body) = (body.digest(), body.bytes());
+        random::begin(lua, random::seed(digest, call, now));
         lua.scope(|scope| {
             let call_ = scope.create_function(move |state, args: Variadic<Value>| {
                 noted(
@@ -412,7 +413,7 @@ impl Ground {
             })?;
             let env = self.open(strings(lua, call.keys())?, strings(lua, call.args())?)?;
             if let Callee::Function(name) = call.callee() {
-                let source = Source::Library(call.digest());
+                let source = Source::Library(digest);
                 let chunk = self.kept_chunk(Code::Library(body), source, env.clone())?;
                 let library: Function = lua.registry_value(&self.library)?;
                 return library.call((env, chunk, call_, pcall_, lua.create_string(name)?));
@@ -420,7 +421,7 @@ impl Ground {
             let redis: Table = env.get("redis")?;
             redis.raw_set("call", call_)?;
             redis.raw_set("pcall", pcall_)?;
-            let source = Source::Script(call.digest());
+            let source = Source::Script(digest);
             self.kept_chunk(Code::Script(body), source, env)?
                 .call::<Value>(())
         })

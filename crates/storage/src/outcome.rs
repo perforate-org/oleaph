@@ -58,6 +58,8 @@ const UNSCRIPTED: u8 = 12;
 const UNDECLARED: u8 = 13;
 const UNINTERPRETED: u8 = 14;
 const MISDIGESTED: u8 = 15;
+const UNINSTALLED: u8 = 16;
+const GUARDED: u8 = 17;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -327,9 +329,23 @@ pub enum Abort {
     /// call, so it ran nothing and keeps nothing. Running it again fails
     /// the same way.
     ///
+    /// Or a call of an app carried a body: an app runs the version
+    /// installed, never one a call brings.
+    ///
     /// [`Command::Call`]: crate::Command::Call
     #[error("the body the call carries is not of its digest")]
     Misdigested,
+    /// A [`Command::Call`] named an app the shard has not installed. Running
+    /// it again fails the same way until the app is installed.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    #[error("the shard has no app of that name installed")]
+    Uninstalled,
+    /// Only the apps installed on the shard may write its keys, and the
+    /// command is not a call of one: it wrote nothing. Running it again
+    /// fails the same way while the shard is so kept.
+    #[error("only the shard's apps may write its keys")]
+    Guarded,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -428,6 +444,8 @@ impl Abort {
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
             Self::Misdigested => out.push(MISDIGESTED),
+            Self::Uninstalled => out.push(UNINSTALLED),
+            Self::Guarded => out.push(GUARDED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -474,6 +492,8 @@ impl Abort {
             UNSCRIPTED => Self::Unscripted,
             UNINTERPRETED => Self::Uninterpreted,
             MISDIGESTED => Self::Misdigested,
+            UNINSTALLED => Self::Uninstalled,
+            GUARDED => Self::Guarded,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -668,6 +688,8 @@ mod tests {
             Just(Abort::Unscripted),
             Just(Abort::Uninterpreted),
             Just(Abort::Misdigested),
+            Just(Abort::Uninstalled),
+            Just(Abort::Guarded),
         ]
     }
 

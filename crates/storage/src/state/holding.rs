@@ -7,7 +7,8 @@ use std::ops::Bound;
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::batch::WriteBatch;
-use crate::command::call::Call;
+use crate::command::call::{Call, Digest};
+use crate::command::install::{AppName, Writers};
 use crate::command::script::{Holding, Script};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -54,6 +55,42 @@ impl<M: Keys> Holding for &KvStateOn<M> {
     }
 }
 
+impl<M> KvStateOn<M> {
+    /// `call` as it runs here, with the body of the Wasm component it
+    /// runs if a call that ran here carried it or an app installed it: a
+    /// call of an app runs the version installed.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Uninstalled`] when it calls an app not installed here,
+    /// and [`Abort::Misdigested`] when it calls an app and carries a
+    /// body.
+    pub fn resolve<'call>(
+        &self,
+        call: &'call Call,
+    ) -> Result<(Cow<'call, Call>, Option<&[u8]>), Abort> {
+        self.procedures.resolve(call)
+    }
+
+    /// The body of the Wasm component of `digest`, if a call that ran here
+    /// carried it or an app installed it.
+    #[must_use]
+    pub fn procedure(&self, digest: Digest) -> Option<&[u8]> {
+        self.procedures.get(digest)
+    }
+
+    /// The apps installed here, each with the digest of its version.
+    pub fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
+        self.procedures.apps()
+    }
+
+    /// Who may write the keys here.
+    #[must_use]
+    pub const fn writers(&self) -> Writers {
+        self.procedures.writers()
+    }
+}
+
 impl<M: Medium> KvStateOn<M> {
     /// Runs `script` at `version` on the newest values: its writes apply
     /// unless a prepared transaction holds one of its keys, a read of the
@@ -73,6 +110,9 @@ impl<M: Medium> KvStateOn<M> {
         let effect = script.run(self.clock.now(), &mut &*self)?;
         let nothing = WriteBatch::new();
         let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
+        if self.procedures.writers() == Writers::Apps && !writes.is_empty() {
+            return Ok(Outcome::Aborted(Abort::Guarded));
+        }
         if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
             return Ok(Outcome::Aborted(abort));
         }
@@ -104,8 +144,12 @@ impl<M: Medium> KvStateOn<M> {
         call: &Call,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
+        let by_app = call.app_name().is_some();
+        let (call, kept) = match self.procedures.resolve(call) {
+            Ok(resolved) => resolved,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
         let mut holding = &*self;
-        let kept = self.procedures.get(call.digest());
         let ran = match call.run(self.clock.now(), &mut holding, kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -118,8 +162,11 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if let Some(body) = keeps {
-            self.procedures.keep(call.digest(), &body);
+        if self.procedures.writers() == Writers::Apps && !writes.is_empty() && !by_app {
+            return Ok(Outcome::Aborted(Abort::Guarded));
+        }
+        if let (Some(body), Some(digest)) = (keeps, call.digest()) {
+            self.procedures.keep(digest, &body);
         }
         if !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;

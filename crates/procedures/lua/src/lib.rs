@@ -27,7 +27,7 @@ use std::cell::RefCell;
 
 use mlua::{Lua, Value};
 use oleaph_resp::{Local, Protocol, Refusal, Reply, frame::Request};
-use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
+use oleaph_storage::{Body, Call, Calling, Interpret, Interpreted, Library};
 
 use ground::{Ground, Task};
 
@@ -88,7 +88,12 @@ impl Lua51 {
     /// error it ended with. It runs in the state this thread keeps, and
     /// again in a new one, its writes forgotten, when the kept one's
     /// run may not stand for a new one's.
-    fn run(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Result<Reply, Reply> {
+    fn run(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Result<Reply, Reply> {
         let now = session.now().millis();
         let kept = KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
@@ -141,7 +146,7 @@ impl<H: oleaph_storage::Holding<Error = oleaph_storage::Unread> + Send + ?Sized>
 }
 
 impl Interpret for Lua51 {
-    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut out = Vec::new();
         match self.run(body, call, session) {
             Ok(reply) => {

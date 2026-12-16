@@ -15,12 +15,14 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
+use super::install::AppName;
 use super::library::Library;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
@@ -68,13 +70,26 @@ impl Digest {
     }
 }
 
-/// A call of the script of a digest, on keys it names, with arguments.
+/// What a call runs: the script or component of a digest, or the Wasm
+/// component an app installed on the shard is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Target {
+    /// The script, library or component of the digest.
+    Digest(Digest),
+    /// The version of the app the shard has installed as the call
+    /// applies.
+    App(AppName),
+}
+
+/// A call of the script of a digest, or of an app, on keys it names, with
+/// arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    digest: Digest,
+    target: Target,
     keys: Vec<Vec<u8>>,
     args: Vec<Vec<u8>>,
-    body: Option<Vec<u8>>,
+    body: Option<Box<[u8]>>,
     callee: Callee,
     access: Access,
     /// The first key it may touch and where they end: what
@@ -90,8 +105,13 @@ impl Call {
     /// names `keys` and is given `args`.
     #[must_use]
     pub fn new(digest: Digest, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+        Self::of(Target::Digest(digest), keys, args)
+    }
+
+    /// A call of a script of `target`, as [`Call::new`] makes one.
+    fn of(target: Target, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
         let mut call = Self {
-            digest,
+            target,
             keys,
             args,
             body: None,
@@ -132,6 +152,46 @@ impl Call {
         call
     }
 
+    /// The call of the procedure `name` of the app `app`, which touches
+    /// the keys that begin with one of `prefixes` and is given `args`: it
+    /// runs the version of the app the shard has installed as it applies,
+    /// and never carries a body.
+    #[must_use]
+    pub fn app(app: AppName, name: Vec<u8>, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+        let mut call = Self {
+            callee: Callee::Wasm(name.into_boxed_slice()),
+            ..Self::of(Target::App(app), prefixes, args)
+        };
+        call.reach = call.reached();
+        call
+    }
+
+    /// The call as it runs where `installed` tells the digest of the
+    /// version of each app installed, and the digest of what it runs: a
+    /// call of an app runs the version installed, and carries no body.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Uninstalled`] when it calls an app not installed, and
+    /// [`Abort::Misdigested`] when it calls an app and carries a body.
+    pub(crate) fn installed(
+        &self,
+        installed: impl FnOnce(&AppName) -> Option<Digest>,
+    ) -> Result<(Cow<'_, Self>, Digest), Abort> {
+        match &self.target {
+            Target::Digest(digest) => Ok((Cow::Borrowed(self), *digest)),
+            Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
+            Target::App(app) => {
+                let digest = installed(app).ok_or(Abort::Uninstalled)?;
+                let call = Self {
+                    target: Target::Digest(digest),
+                    ..self.clone()
+                };
+                Ok((Cow::Owned(call), digest))
+            }
+        }
+    }
+
     /// The first key it may touch and where they end.
     fn reached(&self) -> Option<(Vec<u8>, End)> {
         self.groups().reduce(|(first, past), (start, end)| {
@@ -158,14 +218,32 @@ impl Call {
     /// applies. The body's digest is the call's: the caller checks it.
     #[must_use]
     pub fn with_body(mut self, body: Vec<u8>) -> Self {
-        self.body = Some(body);
+        self.body = Some(body.into_boxed_slice());
         self
     }
 
-    /// The script's digest.
+    /// What it runs.
     #[must_use]
-    pub const fn digest(&self) -> Digest {
-        self.digest
+    pub const fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// The digest of what it runs, unless it calls an app by name.
+    #[must_use]
+    pub const fn digest(&self) -> Option<Digest> {
+        match &self.target {
+            Target::Digest(digest) => Some(*digest),
+            Target::App(_) => None,
+        }
+    }
+
+    /// The app it calls by name, if it does.
+    #[must_use]
+    pub const fn app_name(&self) -> Option<&AppName> {
+        match &self.target {
+            Target::App(app) => Some(app),
+            Target::Digest(_) => None,
+        }
     }
 
     /// What it declares of the keys it touches: the names of their groups
@@ -242,7 +320,10 @@ impl Call {
     #[must_use]
     pub fn slot(&self) -> Slot {
         self.keys.first().map_or_else(
-            || Slot::of(self.digest.hex().as_bytes()),
+            || match &self.target {
+                Target::Digest(digest) => Slot::of(digest.hex().as_bytes()),
+                Target::App(app) => Slot::of(app.as_str().as_bytes()),
+            },
             |name| Slot::of(name),
         )
     }
@@ -251,7 +332,10 @@ impl Call {
     #[must_use]
     pub fn body_key(&self) -> Vec<u8> {
         let mut rest = BODY.to_vec();
-        rest.extend_from_slice(self.digest.bytes());
+        rest.extend_from_slice(match &self.target {
+            Target::Digest(digest) => digest.bytes(),
+            Target::App(app) => app.as_str().as_bytes(),
+        });
         group::reserved(self.slot(), &rest)
     }
 
@@ -346,12 +430,11 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
+        let Target::Digest(digest) = self.target else {
+            return Ok(Err(Abort::Uninstalled));
+        };
         let beside = self.is_beside();
-        if beside
-            && self
-                .body()
-                .is_some_and(|body| Digest::of(body) != self.digest)
-        {
+        if beside && self.body().is_some_and(|body| Digest::of(body) != digest) {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
@@ -368,7 +451,7 @@ impl Call {
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = Session::new(now, keys);
-        let interpreted = language.interpret(&script, self, &mut session);
+        let interpreted = language.interpret(Body::new(digest, &script), self, &mut session);
         let batch = session.into_batch();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
@@ -398,14 +481,24 @@ impl Call {
         }))
     }
 
-    /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
+    /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
+    /// its name, then `count u32 | key* | count u32 | arg* | 0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
     /// when it may write or `1` when it must not: each key, arg, body and
     /// name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.extend_from_slice(self.digest.bytes());
+        match &self.target {
+            Target::Digest(digest) => {
+                out.push(BY_DIGEST);
+                out.extend_from_slice(digest.bytes());
+            }
+            Target::App(app) => {
+                out.push(BY_APP);
+                app.encode(out)?;
+            }
+        }
         for list in [&self.keys, &self.args] {
             let count = u32::try_from(list.len()).map_err(|_| Error::BatchTooLarge)?;
             out.extend_from_slice(&count.to_le_bytes());
@@ -440,7 +533,11 @@ impl Call {
 
     /// Reads what [`Call::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let digest = Digest(reader.read()?);
+        let target = match reader.read::<u8>()? {
+            BY_DIGEST => Target::Digest(Digest(reader.read()?)),
+            BY_APP => Target::App(AppName::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         let mut lists = [Vec::new(), Vec::new()];
         for list in &mut lists {
             for _ in 0..reader.read::<u32>()? {
@@ -450,7 +547,7 @@ impl Call {
         let [keys, args] = lists;
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
-            WITH_BODY => Some(reader.bytes()?.to_vec()),
+            WITH_BODY => Some(reader.bytes()?.into()),
             other => return Err(DecodeError::Tag(other)),
         };
         let callee = match reader.read::<u8>()? {
@@ -464,11 +561,14 @@ impl Call {
             READ => Access::Read,
             other => return Err(DecodeError::Tag(other)),
         };
+        if matches!(target, Target::App(_)) && !matches!(callee, Callee::Wasm(_)) {
+            return Err(DecodeError::Invalid);
+        }
         let mut call = Self {
             body,
             callee,
             access,
-            ..Self::new(digest, keys, args)
+            ..Self::of(target, keys, args)
         };
         call.reach = call.reached();
         Ok(call)
@@ -501,6 +601,8 @@ impl Ran {
     }
 }
 
+const BY_DIGEST: u8 = 0;
+const BY_APP: u8 = 1;
 const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;
@@ -554,6 +656,33 @@ pub enum Language {
     Wasm,
 }
 
+/// The body of a script or component a call runs, with its digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Body<'body> {
+    digest: Digest,
+    bytes: &'body [u8],
+}
+
+impl<'body> Body<'body> {
+    /// The body `bytes`, of `digest`.
+    #[must_use]
+    pub const fn new(digest: Digest, bytes: &'body [u8]) -> Self {
+        Self { digest, bytes }
+    }
+
+    /// Its digest.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn bytes(&self) -> &'body [u8] {
+        self.bytes
+    }
+}
+
 /// What a node runs scripts of another language with.
 pub trait Interpret: Send + Sync {
     /// Runs `body`, the script `call` names, on `session`, at the moment
@@ -561,7 +690,7 @@ pub trait Interpret: Send + Sync {
     /// reads. Every replica runs it on the same keys at the same moment,
     /// so it must come to the same: it reads no clock, file or random
     /// source but the session and the call.
-    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted;
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted;
 
     /// Reads `code` as a library, as `FUNCTION LOAD` does: its name and
     /// the functions it registers, or the error that refuses it.

@@ -54,6 +54,11 @@ fn draws_fall_within_their_bounds_and_reach_each() {
 #[test]
 fn a_seed_is_of_the_call_and_its_moment_and_odd() {
     let call = |last: &[u8]| Call::new(Digest::of(b"x"), vec![b"k".to_vec()], vec![last.to_vec()]);
-    assert_eq!(seed(&call(b"a"), 5), 0x8dc5_3a67_a01e_129b);
-    assert_eq!(seed(&call(b"b"), 5), 0x8dc1_3a67_a01a_29c5, "made odd");
+    let digest = Digest::of(b"x");
+    assert_eq!(seed(digest, &call(b"a"), 5), 0x8dc5_3a67_a01e_129b);
+    assert_eq!(
+        seed(digest, &call(b"b"), 5),
+        0x8dc1_3a67_a01a_29c5,
+        "made odd"
+    );
 }

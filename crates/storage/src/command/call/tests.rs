@@ -4,7 +4,9 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use proptest::prelude::*;
 
-use super::{Call, Callee, Calling, Digest, Interpret, Interpreted, Language, interpret_with};
+use super::{
+    Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, interpret_with,
+};
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
@@ -19,9 +21,9 @@ use crate::version::Version;
 struct Lines;
 
 impl Interpret for Lines {
-    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
-        for line in body.split(|&byte| byte == b'\n') {
+        for line in body.bytes().split(|&byte| byte == b'\n') {
             if line == b"echo" {
                 call.keys()
                     .iter()
@@ -544,3 +546,5 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
         "its body is beside the keys"
     );
 }
+
+mod apps;

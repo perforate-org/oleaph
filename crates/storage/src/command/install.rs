@@ -1,0 +1,194 @@
+//! Installing apps on a shard: the Wasm components its calls may name by
+//! an app's name rather than by digest, and who may write its keys.
+//!
+//! An app is a name the shard maps to the digest of a component it keeps.
+//! Installing a new version under the name is one command in the log, so
+//! every replica runs the calls before it with the old version and those
+//! after with the new one. A shard whose keys only apps may write refuses
+//! every other write, and still serves every read.
+
+use std::fmt;
+use std::str::FromStr;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use crate::error::{Error, Result};
+
+/// The longest name an app may have, in bytes.
+const MAX_NAME: usize = 63;
+
+/// Whether `bytes` spell a DNS label.
+///
+/// A label is 1 to 63 lowercase ASCII letters, digits and hyphens,
+/// starting with a letter and not ending with a hyphen. App names follow
+/// this rule, as do the names of namespaces and of the places nodes stand
+/// in.
+#[must_use]
+pub fn is_label(bytes: &[u8]) -> bool {
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
+    bytes.len() <= MAX_NAME
+        && first.is_ascii_lowercase()
+        && *last != b'-'
+        && bytes.iter().all(allowed)
+}
+
+/// The name an app goes by within its namespace: a DNS label, as
+/// [`is_label`] tells.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AppName(Box<str>);
+
+/// A name that is not an [`AppName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "an app name is 1 to 63 lowercase letters, digits and hyphens, \
+     starting with a letter and not ending with a hyphen"
+)]
+pub struct BadAppName;
+
+impl AppName {
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Appends the name, length prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        put_bytes(out, self.0.as_bytes()).map_err(Error::too_large)
+    }
+
+    /// Reads what [`AppName::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let bytes = reader.bytes()?;
+        if !is_label(bytes) {
+            return Err(DecodeError::Invalid);
+        }
+        let name = std::str::from_utf8(bytes).map_err(|_| DecodeError::Invalid)?;
+        Ok(Self(name.into()))
+    }
+}
+
+impl FromStr for AppName {
+    type Err = BadAppName;
+
+    fn from_str(name: &str) -> Result<Self, BadAppName> {
+        if is_label(name.as_bytes()) {
+            Ok(Self(name.into()))
+        } else {
+            Err(BadAppName)
+        }
+    }
+}
+
+impl fmt::Display for AppName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Who may write a shard's keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Writers {
+    /// Any command that writes: the default.
+    #[default]
+    Anyone,
+    /// Only the calls of the apps installed on the shard: a write of any
+    /// other command is refused with [`Abort::Guarded`]. Reads are not.
+    ///
+    /// [`Abort::Guarded`]: crate::Abort::Guarded
+    Apps,
+}
+
+/// The tag of [`Writers::Anyone`].
+const ANYONE: u8 = 0;
+/// The tag of [`Writers::Apps`].
+const APPS: u8 = 1;
+
+impl Writers {
+    /// Appends its tag.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Anyone => ANYONE,
+            Self::Apps => APPS,
+        });
+    }
+
+    /// Reads what [`Writers::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            ANYONE => Ok(Self::Anyone),
+            APPS => Ok(Self::Apps),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// A change to the apps a shard has installed, or to who may write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Install {
+    /// The app is the Wasm component `body` from now on, in place of the
+    /// version it was, if it was one.
+    App {
+        /// Its name.
+        app: AppName,
+        /// The component's body.
+        body: Vec<u8>,
+    },
+    /// The app is no more: calls of it are refused from now on.
+    Removal(AppName),
+    /// Who may write the shard's keys from now on.
+    Writers(Writers),
+}
+
+/// The tag of [`Install::App`].
+const APP: u8 = 0;
+/// The tag of [`Install::Removal`].
+const REMOVAL: u8 = 1;
+/// The tag of [`Install::Writers`].
+const WRITERS: u8 = 2;
+
+impl Install {
+    /// Appends `0 | name | body` for an app, `1 | name` for a removal or
+    /// `2 | writers` for who may write, the name and the body length
+    /// prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Self::App { app, body } => {
+                out.push(APP);
+                app.encode(out)?;
+                put_bytes(out, body).map_err(Error::too_large)?;
+            }
+            Self::Removal(app) => {
+                out.push(REMOVAL);
+                app.encode(out)?;
+            }
+            Self::Writers(writers) => {
+                out.push(WRITERS);
+                writers.encode(out);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Install::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            APP => Ok(Self::App {
+                app: AppName::decode(reader)?,
+                body: reader.bytes()?.to_vec(),
+            }),
+            REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
+            WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

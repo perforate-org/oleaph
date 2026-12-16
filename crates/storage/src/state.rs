@@ -13,7 +13,7 @@ use oleaph_tree::{Checkpoints, TreeError};
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::call::Digest;
+use crate::command::install::Writers;
 use crate::command::kept::Procedures;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
@@ -302,6 +302,14 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
+        if self.procedures.writers() == Writers::Apps
+            && matches!(
+                command,
+                Command::Kv(_) | Command::Txn(_) | Command::Prepare(_)
+            )
+        {
+            return Ok(Outcome::Aborted(Abort::Guarded));
+        }
         let writes = match command {
             Command::Kv(batch) => match self.blocks(&batch) {
                 None => batch,
@@ -325,6 +333,10 @@ impl<M: Keys> KvStateOn<M> {
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, &call, noted),
+            Command::Install(install) => {
+                self.procedures.install(install);
+                WriteBatch::new()
+            }
         };
         self.write(version, writes, noted)
     }
@@ -856,13 +868,6 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub const fn now(&self) -> Deadline {
         self.clock.now()
-    }
-
-    /// The body of the Wasm component of `digest`, if a call that ran here
-    /// carried it.
-    #[must_use]
-    pub fn procedure(&self, digest: Digest) -> Option<&[u8]> {
-        self.procedures.get(digest)
     }
 
     /// The moment the version `marked` was made at, if the state keeps it

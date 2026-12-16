@@ -1,0 +1,70 @@
+use oleaph_codec::{DecodeError, Reader};
+use proptest::prelude::*;
+
+use super::{AppName, BadAppName, Install, Writers, is_label};
+
+fn names() -> impl Strategy<Value = AppName> {
+    "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
+}
+
+fn installs() -> impl Strategy<Value = Install> {
+    prop_oneof![
+        (names(), prop::collection::vec(any::<u8>(), 0..16))
+            .prop_map(|(app, body)| Install::App { app, body }),
+        names().prop_map(Install::Removal),
+        prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
+    ]
+}
+
+#[test]
+fn names_are_labels() {
+    for good in ["a", "shop", "eu-west-1", "a1", &"a".repeat(63)] {
+        let name: AppName = good.parse().unwrap();
+        assert_eq!(name.as_str(), good);
+        assert_eq!(name.to_string(), good);
+    }
+    for bad in [
+        "",
+        "1a",
+        "-a",
+        "a-",
+        "Shop",
+        "a_b",
+        "a.b",
+        "ä",
+        &"a".repeat(64),
+    ] {
+        assert_eq!(bad.parse::<AppName>(), Err(BadAppName), "{bad:?}");
+        assert!(!is_label(bad.as_bytes()), "{bad:?}");
+    }
+}
+
+#[test]
+fn damaged_installs_do_not_decode() {
+    assert_eq!(
+        Install::decode(&mut Reader::new(&[9])),
+        Err(DecodeError::Tag(9)),
+        "an unknown change"
+    );
+    assert_eq!(
+        Install::decode(&mut Reader::new(&[2, 7])),
+        Err(DecodeError::Tag(7)),
+        "unknown writers"
+    );
+    assert_eq!(
+        Install::decode(&mut Reader::new(&[1, 2, 0, 0, 0, b'a', b'-'])),
+        Err(DecodeError::Invalid),
+        "not a name"
+    );
+}
+
+proptest! {
+    #[test]
+    fn installs_round_trip(install in installs()) {
+        let mut out = Vec::new();
+        install.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        prop_assert_eq!(Install::decode(&mut reader), Ok(install));
+        prop_assert!(reader.finish().is_ok());
+    }
+}

@@ -2,7 +2,7 @@ use std::ops::Bound;
 
 use oleaph_resp::{Local, Reply};
 use oleaph_storage::{
-    Call, Deadline, Digest, Holding, Interpret as _, Interpreted, Lifetime, Session, Unread,
+    Body, Call, Deadline, Digest, Holding, Interpret as _, Interpreted, Lifetime, Session, Unread,
 };
 
 use super::{DOUBT, Ground, SLACK, Task};
@@ -35,7 +35,11 @@ fn run(ground: &Ground, body: &str) -> (Result<Reply, Reply>, usize) {
     let mut session = Session::new(Deadline::new(0), &mut nothing);
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
     let ran = ground.run(
-        Task::new(body.as_bytes(), &call, 0),
+        Task::new(
+            Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+            &call,
+            0,
+        ),
         &Local::new(&mut session),
     );
     let allocated = ran.allocated;
@@ -77,7 +81,14 @@ fn a_run_near_the_limit_or_refused_does_not_settle() {
     let settles = |body: &str| {
         let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
         ground
-            .run(Task::new(body.as_bytes(), &call, 0), &local)
+            .run(
+                Task::new(
+                    Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+                    &call,
+                    0,
+                ),
+                &local,
+            )
             .settles(ground.limits())
     };
     assert!(settles("return 1"));
@@ -115,7 +126,11 @@ fn a_thread_keeps_a_state_for_the_limits_it_runs_within() {
         let holding: &mut (dyn Holding<Error = Unread> + Send) = &mut nothing;
         let mut session = Session::new(Deadline::new(0), holding);
         matches!(
-            Lua51::new(limits).interpret(body.as_bytes(), &call, &mut session),
+            Lua51::new(limits).interpret(
+                Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+                &call,
+                &mut session
+            ),
             Interpreted::Replied(_)
         )
     };

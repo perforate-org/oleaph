@@ -7,9 +7,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::NamespaceId;
-
-/// The longest name a namespace may have, in bytes.
-const MAX_NAME: usize = 63;
+pub(crate) use oleaph_storage::is_label;
 
 /// The name of [`NamespaceId::DEFAULT`].
 const DEFAULT_NAME: &str = "default";
@@ -57,20 +55,6 @@ impl NamespaceName {
             Err(BadName)
         }
     }
-}
-
-/// Whether `bytes` spell a DNS label: 1 to 63 lowercase ASCII letters,
-/// digits and hyphens, starting with a letter and not ending with a
-/// hyphen. Namespace names and the places nodes stand in are labels.
-pub(crate) fn is_label(bytes: &[u8]) -> bool {
-    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-        return false;
-    };
-    let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-    bytes.len() <= MAX_NAME
-        && first.is_ascii_lowercase()
-        && *last != b'-'
-        && bytes.iter().all(allowed)
 }
 
 impl FromStr for NamespaceName {
