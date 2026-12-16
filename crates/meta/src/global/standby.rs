@@ -8,7 +8,7 @@
 //! it gather into one.
 
 use oleaph_storage::Sure;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use oleaph_bft::dag::Track;
@@ -86,6 +86,11 @@ impl Standby {
     /// committee with a standby node in that member's place, in the epoch
     /// after: of the member of the least id, if a node fits.
     ///
+    /// Where no node fits any of them and one is among `leading`, the
+    /// members that lead the shard's rounds in turn, the change hands the
+    /// shard on to the same committee: the epoch after is led without
+    /// the members that helped this one on least.
+    ///
     /// # Errors
     ///
     /// When the registry's keys do not read, or do not record the shard
@@ -95,6 +100,7 @@ impl Standby {
         shard: ShardId,
         epoch: Epoch,
         tracks: &BTreeMap<NodeId, Track>,
+        leading: &BTreeSet<NodeId>,
     ) -> Result<Option<Change>, Refusal> {
         let standing = Registry::recorded_shards(&self.kv)?
             .remove(&shard)
@@ -104,6 +110,7 @@ impl Standby {
         }
         let assessment = Registry::requirements(&self.kv)?.lapses().assess(tracks);
         let committee = standing.vouchers().committee();
+        let next = epoch.next();
         for stopped in assessment.stopped() {
             let Some(successor) = Registry::replacement(&self.kv, committee, *stopped)? else {
                 continue;
@@ -119,12 +126,18 @@ impl Standby {
                     listening.peer().clone(),
                 )))
                 .collect();
-            let next = epoch.next();
             return Ok(
                 next.and_then(|after| Change::new(after, successor.committee().clone(), peers))
             );
         }
-        Ok(None)
+        // No node stands by for a member that stopped: the same committee
+        // in the epoch after leads without it, since an epoch is led by
+        // the members that helped the one before on most. Once it leads
+        // no round, the committee waits for it no more, and stays.
+        if assessment.stopped().is_disjoint(leading) {
+            return Ok(None);
+        }
+        Ok(next.and_then(|after| Change::new(after, committee.clone(), standing.peers().clone())))
     }
 }
 

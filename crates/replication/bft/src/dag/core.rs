@@ -552,6 +552,11 @@ impl Core {
         core
     }
 
+    /// The members that lead its epoch's rounds in turn.
+    pub fn leading(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.config.rota.members()
+    }
+
     /// Starts where `base` has the ledger: the slots up to its own are
     /// decided, and the blocks it names committed.
     fn found(&mut self, base: Base) {

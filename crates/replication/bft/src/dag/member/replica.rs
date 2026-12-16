@@ -6,7 +6,7 @@
 //! its member makes, and returns once a height that holds it is
 //! applied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
@@ -263,6 +263,13 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn tracks(&self) -> BTreeMap<NodeId, Track> {
         self.inner.lock().member.tracks().clone()
+    }
+
+    /// The members that lead the rounds of the epoch the replica
+    /// follows in turn, as [`Member::leading`] tells them.
+    #[must_use]
+    pub fn leading(&self) -> BTreeSet<NodeId> {
+        self.inner.lock().member.leading()
     }
 
     /// How each epoch after `epoch` began, as far as the replica knows:

@@ -120,7 +120,8 @@ pub async fn replace(
         }
         own
     };
-    let Some(change) = standby.change(shard, replica.epoch(), &replica.tracks())? else {
+    let leading = replica.leading();
+    let Some(change) = standby.change(shard, replica.epoch(), &replica.tracks(), &leading)? else {
         return Ok(None);
     };
     if replica.seconded(&change) {
