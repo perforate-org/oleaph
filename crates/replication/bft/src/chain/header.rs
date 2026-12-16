@@ -4,7 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use crate::view::Rank;
+use crate::committee::Domain;
+use crate::view::{Epoch, Rank};
+
+/// Derives the name of a member's block of round 0, which no one makes.
+const GENESIS_CONTEXT: &str = "oleaph 2026-12 bft dag genesis";
 
 /// A round of the DAG: every member makes one block in each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -161,6 +165,17 @@ impl BlockId {
         Self(hash)
     }
 
+    /// The name of `author`'s block of round 0 in `epoch` of `domain`:
+    /// the block every member holds from the start, and no one signs.
+    #[must_use]
+    pub fn genesis(domain: Domain, epoch: Epoch, author: NodeId) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key(GENESIS_CONTEXT);
+        let _domain = hasher.update(domain.as_bytes());
+        let _epoch = hasher.update(&epoch.get().to_le_bytes());
+        let _author = hasher.update(&author.get().to_le_bytes());
+        Self(*hasher.finalize().as_bytes())
+    }
+
     /// The 32 bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
@@ -218,7 +233,7 @@ impl Header {
     }
 
     /// `author`'s block of round 0.
-    pub(super) const fn first(author: NodeId) -> Self {
+    pub(crate) const fn first(author: NodeId) -> Self {
         Self {
             author,
             round: Round::FIRST,

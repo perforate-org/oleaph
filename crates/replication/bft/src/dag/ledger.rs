@@ -8,11 +8,11 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::block::{Block, Payload};
-use super::header::{BlockId, Round, Slot};
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
+use crate::dag::{Block, Payload};
+use crate::dag::{BlockId, Round, Slot};
 use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, read_count};
 

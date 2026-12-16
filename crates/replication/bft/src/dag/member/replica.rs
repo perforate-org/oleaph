@@ -7,23 +7,28 @@
 //! applied.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
-use oleaph_consensus::{Error, NodeId, Peer, Result};
+use oleaph_consensus::{
+    Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+};
 use oleaph_crypto::{Principal, Signature, SigningKey};
-use oleaph_shard::{Ceiling, Split};
+use oleaph_shard::{Applied, Ceiling, Shard, Split};
+use oleaph_storage::Sure as _;
+use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Memory, Outcome, Span, Version};
 use parking_lot::Mutex;
 
 use super::{Done, Member, Told};
 use crate::chain::block::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::checkpoint::Height;
 use crate::committee::{Change, ChangeCertificate, Division, Domain, Endorsement, Signatures};
-use crate::dag::{Given, Message, Round};
+use crate::dag::{Certificate, Given, Message, Round};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, LIFETIME, Ledger, Listed, Lookup, Parted, Settled, Terms,
-    Unlisted,
+    Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
+    Receipt, Settled, Terms, Unlisted,
 };
 use crate::view::{Epoch, Time};
 
@@ -97,6 +102,12 @@ struct Inner {
     /// The commands given here, by their bytes, with whoever waits for
     /// each to run.
     waiting: BTreeMap<Vec<u8>, Vec<oneshot::Sender<Settled>>>,
+    /// Where it learned the members of the committees it followed
+    /// are.
+    peers: BTreeMap<NodeId, Peer>,
+    /// The highest ledger it knows a committee certified, the last
+    /// it learned of.
+    attested: Option<Certificate>,
     health: Health,
 }
 
@@ -154,11 +165,14 @@ pub struct Replica<H> {
 }
 
 impl<H: Host> Replica<H> {
-    /// Starts `member` on `host`.
-    pub fn start(member: Member, host: H) -> Self {
+    /// Starts `member` on `host`. `peers` are where the node knows the
+    /// members of the committee are.
+    pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, host: H) -> Self {
         let inner = Inner {
             member,
+            peers,
             waiting: BTreeMap::new(),
+            attested: None,
             health: Health::Running,
         };
         let replica = Self {
@@ -339,6 +353,51 @@ impl<H: Host> Replica<H> {
         Err(Error::Failed(
             format!("the change settled as {settled:?}").into(),
         ))
+    }
+
+    /// The highest ledger the replica knows more than `f` members of
+    /// a committee say they applied, with their word: of the committee
+    /// of its epoch, or of the one before until that one certifies.
+    #[must_use]
+    pub fn attested(&self) -> Option<Certificate> {
+        self.inner.lock().attested.clone()
+    }
+
+    /// A proof of `claim` and the committee's certificate of the state
+    /// it shows, if more than `f` members say they applied the ledger
+    /// the replica is at.
+    #[must_use]
+    pub fn certify(&self, claim: &Claim) -> Option<Certified> {
+        self.certify_each(std::slice::from_ref(claim))?.pop()
+    }
+
+    /// Proofs of the keys in each of `spans`, all of one state the
+    /// committee certified, for a shard that follows this one as its
+    /// registry: if more than `f` members say they applied the ledger
+    /// the replica is at, and there are at most 16 spans.
+    #[must_use]
+    pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
+        let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
+        Listed::new(self.certify_each(&claims)?)
+    }
+
+    /// A proof of each of `claims`, all of the ledger the replica is
+    /// at, with the committee's certificate of it, if more than `f`
+    /// members say they applied it.
+    fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
+        let inner = self.inner.lock();
+        // The ledger may have moved on since the certificate.
+        let certificate = inner.attested.as_ref()?;
+        if certificate.applied() != inner.member.applied() {
+            return None;
+        }
+        let certified = claims.iter().map(|claim| {
+            let proof = inner.member.prove(claim);
+            Certified::new(proof, certificate.clone())
+        });
+        let certified = certified.collect();
+        drop(inner);
+        Some(certified)
     }
 
     /// The terms the shard decides its parts of transactions across
@@ -572,6 +631,9 @@ impl<H: Host> Replica<H> {
             self.host
                 .wake(wait.round(), wait.lasts(FIRST_WAIT, LONGEST_WAIT));
         }
+        if let Some(certificate) = done.certified() {
+            inner.attested = Some(certificate.clone());
+        }
         if done.succeeded().is_some() {
             self.meet(inner);
         }
@@ -586,10 +648,150 @@ impl<H: Host> Replica<H> {
 
     /// Tells the host where the members of the committee the replica
     /// follows are, as the change that began its epoch says.
-    fn meet(&self, inner: &Inner) {
-        for (node, peer) in inner.member.peers() {
+    fn meet(&self, inner: &mut Inner) {
+        let met: Vec<(NodeId, Peer)> = inner.member.peers().collect();
+        for (node, peer) in met {
             self.host.meet(node, &peer);
+            drop(inner.peers.insert(node, peer));
         }
+    }
+}
+
+impl<H: Host> Replicated for Replica<H> {
+    type Medium = Memory;
+    type Txn<'replica>
+        = Txn<'replica, H>
+    where
+        Self: 'replica;
+
+    const READS: Reads = Reads::Decided;
+
+    fn node(&self) -> NodeId {
+        self.inner.lock().member.node()
+    }
+
+    fn shard(&self) -> Shard {
+        self.inner.lock().member.shard()
+    }
+
+    fn route(&self) -> Route {
+        Route::Here
+    }
+
+    /// Every member of the committee makes blocks: one that takes
+    /// commands is as good a place to give them as any other.
+    fn duty(&self) -> Duty {
+        if self.inner.lock().check().is_ok() {
+            Duty::Mine
+        } else {
+            Duty::Others
+        }
+    }
+
+    /// The members of the committee of its epoch, all of them voters,
+    /// with where the replica learned they are.
+    fn members(&self) -> Members {
+        let inner = self.inner.lock();
+        let voters = inner.member.members().collect();
+        Members::new(voters, inner.peers.clone(), 0)
+    }
+
+    async fn begin(&self) -> Result<Txn<'_, H>> {
+        let inner = self.inner.lock();
+        let (shard, read_at) = (inner.member.shard(), inner.member.read(KvState::version));
+        drop(inner);
+        Ok(Txn {
+            replica: self,
+            shard,
+            draft: Draft::new(read_at),
+        })
+    }
+
+    async fn read<R: Send>(&self, read: impl FnOnce(&KvState) -> R + Send) -> Result<R> {
+        Ok(self.inner.lock().member.read(read))
+    }
+
+    async fn propose(&self, command: Command) -> Result<Outcome> {
+        let bytes = command.encode()?.payload().to_vec();
+        let settled = self.issue(bytes).await?;
+        if let Settled::Applied(Applied::Data(outcome))
+        | Settled::Repeated(Receipt::Data(outcome)) = settled
+        {
+            return Ok(outcome);
+        }
+        if let Settled::Applied(Applied::Misrouted(to))
+        | Settled::Repeated(Receipt::Misrouted(to)) = settled
+        {
+            return Err(misrouted(to));
+        }
+        Err(Error::Failed(
+            format!("the command settled as {settled:?}").into(),
+        ))
+    }
+}
+
+/// A transaction on the state a replica's heights made.
+#[derive(Debug)]
+pub struct Txn<'replica, H> {
+    replica: &'replica Replica<H>,
+    shard: Shard,
+    draft: Draft,
+}
+
+impl<H: Host> Transaction for Txn<'_, H> {
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if !self.shard.span().contains(key) {
+            return Err(misrouted(self.shard.clone()));
+        }
+        let inner = self.replica.inner.lock();
+        let value = inner.member.read(|kv| self.draft.get(kv, key)).sure();
+        drop(inner);
+        Ok(value.map_err(oleaph_storage::Error::from)?)
+    }
+
+    fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
+        let (start, end) = self.shard.span().clip(start, end);
+        let inner = self.replica.inner.lock();
+        let read = inner.member.read(|kv| self.draft.range(kv, start, end));
+        drop(inner);
+        Ok(read.sure().map_err(oleaph_storage::Error::from)?)
+    }
+
+    fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.draft.put(key, value);
+    }
+
+    fn delete(&mut self, key: impl Into<Vec<u8>>) {
+        self.draft.delete(key);
+    }
+
+    async fn commit(self) -> Result<Version> {
+        let transaction = match self.draft.finish() {
+            Finished::Writes(transaction) => transaction,
+            Finished::Reads(read) => {
+                let inner = self.replica.inner.lock();
+                let confirmed = inner.member.read(|kv| kv.confirm(&read)).sure();
+                drop(inner);
+                return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
+            }
+        };
+        let outcome = self.replica.propose(Command::Txn(transaction)).await?;
+        if let Outcome::Committed(version) | Outcome::Prepared(version) = outcome {
+            return Ok(version);
+        }
+        if let Outcome::Aborted(abort) = outcome {
+            return Err(oleaph_storage::Error::from(abort).into());
+        }
+        Err(Error::Failed(
+            format!("a transaction settled as {outcome:?}").into(),
+        ))
+    }
+}
+
+/// The failure of a command given for keys of `shard`, another's.
+fn misrouted(shard: Shard) -> Error {
+    Error::Misrouted {
+        shard: Box::new(shard),
     }
 }
 

@@ -168,7 +168,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Batch, Command, PREFIX, TooLong};
-    use crate::dag::Payload;
+    use crate::chain::vertex::Payload;
 
     fn command(len: usize, fill: u8) -> Command {
         Command::new(vec![fill; len]).unwrap()

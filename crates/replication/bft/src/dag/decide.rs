@@ -5,9 +5,9 @@ use std::ops::Bound;
 
 use oleaph_consensus::Tolerance;
 
-use super::header::{BlockId, Claim, Round, Slot};
 use super::rota::Rota;
 use super::{Dag, Scope};
+use crate::dag::{BlockId, Claim, Round, Slot};
 
 /// What a DAG decides of a leader slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

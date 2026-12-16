@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use oleaph_consensus::NodeId;
 
-use crate::dag::block::{Carried, Parcel};
-use crate::dag::header::BlockId;
+use crate::dag::BlockId;
+use crate::dag::{Carried, Parcel};
 
 /// The parcels of one member.
 #[derive(Debug, Default)]
@@ -135,7 +135,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Freight;
-    use crate::dag::header::BlockId;
+    use crate::dag::BlockId;
     use crate::dag::{Batch, Parcel};
 
     fn parcel(fill: u8, over: usize) -> Parcel {

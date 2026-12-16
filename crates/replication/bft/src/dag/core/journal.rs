@@ -38,8 +38,8 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::{Config, Core, Handover, Step};
-use crate::dag::block::{Block, Parcel};
 use crate::dag::ledger::Base;
+use crate::dag::{Block, Parcel};
 use crate::wire::{put_count, read_count};
 
 const FORMAT: Format = Format::new(*b"ODJL", 1);

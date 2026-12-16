@@ -22,6 +22,12 @@
 //! oldest attestation in it, since that one may be the honest one's.
 //!
 //! `specs/attest/attest.qnt` models this, faulty members included.
+//!
+//! The members of a DAG sign no attestation apart: the header of each
+//! block says which ledger its author has applied, and the headers of
+//! more than `f` members that say the same are a [`Certificate`]. A
+//! header is as long whatever its block refers to and carries, so a
+//! certificate brings neither references nor commands along.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -32,11 +38,228 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
+use crate::chain::vertex::{Applied, Block, BlockHeader};
 use crate::checkpoint::Height;
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::Time;
 use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
+
+/// The headers of blocks, one of each author, that say their authors
+/// have applied one ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate {
+    applied: Applied,
+    /// Each author's header and signature.
+    vouched: BTreeMap<NodeId, (BlockHeader, Signature)>,
+}
+
+impl Certificate {
+    /// The certificate of `applied` that `blocks` make: of each author
+    /// the first block that says it has applied that ledger.
+    /// [`Certificate::verify`] checks that enough members made them.
+    #[must_use]
+    pub fn of<'a>(applied: Applied, blocks: impl IntoIterator<Item = &'a Block>) -> Self {
+        let mut vouched = BTreeMap::new();
+        for block in blocks {
+            let header = block.header();
+            if attests(header, applied) {
+                let _first = vouched
+                    .entry(header.author())
+                    .or_insert_with(|| (*header, block.signature().clone()));
+            }
+        }
+        Self { applied, vouched }
+    }
+
+    /// The ledger it certifies: its height, and the root of its state.
+    #[must_use]
+    pub const fn applied(&self) -> Applied {
+        self.applied
+    }
+
+    /// How many members' word it holds.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        self.vouched.len()
+    }
+
+    /// How fresh it is: the time of its oldest block.
+    #[must_use]
+    pub fn time(&self) -> Time {
+        self.vouched
+            .values()
+            .map(|(header, _)| header.proposed_at())
+            .min()
+            .unwrap_or(Time::ZERO)
+    }
+
+    /// Checks that more than `f` members of `committee` signed its
+    /// headers in `domain`.
+    ///
+    /// # Errors
+    ///
+    /// When it has `f` headers or fewer, or one is not its author's.
+    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+        let need = committee.tolerance().one_honest();
+        let have = self.vouched.len();
+        if have < need {
+            return Err(Rejection::Short { have, need });
+        }
+        self.vouched
+            .values()
+            .try_for_each(|(header, signature)| header.check(committee, domain, signature))
+    }
+
+    /// Writes the ledger, a height and a root, then the count of the
+    /// headers, `u32`, and each header with its signature, in the order
+    /// of their authors.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.applied.height().get().to_le_bytes())?;
+        out.write_all(self.applied.root().as_bytes())?;
+        put_count(out, self.vouched.len())?;
+        self.vouched.values().try_for_each(|(header, signature)| {
+            out.write_all(&header.encode())?;
+            put_signature(out, signature)
+        })
+    }
+
+    /// Reads a certificate written by [`Certificate::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, a header or a signature is none, a
+    /// header does not say its author applied the ledger, or the headers
+    /// are not in the order of their authors, each once.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let height = Height::new(reader.read()?);
+        let root = Digest::new(reader.read()?);
+        let applied = Applied::new(height, root);
+        let count = read_count(reader)?;
+        let mut vouched = BTreeMap::new();
+        let mut last = None;
+        for _ in 0..count {
+            let header = BlockHeader::decode(reader)?;
+            let signature = read_signature(reader)?;
+            let author = header.author();
+            if !attests(&header, applied) || last.is_some_and(|last| last >= author) {
+                return Err(DecodeError::Invalid);
+            }
+            last = Some(author);
+            let _new = vouched.insert(author, (header, signature));
+        }
+        Ok(Self { applied, vouched })
+    }
+}
+
+/// Whether the author of `header` says it has applied the ledger
+/// `applied`, as its latest or as the one all members say: no header says
+/// its author applied none.
+fn attests(header: &BlockHeader, applied: Applied) -> bool {
+    applied != Applied::NONE
+        && [header.latest_applied(), header.pinned_applied()].contains(&applied)
+}
+
+/// A committee's word that its shard's state at a height has a root.
+///
+/// Either consensus gives it its own way: the attestations of more
+/// than `f` members, or the headers of blocks of more than `f` members
+/// of a DAG that say they applied that ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Warrant {
+    /// Attestations.
+    Attested(StateCertificate),
+    /// The headers of a DAG's blocks.
+    Applied(Certificate),
+}
+
+/// The byte that says which a warrant is, before it.
+mod tag {
+    pub(super) const ATTESTED: u8 = 1;
+    pub(super) const APPLIED: u8 = 2;
+}
+
+impl Warrant {
+    /// The attested root of the state it certifies.
+    #[must_use]
+    pub const fn root(&self) -> Digest {
+        match self {
+            Self::Attested(certificate) => certificate.root(),
+            Self::Applied(certificate) => certificate.applied().root(),
+        }
+    }
+
+    /// How fresh it is: the time of the oldest word in it.
+    #[must_use]
+    pub fn time(&self) -> Time {
+        match self {
+            Self::Attested(certificate) => certificate.time(),
+            Self::Applied(certificate) => certificate.time(),
+        }
+    }
+
+    /// Checks that more than `f` members of `committee` signed it in
+    /// `domain`.
+    ///
+    /// # Errors
+    ///
+    /// As [`StateCertificate::verify`] or [`Certificate::verify`].
+    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+        match self {
+            Self::Attested(certificate) => certificate.verify(committee, domain),
+            Self::Applied(certificate) => certificate.verify(committee, domain),
+        }
+    }
+
+    /// Writes which it is, a byte, then the certificate.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or the certificate does not encode.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Attested(certificate) => {
+                out.write_all(&[tag::ATTESTED])?;
+                certificate.encode(out)
+            }
+            Self::Applied(certificate) => {
+                out.write_all(&[tag::APPLIED])?;
+                certificate.encode(out)
+            }
+        }
+    }
+
+    /// Reads what [`Warrant::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the byte names neither, or the certificate does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let [which] = reader.read()?;
+        match which {
+            tag::ATTESTED => StateCertificate::decode(reader).map(Self::Attested),
+            tag::APPLIED => Certificate::decode(reader).map(Self::Applied),
+            _ => Err(DecodeError::Invalid),
+        }
+    }
+}
+
+impl From<StateCertificate> for Warrant {
+    fn from(certificate: StateCertificate) -> Self {
+        Self::Attested(certificate)
+    }
+}
+
+impl From<Certificate> for Warrant {
+    fn from(certificate: Certificate) -> Self {
+        Self::Applied(certificate)
+    }
+}
 
 /// Whether a member attests the state a block made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,12 +621,12 @@ impl Attestations {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_codec::Reader;
+    use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
 
     use super::Height;
-    use super::{Attestation, Attestations, Attesting, StateCertificate};
+    use super::{Attestation, Attestations, Attesting, StateCertificate, Warrant};
     use crate::committee::Domain;
     use crate::fixture::{committee, key};
     use crate::rejection::Rejection;
@@ -413,6 +636,33 @@ mod tests {
 
     fn root(byte: u8) -> Digest {
         Digest::new([byte; 32])
+    }
+
+    #[test]
+    fn a_warrant_says_which_certificate_it_is() {
+        let certificate = StateCertificate::of([attest(1, 3, 5, 9), attest(2, 3, 5, 8)]).unwrap();
+        let warrant = Warrant::from(certificate.clone());
+        assert_eq!(warrant.root(), root(5));
+        assert_eq!(warrant.time(), Time::new(8));
+        assert_eq!(warrant.verify(&committee(), DOMAIN), Ok(()));
+        let mut bytes = Vec::new();
+        warrant.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(Warrant::decode(&mut reader), Ok(warrant));
+        reader.finish().unwrap();
+        let mut bare = Vec::new();
+        certificate.encode(&mut bare).unwrap();
+        assert_eq!(bytes.get(1..), Some(bare.as_slice()), "after a byte");
+        for other in [0, 3] {
+            let mut unknown = bytes.clone();
+            unknown[0] = other;
+            let read = Warrant::decode(&mut Reader::new(&unknown));
+            assert_eq!(read, Err(DecodeError::Invalid), "{other}");
+        }
+        // The headers of a DAG's blocks are not read as attestations.
+        let mut swapped = bytes;
+        swapped[0] = 2;
+        assert!(Warrant::decode(&mut Reader::new(&swapped)).is_err());
     }
 
     fn attest(node: u64, height: u64, byte: u8, time: u64) -> Attestation {
@@ -643,5 +893,135 @@ mod tests {
             StateCertificate::decode(&mut Reader::new(&twice[..20])).is_err(),
             "truncated"
         );
+    }
+}
+
+#[cfg(test)]
+mod headers {
+    use std::collections::BTreeSet;
+
+    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::merkle::Digest;
+
+    use super::Certificate;
+    use crate::chain::header::Round;
+    use crate::chain::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
+    use crate::fixture::{DOMAIN, committee, key};
+    use crate::rejection::Rejection;
+    use crate::view::{Epoch, Height, Time};
+
+    fn applied(height: u64) -> Applied {
+        Applied::new(Height::new(height), Digest::new([7; 32]))
+    }
+
+    /// A block of `author`, made at `at`, that says it applied `latest`
+    /// last and `pinned` with the others.
+    fn block(author: u64, at: u64, latest: Applied, pinned: Applied) -> Block {
+        let refs = BTreeSet::new();
+        let header = BlockHeader::new(
+            Origin::new(
+                NodeId::new(author),
+                Epoch::FIRST,
+                Round::new(3),
+                Time::new(at),
+            ),
+            &refs,
+            Claims::NONE,
+            Payload::Empty,
+            Attested::new(latest, pinned),
+        );
+        Block::sign(&key(author), DOMAIN, header, refs)
+    }
+
+    fn rewritten(certificate: &Certificate) -> Result<Certificate, DecodeError> {
+        let mut bytes = Vec::new();
+        certificate
+            .encode(&mut bytes)
+            .map_err(|_| DecodeError::Invalid)?;
+        let mut reader = Reader::new(&bytes);
+        let read = Certificate::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(read)
+    }
+
+    #[test]
+    fn two_of_four_members_certify_the_ledger_they_say_they_applied() {
+        let blocks = [
+            block(1, 50, applied(9), applied(8)),
+            block(2, 30, applied(10), applied(9)),
+            // Its second block that says so does not count again.
+            block(2, 20, applied(9), applied(8)),
+            block(3, 40, applied(10), applied(8)),
+        ];
+        let nine = Certificate::of(applied(9), &blocks);
+        assert_eq!(nine.applied(), applied(9));
+        assert_eq!(nine.weight(), 2, "as its latest, or as the pinned one");
+        assert_eq!(nine.time(), Time::new(30), "its oldest block's");
+        assert_eq!(nine.verify(&committee(), DOMAIN), Ok(()));
+        assert_eq!(rewritten(&nine).as_ref(), Ok(&nine), "round trip");
+
+        let ten = Certificate::of(applied(10), &blocks);
+        assert_eq!((ten.weight(), ten.time()), (2, Time::new(30)));
+        // Another root at the height is another ledger.
+        let other = Applied::new(Height::new(9), Digest::new([8; 32]));
+        assert_eq!(Certificate::of(other, &blocks).weight(), 0);
+    }
+
+    #[test]
+    fn one_members_word_or_anothers_hand_certifies_nothing() {
+        let alone = [block(1, 50, applied(9), applied(8))];
+        let short = Certificate::of(applied(9), &alone);
+        assert_eq!(
+            short.verify(&committee(), DOMAIN),
+            Err(Rejection::Short { have: 1, need: 2 })
+        );
+        assert_eq!(short.time(), Time::new(50));
+        let none = Certificate::of(Applied::NONE, &alone);
+        assert_eq!(none.weight(), 0, "no block says it applied no ledger");
+        assert_eq!(none.time(), Time::ZERO);
+
+        let pair = [
+            block(1, 50, applied(9), applied(8)),
+            block(2, 30, applied(9), applied(8)),
+        ];
+        let sound = Certificate::of(applied(9), &pair);
+        assert_eq!(
+            sound.verify(&committee(), crate::committee::Domain::new([9; 32])),
+            Err(Rejection::Forged(NodeId::new(1))),
+            "signed in another domain"
+        );
+    }
+
+    #[test]
+    fn bytes_that_are_no_certificate_are_refused() {
+        let pair = [
+            block(1, 50, applied(9), applied(8)),
+            block(2, 30, applied(9), applied(8)),
+        ];
+        let sound = Certificate::of(applied(9), &pair);
+        let mut bytes = Vec::new();
+        sound.encode(&mut bytes).unwrap();
+        let read = |written: &[u8]| Certificate::decode(&mut Reader::new(written));
+        assert_eq!(read(&bytes).as_ref(), Ok(&sound));
+        assert_eq!(
+            read(&bytes[..bytes.len() - 1]),
+            Err(DecodeError::Truncated),
+            "cut short"
+        );
+        // Of another height, its headers do not say so.
+        let mut higher = bytes.clone();
+        higher[0] = 10;
+        assert_eq!(read(&higher), Err(DecodeError::Invalid));
+        // One author twice.
+        let mut twice = Vec::new();
+        Certificate::of(applied(9), &pair[..1])
+            .encode(&mut twice)
+            .unwrap();
+        let one = twice.split_off(8 + 32 + 4);
+        twice[8 + 32] = 2;
+        twice.extend_from_slice(&one);
+        twice.extend_from_slice(&one);
+        assert_eq!(read(&twice), Err(DecodeError::Invalid));
     }
 }

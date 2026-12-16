@@ -37,9 +37,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::block::{Block, Carried, Parcel, Stated};
 use super::core::{Core, Step};
-use super::header::{BlockId, Round};
+use super::{Block, Carried, Parcel};
+use super::{BlockId, Round};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part};
 use crate::committee::ChangeCertificate;
@@ -621,6 +621,7 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
 
 mod transfer;
 
+pub use self::transfer::Stated;
 pub(in crate::dag) use self::transfer::{Namer, Transfer};
 
 #[cfg(test)]

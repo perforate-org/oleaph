@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::ops::Bound;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +10,10 @@ use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use futures_util::task::noop_waker_ref;
-use oleaph_consensus::{Error, NodeId, Peer, Result};
+use oleaph_codec::Reader;
+use oleaph_consensus::{
+    Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
+};
 use oleaph_crypto::SigningKey;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
@@ -20,16 +24,15 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::{FIRST_WAIT, Host, LONGEST_WAIT, Replica};
-use crate::attest::{Attestation, StateCertificate};
 use crate::chain::block::{Order, SignedIngress};
 use crate::checkpoint::Interval;
-use crate::committee::{Change, Division, Domain};
+use crate::committee::{Change, Division, Domain, Vouchers};
 use crate::dag::{Config, Depth, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, shard, vouchers};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, Certified, Directory, Disallowed, Granted, Ledger, Listed,
-    Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
+    Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Ledger,
+    Listed, Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::{Epoch, Time};
 
@@ -124,7 +127,7 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
         key: caller(),
         net: Arc::clone(net),
     };
-    Replica::start(member, bus)
+    Replica::start(member, BTreeMap::new(), bus)
 }
 
 /// The tests' client's `nonce`th ingress, which puts `value` at `key`.
@@ -565,6 +568,12 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
         let met = met.into_iter().filter(|((by, _), _)| by.get() == node);
         let met: BTreeMap<NodeId, Peer> = met.map(|((_, member), peer)| (member, peer)).collect();
         assert_eq!(&met, next.peers(), "{node}");
+        let known = cluster.replica(node).members();
+        let known: BTreeMap<NodeId, Peer> = known
+            .peers()
+            .map(|(member, peer)| (member, peer.clone()))
+            .collect();
+        assert_eq!(&known, next.peers(), "{node}");
     }
     cluster.run(4, put(1, "a", b"1"));
     // A node no committee holds has no consent to give.
@@ -819,23 +828,14 @@ const FOLLOWING: Shape = (
 );
 
 /// Proofs of all the keys of a registry, the fixture's shard, that
-/// holds one key, as two of its members attest it.
+/// holds one key, as its committee's DAG certifies it.
 fn listed() -> Listed {
-    let registry = Ledger::new(holding(shard().id(), "x"));
-    let attested = (registry.height(), registry.attested());
-    let domain = vouchers().domain();
-    let sign = |node| {
-        Attestation::sign(
-            &key(node),
-            domain,
-            NodeId::new(node),
-            attested,
-            Time::new(1),
-        )
-    };
-    let certificate = StateCertificate::of([1, 2].map(sign)).unwrap();
-    let proof = registry.prove_keys(&Span::FULL);
-    Listed::new(vec![Certified::new(proof, certificate)]).unwrap()
+    let registry = Cluster::new();
+    registry.run(1, put(1, "x", b"1"));
+    for _ in 0..4 {
+        registry.beat();
+    }
+    registry.replica(1).listed(&[Span::FULL]).unwrap()
 }
 
 #[test]
@@ -932,4 +932,98 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
     let after = Time::of(SystemTime::now());
     assert!(now <= after, "{now} after the system clock");
     assert!(now > Time::ZERO);
+}
+
+#[test]
+fn a_member_proves_what_the_committee_says_it_applied() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(2);
+    assert_eq!(replica.attested(), None);
+    assert_eq!(replica.certify(&Claim::State), None, "nothing certified");
+    cluster.run(1, put(1, "a", b"1"));
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let first = replica.attested().unwrap();
+    assert_eq!(first.applied().height(), replica.height());
+    let certified = replica.certify(&Claim::Keys(Span::FULL)).unwrap();
+    let mut bytes = Vec::new();
+    certified.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    let read = Certified::decode(&mut reader).unwrap();
+    reader.finish().unwrap();
+    assert_eq!(read, certified, "round trip");
+    let vouched = read.open(&vouchers()).unwrap();
+    assert!(vouched.state().is_ok(), "of the state the committee names");
+    assert_eq!(vouched.time(), first.time(), "as fresh as its oldest block");
+    assert!(first.time() > Time::ZERO);
+    let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([7; 32]));
+    assert!(read.open(&elsewhere).is_err(), "another committee's word");
+    assert!(replica.listed(&[Span::FULL, Span::FULL]).is_some());
+    assert_eq!(
+        replica.listed(&vec![Span::FULL; 17]),
+        None,
+        "too many spans"
+    );
+    // A certificate of a ledger the replica has moved on from proves
+    // nothing of the state it holds.
+    cluster.run(3, put(2, "b", b"2"));
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let second = replica.attested().unwrap();
+    assert!(second.applied().height() > first.applied().height());
+    assert!(replica.certify(&Claim::State).is_some());
+    replica.inner.lock().attested = Some(first);
+    assert_eq!(replica.certify(&Claim::State), None);
+}
+
+#[test]
+fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    assert_eq!(replica.node(), NodeId::new(1));
+    assert_eq!(replica.shard(), shard());
+    assert_eq!(replica.route(), Route::Here);
+    assert_eq!(replica.duty(), Duty::Mine);
+    let members = replica.members();
+    assert!((1..=4).all(|node| members.votes(NodeId::new(node))));
+    assert!(!members.votes(NodeId::new(5)));
+    let write = Write::Kv(WriteBatch::new().put("a", "1"));
+    let _put = cluster.finish(replica.propose(write)).unwrap();
+    cluster.carry();
+    let held = |kv: &KvState| kv.get(b"a").sure().map(|value| value.to_vec());
+    let read = cluster.finish(cluster.replica(3).read(held)).unwrap();
+    assert_eq!(read.as_deref(), Some(b"1".as_slice()));
+    // A transaction reads what the heights made and what it wrote.
+    let mut txn = cluster.finish(replica.begin()).unwrap();
+    assert_eq!(txn.get(b"a").unwrap().as_deref(), Some(b"1".as_slice()));
+    txn.put("b", "2");
+    txn.delete("a");
+    assert_eq!(txn.get(b"b").unwrap().as_deref(), Some(b"2".as_slice()));
+    assert_eq!(txn.get(b"a").unwrap(), None);
+    let committed = cluster.finish(txn.commit()).unwrap();
+    cluster.carry();
+    assert_eq!(cluster.read(2, "a"), None);
+    assert_eq!(cluster.read(2, "b").as_deref(), Some(b"2".as_slice()));
+    // One that wrote nothing commits without a block.
+    let height = replica.height();
+    let mut reads = cluster.finish(replica.begin()).unwrap();
+    let all = reads.range(Bound::Unbounded, Bound::Unbounded).unwrap();
+    assert_eq!(all, [(b"b".to_vec(), b"2".to_vec())]);
+    assert_eq!(cluster.finish(reads.commit()).unwrap(), committed);
+    cluster.carry();
+    assert_eq!(replica.height(), height);
+    // One that read what another wrote since does not commit.
+    let mut late = cluster.finish(cluster.replica(2).begin()).unwrap();
+    assert!(late.get(b"b").unwrap().is_some());
+    cluster.run(3, put(7, "b", b"3"));
+    late.put("c", "4");
+    assert!(cluster.finish(late.commit()).is_err());
+    cluster.carry();
+    assert_eq!(cluster.read(1, "c"), None);
+    // A node no committee holds is no place to give commands.
+    let dir = tempfile::tempdir().unwrap();
+    let fifth = open(&dir, 5, &cluster.net, PLAIN);
+    assert_eq!(fifth.duty(), Duty::Others);
 }
