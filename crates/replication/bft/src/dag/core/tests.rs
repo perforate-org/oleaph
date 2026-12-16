@@ -1518,7 +1518,14 @@ fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state()
         let decided = network.agreed();
         assert!(commits(&decided) > 30, "seed {seed}");
         let again = &network.seats[2];
-        assert_eq!(again.committed, network.ordered(), "seed {seed}");
+        // The others may be a sub-DAG ahead when the run ends: it holds
+        // their order as far as it committed, and all the heights.
+        let ordered = network.ordered();
+        assert_eq!(
+            Some(again.committed.as_slice()),
+            ordered.get(..again.committed.len()),
+            "seed {seed}"
+        );
         let run: Vec<u64> = again
             .committed
             .iter()
