@@ -7,8 +7,8 @@ use std::ops::Bound;
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::batch::WriteBatch;
-use crate::command::call::{Call, Digest};
-use crate::command::install::{AppName, Writers};
+use crate::command::call::{Call, Digest, Kept};
+use crate::command::install::{AppName, Fuel, Writers};
 use crate::command::script::{Holding, Script};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -65,10 +65,7 @@ impl<M> KvStateOn<M> {
     /// [`Abort::Uninstalled`] when it calls an app not installed here,
     /// and [`Abort::Misdigested`] when it calls an app and carries a
     /// body.
-    pub fn resolve<'call>(
-        &self,
-        call: &'call Call,
-    ) -> Result<(Cow<'call, Call>, Option<&[u8]>), Abort> {
+    pub fn resolve<'call>(&self, call: &'call Call) -> Result<(Cow<'call, Call>, Kept<'_>), Abort> {
         self.procedures.resolve(call)
     }
 
@@ -82,6 +79,12 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the digest of its version.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
         self.procedures.apps()
+    }
+
+    /// How much fuel a call may burn here.
+    #[must_use]
+    pub const fn fuel(&self) -> Fuel {
+        self.procedures.fuel()
     }
 
     /// Who may write the keys here.

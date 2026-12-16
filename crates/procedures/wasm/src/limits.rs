@@ -1,14 +1,13 @@
-//! How much a call may take, and the engine configuration that keeps
+//! How much memory a call may take, and the engine configuration that keeps
 //! every replica's run of it the same.
 
 use std::num::NonZeroU32;
 
 use wasmtime::{Config, InstanceAllocationStrategy, PoolingAllocationConfig};
 
-/// How much each call may take, and how many may run at once.
+/// How much memory each call may take, and how many may run at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    fuel: u64,
     memory: usize,
     instances: NonZeroU32,
 }
@@ -22,22 +21,12 @@ const FIBER_STACK: usize = 1_048_576; // 1 MiB
 const RESIDENT: usize = 262_144; // 256 KiB
 
 impl Limits {
-    /// Calls of up to `fuel` units each (an instruction is about one),
-    /// with up to `memory` bytes of linear memory, `instances` of them at
-    /// once: one more waits for one to end.
+    /// Calls with up to `memory` bytes of linear memory, `instances` of
+    /// them at once: one more waits for one to end. The fuel a call may
+    /// burn is its shard's, which [`oleaph_storage::Body::fuel`] gives.
     #[must_use]
-    pub const fn new(fuel: u64, memory: usize, instances: NonZeroU32) -> Self {
-        Self {
-            fuel,
-            memory,
-            instances,
-        }
-    }
-
-    /// The fuel a call may burn.
-    #[must_use]
-    pub const fn fuel(&self) -> u64 {
-        self.fuel
+    pub const fn new(memory: usize, instances: NonZeroU32) -> Self {
+        Self { memory, instances }
     }
 
     /// The bytes of linear memory a call may hold.
@@ -87,12 +76,8 @@ const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
 
 impl Default for Limits {
-    /// A hundred million fuel, 16 MiB of memory, 64 calls at once.
+    /// 16 MiB of memory, 64 calls at once.
     fn default() -> Self {
-        Self::new(
-            100_000_000,
-            16 << 20,
-            NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
-        )
+        Self::new(16 << 20, NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN))
     }
 }

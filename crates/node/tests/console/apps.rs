@@ -90,14 +90,17 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let missing = http(addr, "GET", "/default/cart/echo", "");
     assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
     let apps = console.ask("apps", 1);
-    assert!(apps.starts_with("default anyone writes shop "), "{apps}");
+    assert!(
+        apps.starts_with("default anyone writes 100000000 fuel shop "),
+        "{apps}"
+    );
     // Only apps write the default namespace's shards, but not the meta
     // shard, which holds the default namespace's first keys: once the
     // shards had a round to switch, the meta shard still takes writes.
     drop(ask_until(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes shop "),
+        guarding.starts_with("default apps writes 100000000 fuel shop "),
         "{guarding}"
     );
     std::thread::sleep(Duration::from_secs(6));
@@ -106,6 +109,23 @@ fn an_app_the_operator_installs_answers_http_requests() {
         guarded.ends_with("\r\n\r\nx"),
         "apps still write: {guarded}"
     );
+    // A namespace that gives each call little fuel fails the calls that
+    // burn more, on every shard once it switched, until it gives more.
+    drop(ask_until(&mut console, "fuel default 100", 1, "ok"));
+    let starving = console.ask("apps", 1);
+    assert!(
+        starving.starts_with("default apps writes 100 fuel shop "),
+        "{starving}"
+    );
+    let starved = http_until(addr, "GET", "/default/shop/echo?arg=a", "HTTP/1.1 422 ");
+    assert!(starved.contains("ran out of fuel"), "{starved}");
+    drop(ask_until(&mut console, "fuel default 100000000", 1, "ok"));
+    drop(http_until(
+        addr,
+        "GET",
+        "/default/shop/echo?arg=a",
+        "HTTP/1.1 200 ",
+    ));
     drop(ask_until(&mut console, "uninstall default shop", 1, "ok"));
     drop(ask_until(&mut console, "writers default anyone", 1, "ok"));
     drop(http_until(

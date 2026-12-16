@@ -13,10 +13,7 @@ use super::{Limits, Lua51};
 /// Every test of this process runs scripts with the same interpreter, of
 /// a small instruction budget so that a loop that never ends ends soon.
 fn interpreting() {
-    let _given = interpret_with(
-        Language::Lua,
-        Arc::new(Lua51::new(Limits::new(1_000_000, 16 << 20))),
-    );
+    let _given = interpret_with(Language::Lua, Arc::new(Lua51::new(Limits::new(16 << 20))));
 }
 
 fn call(body: &str, keys: &[&str], args: &[&str]) -> Call {

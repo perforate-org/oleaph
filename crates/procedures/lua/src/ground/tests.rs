@@ -2,7 +2,8 @@ use std::ops::Bound;
 
 use oleaph_resp::{Local, Reply};
 use oleaph_storage::{
-    Body, Call, Deadline, Digest, Holding, Interpret as _, Interpreted, Lifetime, Session, Unread,
+    Body, Call, Deadline, Digest, Fuel, Holding, Interpret as _, Interpreted, Lifetime, Session,
+    Unread,
 };
 
 use super::{DOUBT, Ground, SLACK, Task};
@@ -27,7 +28,7 @@ impl Holding for Nothing {
     }
 }
 
-const LIMITS: Limits = Limits::new(10_000_000, 64 << 20);
+const LIMITS: Limits = Limits::new(64 << 20);
 
 /// What `body` comes to in `ground`, and what it allocated.
 fn run(ground: &Ground, body: &str) -> (Result<Reply, Reply>, usize) {
@@ -36,7 +37,7 @@ fn run(ground: &Ground, body: &str) -> (Result<Reply, Reply>, usize) {
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
     let ran = ground.run(
         Task::new(
-            Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+            Body::new(Digest::of(body.as_bytes()), body.as_bytes(), Fuel::DEFAULT),
             &call,
             0,
         ),
@@ -74,7 +75,7 @@ fn a_kept_state_comes_to_what_a_new_one_does_and_allocates_little_less() {
 
 #[test]
 fn a_run_near_the_limit_or_refused_does_not_settle() {
-    let ground = Ground::new(Limits::new(10_000_000, 4 << 20)).unwrap();
+    let ground = Ground::new(Limits::new(4 << 20)).unwrap();
     let mut nothing = Nothing;
     let mut session = Session::new(Deadline::new(0), &mut nothing);
     let local = Local::new(&mut session);
@@ -83,7 +84,7 @@ fn a_run_near_the_limit_or_refused_does_not_settle() {
         ground
             .run(
                 Task::new(
-                    Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+                    Body::new(Digest::of(body.as_bytes()), body.as_bytes(), Fuel::DEFAULT),
                     &call,
                     0,
                 ),
@@ -118,26 +119,23 @@ fn a_kept_state_sheds_what_a_deep_script_grew() {
 }
 
 #[test]
-fn a_thread_keeps_a_state_for_the_limits_it_runs_within() {
+fn a_script_runs_within_its_shards_budget() {
     let body = "for i = 1, 50000 do end return 1";
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
-    let interpreted = |limits: Limits| {
+    let interpreted = |fuel: Fuel| {
         let mut nothing = Nothing;
         let holding: &mut (dyn Holding<Error = Unread> + Send) = &mut nothing;
         let mut session = Session::new(Deadline::new(0), holding);
         matches!(
-            Lua51::new(limits).interpret(
-                Body::new(Digest::of(body.as_bytes()), body.as_bytes()),
+            Lua51::new(LIMITS).interpret(
+                Body::new(Digest::of(body.as_bytes()), body.as_bytes(), fuel),
                 &call,
                 &mut session
             ),
             Interpreted::Replied(_)
         )
     };
-    assert!(interpreted(LIMITS));
-    assert!(
-        !interpreted(Limits::new(10_000, 64 << 20)),
-        "fewer instructions"
-    );
-    assert!(interpreted(LIMITS), "and as many again");
+    assert!(interpreted(Fuel::DEFAULT));
+    assert!(!interpreted(Fuel::new(10_000)), "fewer instructions");
+    assert!(interpreted(Fuel::DEFAULT), "and as many again");
 }

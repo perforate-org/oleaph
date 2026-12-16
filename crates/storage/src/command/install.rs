@@ -156,7 +156,72 @@ impl Writers {
     }
 }
 
-/// A change to the apps a shard has installed, or to who may write it.
+/// How many instructions a call of a script or an app may run on a
+/// shard.
+///
+/// A unit is about one Wasm instruction or one Lua instruction. A call
+/// that runs out fails, and writes nothing. Every replica runs a call
+/// with the same fuel, its shard's, so all come to the same end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Fuel(u64);
+
+impl Fuel {
+    /// A hundred million, a shard's fuel until its namespace says
+    /// another.
+    pub const DEFAULT: Self = Self(100_000_000);
+
+    /// `instructions` instructions.
+    #[must_use]
+    pub const fn new(instructions: u64) -> Self {
+        Self(instructions)
+    }
+
+    /// How many instructions.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Appends it, 8 bytes little-endian.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+
+    /// Reads what [`Fuel::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self(reader.read()?))
+    }
+}
+
+impl Default for Fuel {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Text that is not a [`Fuel`]: a whole number of instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("fuel is a whole number of instructions")]
+pub struct BadFuel;
+
+impl FromStr for Fuel {
+    type Err = BadFuel;
+
+    fn from_str(text: &str) -> Result<Self, BadFuel> {
+        text.parse().map(Self).map_err(|_| BadFuel)
+    }
+}
+
+/// The number of instructions.
+impl fmt::Display for Fuel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A change to the apps a shard has installed, to who may write it, or
+/// to how much a call may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Install {
@@ -172,6 +237,8 @@ pub enum Install {
     Removal(AppName),
     /// Who may write the shard's keys from now on.
     Writers(Writers),
+    /// How many instructions each call may run from now on.
+    Fuel(Fuel),
 }
 
 /// The tag of [`Install::App`].
@@ -180,11 +247,13 @@ const APP: u8 = 0;
 const REMOVAL: u8 = 1;
 /// The tag of [`Install::Writers`].
 const WRITERS: u8 = 2;
+/// The tag of [`Install::Fuel`].
+const FUEL: u8 = 3;
 
 impl Install {
-    /// Appends `0 | name | body` for an app, `1 | name` for a removal or
-    /// `2 | writers` for who may write, the name and the body length
-    /// prefixed.
+    /// Appends `0 | name | body` for an app, `1 | name` for a removal,
+    /// `2 | writers` for who may write or `3 | budget u64` for how much a
+    /// call may run, the name and the body length prefixed.
     ///
     /// # Errors
     ///
@@ -204,6 +273,10 @@ impl Install {
                 out.push(WRITERS);
                 writers.encode(out);
             }
+            Self::Fuel(budget) => {
+                out.push(FUEL);
+                budget.encode(out);
+            }
         }
         Ok(())
     }
@@ -221,6 +294,7 @@ impl Install {
             }),
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
+            FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

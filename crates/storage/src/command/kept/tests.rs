@@ -3,7 +3,7 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::command::call::Digest;
-use crate::command::install::Install;
+use crate::command::install::{Fuel, Install};
 
 proptest! {
     #[test]
@@ -68,6 +68,7 @@ fn an_app_of_a_body_not_kept_does_not_decode() {
     out.extend_from_slice(b"shop");
     out.extend_from_slice(Digest::of(b"x").bytes());
     out.push(0);
+    out.extend_from_slice(&Fuel::DEFAULT.get().to_le_bytes());
     assert_eq!(
         Procedures::decode(&mut Reader::new(&out)),
         Err(DecodeError::Invalid)
@@ -87,7 +88,7 @@ fn apps_out_of_order_do_not_decode() {
     procedures.encode(&mut out).unwrap();
     let decoded = Procedures::decode(&mut Reader::new(&out)).unwrap();
     assert_eq!(decoded, procedures, "kept in order");
-    let at = out.len() - 1 - 2 * (4 + 1 + 20);
+    let at = out.len() - 9 - 2 * (4 + 1 + 20);
     let (first, second) = (at, at + 25);
     let mut swapped = out.clone();
     swapped[first + 4] = b'b';
@@ -103,4 +104,25 @@ fn apps_out_of_order_do_not_decode() {
         Err(DecodeError::Invalid),
         "one app twice"
     );
+}
+
+#[test]
+fn a_shard_burns_the_fuel_installed_last() {
+    let mut procedures = Procedures::EMPTY;
+    assert_eq!(procedures.fuel(), Fuel::DEFAULT);
+    procedures.install(Install::Fuel(Fuel::new(7)));
+    assert_eq!(procedures.fuel(), Fuel::new(7));
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let mut reader = Reader::new(&out);
+    assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
+    assert!(reader.finish().is_ok());
+    let call = crate::command::call::Call::procedure(
+        Digest::of(b"x"),
+        b"p".to_vec(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let (_, kept) = procedures.resolve(&call).unwrap();
+    assert_eq!((kept.fuel(), kept.body()), (Fuel::new(7), None));
 }
