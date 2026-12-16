@@ -1,0 +1,52 @@
+package oleaph:db@0.1.0;
+
+/// The keys of the names a call declares, as of the moment it runs at.
+///
+/// A key is the rest under a name: the call reaches only the names it
+/// declares, which lie on the shard it runs on, and sees its own writes.
+interface keys {
+  /// Why the host refused an operation: it wrote nothing.
+  enum refusal {
+    /// The name is not one the call declares.
+    undeclared,
+    /// The call may not write: it runs as a query.
+    read-only,
+    /// The key does not hold an integer in decimal.
+    not-an-integer,
+    /// The sum would overflow a signed 64-bit integer.
+    overflow,
+  }
+
+  /// The value `rest` of `name` holds, if it lives.
+  get: func(name: list<u8>, rest: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Sets `rest` of `name` to `value`: the value it held before.
+  put: func(name: list<u8>, rest: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Removes `rest` of `name`: the value it held.
+  take: func(name: list<u8>, rest: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Adds `by` to the integer `rest` of `name` holds in decimal, none
+  /// being zero, and writes the sum in decimal: the sum.
+  add: func(name: list<u8>, rest: list<u8>, by: s64) -> result<s64, refusal>;
+  /// The first `limit` keys of `name` from `start` up to `end`, or to the
+  /// last of the name, with their values, in order: each as its rest.
+  entries: func(name: list<u8>, start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+}
+
+/// The shard's clock.
+interface clock {
+  /// The moment the call runs at, in milliseconds since the Unix epoch:
+  /// the same on every replica.
+  now: func() -> u64;
+}
+
+/// A component of procedures: each call runs one in a new instance, on
+/// every replica of the shard alike, so it keeps nothing between calls
+/// but what it writes.
+world procedures {
+  import keys;
+  import clock;
+
+  /// Runs the procedure `name` with the names it declares and its
+  /// arguments: its reply, or why it failed, and then none of its
+  /// writes apply.
+  export call: func(name: string, names: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
+}

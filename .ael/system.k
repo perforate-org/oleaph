@@ -115,6 +115,11 @@ ael.Component("lua") {
     statement = "EVAL and FUNCTION in Lua 5.1, run as a shard applies a call, alike on every replica."
 }
 
+ael.Component("wasm") {
+    title = "Wasm procedures"
+    statement = "Components of the oleaph:db world, run in a new instance per call as a shard applies it, metered by fuel, alike on every replica."
+}
+
 ael.Component("sdk") {
     title = "Typed data API"
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
@@ -210,7 +215,8 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
-impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/lua/**")] }
+impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
+impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }

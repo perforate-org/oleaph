@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use oleaph_lua::{Limits, Lua51};
-use oleaph_storage::{Call, Command, Digest, KvState, Version, WriteBatch, interpret_with};
+use oleaph_storage::{
+    Call, Command, Digest, KvState, Language, Version, WriteBatch, interpret_with,
+};
 use proptest as _;
 use serde as _;
 use serde_json as _;
@@ -32,7 +34,7 @@ fn state() -> KvState {
 }
 
 fn spend(criterion: &mut Criterion) {
-    let _given = interpret_with(Arc::new(Lua51::new(Limits::default())));
+    let _given = interpret_with(Language::Lua, Arc::new(Lua51::new(Limits::default())));
     let keys = vec![b"k".to_vec()];
     let args = vec![b"10".to_vec()];
     let script = Call::new(Digest::of(SPEND.as_bytes()), keys.clone(), args.clone())

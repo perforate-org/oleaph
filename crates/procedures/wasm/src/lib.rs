@@ -1,0 +1,199 @@
+//! Wasm procedures: components of the `oleaph:db` world (`wit/db.wit`),
+//! run as a shard applies a call, alike on every replica.
+//!
+//! A call names a procedure of a component ([`Callee::Wasm`](oleaph_storage::Callee::Wasm)) and the
+//! names of the keys it touches. Each call runs in a new instance, so a
+//! procedure keeps nothing between calls but what it writes, and every
+//! replica comes to the same:
+//!
+//! - fuel meters every instruction, and a call that runs out fails;
+//! - floating point NaNs are canonical, and relaxed SIMD is deterministic;
+//! - the clock is the shard's ([`Session::now`](oleaph_storage::Session::now)),
+//!   and nothing else of the world is imported.
+//!
+//! The host answers a procedure's reads and writes on the call's session
+//! as it runs, without unsafe code: the procedure runs on a fiber, which
+//! stops at each host call; the caller serves the call on the session and
+//! resumes it.
+
+mod components;
+mod host;
+mod limits;
+mod mailbox;
+mod serve;
+mod slots;
+
+pub use limits::Limits;
+
+use std::future::Future as _;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
+use wasmtime::{Engine, Store, Trap};
+
+use crate::components::Components;
+use crate::host::Host;
+use crate::mailbox::Mailbox;
+use crate::slots::Slots;
+
+/// The interpreter of Wasm procedures: give it to the process with
+/// [`oleaph_storage::interpret_with`] for [`oleaph_storage::Language::Wasm`].
+pub struct Wasm {
+    engine: Engine,
+    components: Components,
+    slots: Slots,
+    limits: Limits,
+}
+
+impl std::fmt::Debug for Wasm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wasm")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a Wasm interpreter could not be made.
+#[derive(Debug, thiserror::Error)]
+#[error("the Wasm engine refused its configuration: {0}")]
+pub struct Unmade(#[source] wasmtime::Error);
+
+impl Wasm {
+    /// An interpreter that runs each call within `limits`.
+    ///
+    /// # Errors
+    ///
+    /// When the engine refuses the configuration `limits` ask for, as on
+    /// a machine that cannot reserve the memory of its instances.
+    pub fn new(limits: Limits) -> Result<Self, Unmade> {
+        let engine = Engine::new(&limits.config()).map_err(Unmade)?;
+        Ok(Self {
+            components: Components::new(&engine),
+            slots: Slots::new(limits.instances()),
+            engine,
+            limits,
+        })
+    }
+
+    /// Runs the procedure `name` of `body`, as `call` asks, on `session`.
+    fn run(&self, body: &[u8], name: &str, call: &Call, session: &mut Calling<'_, '_>) -> Ran {
+        let Ok(procedures) = self.components.get(call.digest(), body) else {
+            return Ran::Refused(Refused::NotAComponent);
+        };
+        let _slot = self.slots.take();
+        let mailbox = Mailbox::default();
+        let mut store = Store::new(
+            &self.engine,
+            Host::new(mailbox.clone(), session.now(), &self.limits),
+        );
+        store.limiter(Host::limits);
+        if store.set_fuel(self.limits.fuel()).is_err() {
+            return Ran::Refused(Refused::Unmetered);
+        }
+        let running = async {
+            let instance = procedures.instantiate_async(&mut store).await?;
+            instance
+                .call_call(&mut store, name, call.keys(), call.args())
+                .await
+        };
+        let mut running = pin!(running);
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            match running.as_mut().poll(&mut context) {
+                Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
+                Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
+                Poll::Ready(Err(error)) => return Ran::Trapped(error),
+                Poll::Pending => {}
+            }
+            let Some(errand) = mailbox.asked() else {
+                return Ran::Refused(Refused::Stalled);
+            };
+            if errand(session, call).is_err() {
+                return Ran::Refused(Refused::Unread);
+            }
+        }
+    }
+}
+
+impl Interpret for Wasm {
+    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let ran = match call.procedure_name().map(std::str::from_utf8) {
+            Some(Ok(name)) => self.run(body, name, call, session),
+            Some(Err(_)) => Ran::Refused(Refused::Unnamed),
+            None => Ran::Refused(Refused::NotAProcedure),
+        };
+        ran.into()
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("ERR Wasm components hold procedures, not Lua libraries".to_owned())
+    }
+}
+
+/// What a call came to.
+enum Ran {
+    /// The procedure replied this.
+    Replied(Vec<u8>),
+    /// The procedure failed, and said this.
+    Failed(Vec<u8>),
+    /// The procedure trapped, or could not be instantiated.
+    Trapped(wasmtime::Error),
+    /// The host would not run it, or stopped it.
+    Refused(Refused),
+}
+
+/// Why the host would not run a call, or stopped it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// The call names no procedure.
+    NotAProcedure,
+    /// The procedure's name is not UTF-8.
+    Unnamed,
+    /// The body is not a component of the `oleaph:db` world.
+    NotAComponent,
+    /// The store took no fuel.
+    Unmetered,
+    /// The procedure stopped without asking the host anything.
+    Stalled,
+    /// The shard could not read a key: the call fails as a whole.
+    Unread,
+}
+
+impl Refused {
+    /// What a call so refused replies.
+    const fn says(self) -> &'static str {
+        match self {
+            Self::NotAProcedure => "ERR the call names no procedure",
+            Self::Unnamed => "ERR the procedure's name is not UTF-8",
+            Self::NotAComponent => "ERR the body is not a component of oleaph:db procedures",
+            Self::Unmetered => "ERR the call could not be given its fuel",
+            Self::Stalled => "ERR the procedure waited on nothing",
+            Self::Unread => "ERR the shard could not read a key",
+        }
+    }
+}
+
+impl From<Ran> for Interpreted {
+    fn from(ran: Ran) -> Self {
+        match ran {
+            Ran::Replied(reply) => Self::Replied(reply),
+            Ran::Failed(reason) => Self::Failed(reason),
+            Ran::Trapped(error) => Self::Failed(trapped(&error).into_bytes()),
+            Ran::Refused(refused) => Self::Failed(refused.says().as_bytes().to_vec()),
+        }
+    }
+}
+
+/// What a call that trapped replies: the same on every replica, so it
+/// names the trap but none of the backtrace.
+fn trapped(error: &wasmtime::Error) -> String {
+    match error.downcast_ref::<Trap>() {
+        Some(Trap::OutOfFuel) => "ERR the procedure ran out of fuel".to_owned(),
+        Some(trap) => format!("ERR the procedure trapped: {trap}"),
+        None => "ERR the procedure could not be instantiated".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

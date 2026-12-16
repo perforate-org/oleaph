@@ -999,7 +999,8 @@ impl oleaph_storage::Interpret for Words {
 }
 
 fn script_call(body: &str, args: &[&str]) -> oleaph_storage::Call {
-    let _given = oleaph_storage::interpret_with(std::sync::Arc::new(Words));
+    let _given =
+        oleaph_storage::interpret_with(oleaph_storage::Language::Lua, std::sync::Arc::new(Words));
     oleaph_storage::Call::new(
         oleaph_storage::Digest::of(body.as_bytes()),
         vec![b"k".to_vec()],

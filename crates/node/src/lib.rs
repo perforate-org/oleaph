@@ -157,7 +157,7 @@ async fn announce(
 #[cfg(feature = "lua")]
 pub(crate) fn speak_lua() {
     let lua = Arc::new(oleaph_lua::Lua51::default());
-    let _already = oleaph_storage::interpret_with(lua);
+    let _already = oleaph_storage::interpret_with(oleaph_storage::Language::Lua, lua);
 }
 
 /// Leaves this process's states without Lua: the node is built without it.

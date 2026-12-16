@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use oleaph_resp::{Protocol, Refusal, Reply};
-use oleaph_storage::{Abort, Call, Command, Deadline, KvState, Outcome, Version, interpret_with};
+use oleaph_storage::{
+    Abort, Call, Command, Deadline, KvState, Language, Outcome, Version, interpret_with,
+};
 
 use oleaph_storage::Digest;
 
@@ -10,7 +12,10 @@ use super::{Limits, Lua51};
 /// Every test of this process runs scripts with the same interpreter, of
 /// a small instruction budget so that a loop that never ends ends soon.
 fn interpreting() {
-    let _given = interpret_with(Arc::new(Lua51::new(Limits::new(1_000_000, 16 << 20))));
+    let _given = interpret_with(
+        Language::Lua,
+        Arc::new(Lua51::new(Limits::new(1_000_000, 16 << 20))),
+    );
 }
 
 fn call(body: &str, keys: &[&str], args: &[&str]) -> Call {
