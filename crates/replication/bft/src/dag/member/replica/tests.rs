@@ -645,9 +645,21 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
         None,
         "it is small"
     );
+    let tiny = Ceiling::new(NonZeroU64::MIN);
+    assert_eq!(cluster.replica(1).division(tiny), None, "no keys to split");
+    for (nonce, key) in [(90, "a"), (91, "z")] {
+        let mut waited = cluster.put(1, put(nonce, key, b"1"));
+        let became = cluster.settle(&mut waited, &[1, 2, 3]);
+        assert!(matches!(became, Settled::Applied(_)), "{key}");
+    }
+    let halved = division(b"z");
+    assert_eq!(cluster.replica(3).division(tiny), Some(halved), "its own");
+    assert_eq!(cluster.replica(3).division(Ceiling::BFT), None, "small yet");
     for node in [1, 2] {
         divide(&cluster, node, &split);
     }
+    let gathered = cluster.replica(3).division(tiny);
+    assert_eq!(gathered, Some(split.clone()), "the one others endorse");
     assert!(cluster.replica(1).divides(&split));
     assert!(!cluster.replica(3).divides(&split));
     assert_eq!(cluster.replica(3).divided(), None, "two are no quorum");
