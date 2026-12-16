@@ -1,0 +1,444 @@
+//! The apps the operator installs in each crash fault tolerant namespace,
+//! and whether only they may write it.
+//!
+//! The meta shard records them apart from the namespace:
+//!
+//! ```text
+//! app/<id u32 BE><name>   the digest of the app's version, [u8; 20]
+//! module/<digest [u8; 20]> the version's body, while an app is of it
+//! writers/<id u32 BE>     1 when only apps may write the namespace
+//! ```
+//!
+//! A namespace without a `writers` record lets anyone write it. Each node
+//! has the shards it leads install what their namespace's records say,
+//! one [`Install`] command at a time: the records are what the operator
+//! asked for, and the shards follow.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::ops::Bound;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_consensus::Transaction;
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{AppName, Digest, Install, KvStateOn, Medium, Writers};
+
+use crate::error::{self, Unread};
+use crate::namespace::{Namespace, NamespaceName};
+
+/// The prefix of every app's key.
+const APPS: &[u8] = b"app/";
+/// The first key after every app's.
+const APPS_END: &[u8] = b"app0";
+/// The prefix of every version's body's key.
+const MODULES: &[u8] = b"module/";
+/// The prefix of every namespace's writers' key.
+const WRITERS: &[u8] = b"writers/";
+/// The first key after every namespace's writers'.
+const WRITERS_END: &[u8] = b"writers0";
+/// The record of [`Writers::Apps`].
+const ONLY_APPS: u8 = 1;
+
+/// The apps installed in each namespace and the namespaces only apps
+/// write, as the meta shard records them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Apps {
+    installed: BTreeMap<NamespaceId, BTreeMap<AppName, Digest>>,
+    guarded: BTreeSet<NamespaceId>,
+}
+
+impl Apps {
+    /// The apps installed in `namespace`, each with the digest of its
+    /// version, by name.
+    pub(crate) fn of(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Digest)> {
+        self.installed
+            .get(&namespace)
+            .into_iter()
+            .flatten()
+            .map(|(app, digest)| (app, *digest))
+    }
+
+    /// Who may write `namespace`: [`Writers::Anyone`] unless the operator
+    /// said only its apps.
+    #[must_use]
+    pub(crate) fn writers(&self, namespace: NamespaceId) -> Writers {
+        if self.guarded.contains(&namespace) {
+            Writers::Apps
+        } else {
+            Writers::Anyone
+        }
+    }
+
+    /// What the records in `kv` say, for the namespaces `installs` lets
+    /// apps be installed in.
+    pub(crate) fn read<M: Medium>(
+        kv: &KvStateOn<M>,
+        installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+    ) -> Result<Self, Unread<M::Error>> {
+        let mut apps = Self::default();
+        for entry in kv.range(Bound::Included(APPS), Bound::Excluded(APPS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let (id, app) = app_of(&key)?;
+            let digest = Digest::new(
+                value
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| DecodeError::Invalid)?,
+            );
+            let _earlier = apps
+                .installed
+                .entry(installs(id)?)
+                .or_default()
+                .insert(app, digest);
+        }
+        for entry in kv.range(Bound::Included(WRITERS), Bound::Excluded(WRITERS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            if value.as_ref() != [ONLY_APPS] {
+                return Err(DecodeError::Invalid.into());
+            }
+            let _new = apps.guarded.insert(installs(id_of(&key, WRITERS)?)?);
+        }
+        Ok(apps)
+    }
+
+    /// Writes `count u32 | (namespace u32 | count u32 | (name |
+    /// digest [20])*)* | count u32 | namespace u32*`: the apps of each
+    /// namespace that has any, then the namespaces only apps write, all
+    /// in order.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_count(out, self.installed.len())?;
+        for (id, apps) in &self.installed {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_count(out, apps.len())?;
+            for (app, digest) in apps {
+                put_bytes(out, app.as_str().as_bytes())?;
+                out.extend_from_slice(digest.bytes());
+            }
+        }
+        put_count(out, self.guarded.len())?;
+        for id in &self.guarded {
+            out.extend_from_slice(&id.get().to_le_bytes());
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Apps::encode`] wrote off the front of `reader`, for
+    /// the namespaces `installs` lets apps be installed in.
+    pub(crate) fn decode(
+        reader: &mut Reader<'_>,
+        installs: impl Fn(NamespaceId) -> Result<NamespaceId, DecodeError>,
+    ) -> Result<Self, DecodeError> {
+        let mut decoded = Self::default();
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            let apps = decode_apps(reader)?;
+            let ascending = decoded
+                .installed
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < id);
+            if !ascending || apps.is_empty() {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.installed.insert(id, apps);
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            if decoded.guarded.last().is_some_and(|last| *last >= id) {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.guarded.insert(id);
+        }
+        Ok(decoded)
+    }
+}
+
+/// Reads `count u32 | (name | digest [20])*` off the front of `reader`,
+/// the names in order.
+fn decode_apps(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Digest>, DecodeError> {
+    let mut apps: BTreeMap<AppName, Digest> = BTreeMap::new();
+    for _ in 0..reader.read::<u32>()? {
+        let app = name(reader.bytes()?)?;
+        let digest = Digest::new(reader.read()?);
+        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = apps.insert(app, digest);
+    }
+    Ok(apps)
+}
+
+/// The body of the version of `digest`, from the meta shard's state `kv`,
+/// while an app is of it.
+///
+/// # Errors
+///
+/// When the medium fails.
+pub fn module<M: Medium>(kv: &KvStateOn<M>, digest: Digest) -> Result<Option<Vec<u8>>, M::Error> {
+    Ok(kv
+        .get(&module_key(digest))?
+        .map(std::borrow::Cow::into_owned))
+}
+
+/// What [`install`](crate::install) did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Installing {
+    /// The namespace's shards install it from now on, as each node that
+    /// leads one learns of it.
+    Installed(Namespace),
+    /// A Byzantine fault tolerant namespace's apps are its controllers'
+    /// to install, not the operator's. Nothing changed.
+    Uninstalled(Namespace),
+    /// There is no namespace of this name. Nothing changed.
+    Unknown(NamespaceName),
+}
+
+/// Records `install` for the namespace `namespace` in `txn`. A version's
+/// body is kept while an app of the namespace or another is of it.
+pub(crate) fn record(
+    txn: &mut impl Transaction,
+    namespace: NamespaceId,
+    install: &Install,
+) -> error::Result<()> {
+    match install {
+        Install::App { app, body } => {
+            let digest = Digest::of(body);
+            let key = app_key(namespace, app);
+            let before = txn.get(&key)?;
+            txn.put(module_key(digest), body.clone());
+            txn.put(key, digest.bytes().to_vec());
+            forget(txn, before, Some(digest))?;
+        }
+        Install::Removal(app) => {
+            let key = app_key(namespace, app);
+            let before = txn.get(&key)?;
+            txn.delete(key);
+            forget(txn, before, None)?;
+        }
+        Install::Writers(writers) => {
+            if *writers == Writers::Apps {
+                txn.put(writers_key(namespace), [ONLY_APPS]);
+            } else {
+                txn.delete(writers_key(namespace));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Removes the body of the version an app was, `before`, unless it is
+/// `now` or another app is of it still.
+fn forget(
+    txn: &mut impl Transaction,
+    before: Option<Vec<u8>>,
+    now: Option<Digest>,
+) -> error::Result<()> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let before = Digest::new(
+        before
+            .as_slice()
+            .try_into()
+            .map_err(|_| DecodeError::Invalid)?,
+    );
+    if Some(before) == now {
+        return Ok(());
+    }
+    let apps = txn.range(Bound::Included(APPS), Bound::Excluded(APPS_END))?;
+    if !apps.iter().any(|(_, kept)| kept == before.bytes()) {
+        txn.delete(module_key(before));
+    }
+    Ok(())
+}
+
+/// The key of the app `app` of the namespace `namespace`.
+fn app_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
+    [
+        APPS,
+        &namespace.get().to_be_bytes(),
+        app.as_str().as_bytes(),
+    ]
+    .concat()
+}
+
+/// The namespace and the app whose key is `key`.
+fn app_of(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+    let rest = key.strip_prefix(APPS).ok_or(DecodeError::Invalid)?;
+    let (id, app) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
+    Ok((NamespaceId::new(u32::from_be_bytes(*id)), name(app)?))
+}
+
+/// The app name `bytes` spell.
+fn name(bytes: &[u8]) -> Result<AppName, DecodeError> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| DecodeError::Invalid)?
+        .parse()
+        .map_err(|_| DecodeError::Invalid)
+}
+
+/// The key of the body of the version of `digest`.
+fn module_key(digest: Digest) -> Vec<u8> {
+    [MODULES, digest.bytes()].concat()
+}
+
+/// The key of who may write the namespace `namespace`.
+fn writers_key(namespace: NamespaceId) -> Vec<u8> {
+    [WRITERS, &namespace.get().to_be_bytes()].concat()
+}
+
+/// The namespace whose key under `prefix` is `key`.
+fn id_of(key: &[u8], prefix: &[u8]) -> Result<NamespaceId, DecodeError> {
+    let id = key.strip_prefix(prefix).ok_or(DecodeError::Invalid)?;
+    let id: [u8; 4] = id.try_into().map_err(|_| DecodeError::Invalid)?;
+    Ok(NamespaceId::new(u32::from_be_bytes(id)))
+}
+
+/// Appends `count` as a `u32`.
+fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(io::Error::other)?;
+    out.extend_from_slice(&count.to_le_bytes());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_shard::NamespaceId;
+    use oleaph_storage::{Command, Digest, KvState, Version, WriteBatch, Writers};
+
+    use super::{
+        APPS, Apps, MODULES, ONLY_APPS, WRITERS, app_key, app_of, id_of, module, module_key,
+        writers_key,
+    };
+
+    fn shop() -> oleaph_storage::AppName {
+        "shop".parse().unwrap()
+    }
+
+    /// Every namespace but the one of id 9 takes apps.
+    fn installs(id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+        if id == NamespaceId::new(9) {
+            Err(DecodeError::Invalid)
+        } else {
+            Ok(id)
+        }
+    }
+
+    /// A meta shard's state that holds `batch`.
+    fn holding(batch: WriteBatch) -> KvState {
+        let mut kv = KvState::default();
+        let _applied = kv
+            .apply(Version::new(1), Command::Kv(batch))
+            .unwrap_or_else(|never| match never {});
+        kv
+    }
+
+    fn recorded() -> KvState {
+        let digest = Digest::of(b"body");
+        holding(
+            WriteBatch::new()
+                .put(
+                    app_key(NamespaceId::new(2), &shop()),
+                    digest.bytes().to_vec(),
+                )
+                .put(
+                    app_key(NamespaceId::new(2), &"cart".parse().unwrap()),
+                    digest.bytes().to_vec(),
+                )
+                .put(
+                    app_key(NamespaceId::new(3), &shop()),
+                    digest.bytes().to_vec(),
+                )
+                .put(module_key(digest), b"body".to_vec())
+                .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS]),
+        )
+    }
+
+    #[test]
+    fn the_records_say_the_apps_and_writers_of_each_namespace() {
+        let kv = recorded();
+        let apps = Apps::read(&kv, installs).unwrap();
+        let digest = Digest::of(b"body");
+        let names = |id| {
+            apps.of(NamespaceId::new(id))
+                .map(|(app, kept)| (app.as_str().to_owned(), kept))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(2),
+            [("cart".to_owned(), digest), ("shop".to_owned(), digest)]
+        );
+        assert_eq!(names(3), [("shop".to_owned(), digest)]);
+        assert!(names(4).is_empty(), "none");
+        assert_eq!(apps.writers(NamespaceId::new(2)), Writers::Anyone);
+        assert_eq!(apps.writers(NamespaceId::new(3)), Writers::Apps);
+        assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
+        assert_eq!(module(&kv, Digest::of(b"other")).unwrap(), None);
+    }
+
+    #[test]
+    fn apps_round_trip_and_reject_what_they_may_not_hold() {
+        let apps = Apps::read(&recorded(), installs).unwrap();
+        let mut out = Vec::new();
+        apps.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        assert_eq!(Apps::decode(&mut reader, installs), Ok(apps));
+        assert!(reader.finish().is_ok());
+        let refuses = |id| {
+            move |namespace: NamespaceId| {
+                Some(namespace)
+                    .filter(|kept| *kept != NamespaceId::new(id))
+                    .ok_or(DecodeError::Invalid)
+            }
+        };
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&out), refuses(2)),
+            Err(DecodeError::Invalid),
+            "apps where the operator installs none"
+        );
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&out), refuses(3)),
+            Err(DecodeError::Invalid),
+            "guarded where the operator installs none"
+        );
+        let empty = [1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&empty), installs),
+            Err(DecodeError::Invalid),
+            "a namespace listed without apps"
+        );
+        let twice = [0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0];
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&twice), installs),
+            Err(DecodeError::Invalid),
+            "guarded twice"
+        );
+    }
+
+    #[test]
+    fn damaged_records_do_not_read() {
+        let unknown =
+            holding(WriteBatch::new().put(app_key(NamespaceId::new(9), &shop()), vec![0; 20]));
+        assert!(Apps::read(&unknown, installs).is_err(), "no such namespace");
+        let short =
+            holding(WriteBatch::new().put(app_key(NamespaceId::new(2), &shop()), vec![0; 19]));
+        assert!(Apps::read(&short, installs).is_err(), "not a digest");
+        let odd = holding(WriteBatch::new().put(writers_key(NamespaceId::new(2)), vec![2]));
+        assert!(Apps::read(&odd, installs).is_err(), "not a writers record");
+        assert_eq!(
+            app_of(&[APPS, &[0, 0, 0, 2], b"a-"].concat()),
+            Err(DecodeError::Invalid),
+            "not a name"
+        );
+        assert_eq!(app_of(&[APPS, &[0, 0]].concat()), Err(DecodeError::Invalid));
+        assert_eq!(app_of(MODULES), Err(DecodeError::Invalid), "not an app");
+        assert_eq!(
+            id_of(&[WRITERS, &[0, 0, 0, 7]].concat(), WRITERS),
+            Ok(NamespaceId::new(7))
+        );
+        assert_eq!(id_of(WRITERS, WRITERS), Err(DecodeError::Invalid));
+        assert_eq!(id_of(b"x", WRITERS), Err(DecodeError::Invalid));
+    }
+}

@@ -104,6 +104,34 @@ pub enum Writers {
     Apps,
 }
 
+/// Text that names no [`Writers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("the writers are `anyone` or `apps`")]
+pub struct BadWriters;
+
+impl FromStr for Writers {
+    type Err = BadWriters;
+
+    fn from_str(name: &str) -> Result<Self, BadWriters> {
+        match name {
+            "anyone" => Ok(Self::Anyone),
+            "apps" => Ok(Self::Apps),
+            _ => Err(BadWriters),
+        }
+    }
+}
+
+/// `anyone` or `apps`.
+impl fmt::Display for Writers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Anyone => "anyone",
+            Self::Apps => "apps",
+        })
+    }
+}
+
 /// The tag of [`Writers::Anyone`].
 const ANYONE: u8 = 0;
 /// The tag of [`Writers::Apps`].
@@ -157,7 +185,11 @@ impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal or
     /// `2 | writers` for who may write, the name and the body length
     /// prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BatchTooLarge`] when the body is too long to prefix.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => {
                 out.push(APP);
@@ -177,7 +209,11 @@ impl Install {
     }
 
     /// Reads what [`Install::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             APP => Ok(Self::App {
                 app: AppName::decode(reader)?,

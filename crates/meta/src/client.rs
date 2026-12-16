@@ -5,8 +5,10 @@ use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction as _};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::Install;
 use oleaph_wal::Protection;
 
+use crate::apps::{self, Installing};
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
 use crate::gateway::Gateway;
@@ -283,6 +285,38 @@ async fn try_keep(
     }
     let _version = txn.commit().await?;
     Ok(Keeping::Kept(namespace, durability))
+}
+
+/// Has the shards of the namespace called `name` install `install`, an
+/// app's version, its removal or who may write it, through `meta`, the
+/// meta shard's leader. Installing it twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn install(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    install: &Install,
+) -> Result<Installing> {
+    retried(|| try_install(meta, name, install)).await
+}
+
+async fn try_install(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    install: &Install,
+) -> Result<Installing> {
+    let mut txn = meta.begin().await?;
+    let Some(namespace) = recorded(&mut txn, name)? else {
+        return Ok(Installing::Unknown(name.clone()));
+    };
+    if namespace.assurance() != Assurance::Cft {
+        return Ok(Installing::Uninstalled(namespace));
+    }
+    apps::record(&mut txn, namespace.id(), install)?;
+    let _version = txn.commit().await?;
+    Ok(Installing::Installed(namespace))
 }
 
 /// What [`protect`] did.

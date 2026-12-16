@@ -7,9 +7,10 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{KvStateOn, Medium};
+use oleaph_storage::{AppName, Digest, KvStateOn, Medium, Writers};
 use oleaph_wal::{Protection, Signer};
 
+use crate::apps::Apps;
 use crate::error::Unread;
 
 use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
@@ -116,6 +117,25 @@ impl Namespaces {
     ///
     /// [`DecodeError::Invalid`] when they may not.
     fn signs(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+        self.crash_tolerant(id)
+    }
+
+    /// The namespace `id`, when it is here and the operator installs its
+    /// apps: only a crash fault tolerant one's.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when the operator does not.
+    fn installs(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
+        self.crash_tolerant(id)
+    }
+
+    /// The namespace `id`, when it is here and crash fault tolerant.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when it is not.
+    fn crash_tolerant(&self, id: NamespaceId) -> Result<NamespaceId, DecodeError> {
         let crash_tolerant = self
             .0
             .values()
@@ -183,6 +203,9 @@ pub struct Registry {
     durabilities: BTreeMap<NamespaceId, Durability>,
     /// The namespaces whose replicas sign their logs, with which key.
     signed: BTreeMap<NamespaceId, Signer>,
+    /// The apps installed in each namespace, and who may write it: boxed,
+    /// as most namespaces have none.
+    apps: Box<Apps>,
     placements: BTreeMap<ShardId, Placement>,
     /// Where each node that serves Redis clients serves them.
     gateways: BTreeMap<NodeId, Gateway>,
@@ -234,6 +257,7 @@ impl Registry {
             let id = namespaces.signs(signing::namespace(&key)?)?;
             let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
+        let apps = Box::new(Apps::read(kv, |id| namespaces.installs(id))?);
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
         for entry in kv.range(start, end) {
@@ -259,6 +283,7 @@ impl Registry {
             mixes,
             durabilities,
             signed,
+            apps,
             placements,
             gateways,
             next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
@@ -305,6 +330,18 @@ impl Registry {
                 Protection::Signature(*signer)
             })
         }
+    }
+
+    /// The apps installed in `namespace`, each with the digest of its
+    /// version, in order of their names.
+    pub fn apps(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Digest)> {
+        self.apps.of(namespace)
+    }
+
+    /// Who may write `namespace`'s keys.
+    #[must_use]
+    pub fn writers(&self, namespace: NamespaceId) -> Writers {
+        self.apps.writers(namespace)
     }
 
     /// The namespace called `name`, if there is one.
@@ -358,9 +395,10 @@ impl Registry {
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
     /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
     /// high u32)* | count u32 (namespace u32 durability)* | count u32
-    /// namespace u32* | count u32 (node u64 addr)*`, placements by id,
-    /// namespaces by name, pairs given leave to mix, durabilities and the
-    /// namespaces that sign by namespace in order, and gateways by node,
+    /// namespace u32* | apps | count u32 (node u64 addr)*`, placements by
+    /// id, namespaces by name, pairs given leave to mix, durabilities and
+    /// the namespaces that sign by namespace in order, the apps as
+    /// the apps module encodes them, and gateways by node,
     /// each as [`Placement::encode`],
     /// [`Namespace::encode`] and a durability's record write it. The
     /// default namespace is left out, since every registry holds it, and
@@ -403,6 +441,7 @@ impl Registry {
             out.extend_from_slice(&id.get().to_le_bytes());
             signing::encode_signer(*signer, out);
         }
+        self.apps.encode(out)?;
         let gateway_count = u32::try_from(self.gateways.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&gateway_count.to_le_bytes());
         for gateway in self.gateways.values() {
@@ -478,6 +517,7 @@ impl Registry {
             }
             let _earlier: Option<Signer> = signed.insert(id, chosen);
         }
+        let apps = Box::new(Apps::decode(reader, |id| namespaces.installs(id))?);
         let mut gateways = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let gateway = Gateway::decode(reader)?;
@@ -495,6 +535,7 @@ impl Registry {
             mixes,
             durabilities,
             signed,
+            apps,
             placements,
             gateways,
             next,
@@ -724,14 +765,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(12);
+            let at = listed.len().saturating_sub(20);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat());
+            listed.extend_from_slice(&[0; 16]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -816,14 +857,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(8);
+            let at = listed.len().saturating_sub(16);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&0_u32.to_le_bytes());
+            listed.extend_from_slice(&[0; 12]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -899,17 +940,9 @@ mod tests {
             put_bytes(&mut out, name.as_bytes()).unwrap();
             put_bytes(&mut out, &namespace(*id)).unwrap();
         }
-        // No pairs mix, every namespace syncs, none signs, and no node
-        // serves Redis clients.
-        out.extend_from_slice(
-            &[
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-            ]
-            .concat(),
-        );
+        // No pairs mix, every namespace syncs, none signs, none has apps,
+        // anyone writes each, and no node serves Redis clients.
+        out.extend_from_slice(&[0; 24]);
         out
     }
 

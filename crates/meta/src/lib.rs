@@ -55,6 +55,7 @@
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
+mod apps;
 mod client;
 mod durability;
 mod error;
@@ -70,9 +71,10 @@ mod registry;
 mod remote;
 mod signing;
 
+pub use apps::{Installing, module};
 pub use client::{
-    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
-    registry, report,
+    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
+    protect, registry, report,
 };
 pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result, Unread};

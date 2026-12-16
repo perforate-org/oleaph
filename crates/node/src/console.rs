@@ -27,6 +27,13 @@
 //!                          as interval, and the leader answers a write once its own log holds it
 //! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,
 //!                          takes one round trip: a superquorum of voters records it as the leader appends it
+//! install <name> <app> <file>
+//!                          install in a cft namespace the app <app> as the Wasm component <file> holds, or its new version;
+//!                          each shard switches at one place in its log
+//! uninstall <name> <app>   remove the app from the namespace
+//! writers <name> apps|anyone
+//!                          have only the namespace's apps write its keys, or anyone (the default)
+//! apps                     every namespace with who writes it, and its apps with the digests of their versions
 //! protection <name> checksummed
 //!                          have a cft namespace's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -85,16 +92,15 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{
-    Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName, Protecting,
-    Protection,
+    Assurance, Durability, Installing, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName,
+    Protecting, Protection,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_raft::Backup;
 use oleaph_shard::Applied;
 use oleaph_shard::{Busy, NamespaceId, ShardId};
-use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
-use oleaph_storage::{KvState, Outcome};
+use oleaph_storage::{AppName, Install, KvState, Outcome, WriteBatch, Writers};
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
@@ -167,6 +173,11 @@ pub enum Command {
     Durability(NamespaceName, Durability),
     /// Has a namespace's replicas protect their logs as this says.
     Protection(NamespaceName, Protection),
+    /// Installs an app in a namespace, removes one, or says who may write
+    /// the namespace.
+    Install(NamespaceName, Installation),
+    /// Lists the apps of each namespace, and who may write it.
+    Apps,
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -252,6 +263,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -288,6 +300,18 @@ impl Command {
             ["protection", name, protection] => {
                 Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
+            ["install", name, app, file] => Self::Install(
+                name.parse().ok()?,
+                Installation::App(app.parse().ok()?, PathBuf::from(file)),
+            ),
+            ["uninstall", name, app] => {
+                Self::Install(name.parse().ok()?, Installation::Removal(app.parse().ok()?))
+            }
+            ["writers", name, writers] => Self::Install(
+                name.parse().ok()?,
+                Installation::Writers(writers.parse().ok()?),
+            ),
+            ["apps"] => Self::Apps,
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
             }
@@ -363,6 +387,8 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
+        Command::Install(name, installation) => install(store, ask, name, installation).await,
+        Command::Apps => apps(store, ask).await,
         Command::Region(region) => match meta(store) {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
@@ -977,6 +1003,76 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
     }
 }
 
+/// What to install in a namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Installation {
+    /// The app of this name, as the Wasm component this file holds.
+    App(AppName, PathBuf),
+    /// No app of this name any more.
+    Removal(AppName),
+    /// Who may write the namespace.
+    Writers(Writers),
+}
+
+/// Has the shards of the namespace `name` install `installation`.
+async fn install(
+    store: &Store,
+    ask: &Quic,
+    name: NamespaceName,
+    installation: Installation,
+) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    let install = match installation {
+        Installation::App(app, file) => match std::fs::read(&file) {
+            Ok(body) => Install::App { app, body },
+            Err(error) => return format!("error: {}: {error}", file.display()),
+        },
+        Installation::Removal(app) => Install::Removal(app),
+        Installation::Writers(writers) => Install::Writers(writers),
+    };
+    match Box::pin(Meta::new(&meta, ask).install(name, install)).await {
+        Ok(Installing::Installed(namespace)) => format!(
+            "ok: {namespace}'s shards install it within {}s",
+            namespace::KEPT_EVERY.as_secs()
+        ),
+        Ok(Installing::Uninstalled(namespace)) => {
+            format!("error: {namespace}'s apps are its controllers' to install")
+        }
+        Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(other) => format!("error: unexpected {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Every namespace's apps, each with the digest of its version, and who
+/// may write the namespace.
+async fn apps(store: &Store, ask: &Quic) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    match Meta::new(&meta, ask).registry().await {
+        Ok(registry) => registry
+            .namespaces()
+            .map(|(name, namespace)| {
+                let id = namespace.id();
+                let installed: Vec<String> = registry
+                    .apps(id)
+                    .map(|(app, digest)| format!("{app} {}", digest.hex()))
+                    .collect();
+                std::iter::once(format!("{name} {} writes", registry.writers(id)))
+                    .chain(installed)
+                    .collect::<Vec<String>>()
+                    .join(" ")
+            })
+            .collect::<Vec<String>>()
+            .join("\n"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 /// Has the replicas of the namespace `name` keep its writes as
 /// `durability` says.
 async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {
@@ -1184,6 +1280,36 @@ mod tests {
             None,
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_line_installs_removes_and_guards_apps() {
+        let shop = || "shop".parse().unwrap();
+        let name = || "games".parse::<NamespaceName>().unwrap();
+        assert_eq!(
+            Command::parse("install games shop shop.wasm"),
+            Some(Command::Install(
+                name(),
+                super::Installation::App(shop(), "shop.wasm".into())
+            ))
+        );
+        assert_eq!(
+            Command::parse("uninstall games shop"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Removal(shop())
+            ))
+        );
+        assert_eq!(
+            Command::parse("writers games apps"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Writers(oleaph_storage::Writers::Apps)
+            ))
+        );
+        assert_eq!(Command::parse("apps"), Some(Command::Apps));
+        assert_eq!(Command::parse("install games Shop! shop.wasm"), None);
+        assert_eq!(Command::parse("writers games some"), None);
     }
 
     #[test]

@@ -42,7 +42,7 @@ use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{balance, endorse, follow, reap, report, split, sweep};
+use crate::chores::{balance, endorse, follow, install, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -86,6 +86,10 @@ pub enum NodeError {
     /// A split made a shard of one this node runs no replica of.
     #[error("{0} split from {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
+    /// The engine that runs Wasm procedures could not be made.
+    #[cfg(feature = "wasm")]
+    #[error(transparent)]
+    Wasm(#[from] oleaph_wasm::Unmade),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -164,6 +168,35 @@ pub(crate) fn speak_lua() {
 #[cfg(not(feature = "lua"))]
 pub(crate) const fn speak_lua() {}
 
+/// Runs Wasm procedures in this process's states from now on, when the
+/// node is built with them, within the default limits; a process that
+/// runs them already goes on so.
+///
+/// # Errors
+///
+/// When the engine cannot be made.
+#[cfg(feature = "wasm")]
+pub(crate) fn speak_wasm() -> Result<(), NodeError> {
+    let wasm = Arc::new(oleaph_wasm::Wasm::new(oleaph_wasm::Limits::default())?);
+    let _already = oleaph_storage::interpret_with(oleaph_storage::Language::Wasm, wasm);
+    Ok(())
+}
+
+/// Leaves this process's states without Wasm: the node is built without
+/// it.
+#[cfg(not(feature = "wasm"))]
+pub(crate) const fn speak_wasm() -> Result<(), NodeError> {
+    Ok(())
+}
+
+/// Keeps each replica `store` holds as its namespace's records say: how
+/// it syncs and protects its log, and the apps its shard installs. What is
+/// left as it was is kept on the next round.
+async fn keep_namespaces(store: &Store) {
+    drop(namespace::keep(store));
+    let _applied = install::install(store).await;
+}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -210,8 +243,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = keeps.tick() => {
-                // A replica left syncing otherwise is kept on the next round.
-                drop(namespace::keep(&store));
+                keep_namespaces(&store).await;
                 placing.next(&store);
                 flushes.next(&store, &quic).await;
                 continue;
@@ -221,6 +253,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 let _proposed = reaping.next(&store).await;
                 continue;
             }
+
             _ = sweeps.tick() => {
                 // A sweep that did not finish is made again on the next one.
                 let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic).await;
@@ -422,6 +455,7 @@ struct Opened {
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
     speak_lua();
+    speak_wasm()?;
     let member = Member::new(settings.id(), secret);
     let bootstrap: BTreeMap<_, _> = settings
         .peers()

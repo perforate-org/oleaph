@@ -1,7 +1,7 @@
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{AppName, BadAppName, Install, Writers, is_label};
+use super::{AppName, BadAppName, BadWriters, Install, Writers, is_label};
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
@@ -67,4 +67,15 @@ proptest! {
         prop_assert_eq!(Install::decode(&mut reader), Ok(install));
         prop_assert!(reader.finish().is_ok());
     }
+}
+
+#[test]
+fn writers_read_and_show() {
+    for writers in [Writers::Anyone, Writers::Apps] {
+        assert_eq!(writers.to_string().parse(), Ok(writers));
+    }
+    assert_eq!(Writers::Apps.to_string(), "apps");
+    assert_eq!(Writers::Anyone.to_string(), "anyone");
+    assert_eq!("all".parse::<Writers>(), Err(BadWriters));
+    assert_eq!(Writers::default(), Writers::Anyone);
 }

@@ -56,7 +56,7 @@ pub use command::call::{
     Access, Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, Target, Unread,
     Unregistered, interpret_with, register,
 };
-pub use command::install::{AppName, BadAppName, Install, Writers, is_label};
+pub use command::install::{AppName, BadAppName, BadWriters, Install, Writers, is_label};
 pub use command::library::{Library, Registered, Writes};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,

@@ -17,11 +17,13 @@
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
 //!        | 13 protect bytes(name) protection | 14 announce gateway
+//!        | 15 install bytes(name) install
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
 //!        | 9 operating operating | 10 ordered ordered | 11 moves moves
 //!        | 12 advanced advanced | 13 noted noted | 14 protecting protecting
+//!        | 15 installing installing
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
@@ -32,6 +34,8 @@
 //! protecting = 1 protected bytes(namespace) protection
 //!            | 2 unprotected bytes(namespace) | 3 unknown bytes(name)
 //! protection = 0 checksum | 1 signature
+//! installing = 1 installed bytes(namespace)
+//!            | 2 uninstalled bytes(namespace) | 3 unknown bytes(name)
 //! operating  = 1 handed | 2 forged | 3 stale serial u64
 //! ordered    = 1 recorded serial u64 | 2 forged | 3 stale next u64
 //!            | 4 unoperated | 5 unknown bytes(name)
@@ -48,7 +52,8 @@
 //! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
 //! [`Flushed::encode`] and the registry's gateways (`node u64 addr`)
-//! write them. An announce is answered as a report is.
+//! write them, and `install` as [`Install::encode`] does. An announce is
+//! answered as a report is.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -57,8 +62,10 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::Install;
 use oleaph_wal::Protection;
 
+use crate::apps::Installing;
 use crate::client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
     registry, report,
@@ -92,6 +99,7 @@ const ADVANCE: u8 = 11;
 const NOTE: u8 = 12;
 const PROTECT: u8 = 13;
 const ANNOUNCE: u8 = 14;
+const INSTALL: u8 = 15;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -107,6 +115,7 @@ const MOVED: u8 = 11;
 const ADVANCED: u8 = 12;
 const NOTED: u8 = 13;
 const PROTECTING: u8 = 14;
+const INSTALLING: u8 = 15;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -124,6 +133,9 @@ const UNKEPT: u8 = 2;
 
 const PROTECTED: u8 = 1;
 const UNPROTECTED: u8 = 2;
+
+const INSTALLED: u8 = 1;
+const UNINSTALLED: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -150,6 +162,8 @@ pub enum Call {
     Mix(NamespaceName, NamespaceName),
     /// [`keep`] the namespace so called as durably as this.
     Keep(NamespaceName, Durability),
+    /// [`install`](crate::install) this in the namespace so called.
+    Install(NamespaceName, Install),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -263,6 +277,45 @@ fn put_namespace(out: &mut Vec<u8>, namespace: Namespace) -> io::Result<()> {
     put_bytes(out, &encoded)
 }
 
+/// Writes what [`Call::Protect`] did, tagged.
+fn put_protecting(out: &mut Vec<u8>, protecting: &Protecting) -> io::Result<()> {
+    match protecting {
+        Protecting::Protected(namespace, protection) => {
+            out.extend_from_slice(&[PROTECTING, PROTECTED]);
+            put_namespace(out, *namespace)?;
+            signing::encode(*protection, out);
+        }
+        Protecting::Unprotected(namespace) => {
+            out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
+            put_namespace(out, *namespace)?;
+        }
+        Protecting::Unknown(name) => {
+            out.extend_from_slice(&[PROTECTING, UNKNOWN]);
+            put_bytes(out, name.as_str().as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes what [`Call::Install`] did, tagged.
+fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> {
+    match installing {
+        Installing::Installed(namespace) => {
+            out.extend_from_slice(&[INSTALLING, INSTALLED]);
+            put_namespace(out, *namespace)?;
+        }
+        Installing::Uninstalled(namespace) => {
+            out.extend_from_slice(&[INSTALLING, UNINSTALLED]);
+            put_namespace(out, *namespace)?;
+        }
+        Installing::Unknown(name) => {
+            out.extend_from_slice(&[INSTALLING, UNKNOWN]);
+            put_bytes(out, name.as_str().as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 fn put_nodes(out: &mut Vec<u8>, nodes: &BTreeSet<NodeId>) -> io::Result<()> {
     let count = u32::try_from(nodes.len()).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
@@ -318,6 +371,8 @@ pub enum Answer {
     Noted(Noted),
     /// What [`Call::Protect`] did.
     Protecting(Protecting),
+    /// What [`Call::Install`] did.
+    Installing(Installing),
 }
 
 impl Call {
@@ -359,6 +414,11 @@ impl Call {
                 out.push(PROTECT);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
                 signing::encode(*protection, &mut out);
+            }
+            Self::Install(name, install) => {
+                out.push(INSTALL);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+                install.encode(&mut out).map_err(io::Error::other)?;
             }
             Self::Operate(handover) => {
                 out.push(OPERATE);
@@ -409,6 +469,10 @@ impl Call {
             PROTECT => Self::Protect(
                 NamespaceName::from_bytes(reader.bytes()?)?,
                 signing::decode(&mut reader)?,
+            ),
+            INSTALL => Self::Install(
+                NamespaceName::from_bytes(reader.bytes()?)?,
+                Install::decode(&mut reader)?,
             ),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
             ORDER => Self::Order(Order::decode(&mut reader)?),
@@ -492,19 +556,8 @@ impl Answer {
                 out.extend_from_slice(&[KEEPING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
-            Self::Protecting(Protecting::Protected(namespace, protection)) => {
-                out.extend_from_slice(&[PROTECTING, PROTECTED]);
-                put_namespace(&mut out, *namespace)?;
-                signing::encode(*protection, &mut out);
-            }
-            Self::Protecting(Protecting::Unprotected(namespace)) => {
-                out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
-                put_namespace(&mut out, *namespace)?;
-            }
-            Self::Protecting(Protecting::Unknown(name)) => {
-                out.extend_from_slice(&[PROTECTING, UNKNOWN]);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
-            }
+            Self::Protecting(protecting) => put_protecting(&mut out, protecting)?,
+            Self::Installing(installing) => put_installing(&mut out, installing)?,
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -582,6 +635,12 @@ impl Answer {
                 UNKNOWN => Protecting::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            INSTALLING => Self::Installing(match reader.read::<u8>()? {
+                INSTALLED => Installing::Installed(Namespace::decode(reader.bytes()?)?),
+                UNINSTALLED => Installing::Uninstalled(Namespace::decode(reader.bytes()?)?),
+                UNKNOWN => Installing::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
@@ -620,6 +679,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         .map(Answer::Created),
         Call::Mix(one, other) => mix(meta, one, other).await.map(Answer::Mixing),
         Call::Keep(name, durability) => keep(meta, name, *durability).await.map(Answer::Keeping),
+        Call::Install(name, install) => crate::client::install(meta, name, install)
+            .await
+            .map(Answer::Installing),
         Call::Operate(handover) => operate(meta, handover).await.map(Answer::Operating),
         Call::Order(given) => order(meta, given).await.map(Answer::Ordered),
         Call::Moves => moves(meta).await.map(Answer::Moves),
@@ -761,6 +823,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
             return Err(unanswered(answer));
         };
         Ok(keeping)
+    }
+
+    /// [`install`](crate::install) on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`install`](crate::install), and as [`Meta::call`].
+    pub async fn install(&self, name: NamespaceName, install: Install) -> Result<Installing> {
+        let answer = self.call(Call::Install(name, install)).await?;
+        let Answer::Installing(installing) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(installing)
     }
 
     /// [`protect`] on the meta shard's leader.
@@ -914,6 +989,7 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Created(_)
         | Answer::Mixing(_)
         | Answer::Keeping(_)
+        | Answer::Installing(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)
@@ -936,8 +1012,9 @@ mod tests {
     use oleaph_shard::NamespaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
-    use oleaph_storage::{ParcelDigest, Span};
+    use oleaph_storage::{AppName, Install, ParcelDigest, Span, Writers};
 
+    use crate::apps::Installing;
     use crate::client::{Created, Keeping, Mixing, Protecting};
     use crate::durability::tests::durabilities;
     use crate::gateway::tests::gateways;
@@ -978,15 +1055,9 @@ mod tests {
             placement.encode(&mut encoded).unwrap();
             put_bytes(&mut out, &encoded).unwrap();
         }
-        out.extend_from_slice(
-            &[
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-            ]
-            .concat(),
-        );
+        // No namespaces, mixes, durabilities, signers, apps or guarded
+        // namespaces.
+        out.extend_from_slice(&[0; 24]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);
@@ -1024,6 +1095,17 @@ mod tests {
             })
     }
 
+    fn installs() -> impl Strategy<Value = Install> {
+        let app = || "[a-z]{1,8}".prop_map(|name| name.parse::<AppName>().expect("a name"));
+        prop_oneof![
+            (app(), proptest::collection::vec(any::<u8>(), 0..8))
+                .prop_map(|(app, body)| Install::App { app, body }),
+            app().prop_map(Install::Removal),
+            Just(Install::Writers(Writers::Apps)),
+            Just(Install::Writers(Writers::Anyone)),
+        ]
+    }
+
     fn calls() -> impl Strategy<Value = Call> {
         prop_oneof![
             Just(Call::Allocate),
@@ -1034,6 +1116,7 @@ mod tests {
             (names(), names()).prop_map(|(one, other)| Call::Mix(one, other)),
             (names(), durabilities()).prop_map(|(name, durability)| Call::Keep(name, durability)),
             (names(), protections()).prop_map(|(name, protection)| Call::Protect(name, protection)),
+            (names(), installs()).prop_map(|(name, install)| Call::Install(name, install)),
             (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
                 Call::Operate(Handover::sign(operator(seed, serial), &signer(seed)))
             }),
@@ -1089,6 +1172,10 @@ mod tests {
             namespaces()
                 .prop_map(|namespace| Answer::Protecting(Protecting::Unprotected(namespace))),
             names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
+            namespaces().prop_map(|namespace| Answer::Installing(Installing::Installed(namespace))),
+            namespaces()
+                .prop_map(|namespace| Answer::Installing(Installing::Uninstalled(namespace))),
+            names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
             Just(Answer::Operating(Operating::Handed)),
             Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
             any::<u64>()
@@ -1175,13 +1262,18 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[15]), Err(DecodeError::Tag(15)), "call");
+        assert_eq!(Call::decode(&[16]), Err(DecodeError::Tag(16)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[15]), Err(DecodeError::Tag(15)), "answer");
+        assert_eq!(Answer::decode(&[16]), Err(DecodeError::Tag(16)), "answer");
+        assert_eq!(
+            Answer::decode(&[15, 4]),
+            Err(DecodeError::Tag(4)),
+            "installing"
+        );
         assert_eq!(Answer::decode(&[13, 4]), Err(DecodeError::Tag(4)), "noted");
         assert_eq!(
             Call::decode(&[11, 0, 0, 0, 0, 0, 0, 0, 0, 4]),
