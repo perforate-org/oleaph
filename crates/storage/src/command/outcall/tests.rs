@@ -124,3 +124,18 @@ fn an_answer_reaches_its_handler_as_arguments() {
     let none = Call::answering(&Outcalled::new(id, Err(Unanswered::Forbidden)), sent);
     assert_eq!(none.args(), [b"ctx".to_vec(), vec![2]]);
 }
+
+#[test]
+fn an_outcall_says_what_it_asks_for() {
+    let outcall = Outcall::new(Method::Post, "https://api.example.com/pay", 64, b"paid")
+        .with_headers(vec![("content-type".into(), b"text/plain".to_vec())])
+        .with_body(b"7 coins".to_vec());
+    assert_eq!(outcall.method(), Method::Post);
+    assert_eq!(outcall.url(), "https://api.example.com/pay");
+    assert_eq!(
+        outcall.headers(),
+        [("content-type".into(), b"text/plain".to_vec())]
+    );
+    assert_eq!(outcall.body(), b"7 coins");
+    assert_eq!(outcall.limit(), 64);
+}
