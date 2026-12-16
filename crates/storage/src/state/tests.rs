@@ -460,8 +460,10 @@ fn malformed_states_are_rejected() {
             }
         }
         // No transactions across shards: no fence, none prepared, none
-        // decided; no procedures, no apps, and anyone writes.
+        // decided; no procedures, no apps, anyone writes, and a call
+        // burns at most a hundred million fuel.
         out.extend_from_slice(&[0; 25]);
+        out.extend_from_slice(&100_000_000_u64.to_le_bytes());
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");

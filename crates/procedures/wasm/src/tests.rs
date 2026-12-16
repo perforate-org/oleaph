@@ -2,8 +2,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Access, Call, Command, Deadline, Digest, Interpreted, KvState, Language, Outcome, Version,
-    interpret_with,
+    Access, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, KvState, Language,
+    Outcome, Version, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -12,14 +12,9 @@ use super::{Limits, Wasm};
 const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
 
 /// Every test of this process runs procedures with the same interpreter:
-/// ten million fuel, 4 MiB of memory, four calls at once.
+/// 4 MiB of memory, four calls at once.
 fn interpreting() {
-    let wasm = Wasm::new(Limits::new(
-        10_000_000,
-        4 << 20,
-        NonZeroU32::new(4).unwrap(),
-    ))
-    .unwrap();
+    let wasm = Wasm::new(Limits::new(4 << 20, NonZeroU32::new(4).unwrap())).unwrap();
     let _given = interpret_with(Language::Wasm, Arc::new(wasm));
 }
 
@@ -185,6 +180,32 @@ fn a_procedure_runs_until_its_fuel_ends() {
 }
 
 #[test]
+fn a_call_burns_no_more_fuel_than_its_shard_gives() {
+    let mut state = KvState::default();
+    let _starved = state
+        .apply(
+            Version::new(1),
+            Command::Install(Install::Fuel(Fuel::new(100))),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(
+        apply(&mut state, 2, call("echo", &[], &["hi"])),
+        failed(2, b"ERR the procedure ran out of fuel"),
+        "a call that runs within the default runs out within a hundred"
+    );
+    let _fed = state
+        .apply(
+            Version::new(3),
+            Command::Install(Install::Fuel(Fuel::DEFAULT)),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(
+        apply(&mut state, 4, call("echo", &[], &["hi"])),
+        called(4, b"hi")
+    );
+}
+
+#[test]
 fn a_procedure_holds_no_more_memory_than_it_may() {
     let Outcome::Called { reply, .. } = run("grow", &[], &[]) else {
         panic!("a call that trapped still replies");
@@ -222,16 +243,13 @@ fn what_is_no_component_or_names_no_procedure_fails() {
 
 #[test]
 fn limits_say_what_they_were_given() {
-    let limits = Limits::new(7, 8, NonZeroU32::new(9).unwrap());
-    assert_eq!(
-        (limits.fuel(), limits.memory(), limits.instances().get()),
-        (7, 8, 9)
-    );
+    let limits = Limits::new(8, NonZeroU32::new(9).unwrap());
+    assert_eq!((limits.memory(), limits.instances().get()), (8, 9));
     let default = Limits::default();
     assert_eq!(
-        (default.fuel(), default.memory(), default.instances().get()),
-        (100_000_000, 16 << 20, 64),
-        "a hundred million fuel, 16 MiB, 64 at once"
+        (default.memory(), default.instances().get()),
+        (16 << 20, 64),
+        "16 MiB, 64 at once"
     );
 }
 

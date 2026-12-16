@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
-use super::install::AppName;
+use super::install::{AppName, Fuel};
 use super::library::Library;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
@@ -410,9 +410,10 @@ impl Call {
     /// failed writes only its body.
     ///
     /// A script's body lies among the keys, in [`Call::body_key`]; a Wasm
-    /// component's lies beside them, and `kept` is the body of its digest
-    /// the shard keeps there, if it keeps one: what it ran to then keeps a body
-    /// the call carries, and writes none.
+    /// component's lies beside them, and `kept` holds the body of its
+    /// digest the shard keeps there, if it keeps one: what it ran to then
+    /// keeps a body the call carries, and writes none. It runs within the
+    /// fuel `kept` holds.
     ///
     /// # Errors
     ///
@@ -421,7 +422,7 @@ impl Call {
         &self,
         now: Deadline,
         holding: &mut H,
-        kept: Option<&[u8]>,
+        kept: Kept<'_>,
     ) -> Result<Result<Ran, Abort>, H::Error>
     where
         H: Holding + Send,
@@ -439,7 +440,7 @@ impl Call {
         }
         let script = match (self.body(), beside) {
             (Some(carried), _) => carried.to_vec(),
-            (None, true) => match kept {
+            (None, true) => match kept.body() {
                 Some(kept) => kept.to_vec(),
                 None => return Ok(Err(Abort::Unscripted)),
             },
@@ -451,7 +452,8 @@ impl Call {
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = Session::new(now, keys);
-        let interpreted = language.interpret(Body::new(digest, &script), self, &mut session);
+        let interpreted =
+            language.interpret(Body::new(digest, &script, kept.fuel()), self, &mut session);
         let batch = session.into_batch();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
@@ -656,18 +658,30 @@ pub enum Language {
     Wasm,
 }
 
-/// The body of a script or component a call runs, with its digest.
+/// The body of a script or component a call runs, with its digest, and
+/// how many instructions it may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Body<'body> {
     digest: Digest,
     bytes: &'body [u8],
+    fuel: Fuel,
 }
 
 impl<'body> Body<'body> {
-    /// The body `bytes`, of `digest`.
+    /// The body `bytes`, of `digest`, run within `fuel`.
     #[must_use]
-    pub const fn new(digest: Digest, bytes: &'body [u8]) -> Self {
-        Self { digest, bytes }
+    pub const fn new(digest: Digest, bytes: &'body [u8], fuel: Fuel) -> Self {
+        Self {
+            digest,
+            bytes,
+            fuel,
+        }
+    }
+
+    /// How many instructions it may run: one that runs out fails.
+    #[must_use]
+    pub const fn fuel(&self) -> Fuel {
+        self.fuel
     }
 
     /// Its digest.
@@ -864,5 +878,33 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         self.kept(read)
     }
 }
+/// What a shard keeps that a call runs with: the body of the version
+/// it runs, if the shard keeps it, and how many instructions it may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept<'kept> {
+    body: Option<&'kept [u8]>,
+    fuel: Fuel,
+}
+
+impl<'kept> Kept<'kept> {
+    /// `body`, run within `fuel`.
+    #[must_use]
+    pub const fn new(body: Option<&'kept [u8]>, fuel: Fuel) -> Self {
+        Self { body, fuel }
+    }
+
+    /// The body, if kept.
+    #[must_use]
+    pub const fn body(self) -> Option<&'kept [u8]> {
+        self.body
+    }
+
+    /// How many instructions the call may run.
+    #[must_use]
+    pub const fn fuel(self) -> Fuel {
+        self.fuel
+    }
+}
+
 #[cfg(test)]
 mod tests;

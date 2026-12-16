@@ -1,7 +1,7 @@
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{AppName, BadAppName, BadWriters, Install, Writers, is_label};
+use super::{AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Writers, is_label};
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
@@ -13,6 +13,7 @@ fn installs() -> impl Strategy<Value = Install> {
             .prop_map(|(app, body)| Install::App { app, body }),
         names().prop_map(Install::Removal),
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
+        any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
     ]
 }
 
@@ -78,4 +79,17 @@ fn writers_read_and_show() {
     assert_eq!(Writers::Anyone.to_string(), "anyone");
     assert_eq!("all".parse::<Writers>(), Err(BadWriters));
     assert_eq!(Writers::default(), Writers::Anyone);
+}
+
+#[test]
+fn fuel_reads_and_shows() {
+    let fuel: Fuel = "1000".parse().unwrap();
+    assert_eq!(
+        (fuel, fuel.get(), fuel.to_string()),
+        (Fuel::new(1000), 1000, "1000".to_owned())
+    );
+    assert_eq!("lots".parse::<Fuel>(), Err(BadFuel));
+    assert_eq!("-1".parse::<Fuel>(), Err(BadFuel));
+    assert_eq!(Fuel::default(), Fuel::DEFAULT);
+    assert_eq!(Fuel::DEFAULT.get(), 100_000_000, "a hundred million");
 }

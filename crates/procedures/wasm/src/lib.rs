@@ -89,7 +89,7 @@ impl Wasm {
             Host::new(mailbox.clone(), session.now(), &self.limits),
         );
         store.limiter(Host::limits);
-        if store.set_fuel(self.limits.fuel()).is_err() {
+        if store.set_fuel(body.fuel().get()).is_err() {
             return Ran::Refused(Refused::Unmetered);
         }
         let running = async {

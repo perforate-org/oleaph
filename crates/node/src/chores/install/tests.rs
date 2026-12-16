@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use oleaph_storage::{AppName, Digest, Install, Writers};
+use oleaph_storage::{AppName, Digest, Fuel, Install, Writers};
 
 use super::changes;
 
@@ -25,7 +25,11 @@ fn found(digest: Digest) -> Option<Vec<u8>> {
 #[test]
 fn a_shard_that_has_what_the_records_say_changes_nothing() {
     let apps = these(&[("shop", b"shop 1"), ("cart", b"cart")]);
-    let made = changes((&apps, Writers::Apps), (&apps, Writers::Apps), found);
+    let made = changes(
+        (&apps, Writers::Apps, Fuel::DEFAULT),
+        (&apps, Writers::Apps, Fuel::DEFAULT),
+        found,
+    );
     assert_eq!(made, []);
 }
 
@@ -34,8 +38,8 @@ fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
     let recorded = these(&[("shop", b"shop 2"), ("cart", b"cart")]);
     let installed = these(&[("shop", b"shop 1"), ("old", b"old")]);
     let made = changes(
-        (&recorded, Writers::Anyone),
-        (&installed, Writers::Anyone),
+        (&recorded, Writers::Anyone, Fuel::DEFAULT),
+        (&installed, Writers::Anyone, Fuel::DEFAULT),
         found,
     );
     assert_eq!(
@@ -58,8 +62,8 @@ fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
 fn a_version_whose_body_is_not_found_waits() {
     let recorded = these(&[("shop", b"lost")]);
     let made = changes(
-        (&recorded, Writers::Anyone),
-        (&BTreeMap::new(), Writers::Anyone),
+        (&recorded, Writers::Anyone, Fuel::DEFAULT),
+        (&BTreeMap::new(), Writers::Anyone, Fuel::DEFAULT),
         found,
     );
     assert_eq!(made, []);
@@ -69,8 +73,8 @@ fn a_version_whose_body_is_not_found_waits() {
 fn other_writers_are_switched_after_the_apps() {
     let recorded = these(&[("shop", b"shop 1")]);
     let made = changes(
-        (&recorded, Writers::Apps),
-        (&BTreeMap::new(), Writers::Anyone),
+        (&recorded, Writers::Apps, Fuel::DEFAULT),
+        (&BTreeMap::new(), Writers::Anyone, Fuel::DEFAULT),
         found,
     );
     assert_eq!(
@@ -84,9 +88,22 @@ fn other_writers_are_switched_after_the_apps() {
         ]
     );
     let back = changes(
-        (&recorded, Writers::Anyone),
-        (&recorded, Writers::Apps),
+        (&recorded, Writers::Anyone, Fuel::DEFAULT),
+        (&recorded, Writers::Apps, Fuel::DEFAULT),
         found,
     );
     assert_eq!(back, [Install::Writers(Writers::Anyone)]);
+}
+
+#[test]
+fn other_fuel_is_given_last() {
+    let made = changes(
+        (&BTreeMap::new(), Writers::Apps, Fuel::new(7)),
+        (&BTreeMap::new(), Writers::Anyone, Fuel::DEFAULT),
+        found,
+    );
+    assert_eq!(
+        made,
+        [Install::Writers(Writers::Apps), Install::Fuel(Fuel::new(7))]
+    );
 }

@@ -31,27 +31,18 @@ use oleaph_storage::{Body, Call, Calling, Interpret, Interpreted, Library};
 
 use ground::{Ground, Task};
 
-/// How much a script may do.
+/// How much memory a script may take. The instructions it may run are
+/// its shard's, which [`Body::fuel`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    instructions: u64,
     memory: usize,
 }
 
 impl Limits {
-    /// At most `instructions` Lua instructions, counted a thousand at a
-    /// time, and `memory` bytes allocated, collected or not.
+    /// At most `memory` bytes allocated, collected or not.
     #[must_use]
-    pub const fn new(instructions: u64, memory: usize) -> Self {
-        Self {
-            instructions,
-            memory,
-        }
-    }
-
-    /// How many instructions a script may run.
-    const fn instructions(self) -> u64 {
-        self.instructions
+    pub const fn new(memory: usize) -> Self {
+        Self { memory }
     }
 
     /// How many bytes a script may allocate.
@@ -61,9 +52,9 @@ impl Limits {
 }
 
 impl Default for Limits {
-    /// Ten million instructions and 64 MiB.
+    /// 64 MiB.
     fn default() -> Self {
-        Self::new(10_000_000, 64 << 20)
+        Self::new(64 << 20)
     }
 }
 
@@ -89,7 +80,7 @@ impl Lua51 {
     /// again in a new one, its writes forgotten, when the kept one's
     /// run may not stand for a new one's.
     fn run(
-        &self,
+        self,
         body: Body<'_>,
         call: &Call,
         session: &mut Calling<'_, '_>,

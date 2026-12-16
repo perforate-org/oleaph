@@ -53,10 +53,12 @@ mod version;
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Access, Body, Call, Callee, Calling, Digest, Interpret, Language, Target, Unread, Unregistered,
-    interpret_with, register,
+    Access, Body, Call, Callee, Calling, Digest, Interpret, Kept, Language, Target, Unread,
+    Unregistered, interpret_with, register,
 };
-pub use command::install::{AppName, BadAppName, BadWriters, Install, Writers, is_label};
+pub use command::install::{
+    AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Writers, is_label,
+};
 pub use command::library::{Library, Registered, Writes};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,

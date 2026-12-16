@@ -1,7 +1,7 @@
 //! Installing on each shard the apps its namespace's records say.
 //!
-//! The operator records the apps of a namespace, and who may write it, in
-//! the meta shard. The leader of each shard compares what its shard has
+//! The operator records the apps of a namespace, who may write it, and
+//! the fuel a call in it may burn, in the meta shard. The leader of each shard compares what its shard has
 //! installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
@@ -14,10 +14,10 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
-use oleaph_storage::{AppName, Command, Digest, Install, Outcome, Writers};
+use oleaph_storage::{AppName, Command, Digest, Fuel, Install, Outcome, Writers};
 
-/// Proposes what makes the apps and the writers of each shard this node
-/// leads those its namespace's records say.
+/// Proposes what makes the apps, the writers and the fuel of each shard
+/// this node leads those its namespace's records say.
 ///
 /// How many changes applied; `None` when this node holds no replica of
 /// the meta shard, or its records do not read.
@@ -45,27 +45,37 @@ fn led(replica: &Replica) -> bool {
 }
 
 /// Proposes on `replica`, which this node leads, what makes its shard
-/// have the apps and the writers `registry` records: how many applied.
+/// have the apps, the writers and the fuel `registry` records: how many
+/// applied.
 async fn install_on(
     replica: &Replica,
     registry: &Registry,
     body: impl Fn(Digest) -> Option<Vec<u8>>,
 ) -> usize {
-    let (namespace, installed, writers) = replica.read_local(|state| {
+    let (namespace, installed, writers, fuel) = replica.read_local(|state| {
         let kv = state.kv();
         let installed: BTreeMap<AppName, Digest> = kv
             .apps()
             .map(|(app, digest)| (app.clone(), digest))
             .collect();
-        (state.shard().namespace(), installed, kv.writers())
+        (
+            state.shard().namespace(),
+            installed,
+            kv.writers(),
+            kv.fuel(),
+        )
     });
     let recorded: BTreeMap<AppName, Digest> = registry
         .apps(namespace)
         .map(|(app, digest)| (app.clone(), digest))
         .collect();
-    let wanted = (&recorded, registry.writers(namespace));
+    let wanted = (
+        &recorded,
+        registry.writers(namespace),
+        registry.fuel(namespace),
+    );
     let mut applied = 0_usize;
-    for change in changes(wanted, (&installed, writers), body) {
+    for change in changes(wanted, (&installed, writers, fuel), body) {
         if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
             applied = applied.saturating_add(1);
         }
@@ -73,13 +83,13 @@ async fn install_on(
     applied
 }
 
-/// What makes a shard that has `installed` and lets `writers` write it
-/// have the apps and the writers its namespace's records say, with the
-/// body of each version `body` finds: a version whose body it does not
-/// find is left for a later round.
+/// What makes a shard that has `installed`, lets `writers` write it and
+/// gives each call `fuel` have the apps, the writers and the fuel its
+/// namespace's records say, with the body of each version `body` finds:
+/// a version whose body it does not find is left for a later round.
 fn changes(
-    (recorded, kept): (&BTreeMap<AppName, Digest>, Writers),
-    (installed, writers): (&BTreeMap<AppName, Digest>, Writers),
+    (recorded, kept, given): (&BTreeMap<AppName, Digest>, Writers, Fuel),
+    (installed, writers, fuel): (&BTreeMap<AppName, Digest>, Writers, Fuel),
     body: impl Fn(Digest) -> Option<Vec<u8>>,
 ) -> Vec<Install> {
     let mut changes: Vec<Install> = recorded
@@ -100,6 +110,9 @@ fn changes(
     );
     if kept != writers {
         changes.push(Install::Writers(kept));
+    }
+    if given != fuel {
+        changes.push(Install::Fuel(given));
     }
     changes
 }

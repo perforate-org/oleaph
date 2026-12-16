@@ -29,7 +29,7 @@ use mlua::{
     Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value, Variadic, VmState,
 };
 use oleaph_resp::{Local, Reply};
-use oleaph_storage::{Body, Call, Callee, Digest, Registered, Writes};
+use oleaph_storage::{Body, Call, Callee, Digest, Fuel, Registered, Writes};
 
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
@@ -320,7 +320,7 @@ impl Ground {
             StdLib::TABLE | StdLib::STRING | StdLib::MATH,
             LuaOptions::default(),
         )?;
-        let left = Rc::new(Cell::new(limits.instructions()));
+        let left = Rc::new(Cell::new(Fuel::DEFAULT.get()));
         let counted = Rc::clone(&left);
         lua.set_hook(
             HookTriggers::new().every_nth_instruction(STRIDE),
@@ -362,7 +362,7 @@ impl Ground {
     ) -> Run {
         hunger::watch(&self.lua);
         let before = self.lua.used_memory();
-        self.left.set(self.limits.instructions());
+        self.left.set(task.body.fuel().get());
         self.compiled.begin();
         self.lua.gc_stop();
         let ran = self
@@ -432,7 +432,7 @@ impl Ground {
     pub(crate) fn register(&self, code: &[u8]) -> Result<Vec<Registered>, String> {
         let lua = &self.lua;
         hunger::watch(lua);
-        self.left.set(self.limits.instructions());
+        self.left.set(Fuel::DEFAULT.get());
         let before = lua.used_memory();
         let registered = lua
             .set_memory_limit(before.saturating_add(self.limits.memory()))

@@ -7,9 +7,11 @@
 //! app/<id u32 BE><name>   the digest of the app's version, [u8; 20]
 //! module/<digest [u8; 20]> the version's body, while an app is of it
 //! writers/<id u32 BE>     1 when only apps may write the namespace
+//! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! ```
 //!
-//! A namespace without a `writers` record lets anyone write it. Each node
+//! A namespace without a `writers` record lets anyone write it, and one
+//! without a `fuel` record gives each call [`Fuel::DEFAULT`]. Each node
 //! has the shards it leads install what their namespace's records say,
 //! one [`Install`] command at a time: the records are what the operator
 //! asked for, and the shards follow.
@@ -21,7 +23,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Digest, Install, KvStateOn, Medium, Writers};
+use oleaph_storage::{AppName, Digest, Fuel, Install, KvStateOn, Medium, Writers};
 
 use crate::error::{self, Unread};
 use crate::namespace::{Namespace, NamespaceName};
@@ -36,15 +38,21 @@ const MODULES: &[u8] = b"module/";
 const WRITERS: &[u8] = b"writers/";
 /// The first key after every namespace's writers'.
 const WRITERS_END: &[u8] = b"writers0";
+/// The prefix of every namespace's fuel's key.
+const FUELS: &[u8] = b"fuel/";
+/// The first key after every namespace's fuel's.
+const FUELS_END: &[u8] = b"fuel0";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
 
-/// The apps installed in each namespace and the namespaces only apps
-/// write, as the meta shard records them.
+/// The apps installed in each namespace, the namespaces only apps
+/// write, and the fuel of those whose calls burn other than
+/// [`Fuel::DEFAULT`], as the meta shard records them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apps {
     installed: BTreeMap<NamespaceId, BTreeMap<AppName, Digest>>,
     guarded: BTreeSet<NamespaceId>,
+    fuels: BTreeMap<NamespaceId, Fuel>,
 }
 
 impl Apps {
@@ -67,6 +75,13 @@ impl Apps {
         } else {
             Writers::Anyone
         }
+    }
+
+    /// The fuel a call in `namespace` may burn: [`Fuel::DEFAULT`] unless
+    /// the operator said another.
+    #[must_use]
+    pub(crate) fn fuel(&self, namespace: NamespaceId) -> Fuel {
+        self.fuels.get(&namespace).copied().unwrap_or_default()
     }
 
     /// What the records in `kv` say, for the namespaces `installs` lets
@@ -98,13 +113,25 @@ impl Apps {
             }
             let _new = apps.guarded.insert(installs(id_of(&key, WRITERS)?)?);
         }
+        for entry in kv.range(Bound::Included(FUELS), Bound::Excluded(FUELS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let fuel: [u8; 8] = value
+                .as_ref()
+                .try_into()
+                .map_err(|_| DecodeError::Invalid)?;
+            let _earlier = apps.fuels.insert(
+                installs(id_of(&key, FUELS)?)?,
+                Fuel::new(u64::from_le_bytes(fuel)),
+            );
+        }
         Ok(apps)
     }
 
     /// Writes `count u32 | (namespace u32 | count u32 | (name |
-    /// digest [20])*)* | count u32 | namespace u32*`: the apps of each
-    /// namespace that has any, then the namespaces only apps write, all
-    /// in order.
+    /// digest [20])*)* | count u32 | namespace u32* | count u32 |
+    /// (namespace u32 | fuel u64)*`: the apps of each namespace that has
+    /// any, then the namespaces only apps write, then the fuel of each
+    /// namespace that records one, all in order.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -118,6 +145,11 @@ impl Apps {
         put_count(out, self.guarded.len())?;
         for id in &self.guarded {
             out.extend_from_slice(&id.get().to_le_bytes());
+        }
+        put_count(out, self.fuels.len())?;
+        for (id, fuel) in &self.fuels {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            out.extend_from_slice(&fuel.get().to_le_bytes());
         }
         Ok(())
     }
@@ -147,6 +179,17 @@ impl Apps {
                 return Err(DecodeError::Invalid);
             }
             let _new = decoded.guarded.insert(id);
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            if decoded
+                .fuels
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= id)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.fuels.insert(id, Fuel::new(reader.read()?));
         }
         Ok(decoded)
     }
@@ -222,6 +265,13 @@ pub(crate) fn record(
                 txn.delete(writers_key(namespace));
             }
         }
+        Install::Fuel(fuel) => {
+            if *fuel == Fuel::DEFAULT {
+                txn.delete(fuel_key(namespace));
+            } else {
+                txn.put(fuel_key(namespace), fuel.get().to_le_bytes());
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -288,6 +338,11 @@ fn writers_key(namespace: NamespaceId) -> Vec<u8> {
     [WRITERS, &namespace.get().to_be_bytes()].concat()
 }
 
+/// The key of the fuel of the namespace `namespace`.
+fn fuel_key(namespace: NamespaceId) -> Vec<u8> {
+    [FUELS, &namespace.get().to_be_bytes()].concat()
+}
+
 /// The namespace whose key under `prefix` is `key`.
 fn id_of(key: &[u8], prefix: &[u8]) -> Result<NamespaceId, DecodeError> {
     let id = key.strip_prefix(prefix).ok_or(DecodeError::Invalid)?;
@@ -310,12 +365,12 @@ mod tests {
     use oleaph_consensus::Transaction;
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{
-        Command, Digest, Install, KeyValue, KvState, Version, WriteBatch, Writers,
+        Command, Digest, Fuel, Install, KeyValue, KvState, Version, WriteBatch, Writers,
     };
 
     use super::{
-        APPS, Apps, MODULES, ONLY_APPS, WRITERS, app_key, app_of, id_of, module, module_key,
-        record, writers_key,
+        APPS, Apps, MODULES, ONLY_APPS, WRITERS, app_key, app_of, fuel_key, id_of, module,
+        module_key, record, writers_key,
     };
 
     /// A transaction that applies each write to the state at once.
@@ -397,6 +452,14 @@ mod tests {
         installing(&mut kv, Install::Writers(Writers::Anyone));
         let open = Apps::read(&kv, installs).unwrap();
         assert_eq!(open.writers(games), Writers::Anyone, "anyone again");
+        assert_eq!(open.fuel(games), Fuel::DEFAULT);
+        installing(&mut kv, Install::Fuel(Fuel::new(7)));
+        let starved = Apps::read(&kv, installs).unwrap();
+        assert_eq!(starved.fuel(games), Fuel::new(7), "less fuel");
+        installing(&mut kv, Install::Fuel(Fuel::DEFAULT));
+        assert_eq!(kv.get(&fuel_key(games)).unwrap(), None, "no record");
+        let fed = Apps::read(&kv, installs).unwrap();
+        assert_eq!(fed.fuel(games), Fuel::DEFAULT, "the default again");
     }
 
     #[test]
@@ -409,8 +472,8 @@ mod tests {
         record(&mut Applying(&mut kv), NamespaceId::new(2), &install).unwrap();
         let mut out = Vec::new();
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
-        let listed = &out[4..out.len() - 4];
-        let twice = [&2_u32.to_le_bytes(), listed, listed, &0_u32.to_le_bytes()].concat();
+        let listed = &out[4..out.len() - 8];
+        let twice = [&2_u32.to_le_bytes(), listed, listed, &[0; 8]].concat();
         assert_eq!(
             Apps::decode(&mut Reader::new(&twice), installs),
             Err(DecodeError::Invalid)
@@ -456,7 +519,8 @@ mod tests {
                     digest.bytes().to_vec(),
                 )
                 .put(module_key(digest), b"body".to_vec())
-                .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS]),
+                .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
+                .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec()),
         )
     }
 
@@ -478,6 +542,8 @@ mod tests {
         assert!(names(4).is_empty(), "none");
         assert_eq!(apps.writers(NamespaceId::new(2)), Writers::Anyone);
         assert_eq!(apps.writers(NamespaceId::new(3)), Writers::Apps);
+        assert_eq!(apps.fuel(NamespaceId::new(2)), Fuel::DEFAULT);
+        assert_eq!(apps.fuel(NamespaceId::new(3)), Fuel::new(7));
         assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
         assert_eq!(module(&kv, Digest::of(b"other")).unwrap(), None);
     }
@@ -507,17 +573,37 @@ mod tests {
             Err(DecodeError::Invalid),
             "guarded where the operator installs none"
         );
-        let empty = [1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let empty = [1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(
             Apps::decode(&mut Reader::new(&empty), installs),
             Err(DecodeError::Invalid),
             "a namespace listed without apps"
         );
-        let twice = [0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0];
+        let twice = [0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(
             Apps::decode(&mut Reader::new(&twice), installs),
             Err(DecodeError::Invalid),
             "guarded twice"
+        );
+        let fuel = |id: u32| [&id.to_le_bytes()[..], &[0; 8]].concat();
+        let fuels = |ids: &[u32]| {
+            let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
+            let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 8][..], &count, &listed].concat()
+        };
+        assert!(
+            Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
+            "in order"
+        );
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&fuels(&[3, 3])), installs),
+            Err(DecodeError::Invalid),
+            "fuel twice"
+        );
+        assert_eq!(
+            Apps::decode(&mut Reader::new(&fuels(&[3, 2])), installs),
+            Err(DecodeError::Invalid),
+            "fuel out of order"
         );
     }
 
@@ -531,6 +617,11 @@ mod tests {
         assert!(Apps::read(&short, installs).is_err(), "not a digest");
         let odd = holding(WriteBatch::new().put(writers_key(NamespaceId::new(2)), vec![2]));
         assert!(Apps::read(&odd, installs).is_err(), "not a writers record");
+        let starving = holding(WriteBatch::new().put(fuel_key(NamespaceId::new(2)), vec![0; 7]));
+        assert!(
+            Apps::read(&starving, installs).is_err(),
+            "not a fuel record"
+        );
         assert_eq!(
             app_of(&[APPS, &[0, 0, 0, 2], b"a-"].concat()),
             Err(DecodeError::Invalid),
