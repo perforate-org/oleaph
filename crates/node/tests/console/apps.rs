@@ -95,6 +95,11 @@ fn an_app_the_operator_installs_answers_http_requests() {
     // shard, which holds the default namespace's first keys: once the
     // shards had a round to switch, the meta shard still takes writes.
     drop(ask_until(&mut console, "writers default apps", 1, "ok"));
+    let guarding = console.ask("apps", 1);
+    assert!(
+        guarding.starts_with("default apps writes shop "),
+        "{guarding}"
+    );
     std::thread::sleep(Duration::from_secs(6));
     let guarded = http(addr, "POST", "/default/shop/set-get?key=k", "x");
     assert!(
