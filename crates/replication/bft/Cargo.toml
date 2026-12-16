@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-bft"
-description = "Byzantine fault tolerant consensus for OleaphDB's shards: two-chain HotStuff with a rotating leader, as a deterministic state machine"
+description = "Byzantine fault tolerant consensus for OleaphDB's shards: a committee that orders commands on an uncertified DAG, as a deterministic state machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -34,9 +34,6 @@ proptest.workspace = true
 name = "checkpoint"
 harness = false
 
-[[bench]]
-name = "certificate"
-harness = false
 
 [lints]
 workspace = true

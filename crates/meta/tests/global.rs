@@ -11,11 +11,11 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+use oleaph_bft::dag::Track;
 use oleaph_bft::{
-    Block, BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee,
-    Disallowed, Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Justify, Ledger, Listed,
-    Rank, Rejection, Setting, Settled, Share as Signed, Signatures, StateRoot, Terms, Time, Track,
-    View, Vouchers,
+    BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Disallowed,
+    Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Ledger, Listed, Rejection, Setting,
+    Settled, Share as Signed, Signatures, StateRoot, Terms, Time, View, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
@@ -1672,14 +1672,9 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         .on(terms)
         .listed(Arc::new(Listings::new()));
     let version = Registry::version(meta.ledger.kv()).unwrap();
-    let block = Block::new(
-        (View::new(1), Rank::TOP),
-        Justify::Genesis,
-        Time::ZERO,
-        vec![listed(&meta, 7).order().unwrap().encode()],
-    );
+    let listing = listed(&meta, 7).order().unwrap().encode();
     assert_eq!(
-        follower.apply(&block, &self::meta()),
+        follower.advance(Time::ZERO, [listing.as_slice()], &self::meta()),
         vec![Settled::Listed(version, Vec::new())]
     );
     let feed = fed(&alice, 3, "a");
@@ -1688,15 +1683,12 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         format!("0: on word, peer s0, peer s7, mix ns3, follow s0 at {version}, feed {feed}"),
         "the meta shard, the shard itself, the namespace it takes the word of, and who feeds it"
     );
-    let other = Block::new(
-        (View::new(2), Rank::TOP),
-        Justify::Genesis,
-        Time::ZERO,
-        vec![listed(&meta, 8).order().unwrap().encode()],
-    );
+    let other = listed(&meta, 8).order().unwrap().encode();
     assert!(
         matches!(
-            follower.apply(&other, &self::meta()).as_slice(),
+            follower
+                .advance(Time::ZERO, [other.as_slice()], &self::meta())
+                .as_slice(),
             [Settled::Unlisted(_)]
         ),
         "another shard's listing, of the same version"
@@ -1725,14 +1717,9 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
     let mut follower = Ledger::new(ShardState::new(Shard::whole(namespace, shard), kv))
         .on(terms)
         .listed(Arc::new(Listings::new()));
-    let block = Block::new(
-        (View::new(1), Rank::TOP),
-        Justify::Genesis,
-        Time::ZERO,
-        vec![listed(&meta, 7).order().unwrap().encode()],
-    );
+    let listing = listed(&meta, 7).order().unwrap().encode();
     let recorded = Registry::version(meta.ledger.kv()).unwrap();
-    let settled = follower.apply(&block, &self::meta());
+    let settled = follower.advance(Time::ZERO, [listing.as_slice()], &self::meta());
     let [Settled::Listed(taken, parted)] = settled.as_slice() else {
         panic!("not listed: {settled:?}");
     };

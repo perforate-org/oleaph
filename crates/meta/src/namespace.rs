@@ -85,8 +85,8 @@ pub enum Assurance {
     /// them stopping, but trusts them all.
     Cft,
     /// Byzantine fault tolerant, for trust: every shard is a committee of
-    /// replicas that as many operators run, deciding by HotStuff-2, which
-    /// survives fewer than a third of them lying.
+    /// replicas that as many operators run, ordering commands on a DAG of
+    /// blocks, which survives fewer than a third of them lying.
     Bft,
 }
 

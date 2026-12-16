@@ -88,7 +88,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
-| `crates/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
+| `crates/access/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/replication/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/replication/raft` | Raft ログストア・状態機械・スナップショット・`Replica`、シャードごとのレプリカを束ねる `Store` (`crates/replication/cft` の核の上) |
 | `crates/replication/cft` | CFT 合意の自前の核: 時計も I/O も持たない決定論的な状態機械 `Core`。リーダーは追記をすぐ送り、自分のディスクへの同期と並べて走らせる(並列追記)。各レプリカはディスクが持つ分だけを確認し、過半数のディスクが持てばコミット。`specs/raft/raft.qnt` のモデルとトレースで突き合わせる。`Node` が核を動かす: 署名つき WAL の `Journal`、同時に届いた提案のまとめ送り、メッセージと同期完了を届けたスレッドがその場で核を進める(スレッド間の受け渡しを減らす)。通信路は `Link` トレイトの裏 |
@@ -98,7 +98,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/node` | `oleaph` バイナリ: ノード 1 つ(全シャードのレプリカ)をプロセスとして動かすコンソール |
 
 プロトコルの仕様は `specs/` に [Quint](https://quint-lang.org/) で書き、`specs/check.sh` で
-シミュレーションとモデル検査にかける(BFT 合意 `rounds`、CFT 合意 `raft`・`curp`、
+シミュレーションとモデル検査にかける(BFT 合意 `dag`、CFT 合意 `raft`・`curp`、
 シャード横断トランザクション `txn` など。詳細は `specs/README.md`)。依存のない小さな純粋関数は `verus/check.sh` で
 [Verus](https://github.com/verus-lang/verus) がすべての入力について証明する(詳細は `verus/README.md`)。
 

@@ -25,17 +25,17 @@
 //! and one catching up takes only those its own states lack.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::{NodeId, Peer};
+use oleaph_consensus::NodeId;
 use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
 
 use crate::attest::Certificate;
-use crate::chain::vote::BlockId;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
 pub use crate::view::Height;
@@ -47,11 +47,45 @@ use crate::wire::{
 /// What a checkpoint share's signature is over, after the domain.
 const SHARE: &[u8] = b"oleaph-bft checkpoint";
 
-/// How many heights past the last certified one a replica keeps each
-/// member's shares for, the lowest first: a faulty member cannot fill its
-/// memory with shares for heights the shard will not reach for long, and
-/// an honest one is never that far ahead.
-const AHEAD: usize = 4;
+/// Names a block: the BLAKE3 hash of its view, its certificate's view and
+/// block, and its commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId([u8; 32]);
+
+impl BlockId {
+    /// The genesis block, which every chain starts from and nobody
+    /// proposes.
+    pub const GENESIS: Self = Self([0; 32]);
+
+    /// Wraps the 32 bytes of a hash.
+    #[must_use]
+    pub const fn new(hash: [u8; 32]) -> Self {
+        Self(hash)
+    }
+
+    /// The 32 bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.0)
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self(reader.read()?))
+    }
+}
+
+impl fmt::Display for BlockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0.iter().take(4) {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
 
 /// How many decided blocks apart checkpoints are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,20 +397,6 @@ impl Share {
         let statement = self.checkpoint.statement(domain);
         committee.check(self.signer, &statement, &self.signature)
     }
-
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.checkpoint.encode(out)?;
-        put_node(out, self.signer)?;
-        put_signature(out, &self.signature)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            checkpoint: Checkpoint::decode(reader)?,
-            signer: read_node(reader)?,
-            signature: read_signature(reader)?,
-        })
-    }
 }
 
 /// A quorum's word for a checkpoint.
@@ -571,11 +591,6 @@ impl Succession {
         self.change.committee()
     }
 
-    /// Where each member of the committee it starts is.
-    pub(crate) fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
-        self.change.peers()
-    }
-
     /// The state the epoch starts from, if the committee before
     /// certified it.
     #[must_use]
@@ -694,130 +709,6 @@ impl Succession {
                 })
             }
             _ => Err(DecodeError::Invalid),
-        }
-    }
-}
-
-/// A replica's own checkpoints, until the committee certifies one at
-/// their height.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Own(BTreeMap<Height, Checkpoint>);
-
-impl Own {
-    /// Keeps `checkpoint`, which the replica's state reached.
-    pub(crate) fn take(&mut self, checkpoint: Checkpoint) {
-        let _replaced = self.0.insert(checkpoint.height, checkpoint);
-    }
-
-    /// Forgets the checkpoints up to `certificate`'s height, and says how
-    /// the one at its height compares.
-    pub(crate) fn judge(&mut self, certificate: &CheckpointCertificate) -> Verdict {
-        let at = certificate.height();
-        let mine = self.0.get(&at).copied();
-        self.0.retain(|height, _| *height > at);
-        match mine {
-            None => Verdict::Unknown,
-            Some(mine) if certificate.certifies(&mine) => Verdict::Agrees,
-            Some(mine) => Verdict::Differs(mine),
-        }
-    }
-}
-
-/// How a replica's own checkpoint compares with a certified one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    /// It has none at that height, or judged it already.
-    Unknown,
-    /// Its state is the one certified.
-    Agrees,
-    /// Its state is another: this one.
-    Differs(Checkpoint),
-}
-
-/// The shares a replica collected, until a quorum certifies a checkpoint.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Tally {
-    /// The newest certified checkpoint.
-    certified: Option<CheckpointCertificate>,
-    /// The first share of each member at each height past it.
-    shares: BTreeMap<Height, BTreeMap<NodeId, Share>>,
-}
-
-impl Tally {
-    /// A tally that counts only shares past `certified`.
-    pub(crate) const fn since(certified: Option<CheckpointCertificate>) -> Self {
-        Self {
-            certified,
-            shares: BTreeMap::new(),
-        }
-    }
-
-    /// Takes in `certificate`, already verified, when it is newer than any
-    /// it knows, and says whether it was.
-    pub(crate) fn adopt(&mut self, certificate: &CheckpointCertificate) -> bool {
-        if certificate.height() <= self.last() {
-            return false;
-        }
-        self.shares = self.shares.split_off(&certificate.height());
-        let _done = self.shares.remove(&certificate.height());
-        self.certified = Some(certificate.clone());
-        true
-    }
-
-    /// The height of the newest certified checkpoint.
-    fn last(&self) -> Height {
-        self.certified
-            .as_ref()
-            .map_or(Height::ZERO, |certified| certified.checkpoint.height)
-    }
-
-    /// Counts `share`, already verified, and returns the certificate it
-    /// completes, if it does. A member's second share at a height counts
-    /// for nothing, as do shares for heights already certified, or above
-    /// the member's [`AHEAD`] lowest.
-    pub(crate) fn count(&mut self, share: Share, quorum: usize) -> Option<CheckpointCertificate> {
-        let checkpoint = share.checkpoint;
-        let height = checkpoint.height;
-        if height <= self.last() || !self.room(share.signer, height) {
-            return None;
-        }
-        let at = self.shares.entry(height).or_default();
-        let _first = at.entry(share.signer).or_insert(share);
-        let signatures: BTreeMap<NodeId, Signature> = at
-            .values()
-            .filter(|other| other.checkpoint == checkpoint)
-            .map(|other| (other.signer, other.signature.clone()))
-            .collect();
-        if signatures.len() < quorum {
-            return None;
-        }
-        let certified = CheckpointCertificate::new(checkpoint, signatures);
-        self.adopt(&certified).then_some(certified)
-    }
-
-    /// Whether `signer` may have a share at `height` counted: it has fewer
-    /// than [`AHEAD`] heights waiting, or one higher, which then goes.
-    fn room(&mut self, signer: NodeId, height: Height) -> bool {
-        let mut waiting: Vec<Height> = self
-            .shares
-            .iter()
-            .filter(|(_, shares)| shares.contains_key(&signer))
-            .map(|(at, _)| *at)
-            .collect();
-        if waiting.contains(&height) {
-            return true;
-        }
-        waiting.push(height);
-        waiting.sort_unstable();
-        match waiting.get(AHEAD) {
-            None => true,
-            Some(dropped) if *dropped == height => false,
-            Some(dropped) => {
-                if let Some(shares) = self.shares.get_mut(dropped) {
-                    let _evicted = shares.remove(&signer);
-                }
-                true
-            }
         }
     }
 }
@@ -1050,19 +941,18 @@ mod tests {
     use oleaph_storage::{Version, WriteBatch};
 
     use super::{
-        Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Own,
-        Share, StateRoot, Succession, Tally, Verdict,
+        Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Share,
+        StateRoot, Succession,
     };
     use crate::attest::Certificate;
-    use crate::chain::header::Round;
-    use crate::chain::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
-    use crate::chain::vote::BlockId;
+    use crate::checkpoint::BlockId;
     use crate::committee::{Domain, Vouchers};
-    use crate::core::Effects;
     use crate::fixture::{
         DOMAIN, certify, change_to, committee, key, succession_in, succession_to, vouchers,
     };
+    use crate::header::Round;
     use crate::rejection::Rejection;
+    use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::view::{Epoch, Time, View};
 
     fn checkpoint(height: u64, root: u8) -> Checkpoint {
@@ -1097,10 +987,6 @@ mod tests {
             Err(Rejection::Stranger(NodeId::new(9))),
             "not a member"
         );
-        let mut bytes = Vec::new();
-        signed.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(Share::decode(&mut reader).unwrap(), signed, "round trip");
     }
 
     #[test]
@@ -1117,17 +1003,13 @@ mod tests {
         assert_eq!(signed.verify(&committee(), DOMAIN), Ok(()), "valid");
         let claimed = Share {
             checkpoint: within,
-            ..signed.clone()
+            ..signed
         };
         assert_eq!(
             claimed.verify(&committee(), DOMAIN),
             Err(Rejection::Forged(NodeId::new(1))),
             "the signature covers where the epoch ends"
         );
-        let mut bytes = Vec::new();
-        signed.encode(&mut bytes).unwrap();
-        let mut reader = Reader::new(&bytes);
-        assert_eq!(Share::decode(&mut reader).unwrap(), signed, "round trip");
 
         let certified = certify(ends);
         assert_eq!(certified.boundary(), Boundary::Ends(next), "certified");
@@ -1298,19 +1180,8 @@ mod tests {
 
     #[test]
     fn a_quorum_of_the_same_checkpoint_certifies_it() {
-        let mut tally = Tally::default();
         let ours = checkpoint(10, 1);
-        assert!(tally.count(share(1, ours), 3).is_none(), "one");
-        assert!(
-            tally.count(share(2, checkpoint(10, 2)), 3).is_none(),
-            "another root counts apart"
-        );
-        assert!(
-            tally.count(share(1, checkpoint(10, 3)), 3).is_none(),
-            "a second share"
-        );
-        assert!(tally.count(share(3, ours), 3).is_none(), "two");
-        let certified = tally.count(share(4, ours), 3).unwrap();
+        let certified = certify(ours);
         assert_eq!(certified.checkpoint(), &ours, "certified");
         assert_eq!(certified.verify(&committee(), DOMAIN), Ok(()), "a quorum's");
         assert_eq!(certified.signatures.len(), 3, "the three that agree");
@@ -1322,50 +1193,6 @@ mod tests {
             CheckpointCertificate::decode(&mut reader).unwrap(),
             certified,
             "round trip"
-        );
-        assert!(
-            tally.count(share(2, ours), 1).is_none(),
-            "certified already"
-        );
-    }
-
-    #[test]
-    fn a_member_has_shares_waiting_at_few_heights() {
-        let mut tally = Tally::default();
-        for height in [50, 60, 70, 80] {
-            assert!(
-                tally.count(share(1, checkpoint(height, 1)), 2).is_none(),
-                "{height}"
-            );
-        }
-        // Full: a higher height is refused, a lower one takes the place of
-        // the highest.
-        assert!(
-            tally.count(share(1, checkpoint(90, 1)), 2).is_none(),
-            "full"
-        );
-        assert!(
-            tally.count(share(2, checkpoint(90, 1)), 2).is_none(),
-            "not counted"
-        );
-        assert!(
-            tally.count(share(1, checkpoint(20, 1)), 2).is_none(),
-            "lower"
-        );
-        assert!(
-            tally.count(share(2, checkpoint(80, 1)), 2).is_none(),
-            "evicted"
-        );
-        let certified = tally.count(share(2, checkpoint(20, 1)), 2);
-        assert_eq!(
-            certified.map(|certified| certified.checkpoint().height()),
-            Some(Height::new(20)),
-            "the lower one counts"
-        );
-        // Below it, nothing waits any more.
-        assert!(
-            tally.count(share(2, checkpoint(50, 1)), 2).is_some(),
-            "50 still waits"
         );
     }
 
@@ -1387,6 +1214,19 @@ mod tests {
     }
 
     #[test]
+    fn a_block_id_is_its_hash() {
+        let mut hash = [7; 32];
+        hash[0] = 0xab;
+        let id = BlockId::new(hash);
+        assert_eq!(id.as_bytes(), &hash);
+        assert_eq!(id.to_string(), "ab070707", "its first four bytes");
+        let mut bytes = Vec::new();
+        id.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, hash);
+        assert_eq!(BlockId::decode(&mut Reader::new(&bytes)), Ok(id));
+    }
+
+    #[test]
     fn heights_and_intervals_count_blocks() {
         let ten = every(10);
         assert!(!ten.at(Height::ZERO), "nothing at zero");
@@ -1400,26 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_certificate_judges_the_replicas_own_checkpoints() {
-        let mut own = Own::default();
-        for height in [10, 20, 30] {
-            own.take(checkpoint(height, 1));
-        }
-        let judge =
-            |judged: &mut Own, height, root| judged.judge(&certify(checkpoint(height, root)));
-        assert_eq!(judge(&mut own, 20, 1), Verdict::Agrees, "agrees");
-        assert_eq!(judge(&mut own, 10, 2), Verdict::Unknown, "forgotten");
-        assert_eq!(
-            judge(&mut own, 30, 2),
-            Verdict::Differs(checkpoint(30, 1)),
-            "differs"
-        );
-        assert_eq!(judge(&mut own, 30, 2), Verdict::Unknown, "once");
-        assert_eq!(judge(&mut own, 40, 2), Verdict::Unknown, "not reached");
-    }
-
-    #[test]
-    fn a_step_hands_on_its_newest_certificate() {
+    fn a_newer_certificate_supersedes_an_older_one() {
         let older = certify(checkpoint(10, 1));
         let newer = certify(checkpoint(20, 1));
         assert!(newer.supersedes(&older), "newer");
@@ -1428,14 +1249,6 @@ mod tests {
         assert_eq!(older.height(), Height::new(10), "height");
         assert!(older.certifies(&checkpoint(10, 1)), "its own");
         assert!(!older.certifies(&checkpoint(10, 2)), "another");
-        let mut first = Effects::default();
-        first.certify(newer.clone());
-        first.certify(older.clone());
-        assert_eq!(first.certified(), Some(&newer), "keeps the newer");
-        let mut last = Effects::default();
-        last.certify(older);
-        last.certify(newer.clone());
-        assert_eq!(last.certified(), Some(&newer), "takes the newer");
     }
 
     #[test]

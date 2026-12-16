@@ -25,8 +25,8 @@ use oleaph_storage::Span;
 use super::certified::{Certified, Keys, Unproved};
 use super::rules::Disallowed;
 use super::terms::{Granted, Peers, Terms};
-use crate::chain::block::Order;
 use crate::committee::Vouchers;
+use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, read_count};
 
@@ -383,17 +383,17 @@ mod tests {
 
     use super::{Directory, Listed, Listing, Unlisted};
     use crate::attest::{Attestation, StateCertificate};
-    use crate::chain::block::{Block, Order};
-    use crate::chain::vote::Justify;
     use crate::committee::Domain;
+    use crate::fixture::Tick;
     use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
+    use crate::order::Order;
     use crate::replica::Parted;
     use crate::replica::certified::Certified;
     use crate::replica::feeds::Feeds;
     use crate::replica::rules::Disallowed;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Ledger, Settled};
-    use crate::view::{Time, View};
+    use crate::view::Time;
 
     /// A registry whose keys under `dir/` list, at a version as many as
     /// they are, the namespaces `dir/mix/<n>` name, with `dir/peer`,
@@ -478,12 +478,7 @@ mod tests {
             let command = Command::Kv(WriteBatch::new().put(*key, "")).encode();
             let payload = command.unwrap().payload().to_vec();
             let nonce = u8::try_from(nonce).unwrap();
-            let view = u64::from(nonce).checked_add(1).unwrap();
-            let block = Block::untimed(
-                View::new(view),
-                Justify::Genesis,
-                vec![order(&ingress(100, nonce, payload))],
-            );
+            let block = Tick::untimed(vec![order(&ingress(100, nonce, payload))]);
             let _settled = ledger.apply(&block, &vouchers());
         }
         ledger
@@ -527,12 +522,7 @@ mod tests {
 
     /// What `ledger` makes of `listed`, alone in its next block.
     fn take(ledger: &mut Ledger, listed: &Listed) -> Settled {
-        let view = ledger.height().get().checked_add(1).unwrap();
-        let block = Block::untimed(
-            View::new(view),
-            Justify::Genesis,
-            vec![listed.order().unwrap().encode()],
-        );
+        let block = Tick::untimed(vec![listed.order().unwrap().encode()]);
         ledger.apply(&block, &vouchers()).remove(0)
     }
 
@@ -724,11 +714,7 @@ mod tests {
         let parcels = parcels(&[("a", "1")], 64);
         let open = ImportStep::Open(opening(1, Span::FULL, Landing::Fresh, &parcels));
         let shard = ledger.shard().clone();
-        let block = Block::untimed(
-            View::new(1),
-            Justify::Genesis,
-            vec![signed(&shard, 0, 1, &open)],
-        );
+        let block = Tick::untimed(vec![signed(&shard, 0, 1, &open)]);
         assert_eq!(
             ledger.apply(&block, &vouchers()),
             [Settled::Imported(ImportId::new(1))]
@@ -740,7 +726,7 @@ mod tests {
         );
         assert_eq!(ledger.shard(), &shard, "unsplit");
         let abandon = signed(&shard, 0, 2, &ImportStep::Abandon(ImportId::new(1)));
-        let closing = Block::untimed(View::new(2), Justify::Genesis, vec![abandon]);
+        let closing = Tick::untimed(vec![abandon]);
         let _abandoned = ledger.apply(&closing, &vouchers());
         assert!(
             matches!(
@@ -852,11 +838,7 @@ mod tests {
             "0: on word, peer s1, peer s2, follow s1 at 1",
             "the registry's committee, which the listing left out, and its peer"
         );
-        let block = Block::untimed(
-            View::new(9),
-            Justify::Genesis,
-            vec![Order::List(vec![1, 0, 0, 0]).encode()],
-        );
+        let block = Tick::untimed(vec![Order::List(vec![1, 0, 0, 0]).encode()]);
         assert_eq!(
             ledger.apply(&block, &vouchers()),
             vec![Settled::Garbled],

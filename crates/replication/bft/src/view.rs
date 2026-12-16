@@ -1,17 +1,13 @@
-//! Views, the numbered rounds of the protocol, each with its own ranked
-//! proposers;
-//! epochs, the turns of a shard's committees; and the time clocks tell,
-//! by which blocks are dated.
+//! What a committee counts by: epochs, the turns of a shard's
+//! committees; heights, the commands it decided together; the ranks of
+//! a round's leaders; the time clocks tell, by which blocks are dated;
+//! and views, the rounds of the chain a checkpoint names.
 
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// A round of the protocol.
-///
-/// Each view has its ranked proposers, who may propose one block each in
-/// it; every replica shares notarization at most once for each rank in a
-/// view, and moves to the next view once it sees a notarization of a
-/// block of this one.
+/// A round of a chain of blocks, as a checkpoint names the last one it
+/// holds.
 ///
 /// View 0 is the genesis block's: nobody proposes in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -132,17 +128,16 @@ impl fmt::Display for Time {
     }
 }
 
-/// A proposer's place in a view's order, the first [`Rank::TOP`]: the
-/// lower its rank, the sooner a proposer proposes, and the more its block
-/// is preferred.
+/// A leader's place in a round's order, the first [`Rank::TOP`]: the
+/// slots of a round are decided in the order of their ranks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rank(u8);
 
 impl Rank {
-    /// The first proposer of a view.
+    /// The first leader of a round.
     pub const TOP: Self = Self(0);
 
-    /// How many proposers a view has at most.
+    /// How many leaders a round has at most.
     pub const COUNT: u8 = 6;
 
     /// The rank `rank`, or `None` past the last.
@@ -206,11 +201,52 @@ impl fmt::Display for Height {
     }
 }
 
+/// How long a member waits for the leaders of a round before it goes
+/// on without them, the first time.
+///
+/// It should be long enough for a block to cross the network, so that
+/// a live leader is seldom passed over. A leader that keeps silent, or
+/// sends late, costs this much; a shorter one suits a committee whose
+/// members are close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace(Duration);
+
+impl Pace {
+    /// Two hundred milliseconds: a round trip across a continent, and
+    /// some.
+    pub const DEFAULT: Self = Self(Duration::from_millis(200));
+
+    /// A wait of `rank` for a round's leaders.
+    #[must_use]
+    pub const fn new(rank: Duration) -> Self {
+        Self(rank)
+    }
+
+    /// How long the wait is.
+    #[must_use]
+    pub const fn rank(self) -> Duration {
+        self.0
+    }
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Height, Time, View};
+    use super::{Height, Pace, Time, View};
+
+    #[test]
+    fn a_pace_is_the_wait_it_was_given() {
+        let wait = Duration::from_millis(30);
+        assert_eq!(Pace::new(wait).rank(), wait);
+        assert_eq!(Pace::default().rank(), Duration::from_millis(200));
+    }
 
     #[test]
     fn heights_count_up_to_the_last() {

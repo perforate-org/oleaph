@@ -1,149 +1,17 @@
-//! Blocks of commands, and a ranked proposer's proposal of one.
+//! The commands a committee orders: what each asks, and a client's
+//! signature on it.
 
-use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::chain::evidence::Equivocation;
-use crate::chain::vote::{BlockId, Introduction, Introductions, Justify, Seal, Sign};
-use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking,
-};
-use crate::rejection::Rejection;
-use crate::view::{Rank, Time, View};
-use crate::wire::{
-    put_chain, put_commands, put_count, put_signature, put_view, read_chain, read_commands,
-    read_count, read_signature, read_view,
-};
-
-/// Forgets the blocks of `blocks` that can no longer matter once
-/// `through`, of `view`, is decided: those of its view or earlier, other
-/// than `through` itself, where a chain walk back now stops. Its
-/// ancestors are decided, and every other block of those views lost.
-pub(crate) fn prune(blocks: &mut BTreeMap<BlockId, Block>, through: BlockId, view: View) {
-    blocks.retain(|id, block| *id == through || block.view() > view);
-}
-
-/// The key derivation context of block ids. Fixed forever.
-const ID_CONTEXT: &str = "oleaph 2026-11 bft block id";
-
-/// Commands proposed in a view by the proposer of a rank.
-///
-/// It extends the block of the view before that its certificate
-/// notarizes: the parent. Blocks chain by their parents back to genesis,
-/// a block in every view.
-///
-/// The commands are opaque here: the shard above decides what they mean,
-/// and applies them in the order their blocks commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Block {
-    view: View,
-    rank: Rank,
-    justify: Justify,
-    time: Time,
-    commands: Vec<Vec<u8>>,
-    id: BlockId,
-}
-
-impl Block {
-    /// The block of `commands` in `view`, by its proposer of `rank`,
-    /// extending the block `justify` notarizes, proposed at `time` by its
-    /// proposer's clock.
-    #[must_use]
-    pub fn new(
-        (view, rank): (View, Rank),
-        justify: Justify,
-        time: Time,
-        commands: Vec<Vec<u8>>,
-    ) -> Self {
-        let id = id((view, rank), &justify, time, &commands);
-        Self {
-            view,
-            rank,
-            justify,
-            time,
-            commands,
-            id,
-        }
-    }
-
-    /// The block of `commands` in `view`, at the start of time.
-    #[cfg(test)]
-    pub(crate) fn untimed(view: View, justify: Justify, commands: Vec<Vec<u8>>) -> Self {
-        Self::new((view, Rank::TOP), justify, Time::ZERO, commands)
-    }
-
-    /// When its proposer proposed it, by the proposer's clock: no later than
-    /// [`DRIFT`](crate::DRIFT) past the clock of any correct replica that
-    /// notarized it, but maybe earlier than its parent.
-    #[must_use]
-    pub const fn time(&self) -> Time {
-        self.time
-    }
-
-    /// Its id.
-    #[must_use]
-    pub const fn id(&self) -> BlockId {
-        self.id
-    }
-
-    /// The view it is proposed in.
-    #[must_use]
-    pub const fn view(&self) -> View {
-        self.view
-    }
-
-    /// The rank of its proposer in its view.
-    #[must_use]
-    pub const fn rank(&self) -> Rank {
-        self.rank
-    }
-
-    /// The certificate of its parent.
-    #[must_use]
-    pub const fn justify(&self) -> &Justify {
-        &self.justify
-    }
-
-    /// Its parent's id.
-    #[must_use]
-    pub const fn parent(&self) -> BlockId {
-        self.justify.block()
-    }
-
-    /// Its commands, in order.
-    #[must_use]
-    pub fn commands(&self) -> &[Vec<u8>] {
-        &self.commands
-    }
-
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_view(out, self.view)?;
-        out.write_all(&[self.rank.get()])?;
-        self.justify.encode(out)?;
-        out.write_all(&self.time.get().to_le_bytes())?;
-        put_commands(out, &self.commands)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let view = read_view(reader)?;
-        let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
-        let justify = Justify::decode(reader)?;
-        let time = Time::new(reader.read()?);
-        Ok(Self::new(
-            (view, rank),
-            justify,
-            time,
-            read_commands(reader)?,
-        ))
-    }
-}
+use crate::committee::{Change, ChangeCertificate, Division, Endorsement};
+use crate::view::Time;
+use crate::wire::{put_chain, put_count, put_signature, read_chain, read_count, read_signature};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -190,13 +58,6 @@ pub enum Order {
     /// [`Grounds`](crate::Grounds) a settle needs, which anyone may attach
     /// as to [`Order::Grounded`]; any other step needs none.
     Import(SignedIngress, Vec<u8>),
-    /// A member's introduction of the LMS key it will sign its votes
-    /// and proposals with, once a decided block holds it
-    /// ([`Ballot`](crate::Ballot)).
-    Introduce(Introduction),
-    /// Proof that a member sealed two blocks in one view, which counts
-    /// its turn there missed once a decided block holds it.
-    Equivocate(Equivocation),
     /// Commands for the shard, as one client submitted and signed them
     /// together; each applies as a [`Order::Command`] does.
     Batch(SignedBatch),
@@ -210,8 +71,6 @@ const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
 const DIVIDE: u8 = 6;
 const IMPORT: u8 = 7;
-const INTRODUCE: u8 = 8;
-const EQUIVOCATE: u8 = 9;
 const BATCH: u8 = 10;
 
 impl Order {
@@ -251,18 +110,6 @@ impl Order {
                 let _endorsement = endorsement.encode(&mut out);
                 out
             }
-            Self::Introduce(introduction) => {
-                let mut out = vec![INTRODUCE];
-                // Writing to a vector does not fail.
-                let _introduction = introduction.encode(&mut out);
-                out
-            }
-            Self::Equivocate(equivocation) => {
-                let mut out = vec![EQUIVOCATE];
-                // Writing to a vector does not fail.
-                let _equivocation = equivocation.encode(&mut out);
-                out
-            }
             Self::Batch(batch) => {
                 let mut out = vec![BATCH];
                 batch.encode(&mut out);
@@ -271,24 +118,11 @@ impl Order {
         }
     }
 
-    /// The introduction `bytes` encode, if they encode one: without
-    /// reading any other order past its tag.
-    #[must_use]
-    pub fn introduction(bytes: &[u8]) -> Option<Introduction> {
-        match bytes.first() {
-            Some(&INTRODUCE) => match Self::decode(bytes) {
-                Ok(Self::Introduce(introduction)) => Some(introduction),
-                Ok(_) | Err(_) => None,
-            },
-            Some(_) | None => None,
-        }
-    }
-
     /// The order `bytes` encode.
     ///
     /// # Errors
     ///
-    /// When they encode none: a faulty proposer proposed them.
+    /// When they encode none: a faulty member put them in a block.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
@@ -319,16 +153,6 @@ impl Order {
                 let endorsement = Endorsement::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Divide(division, endorsement))
-            }
-            INTRODUCE => {
-                let introduction = Introduction::decode(&mut reader)?;
-                reader.finish()?;
-                Ok(Self::Introduce(introduction))
-            }
-            EQUIVOCATE => {
-                let equivocation = Equivocation::decode(&mut reader)?;
-                reader.finish()?;
-                Ok(Self::Equivocate(equivocation))
             }
             BATCH => {
                 let batch = SignedBatch::decode(&mut reader)?;
@@ -425,8 +249,8 @@ impl IngressId {
 /// principal it applies as.
 ///
 /// A client may hand the same ingress to several replicas, since it
-/// cannot tell which of them lie, and a faulty proposer may propose one that
-/// was decided before; the [`Ledger`](crate::Ledger) applies it once. The
+/// cannot tell which of them lie, and a faulty member may put one in a
+/// block that was decided before; the [`Ledger`](crate::Ledger) applies it once. The
 /// nonce tells apart two submissions of the same command.
 ///
 /// It encodes as its expiry, its nonce, its sender's length, `u32`, and
@@ -634,146 +458,6 @@ fn signed(shard: &Shard, ingress: &Ingress) -> Vec<u8> {
     .concat()
 }
 
-/// The id of a block: a hash over every field, each length-prefixed so
-/// that no two blocks share an encoding. The certificate counts by its
-/// view and block alone: any of them shows the parent notarized.
-fn id((view, rank): (View, Rank), justify: &Justify, time: Time, commands: &[Vec<u8>]) -> BlockId {
-    let mut hasher = blake3::Hasher::new_derive_key(ID_CONTEXT);
-    let _header = hasher
-        .update(&view.get().to_le_bytes())
-        .update(&[rank.get()])
-        .update(&justify.view().get().to_le_bytes())
-        .update(justify.block().as_bytes())
-        .update(&time.get().to_le_bytes())
-        .update(&len(commands.len()).to_le_bytes());
-    for command in commands {
-        let _command = hasher
-            .update(&len(command.len()).to_le_bytes())
-            .update(command);
-    }
-    BlockId::new(*hasher.finalize().as_bytes())
-}
-
-/// A length as the hash counts it.
-fn len(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
-}
-
-/// A ranked proposer proposes a block in its view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proposal {
-    block: Block,
-    seal: Seal,
-}
-
-impl Proposal {
-    /// `proposer`'s proposal of `block`.
-    #[must_use]
-    pub fn sign(key: &impl Sign, domain: Domain, proposer: NodeId, block: Block) -> Self {
-        let seal = Seal::sign(key, domain, proposer, (block.view, block.id()));
-        Self { block, seal }
-    }
-
-    /// The proposal that `block` and its `seal`, taken apart by
-    /// [`Proposal::open`], make again.
-    #[must_use]
-    pub const fn sealed(block: Block, seal: Seal) -> Self {
-        Self { block, seal }
-    }
-
-    /// The id of the block the proposed block extends, as the proposal
-    /// says, verified or not.
-    #[must_use]
-    pub const fn extends(&self) -> BlockId {
-        self.block.parent()
-    }
-
-    /// The block proposed.
-    #[must_use]
-    pub const fn block(&self) -> &Block {
-        &self.block
-    }
-
-    /// Who proposed it.
-    #[must_use]
-    pub const fn proposer(&self) -> NodeId {
-        self.seal.proposer()
-    }
-
-    /// Its proposer's signature: of a block of the top rank, its
-    /// proposer's fast vote.
-    #[must_use]
-    pub const fn seal(&self) -> &Seal {
-        &self.seal
-    }
-
-    /// Checks that the proposer of the block's rank in its view, as
-    /// `ranking` draws them, signed it, and that the block extends a
-    /// block of the view right before that its certificate notarizes and
-    /// shows unlocked.
-    ///
-    /// # Errors
-    ///
-    /// When `ranking` cannot draw the view's proposers, the proposer does
-    /// not hold the block's rank, the signature is not theirs, the parent
-    /// is not of the view before, or its certificate does not check out
-    /// or leaves its block locked.
-    pub fn verify(
-        &self,
-        committee: &Committee,
-        introductions: &Introductions,
-        domain: Domain,
-        ranking: impl Fn(View) -> Result<Ranking, Rejection>,
-    ) -> Result<(), Rejection> {
-        let view = self.block.view;
-        let proposer = self.seal.proposer();
-        if ranking(view)?.at(self.block.rank) != Some(proposer) {
-            return Err(Rejection::NotLeader(proposer, view));
-        }
-        self.seal
-            .check(committee, introductions, domain, (view, self.block.id))?;
-        let before = self.block.justify.view();
-        if !view.follows(before) {
-            return Err(Rejection::Unjustified(view));
-        }
-        let top = match &self.block.justify {
-            Justify::Genesis => None,
-            Justify::Certified(_) => ranking(before)?.at(Rank::TOP),
-        };
-        self.block
-            .justify
-            .verify(committee, introductions, domain, top)
-    }
-
-    /// The block and its seal, once [`Proposal::verify`] finds it valid.
-    ///
-    /// # Errors
-    ///
-    /// As [`Proposal::verify`].
-    pub fn open(
-        self,
-        committee: &Committee,
-        introductions: &Introductions,
-        domain: Domain,
-        ranking: impl Fn(View) -> Result<Ranking, Rejection>,
-    ) -> Result<(Block, Seal), Rejection> {
-        self.verify(committee, introductions, domain, ranking)?;
-        Ok((self.block, self.seal))
-    }
-
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.block.encode(out)?;
-        self.seal.encode(out)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            block: Block::decode(reader)?,
-            seal: Seal::decode(reader)?,
-        })
-    }
-}
-
 /// What a batch signature is over, before the shard and the ids.
 const BATCH_SIGNATURE: &[u8] = b"oleaph-bft ingress batch";
 
@@ -925,15 +609,12 @@ mod orders {
     };
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-    use oleaph_consensus::NodeId;
-
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
-    use crate::chain::evidence::Equivocation;
-    use crate::chain::vote::{BlockId, Seal};
     use crate::committee::Endorsement;
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
-    use crate::view::View;
+
+    use oleaph_consensus::NodeId;
 
     /// When the tests' blocks are made: before every delegation ends.
     const NOW: Time = Time::ZERO;
@@ -1137,29 +818,6 @@ mod orders {
     }
 
     #[test]
-    fn a_proof_of_equivocation_round_trips_as_an_order() {
-        let sealed = |id: u8| {
-            let block = BlockId::new([id; 32]);
-            let seal = Seal::sign(&key(2), DOMAIN, NodeId::new(2), (View::new(3), block));
-            (block, seal)
-        };
-        let proof = Equivocation::new(View::new(3), sealed(1), sealed(2)).unwrap();
-        let order = Order::Equivocate(proof);
-        assert_eq!(
-            Order::decode(&order.encode()),
-            Ok(order.clone()),
-            "round trip"
-        );
-        let mut longer = order.encode();
-        longer.push(0);
-        assert_eq!(
-            Order::decode(&longer),
-            Err(DecodeError::Trailing),
-            "trailing"
-        );
-    }
-
-    #[test]
     fn an_order_is_a_command_or_a_change() {
         let change = Order::Change(change_to(1, &[1, 2, 3]));
         assert_eq!(
@@ -1238,170 +896,14 @@ mod orders {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::chain::vote::Introductions;
-    use crate::fixture::{DOMAIN, committee, key, ranking};
-    use std::collections::BTreeMap;
-
-    use super::{Block, Proposal, prune};
-    use crate::chain::vote::{BlockId, Certificate, Justify, Stage};
-    use crate::committee::Domain;
-    use crate::rejection::Rejection;
-    use crate::view::Time;
-    use crate::view::{Rank, View};
-
-    fn certified(view: u64, block: u8) -> Justify {
-        Justify::Certified(Certificate::new(
-            (View::new(view), Stage::Notarize(Rank::TOP)),
-            BlockId::new([block; 32]),
-            BTreeMap::new(),
-        ))
-    }
-
-    #[test]
-    fn every_field_counts_in_the_id() {
-        let commands = vec![b"ab".to_vec(), b"c".to_vec()];
-        let block = Block::untimed(View::new(5), certified(4, 1), commands.clone());
-        let same = Block::untimed(View::new(5), certified(4, 1), commands.clone());
-        assert_eq!(block.id(), same.id(), "deterministic");
-        let others = [
-            Block::untimed(View::new(6), certified(4, 1), commands.clone()),
-            Block::untimed(View::new(5), certified(3, 1), commands.clone()),
-            Block::untimed(View::new(5), certified(4, 2), commands.clone()),
-            Block::untimed(
-                View::new(5),
-                certified(4, 1),
-                vec![b"a".to_vec(), b"bc".to_vec()],
-            ),
-            Block::untimed(View::new(5), certified(4, 1), vec![b"abc".to_vec()]),
-            Block::untimed(View::new(5), certified(4, 1), Vec::new()),
-            Block::new(
-                (View::new(5), Rank::TOP),
-                certified(4, 1),
-                Time::new(1),
-                commands.clone(),
-            ),
-            Block::new(
-                (View::new(5), Rank::new(1).unwrap()),
-                certified(4, 1),
-                Time::ZERO,
-                commands.clone(),
-            ),
-        ];
-        for other in others {
-            assert_ne!(block.id(), other.id(), "{other:?}");
-        }
-        let empty_last = Block::untimed(
-            View::new(5),
-            certified(4, 1),
-            vec![b"a".to_vec(), Vec::new()],
-        );
-        for length in [0_u64, 1] {
-            let mut padded = b"a".to_vec();
-            padded.extend_from_slice(&length.to_le_bytes());
-            let one = Block::untimed(View::new(5), certified(4, 1), vec![padded]);
-            assert_ne!(empty_last.id(), one.id(), "lengths count: {length}");
-        }
-        assert_ne!(block.id(), BlockId::GENESIS, "not genesis");
-        assert_eq!(block.parent(), BlockId::new([1; 32]), "parent");
-        assert_eq!(block.commands(), commands, "commands");
-        assert_eq!(block.time(), Time::ZERO, "untimed");
-        assert_eq!(block.id().to_string().len(), 8, "short display");
-        assert_eq!(BlockId::new([0xab; 32]).to_string(), "abababab", "hex");
-    }
-
-    #[test]
-    fn a_proposal_checks_what_it_carries() {
-        let top = ranking(View::new(5)).top().unwrap();
-        let none = Introductions::default();
-        let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
-        let second = Proposal::sign(&key(top.get()), DOMAIN, top, bad_justify);
-        assert_eq!(
-            second.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Err(Rejection::Short { have: 0, need: 3 }),
-            "justify"
-        );
-        let finalized = Justify::Certified(Certificate::new(
-            (View::new(4), Stage::Finalize),
-            BlockId::new([1; 32]),
-            BTreeMap::new(),
-        ));
-        let on_finalized = Block::untimed(View::new(5), finalized, Vec::new());
-        let finalization = Proposal::sign(&key(top.get()), DOMAIN, top, on_finalized);
-        assert_eq!(
-            finalization.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Err(Rejection::Unjustified(View::new(4))),
-            "a finalization is no notarization"
-        );
-        let block = Block::untimed(View::new(5), Justify::Genesis, Vec::new());
-        let third = Proposal::sign(&key(top.get()), DOMAIN, top, block);
-        assert_eq!(
-            third.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Err(Rejection::Unjustified(View::new(5))),
-            "skips views"
-        );
-        let first = ranking(View::new(1)).top().unwrap();
-        let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
-        let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone());
-        assert_eq!(
-            fourth.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Ok(()),
-            "valid"
-        );
-        assert_eq!(fourth.proposer(), first, "its proposer");
-        let second_rank = ranking(View::new(1)).at(Rank::new(1).unwrap()).unwrap();
-        let ranked = Proposal::sign(&key(second_rank.get()), DOMAIN, second_rank, valid.clone());
-        assert_eq!(
-            ranked.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Err(Rejection::NotLeader(second_rank, View::new(1))),
-            "of another rank"
-        );
-        assert_eq!(
-            fourth.verify(&committee(), &none, Domain::new([9; 32]), |view| Ok(
-                ranking(view)
-            )),
-            Err(Rejection::Forged(first)),
-            "another shard's"
-        );
-        let (opened, seal) = fourth
-            .clone()
-            .open(&committee(), &none, DOMAIN, |view| Ok(ranking(view)))
-            .unwrap();
-        assert_eq!(opened, valid, "opened");
-        assert_eq!(Proposal::sealed(opened, seal), fourth, "and sealed again");
-    }
-
-    #[test]
-    fn a_decided_block_leaves_its_view_and_those_before_behind() {
-        let block = |view, command: &[u8]| {
-            Block::untimed(View::new(view), Justify::Genesis, vec![command.to_vec()])
-        };
-        let earlier = block(1, b"a");
-        let through = block(2, b"b");
-        let rival = block(2, b"c");
-        let later = block(3, b"d");
-        let all: BTreeMap<BlockId, Block> = [&earlier, &through, &rival, &later]
-            .into_iter()
-            .map(|each| (each.id(), each.clone()))
-            .collect();
-        let mut blocks = all;
-        prune(&mut blocks, through.id(), through.view());
-        let kept: Vec<BlockId> = blocks.into_keys().collect();
-        let mut expected = vec![through.id(), later.id()];
-        expected.sort_unstable();
-        assert_eq!(kept, expected, "it and what came after");
-    }
-}
-
-#[cfg(test)]
 mod batches {
     use oleaph_codec::DecodeError;
     use oleaph_crypto::{Chain, Trust};
     use oleaph_shard::{Shard, ShardId};
 
     use super::SignedBatch;
-    use crate::chain::block::{Forgery, Ingress, Order};
     use crate::fixture::{self, key};
+    use crate::order::{Forgery, Ingress, Order};
     use crate::view::Time;
 
     const KEYS: Trust = Trust::keys_only();
@@ -1443,7 +945,7 @@ mod batches {
         let mut mixed = ingresses(2);
         mixed.push(Ingress::new(
             Time::new(5),
-            crate::chain::block::Nonce::new([9; 16]),
+            crate::order::Nonce::new([9; 16]),
             oleaph_crypto::Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));

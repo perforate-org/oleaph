@@ -51,9 +51,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Block, BlockId, ChangeCertificate, Checkpoint, CheckpointCertificate, Division, Domain,
-    Endorsement, Epoch, Feed, Feeds, Height, Justify, Ledger, Rank, Setting, Settled,
-    Share as Signed, StateRoot, Terms, Time, View, Vouchers,
+    BlockId, ChangeCertificate, Checkpoint, CheckpointCertificate, Division, Domain, Endorsement,
+    Epoch, Feed, Feeds, Height, Ledger, Setting, Settled, Share as Signed, StateRoot, Terms, Time,
+    View, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -1014,13 +1014,8 @@ impl Replay {
             believed.domain(),
         );
         self.view += 1;
-        let block = Block::new(
-            (View::new(self.view), Rank::TOP),
-            Justify::Genesis,
-            Time::ZERO,
-            vec![listed.order().unwrap().encode()],
-        );
-        let settled = replica.apply(&block, &first);
+        let listing = listed.order().unwrap().encode();
+        let settled = replica.advance(Time::ZERO, [listing.as_slice()], &first);
         let [Settled::Listed(version, born)] = settled.as_slice() else {
             panic!(
                 "{}: s{s} follows version {v}, but settled {settled:?}",

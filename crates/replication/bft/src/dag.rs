@@ -42,14 +42,14 @@ use oleaph_consensus::{NodeId, Tolerance};
 pub use self::core::{Config, Core, Event, Handover, Journal, Kept, Proposer, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
-pub use self::member::{Consent, Done, Host, Member, Ran, Replica, Told, Txn};
+pub use self::member::{Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Told, Track, Txn};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
 pub use self::sync::{AUTHORS, BURST, Message, Reach, Stated, Waits, answer, asks};
 pub use crate::attest::Certificate;
-pub use crate::chain::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
-pub use crate::chain::vertex::{
+pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
+pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
     NoParcel, Origin, Parcel, Payload, TooLong, Unsound,
 };

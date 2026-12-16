@@ -20,19 +20,20 @@ use oleaph_storage::Sure as _;
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Memory, Outcome, Span, Version};
 use parking_lot::Mutex;
 
+use super::Track;
 use super::{Done, Member, Told};
-use crate::chain::block::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Division, Domain, Endorsement, Signatures, Vouchers,
 };
-use crate::core::{Pace, Track};
 use crate::dag::{Certificate, Given, Message, Round, Wait};
+use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
     Receipt, Settled, Terms, Unlisted,
 };
+use crate::view::Pace;
 use crate::view::{Epoch, Time};
 
 /// How many times as long as the first time a member waits for the
