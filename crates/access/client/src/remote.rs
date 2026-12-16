@@ -1023,6 +1023,7 @@ fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeErro
         | Command::Collect(_)
         | Command::Script(_)
         | Command::Call(_)
+        | Command::Install(_)
         | _ => Err(DecodeError::Invalid),
     }
 }
@@ -1400,8 +1401,11 @@ fn unwritten_call<M: Medium>(
     if kv.is_locked() {
         return Ok(None);
     }
+    let (call, kept) = match kv.resolve(call) {
+        Ok(resolved) => resolved,
+        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
+    };
     let mut holding = kv;
-    let kept = kv.procedure(call.digest());
     Ok(match call.run(moment.max(kv.now()), &mut holding, kept)? {
         Ok(ran) => {
             let keeps = ran.keeps().is_some();

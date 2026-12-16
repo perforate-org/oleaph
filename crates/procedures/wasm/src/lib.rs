@@ -30,7 +30,7 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
+use oleaph_storage::{Body, Call, Calling, Interpret, Interpreted, Library};
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
@@ -78,8 +78,8 @@ impl Wasm {
     }
 
     /// Runs the procedure `name` of `body`, as `call` asks, on `session`.
-    fn run(&self, body: &[u8], name: &str, call: &Call, session: &mut Calling<'_, '_>) -> Ran {
-        let Ok(procedures) = self.components.get(call.digest(), body) else {
+    fn run(&self, body: Body<'_>, name: &str, call: &Call, session: &mut Calling<'_, '_>) -> Ran {
+        let Ok(procedures) = self.components.get(body.digest(), body.bytes()) else {
             return Ran::Refused(Refused::NotAComponent);
         };
         let _slot = self.slots.take();
@@ -118,7 +118,7 @@ impl Wasm {
 }
 
 impl Interpret for Wasm {
-    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let ran = match call.procedure_name().map(std::str::from_utf8) {
             Some(Ok(name)) => self.run(body, name, call, session),
             Some(Err(_)) => Ran::Refused(Refused::Unnamed),

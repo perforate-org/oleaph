@@ -1,7 +1,7 @@
 use oleaph_resp::Reply;
 use oleaph_storage::{Access, Call, Digest, KvState, Library, Registered, Writes, register};
 
-use super::{apply, bulk, call, error, interpreting, replied};
+use super::{apply, bulk, call, error, failed, interpreting, replied};
 
 const LIBRARY: &str = "#!lua name=counters
 local function bump(keys, args)
@@ -81,7 +81,7 @@ fn a_function_the_library_lacks_is_not_found() {
             1,
             function(LIBRARY, "gone", &["c"], &[])
         ),
-        replied(1, &error("ERR Function not found"))
+        failed(1, &error("ERR Function not found"))
     );
 }
 
@@ -91,7 +91,7 @@ fn a_function_registers_no_more_once_loaded() {
 redis.register_function('f', function() redis.register_function('g', print) end)";
     assert_eq!(
         apply(&mut KvState::default(), 1, function(code, "f", &[], &[])),
-        replied(
+        failed(
             1,
             &error(
                 "ERR user_function:1: redis.register_function can only be called on FUNCTION LOAD command"
@@ -106,7 +106,12 @@ fn a_script_cannot_register_functions() {
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new())
         .with_body(body.as_bytes().to_vec());
     let outcome = apply(&mut KvState::default(), 1, call);
-    let oleaph_storage::Outcome::Called { reply, .. } = outcome else {
+    let oleaph_storage::Outcome::Called {
+        reply:
+            oleaph_storage::Interpreted::Replied(reply) | oleaph_storage::Interpreted::Failed(reply),
+        ..
+    } = outcome
+    else {
         panic!("{outcome:?}");
     };
     assert!(
@@ -226,7 +231,7 @@ fn a_read_only_call_writes_nothing() {
     let set = call("redis.call('SET', KEYS[1], 'x') return 1", &["k"], &[]);
     assert_eq!(
         apply(&mut state, 1, set.with_access(Access::Read)),
-        replied(
+        failed(
             1,
             &error("ERR Write commands are not allowed from read-only scripts.")
         )

@@ -215,7 +215,7 @@ impl Keyspace for Memory {
             return Err(Error::Refused(Abort::Undeclared(key)));
         }
         self.apply(&writes);
-        Ok(reply)
+        Ok(reply.into_bytes())
     }
 
     async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {

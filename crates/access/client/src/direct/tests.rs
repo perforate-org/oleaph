@@ -10,8 +10,8 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, Failure, Lifetime, Outcome, Parcel, Primary, Script, Stored,
-    TxnId, Version, WriteBatch,
+    Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
+    Script, Stored, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -170,7 +170,7 @@ fn script_call() -> oleaph_storage::Call {
     )
 }
 
-fn run_call(shards: &Scripted) -> Result<Vec<u8>, Error> {
+fn run_call(shards: &Scripted) -> Result<Interpreted, Error> {
     Direct::new(shards)
         .run_call(NamespaceId::DEFAULT, &script_call())
         .now_or_never()
@@ -181,9 +181,12 @@ fn run_call(shards: &Scripted) -> Result<Vec<u8>, Error> {
 fn a_call_is_one_command_and_gives_its_reply() {
     let shards = Scripted::new([Reply::Applied(Outcome::Called {
         at: Version::new(5),
-        reply: b":1\r\n".to_vec(),
+        reply: Interpreted::Replied(b":1\r\n".to_vec()),
     })]);
-    assert_eq!(run_call(&shards), Ok(b":1\r\n".to_vec()));
+    assert_eq!(
+        run_call(&shards),
+        Ok(Interpreted::Replied(b":1\r\n".to_vec()))
+    );
     assert_eq!(
         *shards.calls.lock(),
         [Call::Propose(Command::Call(script_call()))],

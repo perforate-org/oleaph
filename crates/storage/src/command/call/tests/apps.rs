@@ -1,0 +1,224 @@
+//! Calls of apps by name, and shards whose keys only apps may write.
+
+use oleaph_codec::Reader;
+
+use super::{apply, called, interpreting};
+use crate::command::Command;
+use crate::command::batch::WriteBatch;
+use crate::command::call::{Call, Digest, Target};
+use crate::command::install::{AppName, Install, Writers};
+use crate::command::script::{Lives, Op, Script, When};
+use crate::command::txn::{ReadSet, Transaction};
+use crate::group;
+use crate::outcome::{Abort, Interpreted, Outcome};
+use crate::state::{KvState, Memory};
+use crate::version::Version;
+
+fn shop() -> AppName {
+    "shop".parse().unwrap()
+}
+
+/// A call of the app `shop`, on the keys of the name `n`.
+fn of_shop() -> Call {
+    Call::app(
+        shop(),
+        b"p".to_vec(),
+        vec![group::key(b"n", b"")],
+        vec![b"arg".to_vec()],
+    )
+}
+
+fn install(state: &mut KvState, version: u64, install: Install) -> Outcome {
+    state
+        .apply(Version::new(version), Command::Install(install))
+        .unwrap_or_else(|never| match never {})
+}
+
+fn version(body: &str) -> Install {
+    Install::App {
+        app: shop(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
+    state
+        .apply(Version::new(version), command)
+        .unwrap_or_else(|never| match never {})
+}
+
+#[test]
+fn an_app_runs_the_version_installed_as_it_applies() {
+    interpreting();
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, of_shop()),
+        Outcome::Aborted(Abort::Uninstalled),
+        "not installed yet"
+    );
+    assert_eq!(
+        install(&mut state, 2, version("echo")),
+        Outcome::Committed(Version::new(2))
+    );
+    let echoed = [group::key(b"n", b""), b"arg".to_vec()].concat();
+    assert_eq!(
+        apply(&mut state, 3, of_shop()),
+        Outcome::Called {
+            at: Version::new(3),
+            reply: Interpreted::Replied(echoed)
+        }
+    );
+    assert_eq!(
+        state.procedure(Digest::of(b"echo")),
+        Some(b"echo".as_slice())
+    );
+    assert_eq!(
+        state.apps().collect::<Vec<_>>(),
+        [(&shop(), Digest::of(b"echo"))]
+    );
+    let _new = install(&mut state, 4, version("set n v"));
+    assert_eq!(
+        apply(&mut state, 5, of_shop()),
+        called(5, ""),
+        "the new one"
+    );
+    assert_eq!(
+        state.get(&group::key(b"n", b"")).unwrap().as_deref(),
+        Some(b"v".as_slice())
+    );
+    let _gone = install(&mut state, 6, Install::Removal(shop()));
+    assert_eq!(
+        apply(&mut state, 7, of_shop()),
+        Outcome::Aborted(Abort::Uninstalled),
+        "removed"
+    );
+}
+
+#[test]
+fn a_call_of_an_app_brings_no_body() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("echo"));
+    let carrying = of_shop().with_body(b"echo".to_vec());
+    assert_eq!(
+        apply(&mut state, 2, carrying),
+        Outcome::Aborted(Abort::Misdigested)
+    );
+}
+
+#[test]
+fn a_call_of_an_app_names_it_and_round_trips() {
+    let call = of_shop();
+    assert_eq!(call.target(), &Target::App(shop()));
+    assert_eq!(call.app_name(), Some(&shop()));
+    assert_eq!(call.digest(), None);
+    let encoded = Command::Call(call.clone()).encode().unwrap();
+    assert_eq!(
+        Command::decode(encoded.payload()).unwrap(),
+        Command::Call(call)
+    );
+    let installed = Command::Install(version("echo")).encode().unwrap();
+    assert_eq!(
+        Command::decode(installed.payload()).unwrap(),
+        Command::Install(version("echo"))
+    );
+    let script = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
+    assert_eq!(script.app_name(), None);
+    assert_eq!(script.digest(), Some(Digest::of(b"x")));
+}
+
+#[test]
+fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
+    let mut out = vec![1];
+    shop().encode(&mut out).unwrap();
+    // No keys, no arguments, no body, a script, which may write.
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        Call::decode(&mut Reader::new(&out)),
+        Err(oleaph_codec::DecodeError::Invalid)
+    );
+}
+
+#[test]
+fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("set n v"));
+    let _guarded = install(&mut state, 2, Install::Writers(Writers::Apps));
+    assert_eq!(state.writers(), Writers::Apps);
+    let key = group::key(b"n", b"");
+    let refused = [
+        Command::Kv(WriteBatch::new().put(key.clone(), b"x".to_vec())),
+        Command::Txn(Transaction::new(
+            Version::new(2),
+            ReadSet::default(),
+            WriteBatch::new().put(key.clone(), b"x".to_vec()),
+        )),
+        Command::Script(Script::new().then(Op::Put {
+            key: key.clone(),
+            value: b"x".to_vec(),
+            when: When::Always,
+            lives: Lives::AsBefore,
+        })),
+        Command::Call(
+            Call::procedure(
+                Digest::of(b"set n w"),
+                b"p".to_vec(),
+                vec![key.clone()],
+                Vec::new(),
+            )
+            .with_body(b"set n w".to_vec()),
+        ),
+    ];
+    for (at, writing) in (3..).zip(refused) {
+        assert_eq!(
+            command(&mut state, at, writing.clone()),
+            Outcome::Aborted(Abort::Guarded),
+            "{writing:?}"
+        );
+    }
+    assert_eq!(state.get(&key).unwrap(), None, "nothing written");
+    let reading = Command::Script(Script::new().then(Op::Get { key: key.clone() }));
+    assert!(
+        matches!(command(&mut state, 10, reading), Outcome::Ran { .. }),
+        "a read runs"
+    );
+    assert_eq!(apply(&mut state, 11, of_shop()), called(11, ""));
+    assert_eq!(
+        state.get(&key).unwrap().as_deref(),
+        Some(b"v".as_slice()),
+        "the app wrote"
+    );
+    let _open = install(&mut state, 12, Install::Writers(Writers::Anyone));
+    assert!(matches!(
+        command(
+            &mut state,
+            13,
+            Command::Kv(WriteBatch::new().put(key, b"x".to_vec()))
+        ),
+        Outcome::Committed(_)
+    ));
+}
+
+#[test]
+fn apps_and_writers_outlive_encoding_reopening_and_splits() {
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("echo"));
+    let _guarded = install(&mut state, 2, Install::Writers(Writers::Apps));
+    let mut out = Vec::new();
+    state.encode(&mut out).unwrap();
+    let decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
+    let mut head = Vec::new();
+    state.encode_head(&mut head).unwrap();
+    let reopened = KvState::reopen(&mut Reader::new(&head), Memory::default()).unwrap();
+    let right = state
+        .split_off(b"m", Memory::default())
+        .unwrap_or_else(|never| match never {});
+    for kept in [&state, &right, &decoded, &reopened] {
+        assert_eq!(
+            kept.apps().collect::<Vec<_>>(),
+            [(&shop(), Digest::of(b"echo"))]
+        );
+        assert_eq!(kept.writers(), Writers::Apps);
+    }
+}

@@ -21,8 +21,8 @@ use oleaph_consensus::GivenUp;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Parcel, Script, Span,
-    Version, WriteBatch,
+    Abort, Answer, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome, Parcel,
+    Script, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
@@ -682,7 +682,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Runs `call`, a script of another language, on `namespace`, on the
     /// shard that holds its slot or, for a Wasm procedure, the keys it
     /// declares, as one command: every replica runs it
-    /// as it applies it. What it replied, in its interpreter's form.
+    /// as it applies it. Whether it ended well, and what it replied, in
+    /// its interpreter's form.
     ///
     /// # Errors
     ///
@@ -697,7 +698,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Interpreted, Error> {
         if self.shards.assurance(namespace) != Some(Assurance::Cft) {
             return Err(Error::Failed(
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
@@ -974,7 +975,7 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
 }
 
 /// What the operations of a script answered.
-fn called(outcome: Outcome) -> Result<Vec<u8>, Outcome> {
+fn called(outcome: Outcome) -> Result<Interpreted, Outcome> {
     match outcome {
         Outcome::Called { reply, .. } => Ok(reply),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),

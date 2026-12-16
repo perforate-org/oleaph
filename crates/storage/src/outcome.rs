@@ -5,7 +5,7 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared version | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
-//!         | 5 called version bytes(reply)
+//!         | 5 called version (1 bytes(reply) | 2 bytes(failure))
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
@@ -58,6 +58,8 @@ const UNSCRIPTED: u8 = 12;
 const UNDECLARED: u8 = 13;
 const UNINTERPRETED: u8 = 14;
 const MISDIGESTED: u8 = 15;
+const UNINSTALLED: u8 = 16;
+const GUARDED: u8 = 17;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -91,14 +93,16 @@ pub enum Outcome {
         answers: Vec<Answer>,
     },
     /// A script of another language ran ([`Command::Call`]): its writes,
-    /// if it ended well, applied at `at`, and it replied `reply`.
+    /// if it ended well, applied at `at`, and it replied `reply`, or
+    /// failed and wrote nothing.
     ///
     /// [`Command::Call`]: crate::Command::Call
     Called {
         /// The version its writes applied at.
         at: Version,
-        /// What it replied, in the form its interpreter writes.
-        reply: Vec<u8>,
+        /// Whether it ended well, and what it replied, in the form its
+        /// interpreter writes.
+        reply: Interpreted,
     },
 }
 
@@ -125,7 +129,7 @@ impl Outcome {
             }
             Self::Called { at, reply } => {
                 put_version(out, CALLED, *at);
-                put_bytes(out, reply)?;
+                reply.encode(out)?;
             }
         }
         Ok(())
@@ -150,7 +154,7 @@ impl Outcome {
             }
             CALLED => Ok(Self::Called {
                 at: read_version(reader)?,
-                reply: reader.bytes()?.to_vec(),
+                reply: Interpreted::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }
@@ -327,9 +331,23 @@ pub enum Abort {
     /// call, so it ran nothing and keeps nothing. Running it again fails
     /// the same way.
     ///
+    /// Or a call of an app carried a body: an app runs the version
+    /// installed, never one a call brings.
+    ///
     /// [`Command::Call`]: crate::Command::Call
     #[error("the body the call carries is not of its digest")]
     Misdigested,
+    /// A [`Command::Call`] named an app the shard has not installed. Running
+    /// it again fails the same way until the app is installed.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    #[error("the shard has no app of that name installed")]
+    Uninstalled,
+    /// Only the apps installed on the shard may write its keys, and the
+    /// command is not a call of one: it wrote nothing. Running it again
+    /// fails the same way while the shard is so kept.
+    #[error("only the shard's apps may write its keys")]
+    Guarded,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -428,6 +446,8 @@ impl Abort {
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
             Self::Misdigested => out.push(MISDIGESTED),
+            Self::Uninstalled => out.push(UNINSTALLED),
+            Self::Guarded => out.push(GUARDED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -474,6 +494,8 @@ impl Abort {
             UNSCRIPTED => Self::Unscripted,
             UNINTERPRETED => Self::Uninterpreted,
             MISDIGESTED => Self::Misdigested,
+            UNINSTALLED => Self::Uninstalled,
+            GUARDED => Self::Guarded,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -605,12 +627,75 @@ fn read_answer(reader: &mut Reader<'_>) -> Result<Answer, DecodeError> {
     }
 }
 
+/// What a script came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Interpreted {
+    /// It ended well: its writes apply, and it replies this.
+    Replied(Vec<u8>),
+    /// It failed: none of its writes apply, and it replies this.
+    Failed(Vec<u8>),
+}
+
+/// The tag of [`Interpreted::Replied`].
+const ENDED_WELL: u8 = 1;
+/// The tag of [`Interpreted::Failed`].
+const ENDED_FAILED: u8 = 2;
+
+impl Interpreted {
+    /// What it replied, in the form its interpreter writes, whether it
+    /// ended well or failed.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Replied(reply) | Self::Failed(reply) => reply,
+        }
+    }
+
+    /// What it replied, as [`Interpreted::bytes`].
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Replied(reply) | Self::Failed(reply) => reply,
+        }
+    }
+
+    /// Appends `1 bytes(reply)` when it ended well, `2 bytes(reply)`
+    /// when it failed.
+    ///
+    /// # Errors
+    ///
+    /// When the reply is too long to encode.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(match self {
+            Self::Replied(_) => ENDED_WELL,
+            Self::Failed(_) => ENDED_FAILED,
+        });
+        put_bytes(out, self.bytes())
+    }
+
+    /// Reads what [`Interpreted::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let reply = reader.bytes()?.to_vec();
+        match tag {
+            ENDED_WELL => Ok(Self::Replied(reply)),
+            ENDED_FAILED => Ok(Self::Failed(reply)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use oleaph_codec::Reader;
+    use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Failure, Outcome, Stale};
+    use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
@@ -668,6 +753,8 @@ mod tests {
             Just(Abort::Unscripted),
             Just(Abort::Uninterpreted),
             Just(Abort::Misdigested),
+            Just(Abort::Uninstalled),
+            Just(Abort::Guarded),
         ]
     }
 
@@ -682,6 +769,19 @@ mod tests {
                     answers,
                 }
             }),
+            (
+                any::<u64>(),
+                any::<bool>(),
+                proptest::collection::vec(any::<u8>(), 0..8)
+            )
+                .prop_map(|(at, ended, reply)| Outcome::Called {
+                    at: Version::new(at),
+                    reply: if ended {
+                        Interpreted::Replied(reply)
+                    } else {
+                        Interpreted::Failed(reply)
+                    },
+                }),
         ]
     }
 
@@ -747,6 +847,31 @@ mod tests {
             .encode(&mut out)
             .unwrap();
         assert_eq!(out, [3, 8, 2, 1, 0, 0, 0, b'k'], "failed");
+    }
+
+    #[test]
+    fn a_call_says_whether_it_ended_well() {
+        let mut out = Vec::new();
+        for (reply, tag) in [
+            (Interpreted::Replied(b"ok".to_vec()), 1),
+            (Interpreted::Failed(b"no".to_vec()), 2),
+        ] {
+            out.clear();
+            Outcome::Called {
+                at: Version::new(1),
+                reply,
+            }
+            .encode(&mut out)
+            .unwrap();
+            assert_eq!(out.get(9), Some(&tag), "{tag}");
+        }
+        if let Some(tag) = out.get_mut(9) {
+            *tag = 3;
+        }
+        assert_eq!(
+            Outcome::decode(&mut Reader::new(&out)),
+            Err(DecodeError::Tag(3))
+        );
     }
 
     #[test]

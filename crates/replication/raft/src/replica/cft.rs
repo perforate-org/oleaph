@@ -893,8 +893,9 @@ fn data(applied: Applied) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
 enum Effect {
     /// Nothing: whether a write applies stays as it was.
     Writes,
-    /// It may change whether a write applies: it splits the shard, or
-    /// prepares a transaction across shards that locks keys.
+    /// It may change whether a write applies: it splits the shard,
+    /// prepares a transaction across shards that locks keys, or changes
+    /// who may write the shard.
     Reshapes,
 }
 
@@ -908,7 +909,7 @@ impl Effect {
             | Command::Script(_)
             | Command::Call(_) => Self::Writes,
             // A command this does not know may lock keys too.
-            Command::Prepare(_) | _ => Self::Reshapes,
+            Command::Prepare(_) | Command::Install(_) | _ => Self::Reshapes,
         }
     }
 }

@@ -1,0 +1,182 @@
+//! What a request is answered: the procedure's reply, or why there is
+//! none.
+
+use http_body_util::Full;
+use hyper::body::Bytes;
+use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::{Response, StatusCode};
+use oleaph_client::Error;
+use oleaph_storage::{Abort, Interpreted};
+
+use crate::MOST_BODY;
+use crate::asked::Unasked;
+
+/// What a request is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    status: StatusCode,
+    body: Body,
+}
+
+/// What an answer's body holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Body {
+    /// What a procedure replied, in the bytes it chose.
+    Reply(Vec<u8>),
+    /// Why there is no reply, for a person to read.
+    Why(String),
+}
+
+impl Answer {
+    /// The answer to a call that came to `called`.
+    pub(crate) fn of(called: Result<Interpreted, Error>) -> Self {
+        match called {
+            Ok(Interpreted::Replied(reply)) => Self::reply(StatusCode::OK, reply),
+            Ok(Interpreted::Failed(reply)) => Self::reply(StatusCode::UNPROCESSABLE_ENTITY, reply),
+            Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
+            Err(error) => Self::why(status(&error), error.to_string()),
+        }
+    }
+
+    /// The answer to a request that asks for no call, as `unasked` says.
+    pub(crate) fn unasked(unasked: Unasked) -> Self {
+        match unasked {
+            Unasked::Unnamed => Self::why(
+                StatusCode::NOT_FOUND,
+                "the path is not /<namespace>/<app>/<procedure>".to_owned(),
+            ),
+            Unasked::Malformed => Self::why(
+                StatusCode::BAD_REQUEST,
+                "the query holds a field other than key and arg, or a bad escape".to_owned(),
+            ),
+            Unasked::Method => Self::why(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "GET queries; POST, PUT, PATCH and DELETE update".to_owned(),
+            ),
+        }
+    }
+
+    /// The answer to a request whose body is longer than [`MOST_BODY`].
+    pub(crate) fn too_long() -> Self {
+        Self::why(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("a body holds at most {MOST_BODY} bytes"),
+        )
+    }
+
+    /// The answer to a request that names no namespace there is, `name`.
+    pub(crate) fn unnamed(name: &str) -> Self {
+        Self::why(
+            StatusCode::NOT_FOUND,
+            format!("there is no namespace {name}"),
+        )
+    }
+
+    /// The response that carries it.
+    pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
+        let (kind, body) = match self.body {
+            Body::Reply(reply) => ("application/octet-stream", reply),
+            Body::Why(why) => ("text/plain; charset=utf-8", why.into_bytes()),
+        };
+        let mut response = Response::new(Full::new(Bytes::from(body)));
+        *response.status_mut() = self.status;
+        let _none = response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+        response
+    }
+
+    const fn reply(status: StatusCode, reply: Vec<u8>) -> Self {
+        Self {
+            status,
+            body: Body::Reply(reply),
+        }
+    }
+
+    const fn why(status: StatusCode, why: String) -> Self {
+        Self {
+            status,
+            body: Body::Why(why),
+        }
+    }
+}
+
+/// The status of a call the database could not run, for `error`.
+const fn status(error: &Error) -> StatusCode {
+    match error {
+        Error::Refused(abort) => refused(abort),
+        Error::Unmapped(_) => StatusCode::NOT_FOUND,
+        Error::Scattered => StatusCode::BAD_REQUEST,
+        Error::Contended => StatusCode::CONFLICT,
+        Error::Unanswered => StatusCode::SERVICE_UNAVAILABLE,
+        Error::Uncertain => StatusCode::GATEWAY_TIMEOUT,
+        Error::Unmixed(_) | Error::Misrouted(_) | Error::Failed(_) | _ => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
+/// The status of a call the shard refused, as `abort` says why.
+const fn refused(abort: &Abort) -> StatusCode {
+    match abort {
+        Abort::Uninstalled => StatusCode::NOT_FOUND,
+        Abort::Undeclared(_) => StatusCode::BAD_REQUEST,
+        Abort::Guarded => StatusCode::FORBIDDEN,
+        Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } => StatusCode::CONFLICT,
+        Abort::Uninterpreted | Abort::Misdigested | Abort::Unscripted | _ => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::StatusCode;
+    use oleaph_client::Error;
+    use oleaph_shard::NamespaceId;
+    use oleaph_storage::{Abort, Interpreted};
+
+    use super::{Answer, Body};
+
+    #[test]
+    fn a_call_that_ended_well_or_failed_answers_its_reply() {
+        assert_eq!(
+            Answer::of(Ok(Interpreted::Replied(b"15".to_vec()))),
+            Answer::reply(StatusCode::OK, b"15".to_vec())
+        );
+        assert_eq!(
+            Answer::of(Ok(Interpreted::Failed(b"broke".to_vec()))),
+            Answer::reply(StatusCode::UNPROCESSABLE_ENTITY, b"broke".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_call_the_database_could_not_run_answers_why() {
+        for (error, status) in [
+            (Error::Refused(Abort::Uninstalled), StatusCode::NOT_FOUND),
+            (
+                Error::Refused(Abort::Undeclared(b"k".to_vec())),
+                StatusCode::BAD_REQUEST,
+            ),
+            (Error::Refused(Abort::Guarded), StatusCode::FORBIDDEN),
+            (
+                Error::Refused(Abort::Uninterpreted),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (Error::Unmapped(NamespaceId::new(3)), StatusCode::NOT_FOUND),
+            (Error::Scattered, StatusCode::BAD_REQUEST),
+            (Error::Contended, StatusCode::CONFLICT),
+            (Error::Unanswered, StatusCode::SERVICE_UNAVAILABLE),
+            (Error::Uncertain, StatusCode::GATEWAY_TIMEOUT),
+            (
+                Error::Failed("broke".to_owned()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let why = error.to_string();
+            let answer = Answer::of(Err(error));
+            assert_eq!(answer.status, status, "{why}");
+            assert_eq!(answer.body, Body::Why(why));
+        }
+    }
+}

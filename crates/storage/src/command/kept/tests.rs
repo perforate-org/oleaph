@@ -3,6 +3,7 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::command::call::Digest;
+use crate::command::install::Install;
 
 proptest! {
     #[test]
@@ -54,5 +55,52 @@ fn bodies_out_of_order_do_not_decode() {
     assert_eq!(
         Procedures::decode(&mut Reader::new(&out)),
         Err(DecodeError::Invalid)
+    );
+}
+
+#[test]
+fn an_app_of_a_body_not_kept_does_not_decode() {
+    let mut out = Vec::new();
+    Procedures::EMPTY.encode(&mut out).unwrap();
+    out.truncate(4);
+    out.extend_from_slice(&1_u32.to_le_bytes());
+    out.extend_from_slice(&4_u32.to_le_bytes());
+    out.extend_from_slice(b"shop");
+    out.extend_from_slice(Digest::of(b"x").bytes());
+    out.push(0);
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&out)),
+        Err(DecodeError::Invalid)
+    );
+}
+
+#[test]
+fn apps_out_of_order_do_not_decode() {
+    let mut procedures = Procedures::EMPTY;
+    for app in ["b", "a"] {
+        procedures.install(Install::App {
+            app: app.parse().unwrap(),
+            body: b"x".to_vec(),
+        });
+    }
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let decoded = Procedures::decode(&mut Reader::new(&out)).unwrap();
+    assert_eq!(decoded, procedures, "kept in order");
+    let at = out.len() - 1 - 2 * (4 + 1 + 20);
+    let (first, second) = (at, at + 25);
+    let mut swapped = out.clone();
+    swapped[first + 4] = b'b';
+    swapped[second + 4] = b'a';
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&swapped)),
+        Err(DecodeError::Invalid)
+    );
+    let mut twice = out.clone();
+    twice[second + 4] = b'a';
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&twice)),
+        Err(DecodeError::Invalid),
+        "one app twice"
     );
 }
