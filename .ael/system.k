@@ -125,6 +125,11 @@ ael.Component("wasm") {
     statement = "Components of the oleaph:db world, run in a new instance per call as a shard applies it, metered by fuel, alike on every replica."
 }
 
+ael.Component("infer") {
+    title = "Models a node holds"
+    statement = "A model is a file named by the SHA-256 of its bytes, read only when the digest matches: the text embedder and its late-interaction reranking."
+}
+
 ael.Component("procedure") {
     title = "Procedures in Rust"
     statement = "Write Wasm procedures with the typed maps clients use: queries read, updates also write, and the component exports one entry."
@@ -229,10 +234,11 @@ impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**
 impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
-impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
+impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/resp/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
+impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
