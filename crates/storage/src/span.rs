@@ -593,6 +593,34 @@ mod tests {
     }
 
     #[test]
+    fn an_endless_reach_holds_every_key_from_its_first() {
+        let reach = super::Reach::from(b"k");
+        assert_eq!(reach.last(), None);
+        assert!(reach.holds(b"k") && reach.holds(&[0xFF; 9]));
+        assert!(!reach.holds(b"j") && !reach.is_before(&[0xFF; 9]));
+        let bounded = super::Reach::of([b"c".as_slice(), b"e"]).unwrap();
+        assert!(bounded.holds(b"d") && !bounded.holds(b"f"));
+        assert!(bounded.is_before(b"f") && !bounded.is_before(b"e"));
+    }
+
+    #[test]
+    fn the_keys_of_a_prefix_end_where_it_cannot_be_raised_further() {
+        use super::End;
+        assert_eq!(End::past_prefix(b"ab"), End::Before(b"ac".to_vec()));
+        assert_eq!(
+            End::past_prefix(&[b'a', 0xFF, 0xFF]),
+            End::Before(b"b".to_vec())
+        );
+        assert_eq!(End::past_prefix(&[0xFF, 0xFF]), End::Unbounded);
+        assert_eq!(End::past_prefix(b""), End::Unbounded);
+        assert!(matches!(End::Unbounded.bound(), Unbounded));
+        assert_eq!(
+            End::Before(b"k".to_vec()).bound(),
+            Excluded(b"k".as_slice())
+        );
+    }
+
+    #[test]
     fn a_command_reaches_the_keys_it_writes() {
         let batch = crate::WriteBatch::new()
             .put("m", "1")
@@ -837,33 +865,5 @@ mod proofs {
             assert!(decoded.encode(&mut out).is_ok(), "small keys");
             assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
         }
-    }
-
-    #[test]
-    fn an_endless_reach_holds_every_key_from_its_first() {
-        let reach = super::Reach::from(b"k");
-        assert_eq!(reach.last(), None);
-        assert!(reach.holds(b"k") && reach.holds(&[0xFF; 9]));
-        assert!(!reach.holds(b"j") && !reach.is_before(&[0xFF; 9]));
-        let bounded = super::Reach::of([b"c".as_slice(), b"e"]).unwrap();
-        assert!(bounded.holds(b"d") && !bounded.holds(b"f"));
-        assert!(bounded.is_before(b"f") && !bounded.is_before(b"e"));
-    }
-
-    #[test]
-    fn the_keys_of_a_prefix_end_where_it_cannot_be_raised_further() {
-        use super::End;
-        assert_eq!(End::past_prefix(b"ab"), End::Before(b"ac".to_vec()));
-        assert_eq!(
-            End::past_prefix(&[b'a', 0xFF, 0xFF]),
-            End::Before(b"b".to_vec())
-        );
-        assert_eq!(End::past_prefix(&[0xFF, 0xFF]), End::Unbounded);
-        assert_eq!(End::past_prefix(b""), End::Unbounded);
-        assert_eq!(End::Unbounded.bound(), std::ops::Bound::Unbounded);
-        assert_eq!(
-            End::Before(b"k".to_vec()).bound(),
-            std::ops::Bound::Excluded(b"k".as_slice())
-        );
     }
 }
