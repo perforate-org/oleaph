@@ -1,0 +1,19 @@
+[package]
+name = "oleaph-procedure"
+description = "Write OleaphDB procedures in Rust: typed maps inside a Wasm component, laid out as clients see them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-data.workspace = true
+thiserror.workspace = true
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

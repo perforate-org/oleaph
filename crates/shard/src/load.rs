@@ -162,7 +162,7 @@ impl Candidate {
 
     /// Counts `reach` against the key.
     fn count(&mut self, reach: Reach<'_>) {
-        let side = if reach.last() < self.key.as_slice() {
+        let side = if reach.is_before(&self.key) {
             &mut self.before
         } else if reach.first() >= self.key.as_slice() {
             &mut self.after

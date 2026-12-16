@@ -16,6 +16,7 @@ thiserror.workspace = true
 wasmtime.workspace = true
 
 [dev-dependencies]
+oleaph-data.workspace = true
 criterion.workspace = true
 
 [[bench]]

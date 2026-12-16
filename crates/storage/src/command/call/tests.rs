@@ -1,3 +1,4 @@
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::Arc;
 
 use oleaph_codec::Reader;
@@ -59,8 +60,12 @@ impl Interpret for Lines {
     }
 }
 
+/// Lines interpret scripts and Wasm procedures alike, in every test of
+/// this process: `tests/uninterpreted.rs` runs calls with none.
 fn interpreting() {
-    let _given = interpret_with(Language::Lua, Arc::new(Lines));
+    for language in [Language::Lua, Language::Wasm] {
+        let _given = interpret_with(language, Arc::new(Lines));
+    }
 }
 
 fn digest(byte: u8) -> Digest {
@@ -156,7 +161,7 @@ fn a_call_reaches_and_fits_the_keys_of_its_names() {
     let call = call(&["a", "b"], None);
     let reach = call.reach().unwrap();
     assert!(reach.first() <= group::prefix(b"a").as_slice());
-    assert!(reach.last() >= group::end(b"b").as_slice());
+    assert!(reach.last() >= Some(group::end(b"b").as_slice()));
     assert!(call.declares(&group::key(b"a", b"x")));
     assert!(!call.declares(&group::key(b"c", b"x")));
     assert!(call.fits(&Span::FULL));
@@ -255,24 +260,6 @@ fn a_call_of_a_function_names_it() {
     );
     assert_eq!(call.callee().language(), Language::Lua, "a library is Lua");
     assert_eq!(call.procedure_name(), None, "no procedure");
-}
-
-#[test]
-fn a_procedure_without_its_interpreter_aborts() {
-    interpreting();
-    let call = Call::procedure(digest(4), b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
-        .with_body(b"component".to_vec());
-    assert_eq!(call.callee(), &Callee::Wasm(b"p".as_slice().into()));
-    assert_eq!(
-        call.callee().language(),
-        Language::Wasm,
-        "a component is Wasm"
-    );
-    assert_eq!(
-        apply(&mut KvState::default(), 1, call),
-        Outcome::Aborted(Abort::Uninterpreted),
-        "only Lua is given"
-    );
 }
 
 #[test]
@@ -392,4 +379,168 @@ fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
     assert!(with_body.contains(&declaring.body_key()));
     assert!(!declaring.fits(&with_body), "b lies outside");
     assert!(call(&["a"], None).fits(&with_body));
+}
+
+/// The digest of the body every procedure of these tests carries, or
+/// would.
+fn component() -> Digest {
+    Digest::of(b"echo")
+}
+
+fn procedure(body: Option<&str>) -> Call {
+    let call = Call::procedure(
+        body.map_or_else(component, |body| Digest::of(body.as_bytes())),
+        b"p".to_vec(),
+        vec![b"k".to_vec()],
+        vec![b"arg".to_vec()],
+    );
+    match body {
+        Some(body) => call.with_body(body.as_bytes().to_vec()),
+        None => call,
+    }
+}
+
+#[test]
+fn a_procedure_keeps_its_body_beside_the_keys() {
+    interpreting();
+    let call = procedure(Some("echo"));
+    assert_eq!(call.callee(), &Callee::Wasm(b"p".as_slice().into()));
+    assert_eq!(
+        call.callee().language(),
+        Language::Wasm,
+        "a component is Wasm"
+    );
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, procedure(None)),
+        Outcome::Aborted(Abort::Unscripted),
+        "no body yet"
+    );
+    assert_eq!(apply(&mut state, 2, call), called(2, "karg"));
+    assert_eq!(state.procedure(component()), Some(b"echo".as_slice()));
+    assert!(
+        state.is_empty().unwrap_or_else(|never| match never {}),
+        "no key holds it"
+    );
+    assert_eq!(
+        apply(&mut state, 3, procedure(None)),
+        called(3, "karg"),
+        "the kept body runs"
+    );
+}
+
+#[test]
+fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
+    interpreting();
+    let mut failed = KvState::default();
+    let _failed = apply(&mut failed, 1, procedure(Some("fail")));
+    assert_eq!(
+        failed.procedure(Digest::of(b"fail")),
+        Some(b"fail".as_slice())
+    );
+    let mut strayed = KvState::default();
+    assert_eq!(
+        apply(&mut strayed, 1, procedure(Some("stray"))),
+        Outcome::Aborted(Abort::Undeclared(b"plain".to_vec()))
+    );
+    assert_eq!(
+        strayed.procedure(Digest::of(b"stray")),
+        None,
+        "an aborted call keeps nothing"
+    );
+}
+
+#[test]
+fn kept_bodies_outlive_encoding_reopening_and_splits() {
+    interpreting();
+    let mut state = KvState::default();
+    let _ran = apply(&mut state, 1, procedure(Some("echo")));
+    let mut out = Vec::new();
+    state
+        .encode(&mut out)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let decoded = KvState::decode(&mut Reader::new(&out)).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(decoded.procedure(component()), Some(b"echo".as_slice()));
+    let mut head = Vec::new();
+    state
+        .encode_head(&mut head)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let reopened = KvState::reopen(&mut Reader::new(&head), crate::state::Memory::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(reopened.procedure(component()), Some(b"echo".as_slice()));
+    let right = state
+        .split_off(b"m", crate::state::Memory::default())
+        .unwrap_or_else(|never| match never {});
+    for half in [&state, &right] {
+        assert_eq!(
+            half.procedure(component()),
+            Some(b"echo".as_slice()),
+            "both halves"
+        );
+    }
+}
+
+#[test]
+fn a_procedure_whose_body_is_not_of_its_digest_runs_and_keeps_nothing() {
+    interpreting();
+    let lying = Call::procedure(component(), b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
+        .with_body(b"set k v".to_vec());
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, lying),
+        Outcome::Aborted(Abort::Misdigested)
+    );
+    assert_eq!(state.procedure(component()), None);
+    assert!(
+        state.is_empty().unwrap_or_else(|never| match never {}),
+        "nothing ran"
+    );
+}
+
+#[test]
+fn a_procedure_declares_the_keys_under_its_prefixes() {
+    let call = |prefixes: &[&[u8]]| {
+        Call::procedure(
+            component(),
+            b"p".to_vec(),
+            prefixes.iter().map(|prefix| prefix.to_vec()).collect(),
+            Vec::new(),
+        )
+    };
+    let two = call(&[b"user:", b"item:"]);
+    assert!(two.declares(b"user:7") && two.declares(b"item:"));
+    assert!(!two.declares(b"user") && !two.declares(b"other"));
+    let reach = two.reach().unwrap();
+    assert_eq!(
+        (reach.first(), reach.last()),
+        (b"item:".as_slice(), Some(b"user;".as_slice()))
+    );
+    assert_eq!(two.home(), b"item:".to_vec(), "the first key it may touch");
+    assert!(two.declares_between(Included(b"user:a"), Excluded(b"user;")));
+    assert!(!two.declares_between(Included(b"item:a"), Excluded(b"user:")));
+    assert!(two.fits(&Span::FULL), "no body among the keys");
+    let left = Span::new(Vec::new(), End::Before(b"m".to_vec())).unwrap();
+    assert!(!two.fits(&left), "user: lies past m");
+    let whole = call(&[b""]);
+    assert_eq!(whole.reach().unwrap().last(), None, "past every key");
+    assert!(whole.declares(&[0xFF; 3]));
+    assert!(whole.declares_between(Included(b"a"), Unbounded));
+    assert!(whole.fits(&Span::FULL) && !whole.fits(&left));
+    let high = call(&[&[0xFF, 0xFF]]);
+    assert!(high.declares(&[0xFF, 0xFF, 0]) && !high.declares(&[0xFF, 0xFE]));
+    assert_eq!(call(&[]).home(), Vec::<u8>::new(), "the first shard's");
+}
+
+#[test]
+fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
+    let reads = procedure(None).reads();
+    let read = |key: &[u8]| {
+        reads.keys().contains(key) || reads.ranges().iter().any(|range| range.contains(key))
+    };
+    assert!(read(b"k") && read(b"kz"));
+    assert!(!read(b"j"), "nothing but its keys");
+    assert!(
+        !read(&procedure(None).body_key()),
+        "its body is beside the keys"
+    );
 }

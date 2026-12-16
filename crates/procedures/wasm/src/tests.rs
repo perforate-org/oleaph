@@ -107,8 +107,14 @@ fn an_add_refuses_what_is_no_integer_or_would_overflow() {
 }
 
 #[test]
-fn entries_list_a_names_keys_in_order() {
-    assert_eq!(run("entries", &["k"], &[]), called(1, b"aabb"));
+fn entries_list_a_prefixs_keys_in_order() {
+    assert_eq!(run("entries", &["k"], &[]), called(1, b"kaakbb"));
+}
+
+#[test]
+fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
+    assert_eq!(run("entries", &[""], &[]), called(1, b"aabb"));
+    assert_eq!(run("stray", &[""], &[]), called(1, b""), "nothing stray");
 }
 
 #[test]
@@ -126,7 +132,7 @@ fn a_failed_procedure_writes_nothing() {
 }
 
 #[test]
-fn a_procedure_reaches_only_the_names_it_declares() {
+fn a_procedure_reaches_only_the_prefixes_it_declares() {
     assert_eq!(run("stray", &["k"], &[]), called(1, b"refused: undeclared"));
 }
 
@@ -222,4 +228,72 @@ fn a_wasm_interpreter_registers_no_lua_library() {
     let wasm = Wasm::new(Limits::default()).unwrap();
     assert!(oleaph_storage::Interpret::register(&wasm, b"lib").is_err());
     assert!(format!("{wasm:?}").starts_with("Wasm"), "debug");
+}
+
+#[test]
+fn a_shard_runs_a_component_it_kept_without_its_body() {
+    let mut state = KvState::default();
+    let bare = || {
+        Call::procedure(
+            Digest::of(GUEST),
+            b"echo".to_vec(),
+            Vec::new(),
+            vec![b"a".to_vec()],
+        )
+    };
+    assert_eq!(
+        apply(&mut state, 1, bare()),
+        Outcome::Aborted(oleaph_storage::Abort::Unscripted),
+        "not kept yet"
+    );
+    assert_eq!(
+        apply(&mut state, 2, call("echo", &[], &["b"])),
+        called(2, b"b")
+    );
+    assert_eq!(apply(&mut state, 3, bare()), called(3, b"a"), "kept");
+}
+
+#[test]
+fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
+    let stamina: oleaph_data::Map<String, i64> = oleaph_data::Map::named("stamina");
+    let alice = "alice".to_owned();
+    let mut state = KvState::default();
+    let written = state
+        .apply(
+            Version::new(1),
+            Command::Kv(oleaph_storage::WriteBatch::new().put(stamina.key(&alice), b"25".to_vec())),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(written, Outcome::Committed(Version::new(1)));
+    let spend = |cost: &str| {
+        Call::procedure(
+            Digest::of(GUEST),
+            b"stamina".to_vec(),
+            vec![stamina.prefix().to_vec()],
+            vec![b"alice".to_vec(), cost.as_bytes().to_vec()],
+        )
+        .with_body(GUEST.to_vec())
+    };
+    assert_eq!(apply(&mut state, 2, spend("10")), called(2, b"15"));
+    assert_eq!(
+        apply(&mut state, 3, spend("20")),
+        called(3, b"not enough stamina"),
+        "fails, and writes nothing"
+    );
+    let held = state
+        .get(&stamina.key(&alice))
+        .unwrap_or_else(|never| match never {})
+        .map(std::borrow::Cow::into_owned);
+    assert_eq!(held, Some(b"15".to_vec()), "what a client reads");
+    let elsewhere = Call::procedure(
+        Digest::of(GUEST),
+        b"stamina".to_vec(),
+        vec![b"other".to_vec()],
+        vec![b"alice".to_vec(), b"1".to_vec()],
+    );
+    assert_eq!(
+        apply(&mut state, 4, elsewhere),
+        called(4, b"refused: the call declares no prefix of the key"),
+        "a map it does not declare"
+    );
 }

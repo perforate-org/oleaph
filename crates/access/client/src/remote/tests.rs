@@ -850,10 +850,10 @@ proptest! {
 fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
     let reach = |call: &Call| {
         call.reads()
-            .map(|reach| (reach.first().to_vec(), reach.last().to_vec()))
+            .map(|reach| (reach.first().to_vec(), reach.last().map(<[u8]>::to_vec)))
     };
     let pair =
-        |first: &str, last: &str| Some((first.as_bytes().to_vec(), last.as_bytes().to_vec()));
+        |first: &str, last: &str| Some((first.as_bytes().to_vec(), Some(last.as_bytes().to_vec())));
     let get = Call::Get {
         at: Version::ZERO,
         key: b"k".to_vec(),
@@ -873,7 +873,7 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
         Ask::Rank(b"m".to_vec()),
     ));
     assert_eq!(
-        reach(&ranking).map(|(first, last)| first == last),
+        reach(&ranking).map(|(first, last)| Some(first) == last),
         Some(true)
     );
     let indexing = Call::LatestIndexing(Indexing::new(

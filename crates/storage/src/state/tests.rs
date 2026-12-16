@@ -460,8 +460,8 @@ fn malformed_states_are_rejected() {
             }
         }
         // No transactions across shards: no fence, none prepared, none
-        // decided.
-        out.extend_from_slice(&[0; 16]);
+        // decided; and no procedures.
+        out.extend_from_slice(&[0; 20]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");

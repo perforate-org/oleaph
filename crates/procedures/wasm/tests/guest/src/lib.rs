@@ -1,88 +1,142 @@
 //! Procedures the tests of `oleaph-wasm` call, one for each thing a
-//! procedure may do or try.
+//! procedure may do or try, written with `oleaph-procedure`.
 
-wit_bindgen::generate!({ path: "../../wit", world: "procedures" });
+use std::ops::Bound;
 
-use oleaph::db::{clock, keys};
+use oleaph_procedure::{Call, Error, Failed, Map, Procedures, Raw, Refusal};
 
-struct Procedures;
+struct Guest;
 
-/// What a refusal replies.
-fn refused(refusal: keys::Refusal) -> Vec<u8> {
-    let why = match refusal {
-        keys::Refusal::Undeclared => "undeclared",
-        keys::Refusal::ReadOnly => "read-only",
-        keys::Refusal::NotAnInteger => "not an integer",
-        keys::Refusal::Overflow => "overflow",
+/// Every key as it is: a key under the first prefix the call declares is
+/// that prefix and then the rest.
+fn raw() -> Map<Raw, Vec<u8>> {
+    Map::whole()
+}
+
+/// Every key as it is, holding a counter.
+fn counters() -> Map<Raw, i64> {
+    Map::whole()
+}
+
+/// The stamina of each player: a map a client reads as `oleaph-sdk` lays
+/// it out.
+fn stamina() -> Map<String, i64> {
+    Map::named("stamina")
+}
+
+/// Where the keys under `prefix` end: just before the least key past
+/// them, or past every key when `prefix` is empty or all `0xFF`.
+fn past(prefix: &[u8]) -> Bound<Raw> {
+    let mut past = prefix.to_vec();
+    while let Some(last) = past.pop() {
+        if let Some(raised) = last.checked_add(1) {
+            past.push(raised);
+            return Bound::Excluded(Raw::new(past));
+        }
+    }
+    Bound::Unbounded
+}
+
+/// What a refusal or a malformed value replies: the procedure goes on.
+fn said(error: Error) -> Vec<u8> {
+    let why = match error {
+        Error::Refused(Refusal::Undeclared) => "undeclared",
+        Error::Refused(Refusal::ReadOnly) => "read-only",
+        Error::Refused(Refusal::NotAnInteger) => "not an integer",
+        Error::Refused(Refusal::Overflow) => "overflow",
+        Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
 }
 
-/// The first of `list`, or nothing.
-fn first(list: &[Vec<u8>]) -> Vec<u8> {
-    list.first().cloned().unwrap_or_default()
+/// `Ok` of what `result` came to, or of what its error says.
+fn replied(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failed> {
+    Ok(result.unwrap_or_else(said))
 }
 
-impl Guest for Procedures {
-    fn call(name: String, names: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Result<Vec<u8>, Vec<u8>> {
-        let name_ = first(&names);
-        match name.as_str() {
+/// The integer the argument at `index` writes in decimal, or `or`.
+fn integer(call: &Call, index: usize, or: i64) -> i64 {
+    call.text(index).ok().and_then(|text| text.parse().ok()).unwrap_or(or)
+}
+
+impl Procedures for Guest {
+    fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
+        let prefix = call.prefixes().first().cloned().unwrap_or_default();
+        let at = |rest: &[u8]| Raw::new([prefix.as_slice(), rest].concat());
+        let first = call.args().first().cloned().unwrap_or_default();
+        match call.name() {
             // Its arguments, joined.
-            "echo" => Ok(args.concat()),
-            // Sets the name's key to the first argument, and reads it back.
+            "echo" => Ok(call.args().concat()),
+            // Sets the prefix's key to the first argument, and reads it back.
             "set-get" => {
-                keys::put(&name_, b"", &first(&args)).map_err(refused)?;
-                keys::get(&name_, b"").map(Option::unwrap_or_default).map_err(refused)
+                let mut update = call.update();
+                replied((|| {
+                    update.put(&raw(), &at(b""), &first)?;
+                    Ok(update.get(&raw(), &at(b""))?.unwrap_or_default())
+                })())
             }
-            // Adds the first argument to the name's counter, or to the key
-            // the second names.
+            // Adds the first argument to the prefix's counter, or to the
+            // key the second names.
             "add" => {
-                let by = core::str::from_utf8(&first(&args))
-                    .ok()
-                    .and_then(|by| by.parse().ok())
-                    .unwrap_or(1);
-                let rest = args.get(1).map_or(&b"n"[..], Vec::as_slice);
-                keys::add(&name_, rest, by)
-                    .map(|sum| sum.to_string().into_bytes())
-                    .map_err(refused)
+                let by = integer(&call, 0, 1);
+                let rest = call.args().get(1).cloned().unwrap_or_else(|| b"n".to_vec());
+                let mut update = call.update();
+                replied(update.add(&counters(), &at(&rest), by).map(|sum| sum.to_string().into_bytes()))
             }
             // The stamina check of a game: spends the first argument from
-            // the name's counter when enough is left, else replies -1.
+            // the prefix's counter when enough is left, else replies -1.
             "spend" => {
-                let cost: i64 = core::str::from_utf8(&first(&args))
-                    .ok()
-                    .and_then(|cost| cost.parse().ok())
-                    .unwrap_or(0);
-                let held = keys::get(&name_, b"n").map_err(refused)?;
-                let left: i64 = held
-                    .and_then(|held| core::str::from_utf8(&held).ok()?.parse().ok())
-                    .unwrap_or(0);
-                if left < cost {
-                    return Ok(b"-1".to_vec());
-                }
-                keys::add(&name_, b"n", -cost)
-                    .map(|sum| sum.to_string().into_bytes())
-                    .map_err(refused)
+                let cost = integer(&call, 0, 0);
+                let mut update = call.update();
+                replied((|| {
+                    let left = update.get(&counters(), &at(b"n")).unwrap_or(None).unwrap_or(0);
+                    if left < cost {
+                        return Ok(b"-1".to_vec());
+                    }
+                    Ok(update.add(&counters(), &at(b"n"), -cost)?.to_string().into_bytes())
+                })())
             }
-            // Takes the name's key, and says what it held.
-            "take" => keys::take(&name_, b"").map(Option::unwrap_or_default).map_err(refused),
-            // Writes three keys under the name, then lists the first two.
-            "entries" => {
-                for rest in [&b"a"[..], b"b", b"c"] {
-                    keys::put(&name_, rest, rest).map_err(refused)?;
+            // The same on a typed map: the player is the first argument,
+            // the cost the second.
+            "stamina" => {
+                let player = call.text(0)?;
+                let cost = integer(&call, 1, 0);
+                let mut update = call.update();
+                let left = update.get(&stamina(), &player)?.unwrap_or(0);
+                if left < cost {
+                    return Err(Failed::with("not enough stamina"));
                 }
-                let listed = keys::entries(&name_, b"", None, 2).map_err(refused)?;
-                Ok(listed.into_iter().flat_map(|(rest, value)| [rest, value]).flatten().collect())
+                Ok(update.add(&stamina(), &player, -cost)?.to_string().into_bytes())
+            }
+            // Takes the prefix's key, and says what it held.
+            "take" => {
+                let mut update = call.update();
+                replied(update.remove(&raw(), &at(b"")).map(Option::unwrap_or_default))
+            }
+            // Writes three keys under the prefix, then lists the first two.
+            "entries" => {
+                let mut update = call.update();
+                replied((|| {
+                    for rest in [&b"a"[..], b"b", b"c"] {
+                        update.put(&raw(), &at(rest), &rest.to_vec())?;
+                    }
+                    let listed = update.range(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
+                    Ok(listed
+                        .into_iter()
+                        .flat_map(|(key, value)| [key.into_bytes(), value])
+                        .flatten()
+                        .collect())
+                })())
             }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {
-                keys::put(&name_, b"", b"lost").map_err(refused)?;
-                Err(b"failed on purpose".to_vec())
+                call.update().put(&raw(), &at(b""), &b"lost".to_vec())?;
+                Err(Failed::with("failed on purpose"))
             }
-            // Reads a name it does not declare.
-            "stray" => keys::get(b"elsewhere", b"").map(|_| Vec::new()).map_err(refused),
+            // Reads a key under no prefix it declares.
+            "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
             // The shard's clock.
-            "now" => Ok(clock::now().to_string().into_bytes()),
+            "now" => Ok(call.query().now().to_string().into_bytes()),
             // A NaN made at run time, as its bits.
             "nan" => {
                 let zero = core::hint::black_box(0.0_f64);
@@ -94,9 +148,9 @@ impl Guest for Procedures {
             },
             // Asks for more memory than a call may hold.
             "grow" => Ok(vec![0_u8; 64 << 20].into_iter().take(1).collect()),
-            _ => Err(b"no such procedure".to_vec()),
+            _ => Err(Failed::with("no such procedure")),
         }
     }
 }
 
-export!(Procedures);
+oleaph_procedure::procedures!(Guest);

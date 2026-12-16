@@ -1,13 +1,14 @@
 //! What each host call does on the call's session.
 //!
-//! A procedure reaches only the names its call declares, and writes only
-//! when the call may: what it may not do it is refused, and it writes
-//! nothing. What the shard cannot read stops the call ([`Unread`]).
+//! A procedure reaches only the keys under the prefixes its call
+//! declares, and writes only when the call may: what it may not do it is
+//! refused, and it writes nothing. What the shard cannot read stops the
+//! call ([`Unread`]).
 
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, Bounds, Call, Calling, Ends, Failure, Lives, Op, Unread, When, group,
+    Access, Answer, Bounds, Call, Calling, Ends, Failure, Lives, Op, Unread, When,
 };
 
 use crate::host::Refusal;
@@ -15,118 +16,95 @@ use crate::host::Refusal;
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
 
-/// The value `rest` of `name` holds.
+/// The value `key` holds.
 pub(crate) fn get(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    name: &[u8],
-    rest: &[u8],
+    key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    if let Err(refusal) = reaches(call, name, Reach::Read) {
+    if let Err(refusal) = reaches(call, key, Reach::Read) {
         return Ok(Err(refusal));
     }
-    session.value(&group::key(name, rest)).map(Ok)
+    session.value(key).map(Ok)
 }
 
-/// Sets `rest` of `name` to `value`, lasting: the value it held.
+/// Sets `key` to `value`, lasting: the value it held.
 pub(crate) fn put(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    name: &[u8],
-    rest: &[u8],
+    key: Vec<u8>,
     value: Vec<u8>,
 ) -> Served<Option<Vec<u8>>> {
     let op = Op::Put {
-        key: group::key(name, rest),
+        key,
         value,
         when: When::Always,
         lives: Lives::Ending(Ends::Never),
     };
-    run(session, call, name, &op).map(|ran| ran.map(held))
+    run(session, call, &op).map(|ran| ran.map(held))
 }
 
-/// Removes `rest` of `name`: the value it held.
+/// Removes `key`: the value it held.
 pub(crate) fn take(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    name: &[u8],
-    rest: &[u8],
+    key: Vec<u8>,
 ) -> Served<Option<Vec<u8>>> {
-    let op = Op::Take {
-        key: group::key(name, rest),
-    };
-    run(session, call, name, &op).map(|ran| ran.map(held))
+    run(session, call, &Op::Take { key }).map(|ran| ran.map(held))
 }
 
-/// Adds `by` to the integer `rest` of `name` holds: the sum.
+/// Adds `by` to the integer `key` holds: the sum.
 pub(crate) fn add(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    name: &[u8],
-    rest: &[u8],
+    key: Vec<u8>,
     by: i64,
 ) -> Served<i64> {
     let op = Op::Add {
-        key: group::key(name, rest),
+        key,
         by,
         within: Bounds::ANY,
     };
-    run(session, call, name, &op).map(|ran| ran.map(|sum| integer(&sum)))
+    run(session, call, &op).map(|ran| ran.map(|sum| integer(&sum)))
 }
 
-/// Keys of one name: from `start` up to `end`, or to the name's last,
-/// the first `limit` of them.
+/// Keys from `start` up to `end`, or past every key, the first `limit`
+/// of them.
 pub(crate) struct Within {
-    name: Vec<u8>,
     start: Vec<u8>,
     end: Option<Vec<u8>>,
     limit: u32,
 }
 
 impl Within {
-    /// The first `limit` keys of `name` from `start` up to `end`.
-    pub(crate) const fn new(
-        name: Vec<u8>,
-        start: Vec<u8>,
-        end: Option<Vec<u8>>,
-        limit: u32,
-    ) -> Self {
-        Self {
-            name,
-            start,
-            end,
-            limit,
-        }
+    /// The first `limit` keys from `start` up to `end`.
+    pub(crate) const fn new(start: Vec<u8>, end: Option<Vec<u8>>, limit: u32) -> Self {
+        Self { start, end, limit }
+    }
+
+    /// Where the keys end.
+    fn end(&self) -> Bound<&[u8]> {
+        self.end
+            .as_deref()
+            .map_or(Bound::Unbounded, Bound::Excluded)
     }
 }
 
-/// The keys `within` asks for, with their values: each as its rest.
+/// The keys `within` asks for, with their values.
 pub(crate) fn entries(
     session: &mut Calling<'_, '_>,
     call: &Call,
     within: &Within,
 ) -> Served<Vec<(Vec<u8>, Vec<u8>)>> {
-    let name = within.name.as_slice();
-    if let Err(refusal) = reaches(call, name, Reach::Read) {
-        return Ok(Err(refusal));
+    let start = Bound::Included(within.start.as_slice());
+    if !call.declares_between(start, within.end()) {
+        return Ok(Err(Refusal::Undeclared));
     }
-    let prefix = group::prefix(name);
-    let first = group::key(name, &within.start);
-    let past = within
-        .end
-        .as_ref()
-        .map_or_else(|| group::end(name), |end| group::key(name, end));
-    let keys = session.keys(
-        Bound::Included(&first),
-        Bound::Excluded(&past),
-        u64::from(within.limit),
-    )?;
+    let keys = session.keys(start, within.end(), u64::from(within.limit))?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
-        if let Some(value) = session.value(&key)?
-            && let Some(rest) = key.strip_prefix(prefix.as_slice())
-        {
-            entries.push((rest.to_vec(), value));
+        if let Some(value) = session.value(&key)? {
+            entries.push((key, value));
         }
     }
     Ok(Ok(entries))
@@ -139,9 +117,9 @@ enum Reach {
     Write,
 }
 
-/// Whether `call` lets a host call reach `name` so.
-fn reaches(call: &Call, name: &[u8], reach: Reach) -> Result<(), Refusal> {
-    if !call.keys().iter().any(|declared| declared == name) {
+/// Whether `call` lets a host call reach `key` so.
+fn reaches(call: &Call, key: &[u8], reach: Reach) -> Result<(), Refusal> {
+    if !call.declares(key) {
         return Err(Refusal::Undeclared);
     }
     match (reach, call.access()) {
@@ -150,9 +128,9 @@ fn reaches(call: &Call, name: &[u8], reach: Reach) -> Result<(), Refusal> {
     }
 }
 
-/// Runs `op`, which writes `name`, on the session.
-fn run(session: &mut Calling<'_, '_>, call: &Call, name: &[u8], op: &Op) -> Served<Answer> {
-    if let Err(refusal) = reaches(call, name, Reach::Write) {
+/// Runs `op`, which writes its key, on the session.
+fn run(session: &mut Calling<'_, '_>, call: &Call, op: &Op) -> Served<Answer> {
+    if let Err(refusal) = reaches(call, op.key(), Reach::Write) {
         return Ok(Err(refusal));
     }
     Ok(session.run(op)?.map_err(Refusal::from))

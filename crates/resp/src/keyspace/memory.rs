@@ -207,7 +207,8 @@ impl Keyspace for Memory {
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
         self.round();
         let mut held = self.keys.lock().clone();
-        let ran: Result<_, Infallible> = call.run(self.now(), &mut held);
+        // Its scripts are Lua: their bodies lie among the keys.
+        let ran: Result<_, Infallible> = call.run(self.now(), &mut held, None);
         let Ok(ran) = ran;
         let (reply, writes, strayed) = ran.map_err(Error::Refused)?.into_parts();
         if let Some(key) = strayed {

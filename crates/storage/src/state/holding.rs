@@ -93,7 +93,8 @@ impl<M: Medium> KvStateOn<M> {
     }
 
     /// Runs `call` at `version` on the newest values, with the process's
-    /// interpreter: its writes apply, with its body if it carries it,
+    /// interpreter: its writes apply, with its body if it carries it
+    /// (among the keys for a script, beside them for a Wasm component),
     /// unless a prepared transaction holds a key it may touch, it touched
     /// a key of no name it declares, or it failed, when it writes only its
     /// body. A held key comes first, as for a [`Script`].
@@ -104,16 +105,21 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let mut holding = &*self;
-        let ran = match call.run(self.clock.now(), &mut holding)? {
+        let kept = self.procedures.get(call.digest());
+        let ran = match call.run(self.clock.now(), &mut holding, kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
+        let keeps = ran.keeps().map(Box::<[u8]>::from);
         let (reply, writes, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
+        }
+        if let Some(body) = keeps {
+            self.procedures.keep(call.digest(), &body);
         }
         if !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;

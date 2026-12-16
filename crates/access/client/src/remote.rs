@@ -1374,9 +1374,7 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
     let moment = Deadline::of(SystemTime::now());
     let read = replica.read(|kv| unwritten_call(kv, &call, moment)).await;
     match read {
-        Ok(Ok(Some(outcome))) if holds_call(replica.shard().span(), &call) => {
-            Reply::Applied(outcome)
-        }
+        Ok(Ok(Some(outcome))) if call.fits(replica.shard().span()) => Reply::Applied(outcome),
         Ok(Ok(None)) => {
             // A call that carries its body writes the body, whatever the
             // script does.
@@ -1391,11 +1389,6 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
     }
 }
 
-/// Whether `span` holds every key `call` touches, and its body.
-fn holds_call(span: &Span, call: &oleaph_storage::Call) -> bool {
-    span.contains(&call.body_key()) && call.keys().iter().all(|key| span.contains(key))
-}
-
 /// What `call` comes to on `kv`'s newest values, judged at `moment` or
 /// later, if it writes nothing there: `None` when it would write, or
 /// `kv` holds a prepared transaction.
@@ -1408,15 +1401,19 @@ fn unwritten_call<M: Medium>(
         return Ok(None);
     }
     let mut holding = kv;
-    Ok(match call.run(moment.max(kv.now()), &mut holding)? {
-        Ok(ran) => match ran.into_parts() {
-            (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-            (reply, writes, None) if writes.is_empty() => Some(Outcome::Called {
-                at: kv.version(),
-                reply,
-            }),
-            (_, _, None) => None,
-        },
+    let kept = kv.procedure(call.digest());
+    Ok(match call.run(moment.max(kv.now()), &mut holding, kept)? {
+        Ok(ran) => {
+            let keeps = ran.keeps().is_some();
+            match ran.into_parts() {
+                (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+                (reply, writes, None) if writes.is_empty() && !keeps => Some(Outcome::Called {
+                    at: kv.version(),
+                    reply,
+                }),
+                (_, _, None) => None,
+            }
+        }
         Err(abort) => Some(Outcome::Aborted(abort)),
     })
 }

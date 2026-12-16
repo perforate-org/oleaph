@@ -57,6 +57,7 @@ const WATCHED: u8 = 11;
 const UNSCRIPTED: u8 = 12;
 const UNDECLARED: u8 = 13;
 const UNINTERPRETED: u8 = 14;
+const MISDIGESTED: u8 = 15;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -321,6 +322,14 @@ pub enum Abort {
     /// process was given no [`Interpret`](crate::Interpret).
     #[error("the shard runs no scripts of another language")]
     Uninterpreted,
+    /// A [`Command::Call`] of a Wasm component carried a body that is not
+    /// of its digest: the shard keeps bodies by digest for every later
+    /// call, so it ran nothing and keeps nothing. Running it again fails
+    /// the same way.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    #[error("the body the call carries is not of its digest")]
+    Misdigested,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -418,6 +427,7 @@ impl Abort {
             Self::Withheld => out.push(WITHHELD),
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
+            Self::Misdigested => out.push(MISDIGESTED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -463,6 +473,7 @@ impl Abort {
             WITHHELD => Self::Withheld,
             UNSCRIPTED => Self::Unscripted,
             UNINTERPRETED => Self::Uninterpreted,
+            MISDIGESTED => Self::Misdigested,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -651,8 +662,12 @@ mod tests {
                 .prop_map(|key| Abort::Failed(Failure::Taken(key))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::NotANumber(key))),
-            key.prop_map(Abort::Expiring),
+            key.clone().prop_map(Abort::Expiring),
+            key.prop_map(Abort::Undeclared),
             Just(Abort::Withheld),
+            Just(Abort::Unscripted),
+            Just(Abort::Uninterpreted),
+            Just(Abort::Misdigested),
         ]
     }
 

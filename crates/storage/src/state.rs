@@ -13,6 +13,8 @@ use oleaph_tree::{Checkpoints, TreeError};
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::call::Digest;
+use crate::command::kept::Procedures;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
@@ -96,6 +98,7 @@ pub struct KvStateOn<M> {
     retention: Retention,
     clock: Clock,
     locks: Locks,
+    procedures: Procedures,
     /// The version a reader holds readable past the retention, if one
     /// does: see [`KvState::hold`]. It is not part of the state, and is
     /// not encoded.
@@ -136,6 +139,7 @@ impl KvStateOn<AnyMedium> {
             retention: self.retention,
             clock: self.clock.clone(),
             locks: self.locks.clone(),
+            procedures: self.procedures.clone(),
             held: None,
             due: Due::Unknown,
         })
@@ -168,6 +172,7 @@ impl<M: Keys> KvStateOn<M> {
             retention,
             clock: Clock::new(),
             locks: Locks::EMPTY,
+            procedures: Procedures::EMPTY,
             held: None,
             due: Due::Unknown,
         }
@@ -182,6 +187,7 @@ impl<M: Keys> KvStateOn<M> {
             retention: self.retention,
             clock: self.clock,
             locks: self.locks,
+            procedures: self.procedures,
             held: self.held,
             due: self.due,
         }
@@ -207,6 +213,7 @@ impl<M: Keys> KvStateOn<M> {
             retention: self.retention,
             clock: self.clock.clone(),
             locks: self.locks.clone(),
+            procedures: self.procedures.clone(),
             held: None,
             due: Due::Unknown,
         })
@@ -559,6 +566,7 @@ impl<M: Keys> KvStateOn<M> {
             retention: self.retention,
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
+            procedures: self.procedures.clone(),
             held: None,
             due: self.due.split_off(at),
         })
@@ -850,6 +858,13 @@ impl<M: Keys> KvStateOn<M> {
         self.clock.now()
     }
 
+    /// The body of the Wasm component of `digest`, if a call that ran here
+    /// carried it.
+    #[must_use]
+    pub fn procedure(&self, digest: Digest) -> Option<&[u8]> {
+        self.procedures.get(digest)
+    }
+
     /// The moment the version `marked` was made at, if the state keeps it
     /// as a mark: the clock moved on before it, and a read of a version
     /// still readable may need it. Versions from a mark to the next were
@@ -993,7 +1008,7 @@ impl<M: Keys> KvStateOn<M> {
     /// ```text
     /// retention u64 | version u64 | clock | keys u64
     /// (key | versions u32 | (version u64 | tag u8 | value?)*)*
-    /// locks
+    /// locks | procedures
     /// ```
     ///
     /// keys in order and each key's versions oldest first; tag 1 carries a
@@ -1001,7 +1016,8 @@ impl<M: Keys> KvStateOn<M> {
     /// tag 0 marks a removal. The clock is the moment the last command
     /// applied at, `u64`, then the marked versions and their moments,
     /// `count u32 | (version u64 | moment u64)*`. The locks are the
-    /// prepared transactions and the decisions.
+    /// prepared transactions and the decisions, and the procedures the
+    /// bodies of the Wasm components its calls ran.
     ///
     /// # Errors
     ///
@@ -1016,7 +1032,8 @@ impl<M: Keys> KvStateOn<M> {
             let (key, history) = record.map_err(io::Error::other)?;
             put_record(out, &key, &history)?;
         }
-        self.locks.encode(out)
+        self.locks.encode(out)?;
+        self.procedures.encode(out)
     }
 
     /// Reads a state written by [`KvState::encode`] off the front of
@@ -1045,6 +1062,7 @@ impl<M: Keys> KvStateOn<M> {
             state.append(&mut last, key, history).sure()?;
         }
         state.locks = Locks::decode(reader, version)?;
+        state.procedures = Procedures::decode(reader)?;
         Ok(state)
     }
 
@@ -1088,7 +1106,7 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Writes all of the state but its keys: `retention u64 | version u64
-    /// | clock | locks`, as [`KvState::encode`] writes them.
+    /// | clock | locks | procedures`, as [`KvState::encode`] writes them.
     ///
     /// # Errors
     ///
@@ -1097,7 +1115,8 @@ impl<M: Keys> KvStateOn<M> {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
         self.clock.encode(out)?;
-        self.locks.encode(out)
+        self.locks.encode(out)?;
+        self.procedures.encode(out)
     }
 
     /// The state whose head [`KvState::encode_head`] wrote, over `keys`
@@ -1108,13 +1127,14 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the head does not decode.
     pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
-        let (retention, version, clock, locks) = read_head(head)?;
+        let (retention, version, clock, locks, procedures) = read_head(head)?;
         Ok(Self {
             keys,
             version,
             retention,
             clock,
             locks,
+            procedures,
             held: None,
             due: Due::Unknown,
         })
@@ -1136,6 +1156,7 @@ impl<M: Keys> KvStateOn<M> {
         self.retention = state.retention;
         self.clock = state.clock;
         self.locks = state.locks;
+        self.procedures = state.procedures;
         self.held = None;
         self.due = Due::Unknown;
         Ok(())
@@ -1292,12 +1313,16 @@ impl<M: Keys> KvStateOn<M> {
 
 /// Reads a head [`KvState::encode_head`] wrote: the retention, the
 /// version, the clock and the locks.
-fn read_head(head: &mut Reader<'_>) -> Result<(Retention, Version, Clock, Locks), DecodeError> {
+/// What [`KvState::encode_head`] writes.
+type Head = (Retention, Version, Clock, Locks, Procedures);
+
+fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
     let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
     let version = Version::new(head.read()?);
     let clock = Clock::decode(head, version)?;
     let locks = Locks::decode(head, version)?;
-    Ok((Retention::new(retention), version, clock, locks))
+    let procedures = Procedures::decode(head)?;
+    Ok((Retention::new(retention), version, clock, locks, procedures))
 }
 
 /// Writes one key's record as [`KvState::encode`] writes it: the length

@@ -33,18 +33,18 @@ struct Bell {
 
 /// The keys from the first a write touched to its last.
 #[derive(Debug)]
-pub(crate) struct Touched(Option<(Vec<u8>, Vec<u8>)>);
+pub(crate) struct Touched(Option<(Vec<u8>, Option<Vec<u8>>)>);
 
 impl Touched {
     /// The keys `reach` spans, if any.
     pub(crate) fn of(reach: Option<Reach<'_>>) -> Self {
-        Self(reach.map(|reach| (reach.first().to_vec(), reach.last().to_vec())))
+        Self(reach.map(|reach| (reach.first().to_vec(), reach.last().map(<[u8]>::to_vec))))
     }
 
     fn holds(&self, key: &[u8]) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|(first, last)| first.as_slice() <= key && key <= last.as_slice())
+        self.0.as_ref().is_some_and(|(first, last)| {
+            first.as_slice() <= key && last.as_ref().is_none_or(|last| key <= last.as_slice())
+        })
     }
 }
 
