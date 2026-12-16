@@ -6,3 +6,10 @@ reason = """paste is unmaintained (informational, no fix exists), not vulnerable
 build-time proc-macro that tokenizers 0.22 pulls in through glev-infer (oleaph-infer).
 tokenizers 1.0 drops it but has no token offsets yet, which Gleaph's passage splitter needs;
 move to 1.x and drop this entry once offsets are back."""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0173"
+reason = """proc-macro-error2 is unmaintained (informational, no fix exists), not vulnerable. It is
+a build-time proc-macro that hax-lib-macros 0.3 pulls in through libcrux-ml-dsa (oleaph-crypto
+signs ML-DSA with it); none of its code is in a binary. hax-lib 0.5 exists, but libcrux 0.0.13,
+the newest, still asks for 0.3; drop this entry once libcrux moves on."""
