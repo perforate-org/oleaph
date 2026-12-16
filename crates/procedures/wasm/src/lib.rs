@@ -1,7 +1,7 @@
 //! Wasm procedures: components of the `oleaph:db` world (`wit/db.wit`),
 //! run as a shard applies a call, alike on every replica.
 //!
-//! A call names a procedure of a component ([`Callee::Wasm`]) and the
+//! A call names a procedure of a component ([`Callee::Wasm`](oleaph_storage::Callee::Wasm)) and the
 //! names of the keys it touches. Each call runs in a new instance, so a
 //! procedure keeps nothing between calls but what it writes, and every
 //! replica comes to the same:
