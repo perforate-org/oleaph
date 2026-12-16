@@ -11,7 +11,8 @@ use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use oleaph_bft::{Change, Entries, Epoch, Track};
+use oleaph_bft::dag::Track;
+use oleaph_bft::{Change, Entries, Epoch};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Ceiling, ShardId};
 use oleaph_storage::{Command, KvState, Span, Version, WriteBatch};

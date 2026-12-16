@@ -45,9 +45,9 @@ use oleaph_storage::{
 use super::imports::{ImportId, Imports, moment};
 use super::terms::Terms;
 use crate::attest::Warrant;
-use crate::chain::block::IngressId;
 use crate::checkpoint::Milestone;
 use crate::committee::Vouchers;
+use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
 use crate::view::Time;
@@ -987,12 +987,11 @@ mod tests {
     use std::ops::Bound;
 
     use super::{Keys, Proof, StateTree, Unproved, moment_label};
-    use crate::chain::block::Block;
-    use crate::chain::vote::Justify;
+    use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
-    use crate::view::{Rank, Time, View};
+    use crate::view::Time;
 
     /// `batch` as a block's command, from the tests' client, with nonce
     /// `nonce`.
@@ -1001,13 +1000,8 @@ mod tests {
         order(&ingress(100, nonce, encoded.payload().to_vec()))
     }
 
-    fn block(view: u64, commands: Vec<Vec<u8>>) -> Block {
-        Block::new(
-            (View::new(view), Rank::TOP),
-            Justify::Genesis,
-            Time::new(view),
-            commands,
-        )
+    fn block(view: u64, commands: Vec<Vec<u8>>) -> Tick {
+        Tick::at(Time::new(view), commands)
     }
 
     /// The key `key` alone.
@@ -1069,7 +1063,7 @@ mod tests {
 
     /// A block at `seconds` seconds after the epoch, of `batches`, each
     /// a command that expires a second later.
-    fn at_second(view: u64, seconds: u64, batches: Vec<WriteBatch>) -> Block {
+    fn at_second(view: u64, seconds: u64, batches: Vec<WriteBatch>) -> Tick {
         let nanos = |whole: u64| whole.saturating_mul(1_000_000_000);
         let commands = batches
             .into_iter()
@@ -1081,12 +1075,7 @@ mod tests {
                 order(&ingress(expiry, nonce, encoded.payload().to_vec()))
             })
             .collect();
-        Block::new(
-            (View::new(view), Rank::TOP),
-            Justify::Genesis,
-            Time::new(nanos(seconds)),
-            commands,
-        )
+        Tick::at(Time::new(nanos(seconds)), commands)
     }
 
     #[test]

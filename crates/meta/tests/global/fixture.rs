@@ -8,9 +8,8 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use oleaph_bft::{
-    Attestation, Block, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress,
-    Justify, Ledger, Listed, Nonce, Order, Rank, Settled, Signatures, SignedIngress,
-    StateCertificate, Time, View, Vouchers,
+    Attestation, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger,
+    Listed, Nonce, Order, Settled, Signatures, SignedIngress, StateCertificate, Time, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 
@@ -136,13 +135,7 @@ pub(crate) fn settle(
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
     let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
     let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
-    let block = Block::new(
-        (View::new(view), Rank::TOP),
-        Justify::Genesis,
-        Time::ZERO,
-        vec![order],
-    );
-    let mut settled = ledger.apply(&block, vouchers);
+    let mut settled = ledger.advance(Time::ZERO, [order.as_slice()], vouchers);
     assert_eq!(settled.len(), 1, "one command");
     settled.pop().unwrap()
 }

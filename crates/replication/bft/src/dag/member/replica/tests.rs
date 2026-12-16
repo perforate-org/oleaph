@@ -24,19 +24,19 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::{Host, LONGEST_WAIT, Replica};
-use crate::chain::block::{Order, SignedIngress};
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Vouchers,
 };
-use crate::core::Pace;
 use crate::dag::{Config, Depth, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
+use crate::order::{Order, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Ledger,
     Listed, Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
 };
+use crate::view::Pace;
 use crate::view::{Epoch, Time};
 
 const BEAT: Duration = Duration::from_nanos(8);

@@ -1,20 +1,13 @@
-//! What the decided blocks of an epoch record beyond the shard's state:
-//! whose turns to lead they show kept and missed ([`Schedule`]), and the
-//! members' endorsements of a committee change, and of a split of the
-//! shard's span, they hold.
+//! The members' endorsements that the commands of an epoch hold: of a
+//! committee change, and of a split of the shard's span.
 //!
-//! A member endorses a change through the blocks themselves, with an
+//! A member endorses a change through the commands themselves, with an
 //! [`Order::Endorse`], so that no one has to carry the signatures from
-//! member to member: the core keeps each member's latest endorsement, and
-//! once a quorum endorse one change, offers the change with their
-//! signatures as an [`Order::Change`], which ends the epoch as any other
-//! does. Every replica that decided the same blocks, or took the same
-//! checkpoint, gathered the same endorsements, so each offers the same
-//! bytes.
-//!
-//! The decided blocks also introduce the members' LMS keys
-//! ([`Order::Introduce`]), which the annals keep, so that a checkpoint
-//! carries them.
+//! member to member: every member keeps each member's latest endorsement,
+//! and once a quorum endorse one change, offers the change with their
+//! signatures as an [`Order::Change`], which ends the epoch. Every replica
+//! that ran the same commands, or took the same checkpoint, gathered the
+//! same endorsements, so each offers the same bytes.
 //!
 //! A split, an [`Order::Divide`], the committee does not make itself: the
 //! registry does, once a member registers the split with the signatures
@@ -25,96 +18,29 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::lms;
 
-use super::schedule::{Schedule, Track};
-use crate::chain::block::{Block, Order};
-use crate::chain::vote::Introductions;
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures,
 };
-use crate::view::{Epoch, View};
+use crate::order::Order;
+use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
-/// What the decided blocks of an epoch record: the turns on record, and
-/// each member's latest endorsement of a change to the committee, and of
-/// a split of the shard's span.
+/// What the commands of an epoch record beyond the shard's state: each
+/// member's latest endorsement of a change to the committee, and of a
+/// split of the shard's span.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Annals {
-    schedule: Schedule,
     /// Each member's latest endorsement, of the change it endorses.
     endorsed: Latest<Change>,
     /// Each member's latest endorsement, of the split it endorses.
     divided: Latest<Division>,
-    /// The LMS keys the decided blocks introduce.
-    introduced: Introductions,
 }
 
 /// Each member's latest endorsement, of what it endorses.
 type Latest<T> = BTreeMap<NodeId, (T, Endorsement)>;
 
 impl Annals {
-    /// The proposers of `view` in `committee` by rank, as
-    /// [`Schedule::ranking`] draws them.
-    #[must_use]
-    pub fn ranking(&self, committee: &Committee, view: View) -> Ranking {
-        self.schedule.ranking(committee, view)
-    }
-
-    /// The proposers of `view` in `committee` by rank, once
-    /// `undecided`, the blocks after the decided ones in order, are on
-    /// record too, as blocks of `epoch` that `committee` decides in
-    /// `domain`.
-    #[must_use]
-    pub fn ranking_after<'a>(
-        &self,
-        (committee, domain, epoch): (&Committee, Domain, Epoch),
-        view: View,
-        undecided: impl IntoIterator<Item = &'a Block>,
-    ) -> Ranking {
-        let mut annals = self.clone();
-        for block in undecided {
-            annals.record(committee, domain, epoch, block);
-        }
-        annals.ranking(committee, view)
-    }
-
-    /// Each member's own last turns on record, by member.
-    #[must_use]
-    pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {
-        self.schedule.tracks()
-    }
-
-    /// Records `block`, the next decided block of the epoch `epoch`, whose
-    /// `committee` decides in `domain`: the turns it shows, and the
-    /// endorsements it holds of a change that starts the epoch after, and
-    /// of a split, each by a member, in place of the member's last of its
-    /// kind, and the proofs it holds that members equivocated. It takes no
-    /// other: one that does not verify, a faulty leader
-    /// proposed.
-    pub fn record(&mut self, committee: &Committee, domain: Domain, epoch: Epoch, block: &Block) {
-        self.schedule.record(committee, block);
-        for command in block.commands() {
-            self.consent(committee, domain, epoch, command);
-            match Order::decode(command) {
-                Ok(Order::Introduce(introduction))
-                    if introduction.verify(committee, domain).is_ok() =>
-                {
-                    self.introduced.decide(&introduction);
-                }
-                Ok(Order::Equivocate(equivocation))
-                    if equivocation
-                        .verify(committee, &self.introduced, domain)
-                        .is_ok() =>
-                {
-                    let exposed = (equivocation.view(), equivocation.proposer());
-                    self.schedule.expose(committee, block.view(), exposed);
-                }
-                Ok(_) | Err(_) => {}
-            }
-        }
-    }
-
     /// Records the endorsement `command` holds, if it is one a member
     /// of `committee` signed in `domain`, of a change that starts the
     /// epoch after `epoch` or of a split, in place of the member's last
@@ -207,19 +133,6 @@ impl Annals {
             .is_some_and(|(divided, _)| divided == division)
     }
 
-    /// The LMS keys the decided blocks introduce.
-    #[must_use]
-    pub const fn introduced(&self) -> &Introductions {
-        &self.introduced
-    }
-
-    /// Whether a decided block introduces `node`'s key of `root` from
-    /// `since`.
-    #[must_use]
-    pub fn introduces(&self, node: NodeId, since: View, root: &lms::Public) -> bool {
-        self.introduced.introduces(node, since, root)
-    }
-
     /// Whether `member`'s latest endorsement on record is of `change`.
     #[must_use]
     pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
@@ -228,18 +141,16 @@ impl Annals {
             .is_some_and(|(endorsed, _)| endorsed == change)
     }
 
-    /// Writes the turns on record, then the count of endorsements of a
-    /// change, `u32`, and each change and its endorsement, in signer
-    /// order; then the splits' likewise; then the keys introduced.
+    /// Writes the count of endorsements of a change, `u32`, and each
+    /// change and its endorsement, in signer order; then the splits'
+    /// likewise.
     ///
     /// # Errors
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.schedule.encode(out)?;
         put_latest(out, &self.endorsed, Change::encode)?;
-        put_latest(out, &self.divided, Division::encode)?;
-        self.introduced.encode(out)
+        put_latest(out, &self.divided, Division::encode)
     }
 
     /// Reads what [`Annals::encode`] wrote.
@@ -250,10 +161,8 @@ impl Annals {
     /// are out of order or repeat.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            schedule: Schedule::decode(reader)?,
             endorsed: read_latest(reader, Change::decode)?,
             divided: read_latest(reader, Division::decode)?,
-            introduced: Introductions::decode(reader)?,
         })
     }
 }
@@ -324,18 +233,14 @@ fn read_latest<T>(
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
-
-    use super::Annals;
-    use crate::chain::block::{Block, Order};
     use oleaph_shard::{Shard, ShardId};
     use oleaph_storage::{End, NamespaceId, Span};
 
-    use crate::chain::evidence::Equivocation;
-    use crate::chain::vote::{BlockId, Introduction, Justify, Seal};
+    use super::Annals;
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
-    use crate::core::schedule::LAG;
-    use crate::fixture::{DOMAIN, change_to, committee, key, mint};
-    use crate::view::{Epoch, View};
+    use crate::fixture::{DOMAIN, change_to, committee, key};
+    use crate::order::Order;
+    use crate::view::Epoch;
 
     /// The change to a committee of `members` in `epoch`.
     fn change(epoch: u64, members: &[u64]) -> Change {
@@ -367,10 +272,11 @@ mod tests {
         Division::new(ShardId::new(7), oleaph_shard::Epoch::ZERO, at)
     }
 
-    /// `annals` after a decided block in `view` that holds `commands`.
-    fn recorded(annals: &mut Annals, view: u64, commands: Vec<Vec<u8>>) {
-        let block = Block::untimed(View::new(view), Justify::Genesis, commands);
-        annals.record(&committee(), DOMAIN, Epoch::FIRST, &block);
+    /// `annals` after `commands` ran in the first epoch.
+    fn recorded(annals: &mut Annals, commands: &[Vec<u8>]) {
+        for command in commands {
+            annals.consent(&committee(), DOMAIN, Epoch::FIRST, command);
+        }
     }
 
     #[test]
@@ -379,8 +285,7 @@ mod tests {
         let mut annals = Annals::default();
         recorded(
             &mut annals,
-            1,
-            vec![
+            &[
                 endorse(1, 1, DOMAIN, &ends),
                 endorse(2, 2, DOMAIN, &ends),
                 endorse(3, 3, DOMAIN, &other),
@@ -389,8 +294,7 @@ mod tests {
         assert_eq!(annals.endorsed(&committee()), None, "two of each");
         recorded(
             &mut annals,
-            2,
-            vec![
+            &[
                 // Not the next epoch, not its signer's, not a member's, or
                 // not in the epoch's domain: none counts.
                 endorse(4, 4, DOMAIN, &change(2, &[1, 2, 3])),
@@ -401,13 +305,13 @@ mod tests {
             ],
         );
         assert_eq!(annals.endorsed(&committee()), None, "still two");
-        recorded(&mut annals, 3, vec![endorse(3, 3, DOMAIN, &ends)]);
+        recorded(&mut annals, &[endorse(3, 3, DOMAIN, &ends)]);
         assert_eq!(
             annals.endorsed(&committee()),
             Some(change_to(1, &[1, 2, 3])),
             "node 3's latest makes three"
         );
-        recorded(&mut annals, 4, vec![endorse(1, 1, DOMAIN, &other)]);
+        recorded(&mut annals, &[endorse(1, 1, DOMAIN, &other)]);
         assert_eq!(
             annals.endorsed(&committee()),
             None,
@@ -424,8 +328,7 @@ mod tests {
         let mut annals = Annals::default();
         recorded(
             &mut annals,
-            1,
-            vec![
+            &[
                 divide(1, 1, DOMAIN, &at_m),
                 divide(2, 2, DOMAIN, &at_m),
                 divide(3, 3, DOMAIN, &at_n),
@@ -440,20 +343,19 @@ mod tests {
         assert_eq!(annals.divided(&committee(), &seven), None, "two and one");
         assert_eq!(annals.endorsed(&committee()), None, "no change");
         assert_eq!(annals.division(&seven), Some(at_m.clone()), "the most");
-        recorded(&mut annals, 2, vec![divide(2, 2, DOMAIN, &at_n)]);
+        recorded(&mut annals, &[divide(2, 2, DOMAIN, &at_n)]);
         assert_eq!(
             annals.division(&seven),
             Some(at_n.clone()),
             "the most again"
         );
-        recorded(&mut annals, 3, vec![divide(3, 3, DOMAIN, &division("o"))]);
+        recorded(&mut annals, &[divide(3, 3, DOMAIN, &division("o"))]);
         assert_eq!(annals.division(&seven), Some(at_m.clone()), "the least key");
         recorded(
             &mut annals,
-            4,
-            vec![divide(1, 1, DOMAIN, &at_m), divide(2, 2, DOMAIN, &at_m)],
+            &[divide(1, 1, DOMAIN, &at_m), divide(2, 2, DOMAIN, &at_m)],
         );
-        recorded(&mut annals, 5, vec![divide(3, 3, DOMAIN, &at_m)]);
+        recorded(&mut annals, &[divide(3, 3, DOMAIN, &at_m)]);
         let signatures = [1, 2, 3].map(|node| {
             let statement = at_m.statement(DOMAIN);
             (NodeId::new(node), key(node).sign(&statement))
@@ -487,93 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn a_decided_introduction_is_kept_only_if_its_member_signed_it() {
-        let root = mint(2)
-            .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
-            .public();
-        let introduce = |signer: u64, domain: Domain| {
-            let introduction = Introduction::sign(
-                &key(signer),
-                domain,
-                NodeId::new(2),
-                View::new(4),
-                root.clone(),
-            );
-            Order::Introduce(introduction).encode()
-        };
-        let mut annals = Annals::default();
-        let other = Domain::new([9; 32]);
-        recorded(
-            &mut annals,
-            1,
-            vec![introduce(3, DOMAIN), introduce(2, other)],
-        );
-        assert!(
-            !annals.introduces(NodeId::new(2), View::new(4), &root),
-            "signed by another, or in another domain"
-        );
-        recorded(&mut annals, 2, vec![introduce(2, DOMAIN)]);
-        assert!(
-            annals.introduces(NodeId::new(2), View::new(4), &root),
-            "its own"
-        );
-    }
-
-    #[test]
-    fn a_decided_proof_of_equivocation_counts_only_if_it_verifies() {
-        let proof = |signer: u64, domain: Domain| {
-            let sealed = |id: u8| {
-                let block = BlockId::new([id; 32]);
-                let seal = Seal::sign(&key(signer), domain, NodeId::new(2), (View::new(1), block));
-                (block, seal)
-            };
-            let proof = Equivocation::new(View::new(1), sealed(1), sealed(2)).unwrap();
-            Order::Equivocate(proof).encode()
-        };
-        let misses = |annals: &Annals| {
-            annals
-                .tracks()
-                .get(&NodeId::new(2))
-                .map_or(0, |track| track.missed())
-        };
-        let mut annals = Annals::default();
-        recorded(&mut annals, 2, vec![]);
-        let before = misses(&annals);
-        let other = Domain::new([9; 32]);
-        recorded(&mut annals, 3, vec![proof(3, DOMAIN), proof(2, other)]);
-        assert_eq!(misses(&annals), before, "signed by another, or elsewhere");
-        let undecided = Block::untimed(View::new(4), Justify::Genesis, vec![proof(2, DOMAIN)]);
-        let later = View::new(4 + LAG + 1);
-        let ranked =
-            annals.ranking_after((&committee(), DOMAIN, Epoch::FIRST), later, [&undecided]);
-        assert_eq!(
-            ranked.of(NodeId::new(2)),
-            None,
-            "an undecided block counts too"
-        );
-        assert!(
-            annals
-                .ranking(&committee(), later)
-                .of(NodeId::new(2))
-                .is_some()
-        );
-        annals.record(&committee(), DOMAIN, Epoch::FIRST, &undecided);
-        assert_eq!(misses(&annals), before + 1, "its own");
-        assert_eq!(
-            annals.ranking(&committee(), later),
-            ranked,
-            "alike once decided"
-        );
-    }
-
-    #[test]
     fn annals_round_trip() {
         let mut annals = Annals::default();
         let ends = change(1, &[1, 2, 3]);
         recorded(
             &mut annals,
-            1,
-            vec![
+            &[
                 endorse(2, 2, DOMAIN, &ends),
                 endorse(1, 1, DOMAIN, &ends),
                 divide(3, 3, DOMAIN, &division("m")),
@@ -587,9 +408,6 @@ mod tests {
 
         // Node 2's endorsement written before node 1's.
         let mut swapped = Vec::new();
-        let mut schedule = Vec::new();
-        annals.schedule.encode(&mut schedule).unwrap();
-        swapped.extend_from_slice(&schedule);
         swapped.extend_from_slice(&2_u32.to_le_bytes());
         for (change, endorsement) in annals.endorsed.values().rev() {
             change.encode(&mut swapped).unwrap();

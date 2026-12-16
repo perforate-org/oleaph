@@ -35,11 +35,9 @@ use oleaph_wal::{disk, sync_dir};
 use super::imports::Imports;
 use super::receipts::Receipts;
 use super::terms::Terms;
-use crate::chain::vote::BlockId;
-use crate::checkpoint::{
-    Checkpoint, CheckpointCertificate, ChunkHash, Framed, Height, Manifest, Milestone,
-};
-use crate::core::Annals;
+use crate::checkpoint::BlockId;
+use crate::checkpoint::{Checkpoint, ChunkHash, Framed, Height, Manifest, Milestone};
+use crate::replica::Annals;
 use crate::view::View;
 
 const SUFFIX: &str = ".state";
@@ -319,23 +317,6 @@ impl States {
         })
     }
 
-    /// The state `certificate` certifies, framed.
-    ///
-    /// # Errors
-    ///
-    /// When it was not kept, or the store holds another state.
-    pub(crate) fn load(&self, certificate: &CheckpointCertificate) -> io::Result<Vec<u8>> {
-        let path = self.path(certificate.height());
-        let manifest = self.manifest(certificate.height())?;
-        if manifest.root() != certificate.root() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}: not the state the committee certified", path.display()),
-            ));
-        }
-        self.framed(&path, &manifest)
-    }
-
     /// The newest state kept, framed, with its height: none when none
     /// was kept.
     ///
@@ -553,12 +534,6 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
-    /// Whether the state is written, or failed to be: [`Writing::finish`]
-    /// then waits no longer.
-    pub(crate) fn is_done(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
-    }
-
     /// Waits for the state to be written, and returns the checkpoint that
     /// names it.
     ///
@@ -717,7 +692,6 @@ impl Depot {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
@@ -725,9 +699,9 @@ mod tests {
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::{Depot, Height, Piece, Snapshot, States, decode, name, parse};
-    use crate::chain::vote::BlockId;
-    use crate::checkpoint::{CheckpointCertificate, ChunkHash};
-    use crate::core::Annals;
+    use crate::checkpoint::BlockId;
+    use crate::checkpoint::ChunkHash;
+    use crate::replica::Annals;
     use crate::replica::terms::Terms;
     use crate::view::View;
 
@@ -827,9 +801,9 @@ mod tests {
             "not held"
         );
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
-        let certified = CheckpointCertificate::new(checkpoint, BTreeMap::new());
-        let ((loaded, ..), _) = decode(&states.load(&certified).unwrap()).unwrap();
-        assert_eq!(loaded, state, "loads whole");
+        let (height, framed) = states.newest().unwrap().unwrap();
+        let ((loaded, ..), _) = decode(&framed).unwrap();
+        assert_eq!((height, loaded), (Height::new(3), state), "loads whole");
     }
 
     #[test]
@@ -911,9 +885,6 @@ mod tests {
         let taken = snapshot(5, &state(100_000));
         let root = taken.checkpoint().root();
         let writing = states.keep_behind(taken).unwrap();
-        // Writing and syncing megabytes takes the thread far longer than
-        // coming back here.
-        assert!(!writing.is_done(), "still writing");
         drop(writing);
         let manifest = states.manifest(Height::new(5)).unwrap();
         assert_eq!(manifest.root(), root, "written");

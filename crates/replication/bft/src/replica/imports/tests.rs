@@ -1,5 +1,5 @@
 use oleaph_storage::Sure as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use oleaph_codec::Reader;
@@ -13,16 +13,15 @@ use proptest::prelude::*;
 use oleaph_storage::{Outline, PartDigest};
 
 use super::{Asking, ImportId, ImportStep, Imports, Joining, Landing, Opening, Unimported};
-use crate::chain::block::{Block, Ingress, Nonce, Order, SignedIngress};
-use crate::chain::vote::Justify;
-use crate::checkpoint::CheckpointCertificate;
-use crate::core::Annals;
+use crate::fixture::Tick;
 use crate::fixture::{caller, client, vouchers};
+use crate::order::{Ingress, Nonce, Order, SignedIngress};
+use crate::replica::Annals;
 use crate::replica::feeds::Feed;
 use crate::replica::receipts::{Lookup, Receipt};
 use crate::replica::terms::{Setting, Terms};
 use crate::replica::{Ledger, Settled, Writers};
-use crate::view::{Rank, Time, View};
+use crate::view::Time;
 
 /// The deadline of the tests' imports.
 const DEADLINE: Time = Time::new(1_000);
@@ -103,12 +102,7 @@ fn steps(ledger: &mut Ledger, view: u64, time: u64, steps: &[ImportStep]) -> Vec
         .zip(u8::try_from(view.checked_mul(16).unwrap()).unwrap()..)
         .map(|(step, nonce)| signed(&shard, 0, nonce, step))
         .collect();
-    let block = Block::new(
-        (View::new(view), Rank::TOP),
-        Justify::Genesis,
-        Time::new(time),
-        orders,
-    );
+    let block = Tick::at(Time::new(time), orders);
     ledger.apply(&block, &vouchers())
 }
 
@@ -176,10 +170,7 @@ fn an_import_lands_whole_at_one_version() {
         "sealed once"
     );
     let first = signed(ledger.shard(), 0, 16, &taken[0]);
-    let _again = ledger.apply(
-        &Block::untimed(View::new(4), Justify::Genesis, vec![first]),
-        &vouchers(),
-    );
+    let _again = ledger.apply(&Tick::untimed(vec![first]), &vouchers());
     let ingress = Ingress::new(
         EXPIRY,
         Nonce::new([16; 16]),
@@ -282,7 +273,7 @@ fn only_an_operator_a_feed_lets_in_opens_an_import_and_only_inside_it() {
     );
     let shard = ledger.shard().clone();
     let theirs = signed(&shard, 1, 1, &open(4, span("b", "c")));
-    let block = Block::untimed(View::new(2), Justify::Genesis, vec![theirs]);
+    let block = Tick::untimed(vec![theirs]);
     assert_eq!(
         ledger.apply(&block, &vouchers()),
         [Settled::Unimported(Unimported::Unfed)],
@@ -331,7 +322,7 @@ fn steps_out_of_turn_are_refused() {
     );
     let shard = ledger.shard().clone();
     let theirs = signed(&shard, 2, 1, &ImportStep::Abandon(id));
-    let block = Block::untimed(View::new(2), Justify::Genesis, vec![theirs]);
+    let block = Tick::untimed(vec![theirs]);
     assert_eq!(
         ledger.apply(&block, &vouchers()),
         [refused(Unimported::Unknown)],
@@ -436,7 +427,7 @@ fn a_ruled_shard_takes_no_import() {
         [Settled::Unimported(Unimported::Ruled)]
     );
     let garbled = signed_bytes(ledger.shard(), 0, 99, b"garbage".to_vec());
-    let block = Block::untimed(View::new(2), Justify::Genesis, vec![garbled]);
+    let block = Tick::untimed(vec![garbled]);
     assert_eq!(ledger.apply(&block, &vouchers()), [Settled::Garbled]);
 }
 
@@ -597,12 +588,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     let commit = settle(id, Decision::Commit);
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
-    let block = Block::new(
-        (View::new(6), Rank::TOP),
-        Justify::Genesis,
-        Time::new(DEADLINE.get() + 1),
-        vec![foreign],
-    );
+    let block = Tick::at(Time::new(DEADLINE.get() + 1), vec![foreign]);
     assert_eq!(
         ledger.apply(&block, &vouchers()),
         [Settled::Unimported(Unimported::Unknown)],
@@ -766,13 +752,9 @@ fn decision(txn: u128, decision: oleaph_storage::Decision) -> Command {
     Command::Decide(decide)
 }
 
-fn block(view: u64, time: u64, orders: Vec<Vec<u8>>) -> Block {
-    Block::new(
-        (View::new(view), Rank::TOP),
-        Justify::Genesis,
-        Time::new(time),
-        orders,
-    )
+/// `orders`, decided at `time`.
+fn block(time: u64, orders: Vec<Vec<u8>>) -> Tick {
+    Tick::at(Time::new(time), orders)
 }
 
 #[test]
@@ -794,7 +776,7 @@ fn a_ready_import_decided_another_way_closes() {
     );
     let shard = ledger.shard().clone();
     let order = command_by(&shard, 3, 1, &Command::Decide(abort));
-    let decided = ledger.apply(&block(3, 0, vec![order]), &vouchers());
+    let decided = ledger.apply(&block(0, vec![order]), &vouchers());
     assert!(
         matches!(
             decided[..],
@@ -846,7 +828,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         .encode()
     };
     let both = vec![by_client(1, &prepare), by_client(2, &elsewhere)];
-    let prepared = ledger.apply(&block(1, 0, both), &vouchers());
+    let prepared = ledger.apply(&block(0, both), &vouchers());
     assert!(
         matches!(
             prepared[..],
@@ -861,7 +843,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
     let early = command_by(&shard, 3, 1, &abort);
     assert!(
         matches!(
-            ledger.apply(&block(2, 0, vec![early]), &vouchers())[..],
+            ledger.apply(&block(0, vec![early]), &vouchers())[..],
             [Settled::Forbidden(_)]
         ),
         "not before the deadline"
@@ -875,7 +857,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         Decision::Abort,
     );
     let not_here = command_by(&shard, 3, 5, &Command::Decide(decide));
-    let applied = ledger.apply(&block(3, LATE, vec![commit, late, not_here]), &vouchers());
+    let applied = ledger.apply(&block(LATE, vec![commit, late, not_here]), &vouchers());
     assert!(
         matches!(
             applied[..],
@@ -890,7 +872,7 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
     assert_eq!(ledger.kv().decided(TxnId::new(7)), Some(Decided::Aborted));
     // And again, once decided, to learn how.
     let again = command_by(&shard, 3, 4, &abort);
-    let told = ledger.apply(&block(4, LATE, vec![again]), &vouchers());
+    let told = ledger.apply(&block(LATE, vec![again]), &vouchers());
     assert!(
         matches!(told[..], [Settled::Applied(Applied::Data(_))]),
         "{told:?}"
@@ -911,19 +893,15 @@ fn staged_parcels_survive_a_checkpoint() {
             .map(|parcel| ImportStep::Stage(id, parcel.clone())),
     );
     let _staged = steps(&mut ledger, 1, 0, &taken);
-    let snapshot = ledger.snapshot(&Annals::default()).unwrap();
-    let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
+    let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     let mut fresh = fed(ShardState::default());
-    let _restarted = fresh.restart(&certificate, &ledger.encoded()).unwrap();
+    let _taken = fresh.leap(snapshot.milestone(), &ledger.encoded()).unwrap();
     assert_eq!(fresh, ledger, "as staged");
     assert_eq!(fresh.attested(), ledger.attested(), "the same root");
-    let mut recovered = crate::core::Recovered::default();
-    recovered.note(crate::core::Record::Checkpoint(certificate));
-    recovered.rest_on(ledger.encoded(), Annals::default());
-    let replayed = fed(ShardState::default())
-        .replay(&recovered, vouchers())
+    let resumed = fed(ShardState::default())
+        .resume(ledger.height(), &ledger.encoded())
         .unwrap();
-    assert_eq!(replayed, ledger, "replayed from the kept state");
+    assert_eq!(resumed, ledger, "started again from the kept state");
     let last = [
         ImportStep::Stage(id, parcels[0].clone()),
         ImportStep::Seal(id),
