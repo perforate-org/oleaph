@@ -49,7 +49,11 @@ impl Sending {
     /// shards this node leads await and it is not sending yet.
     pub async fn look(&mut self, store: &Store) {
         let _now = self.looks.tick().await;
-        for replica in store.replicas().into_iter().filter(leads) {
+        let replicas = store.replicas().into_iter().filter(|replica| {
+            let duty = replica.is_initialized().then(|| replica.duty());
+            sends(replica.shard_id(), duty)
+        });
+        for replica in replicas {
             let (destinations, awaited) = replica.read_local(|state| {
                 let kv = state.kv();
                 let awaited: Vec<(OutcallId, Outcall)> = kv
@@ -96,8 +100,26 @@ impl Sending {
     }
 }
 
-/// Whether this node leads `replica`, of a shard that is not the meta
-/// shard, which runs no apps.
-fn leads(replica: &Arc<Replica>) -> bool {
-    replica.shard_id() != ShardId::META && replica.is_initialized() && replica.duty() == Duty::Mine
+/// Whether a replica of `shard` whose duty is `duty`, `None` until the
+/// replica holds a state, sends its shard's outcalls: when it leads a
+/// shard that is not the meta shard, which runs no apps.
+fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
+    shard != ShardId::META && duty == Some(Duty::Mine)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_consensus::Duty;
+    use oleaph_shard::ShardId;
+
+    use super::sends;
+
+    #[test]
+    fn only_the_leader_of_a_shard_that_runs_apps_sends() {
+        let shard = ShardId::new(3);
+        assert!(sends(shard, Some(Duty::Mine)));
+        assert!(!sends(shard, Some(Duty::Others)), "a follower");
+        assert!(!sends(shard, None), "a replica with no state yet");
+        assert!(!sends(ShardId::META, Some(Duty::Mine)), "the meta shard");
+    }
 }
