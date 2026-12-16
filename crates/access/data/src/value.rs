@@ -5,8 +5,8 @@ use crate::error::Malformed;
 /// A map's value, kept as bytes.
 ///
 /// Integers are kept in decimal, as Redis keeps them, so a counter that a
-/// map writes is one that Redis `INCR` and a [`Guarded`](crate::Guarded)
-/// batch add to, and Redis reads what a map wrote. A type of its own is
+/// map writes is one that Redis `INCR`, a guarded batch of `oleaph-sdk`
+/// and a procedure add to, and Redis reads what a map wrote. A type of its own is
 /// kept as its implementation says; schemas will generate them.
 pub trait Value: Sized + Send + Sync {
     /// Its bytes.
@@ -21,7 +21,8 @@ pub trait Value: Sized + Send + Sync {
 }
 
 /// A value that a shard adds to as it applies a write: an integer in
-/// decimal. [`Guarded::add`](crate::Guarded::add) takes maps of these.
+/// decimal. Adding to a map, in a guarded batch or a procedure, takes
+/// maps of these.
 pub trait Counter: Value {}
 
 impl Value for Vec<u8> {
@@ -64,7 +65,7 @@ impl Value for i64 {
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
-        oleaph_storage::integer(&bytes).ok_or(Malformed::Integer)
+        decimal(&bytes)
     }
 }
 
@@ -76,14 +77,19 @@ impl Value for u64 {
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Result<Self, Malformed> {
-        let text = std::str::from_utf8(&bytes).map_err(|_| Malformed::Integer)?;
-        let value: Self = text.parse().map_err(|_| Malformed::Integer)?;
-        // Decimal without a sign or leading zeros, as `to_bytes` writes.
-        if value.to_string() == text {
-            Ok(value)
-        } else {
-            Err(Malformed::Integer)
-        }
+        decimal(&bytes)
+    }
+}
+
+/// The integer `bytes` write in decimal as `to_string` does: no plus
+/// sign, no leading zeros, no `-0`, as Redis reads an integer.
+fn decimal<T: std::str::FromStr + ToString>(bytes: &[u8]) -> Result<T, Malformed> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Malformed::Integer)?;
+    let value: T = text.parse().map_err(|_| Malformed::Integer)?;
+    if value.to_string() == text {
+        Ok(value)
+    } else {
+        Err(Malformed::Integer)
     }
 }
 
@@ -111,7 +117,16 @@ mod tests {
 
     #[test]
     fn only_canonical_decimal_reads_as_an_integer() {
-        for bytes in [&b"01"[..], b"+1", b" 1", b"", b"-"] {
+        for bytes in [
+            &b"01"[..],
+            b"+1",
+            b" 1",
+            b"",
+            b"-",
+            b"-0",
+            b"\xff",
+            b"99999999999999999999",
+        ] {
             assert_eq!(
                 i64::from_bytes(bytes.to_vec()),
                 Err(Malformed::Integer),

@@ -125,6 +125,11 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("data") {
+    title = "Typed data layout"
+    statement = "How typed keys and values lie as bytes: one layout for clients and Wasm procedures, depending on nothing of the database."
+}
+
 ael.Component("net") {
     title = "QUIC transport"
     statement = "Persistent QUIC connections and binary RPC between nodes."
@@ -218,6 +223,7 @@ impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
+impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }
 impl.Bind(ref.component("sim")) { owns = [impl.glob("crates/checks/sim/**")] }

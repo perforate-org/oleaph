@@ -4,9 +4,9 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{Bounds, Op, Script, When, WriteBatch};
 
 use crate::error::Error;
-use crate::key::Key;
 use crate::map::Map;
-use crate::value::{Counter, Value};
+use oleaph_data::Key;
+use oleaph_data::{Counter, Value};
 
 /// The one namespace the maps of a batch lie in, or the first two when
 /// they lie in more.

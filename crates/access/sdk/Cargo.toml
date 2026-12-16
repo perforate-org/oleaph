@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 oleaph-client.workspace = true
+oleaph-data.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true

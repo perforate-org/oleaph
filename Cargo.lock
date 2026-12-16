@@ -1519,6 +1519,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-data"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-history"
 version = "0.0.1"
 dependencies = [
@@ -1678,6 +1686,7 @@ name = "oleaph-sdk"
 version = "0.0.1"
 dependencies = [
  "oleaph-client",
+ "oleaph-data",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",

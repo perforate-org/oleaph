@@ -7,10 +7,11 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{End, Span};
 
 use crate::batch::{Batch, Guarded};
-use crate::error::{Error, Malformed};
-use crate::key::Key;
+use crate::error::Error;
 use crate::map::Map;
-use crate::value::Value;
+use oleaph_data::Key;
+use oleaph_data::Malformed;
+use oleaph_data::Value;
 
 /// Typed reads and writes of [`Map`]s, through shards a client reaches.
 /// Each method says how many round trips it takes.

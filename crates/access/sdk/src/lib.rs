@@ -21,7 +21,9 @@
 //! Keys are encoded so that their byte order is their order as values
 //! ([`KeyPart`]), so a range of typed keys is a range of the namespace.
 //! Values are encoded as [`Value`] says; integers in decimal, as Redis
-//! keeps them, so a counter a map writes is one `INCR` adds to.
+//! keeps them, so a counter a map writes is one `INCR` adds to. The
+//! layout is `oleaph-data`'s, which Wasm procedures share, so a
+//! procedure reads what a client wrote.
 //!
 //! ```
 //! use oleaph_sdk::{Batch, Map};
@@ -35,13 +37,10 @@
 mod batch;
 mod db;
 mod error;
-mod key;
 mod map;
-mod value;
 
 pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
-pub use error::{Error, Malformed};
-pub use key::{Key, KeyPart, KeyReader, Raw};
+pub use error::Error;
 pub use map::Map;
-pub use value::{Counter, Value};
+pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Raw, Value};
