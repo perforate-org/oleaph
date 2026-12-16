@@ -265,6 +265,8 @@ pub struct Base {
     /// The votes of the epoch before, by which this one picked its
     /// leaders.
     led_by: Scores,
+    /// The height the epoch began at.
+    began: Height,
 }
 
 impl Base {
@@ -318,14 +320,15 @@ impl Base {
             scores: Scores::default(),
             epoch,
             led_by: self.scores.clone(),
+            began: self.height,
         }
     }
 
     /// Writes the base: the slot's round and rank, the height, its
     /// time, the names of the blocks committed and of the leader
     /// blocks among them, each count before its names and each name
-    /// before its block's round, the members' votes, the epoch, and
-    /// the votes of the epoch before.
+    /// before its block's round, the members' votes, the epoch, the
+    /// votes of the epoch before, and the height the epoch began at.
     ///
     /// # Errors
     ///
@@ -345,7 +348,8 @@ impl Base {
         }
         self.scores.encode(out)?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
-        self.led_by.encode(out)
+        self.led_by.encode(out)?;
+        out.write_all(&self.began.get().to_le_bytes())
     }
 
     /// Reads a base written by [`Base::encode`].
@@ -364,6 +368,7 @@ impl Base {
         let scores = Scores::decode(reader)?;
         let epoch = Epoch::new(reader.read()?);
         let led_by = Scores::decode(reader)?;
+        let began = Height::new(reader.read()?);
         Ok(Self {
             slot: Slot::new(round, rank),
             height,
@@ -373,6 +378,7 @@ impl Base {
             scores,
             epoch,
             led_by,
+            began,
         })
     }
 }
@@ -406,6 +412,8 @@ pub struct Ledger {
     scores: Scores,
     epoch: Epoch,
     led_by: Scores,
+    /// The height the epoch began at.
+    began: Height,
 }
 
 impl Ledger {
@@ -428,6 +436,7 @@ impl Ledger {
             led_by: Scores {
                 votes: BTreeMap::new(),
             },
+            began: Height::ZERO,
         }
     }
 
@@ -502,6 +511,7 @@ impl Ledger {
             scores,
             epoch: self.epoch,
             led_by: self.led_by.clone(),
+            began: self.began,
         })
     }
 
@@ -514,7 +524,19 @@ impl Ledger {
         self.height = base.height;
         self.time = base.time;
         self.scores.clone_from(&base.scores);
+        self.began = base.began;
         self
+    }
+
+    /// Whether the committee of an epoch after the first has made no
+    /// height yet. The first sub-DAG it commits is one, with commands
+    /// or without: the state the epoch before ended at is named by the
+    /// ledger of the height after, and a node that joins the committee
+    /// takes that state, which it could not while the shard is given
+    /// no command.
+    #[must_use]
+    pub fn opens(&self) -> bool {
+        self.epoch != Epoch::FIRST && self.height == self.began
     }
 
     /// Commits what `decided` commits next, the decisions of the slots
@@ -559,9 +581,7 @@ impl Ledger {
             .filter_map(|block| self.voter(dag, *block))
             .collect();
         let _fresh = self.led.insert(leader, slot.round());
-        let entry = blocks
-            .iter()
-            .any(|block| held.laden(*block))
+        let entry = (self.opens() || blocks.iter().any(|block| held.laden(*block)))
             .then(|| self.enter(dag, held, leader))
             .flatten();
         let subdag = Subdag {

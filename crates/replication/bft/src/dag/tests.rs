@@ -1218,9 +1218,10 @@ fn a_base_holds_the_votes_counted_up_to_its_height() {
     // Votes read back in the members' order, each with one at least.
     let mut bytes = Vec::new();
     base.encode(&mut bytes).unwrap();
-    // The last member's votes, before the epoch and the votes of the
-    // epoch before, of which there are none.
-    let tail = bytes.len() - 28;
+    // The last member's votes, before the epoch, the votes of the
+    // epoch before, of which there are none, and the height the epoch
+    // began at.
+    let tail = bytes.len() - 36;
     let mut none = bytes.clone();
     none[tail + 8..tail + 16].fill(0);
     assert!(Base::decode(&mut Reader::new(&none)).is_err(), "no vote");
@@ -1329,9 +1330,19 @@ fn a_base_says_its_epoch_and_the_votes_that_epochs_leaders_are_picked_by() {
     let third = Epoch::new(3);
     let mut ledger = Ledger::new(turns(), member.tolerance).of(third, votes.clone());
     let committed = ledger.commit(&member.dag, &laden, &decided);
+    // The first the committee of a later epoch commits is a height,
+    // whether it holds commands or not, and no other without them is.
+    assert_eq!(committed[0].height(), Some(Height::new(1)));
+    let heights = committed.iter().filter_map(Subdag::height);
+    assert_eq!(heights.collect::<Vec<_>>(), [1, 2].map(Height::new));
+    assert_eq!(first.iter().filter_map(Subdag::height).count(), 1);
+    assert!(
+        first[0].height().is_none(),
+        "the first epoch waits for commands"
+    );
     let at = committed
         .iter()
-        .position(|subdag| subdag.height().is_some());
+        .rposition(|subdag| subdag.height().is_some());
     let (last, later) = committed[at.unwrap()..].split_first().unwrap();
     let base = ledger.base(&member.dag, last, later).unwrap();
     assert_eq!((base.epoch(), base.led_by()), (third, &votes));
@@ -1355,4 +1366,21 @@ fn a_base_says_its_epoch_and_the_votes_that_epochs_leaders_are_picked_by() {
     assert_eq!((opening.epoch(), opening.led_by()), (fourth, base.scores()));
     assert_eq!(opening.scores(), &Scores::default());
     assert_eq!(opening.height(), base.height());
+    // A ledger that goes on from there has its epoch's first height to
+    // make, and one that goes on from a later base has not.
+    let of = |epoch| Ledger::new(turns(), member.tolerance).of(epoch, Scores::default());
+    assert!(of(fourth).resumed(&opening).opens());
+    // Each base of the epoch says where it began.
+    let mut next = of(fourth).resumed(&opening);
+    let made = next.commit(&member.dag, &laden, &decided);
+    let top = made.iter().rposition(|subdag| subdag.height().is_some());
+    let (newest, since) = made[top.unwrap()..].split_first().unwrap();
+    let within = next.base(&member.dag, newest, since).unwrap();
+    assert!(within.height() > opening.height());
+    let mut written = Vec::new();
+    within.encode(&mut written).unwrap();
+    let began = opening.height().get().to_le_bytes();
+    assert_eq!(written[written.len() - 8..], began);
+    assert!(!of(third).resumed(&base).opens());
+    assert!(!of(Epoch::FIRST).opens());
 }

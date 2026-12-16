@@ -14,17 +14,19 @@
 //!
 //! The server hands what a committee's member sends to the shard's
 //! replica's [`Inlet`], a thread of its own: taking a message in writes
-//! the replica's journal. A timer that expires runs on a blocking thread.
+//! the replica's journal. A timer that expires runs on a blocking thread,
+//! and so does the replica's beat: a task has it ask again, now and then,
+//! for what did not come, for as long as it lives.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::{Core, Forge, Host, Journal, Ledger, Message, Parted, Recipe, View};
+use oleaph_bft::dag::{Host, Member, Message, Round};
+use oleaph_bft::{Pace, Parted};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
-use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::ShardId;
@@ -40,7 +42,7 @@ use crate::roster::Members;
 mod inlet;
 
 /// A BFT replica whose host is QUIC.
-pub type BftReplica = oleaph_bft::Replica<Wire>;
+pub type BftReplica = oleaph_bft::dag::Replica<Wire>;
 
 /// How many messages wait for one peer before more are dropped.
 const QUEUE: usize = 1024;
@@ -88,27 +90,6 @@ pub struct Wiring {
     caller: SigningKey,
     births: Births,
     runtime: Handle,
-    forger: Option<Forger>,
-}
-
-/// What makes a replica's LMS keys: its node's mint, and how tall a tree
-/// each new key grows.
-#[derive(Debug, Clone)]
-struct Forger {
-    mint: Mint,
-    height: Height,
-}
-
-impl Forger {
-    /// Makes the key `forge` asks for: a new one from a random nonce,
-    /// unless the system has no randomness to give.
-    fn make(&self, forge: Forge) -> Option<oleaph_bft::Forged> {
-        forge.make(&self.mint, || {
-            let mut nonce = [0; 16];
-            getrandom::fill(&mut nonce).ok()?;
-            Some(Recipe::new(nonce, self.height))
-        })
-    }
 }
 
 impl Wiring {
@@ -127,35 +108,24 @@ impl Wiring {
             caller,
             births,
             runtime,
-            forger: None,
         })
     }
 
-    /// Has the replica sign its votes and proposals with LMS keys that
-    /// `mint` makes, each a tree of `height`, once a decided block
-    /// introduces them; without, it signs with its identity key alone.
-    #[must_use]
-    pub fn forging(self, mint: Mint, height: Height) -> Self {
-        Self {
-            forger: Some(Forger { mint, height }),
-            ..self
-        }
-    }
-
-    /// Starts `core`, with the `journal` that recovered it and the
-    /// `ledger` of its decided state, reaching the committee's members at
-    /// `peers`.
+    /// Starts `member`, which its journal and the state it kept made,
+    /// reaching the committee's members at `peers`. It waits for the
+    /// leaders of a round as `pace` says, and asks again for what did
+    /// not come that often.
     #[must_use]
     pub fn start(
         self,
-        core: Core,
-        journal: Journal,
-        ledger: Ledger,
+        member: Member,
         peers: BTreeMap<NodeId, Peer>,
+        pace: Pace,
     ) -> Arc<BftReplica> {
-        Arc::new_cyclic(|replica| {
+        let runtime = self.runtime.clone();
+        let replica = Arc::new_cyclic(|replica| {
             let wire = Wire {
-                node: core.node(),
+                node: member.node(),
                 shard: self.shard,
                 quic: self.quic,
                 queues: Mutex::new(BTreeMap::new()),
@@ -164,13 +134,32 @@ impl Wiring {
                 caller: self.caller,
                 births: self.births,
                 runtime: self.runtime,
-                forger: self.forger,
             };
             for (node, peer) in &peers {
                 wire.meet(*node, peer);
             }
-            oleaph_bft::Replica::start(core, journal, ledger, peers, wire)
-        })
+            oleaph_bft::dag::Replica::start(member, peers, pace, wire)
+        });
+        drop(runtime.spawn(beat(Arc::downgrade(&replica), pace.rank())));
+        replica
+    }
+}
+
+/// Has `replica` ask again for what did not come, `every` so often,
+/// until it is dropped.
+async fn beat(replica: Weak<BftReplica>, every: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let Some(replica) = replica.upgrade() else {
+            return;
+        };
+        // A replica that panicked asks for nothing more.
+        if tokio::task::spawn_blocking(move || replica.beat())
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -202,7 +191,6 @@ pub struct Wire {
     caller: SigningKey,
     births: Births,
     runtime: Handle,
-    forger: Option<Forger>,
 }
 
 impl Host for Wire {
@@ -228,13 +216,13 @@ impl Host for Wire {
         drop(self.queues.lock().insert(node, queue));
     }
 
-    fn wake(&self, view: View, after: Duration) {
+    fn wake(&self, round: Round, after: Duration) {
         let replica = Weak::clone(&self.replica);
         let timer = self.runtime.spawn(async move {
             tokio::time::sleep(after).await;
             if let Some(replica) = replica.upgrade() {
                 // A replica that panicked expires nothing more.
-                let _expired = tokio::task::spawn_blocking(move || replica.expire(view)).await;
+                let _expired = tokio::task::spawn_blocking(move || replica.expire(round)).await;
             }
         });
         let earlier = self.timer.lock().replace(timer.abort_handle());
@@ -247,20 +235,6 @@ impl Host for Wire {
         &self.caller
     }
 
-    /// Makes the key on a blocking thread: a tall tree takes seconds of
-    /// every core.
-    fn forge(&self, forge: Forge) {
-        let Some(forger) = self.forger.clone() else {
-            return;
-        };
-        let replica = Weak::clone(&self.replica);
-        drop(self.runtime.spawn_blocking(move || {
-            if let (Some(forged), Some(replica)) = (forger.make(forge), replica.upgrade()) {
-                replica.forged(forged);
-            }
-        }));
-    }
-
     fn part(&self, parted: &Parted) {
         // A node that stopped listening starts no replica of it now, and
         // learns of it again as the journal replays.
@@ -271,7 +245,7 @@ impl Host for Wire {
 /// `message` for the replica of `shard`: the shard's id, then the message.
 fn frame(shard: ShardId, message: &Message) -> io::Result<Vec<u8>> {
     let mut frame = shard.get().to_le_bytes().to_vec();
-    frame.extend(message.encode()?);
+    message.encode(&mut frame)?;
     Ok(frame)
 }
 
@@ -395,14 +369,15 @@ impl Members for Replicas {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{BlockId, Message};
+    use oleaph_bft::Epoch;
+    use oleaph_bft::dag::Message;
     use oleaph_shard::ShardId;
 
     use super::{frame, unframe};
 
     #[test]
     fn a_frame_names_its_shard() {
-        let message = Message::Fetch(BlockId::new([7; 32]));
+        let message = Message::Sits(Epoch::new(7));
         let framed = frame(ShardId::new(9), &message).unwrap();
         assert_eq!(
             unframe(&framed),

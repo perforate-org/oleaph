@@ -1157,7 +1157,7 @@ mod tests {
             let mut carried = 0_u32;
             while let Some((from, to, message)) = self.flights.pop_front() {
                 carried = carried.saturating_add(1);
-                assert!(carried < 5_000, "the members never rest");
+                assert!(carried < 1_500, "the members never rest");
                 self.hand(from, to, message);
             }
         }
@@ -1734,9 +1734,12 @@ mod tests {
             // the epoch and not after.
             assert!(ran[3..].iter().all(|one| *one == Settled::Refused(late)));
             // The state at the height that ended the epoch is kept,
-            // though no checkpoint falls there.
+            // though no checkpoint falls there. The next committee
+            // made the height after it, with no command.
             let kept = table.members[seat].depot.newest().unwrap();
-            assert_eq!(kept.map(|(height, _)| height), Some(ended.0));
+            let last = Height::new(ended.0.get().saturating_sub(1));
+            assert_eq!(kept.map(|(height, _)| height), Some(last));
+            assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
         }
         let member = &table.members[0];
         let second = change_in(member.vouchers.domain(), 2, &[1, 2, 3]);
@@ -1810,7 +1813,9 @@ mod tests {
         table.submit(0, Order::Change(made.clone()).encode());
         table.carry();
         table.expire(&[0, 1, 2]);
-        let ended = table.ledger(0).0;
+        // The next committee made a height of its own already, with no
+        // command.
+        let ended = Height::new(table.ledger(0).0.get().saturating_sub(1));
         assert_eq!(table.succeeded[..3], [Some(Epoch::new(1)); 3]);
         // The members voted in the epoch that ended.
         let first = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);

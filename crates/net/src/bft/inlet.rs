@@ -11,7 +11,7 @@ use std::io;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use oleaph_bft::Message;
+use oleaph_bft::dag::Message;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use tokio::sync::mpsc;
@@ -99,7 +99,7 @@ fn take_in(mut take: impl FnMut(Vec<Mail>), mut waiting: mpsc::Receiver<Mail>) {
 mod tests {
     use std::sync::mpsc as std_mpsc;
 
-    use oleaph_bft::BlockId;
+    use oleaph_bft::Epoch;
 
     use super::*;
 
@@ -113,7 +113,7 @@ mod tests {
         })
         .unwrap();
         let sent: Vec<Mail> = (0..200)
-            .map(|node| (NodeId::new(node), Message::Fetch(BlockId::GENESIS)))
+            .map(|node| (NodeId::new(node), Message::Sits(Epoch::FIRST)))
             .collect();
         for (sender, message) in sent.clone() {
             inlet.send(sender, message).await;
