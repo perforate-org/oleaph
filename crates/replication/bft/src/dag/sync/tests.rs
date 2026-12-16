@@ -8,8 +8,8 @@ use proptest::prelude::*;
 use super::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
 use crate::checkpoint::{Height, Manifest, Part};
 use crate::dag::{
-    Applied, Batch, Block, BlockId, Carried, Certificate, Config, Core, Event, Parcel, Payload,
-    Round, Stated,
+    Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Parcel,
+    Payload, Round, Stated,
 };
 use crate::fixture::{change_to, key, vouchers};
 use crate::replica::Ledger;
@@ -371,7 +371,7 @@ fn a_message_reads_as_it_was_written() {
     assert!(Message::decode(&part).is_err(), "no such part");
     // Bytes that travel with a block are no parcel, nor are more than
     // a parcel holds, whatever follows.
-    for len in [Batch::LIMIT, Parcel::LIMIT + 1] {
+    for len in [Command::LIMIT, Parcel::LIMIT + 1] {
         let mut bytes = vec![5];
         bytes.extend(u32::try_from(len).unwrap().to_le_bytes());
         bytes.extend(vec![9; len]);

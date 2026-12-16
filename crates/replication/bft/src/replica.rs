@@ -57,8 +57,8 @@ pub use self::journal::{Journal, Keeping};
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
-use self::states::Snapshot;
-pub(crate) use self::states::{Depot, start};
+pub(crate) use self::states::Snapshot;
+pub(crate) use self::states::{Depot, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod catchup;

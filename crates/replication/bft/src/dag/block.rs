@@ -22,9 +22,8 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
 pub use self::batch::{Batch, Command, TooLong};
-pub(super) use self::certificate::Witnesses;
 pub use self::certificate::{Certificate, Stated};
-pub use self::parcel::{NoParcel, Parcel};
+pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
 use super::{BlockId, Cited, Claim, Header, Round};
 use crate::checkpoint::Height;

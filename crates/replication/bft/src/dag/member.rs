@@ -30,7 +30,9 @@ use std::iter;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_shard::{Ceiling, Shard, Split};
+use oleaph_storage::Sure as _;
 use oleaph_wal::Options;
 
 use super::sync::{Namer, Transfer};
@@ -39,12 +41,19 @@ use super::{
     Message, Parcel, Reach, Round, Scores, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::chain::block::Order;
+use crate::chain::block::{IngressId, Order};
 use crate::checkpoint::{Height, Milestone, Part};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::rejection::Rejection;
-use crate::replica::{Depot, Ledger, Settled, start};
+use crate::replica::{Depot, Ledger, Listed, Lookup, Settled, Terms, Unlisted, start};
 use crate::view::{Epoch, Time};
+
+pub use self::consents::Consent;
+use self::consents::Consents;
+pub use self::replica::{Host, Replica};
+
+mod consents;
+mod replica;
 
 /// Where a member keeps the blocks it writes down, in its directory.
 const BLOCKS: &str = "blocks";
@@ -68,11 +77,32 @@ pub enum Told {
     Consigned(Parcel),
 }
 
+/// A command a height ran, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    command: Vec<u8>,
+    settled: Settled,
+}
+
+impl Ran {
+    /// The command, as its client gave it.
+    #[must_use]
+    pub fn command(&self) -> &[u8] {
+        &self.command
+    }
+
+    /// What became of it.
+    #[must_use]
+    pub const fn settled(&self) -> &Settled {
+        &self.settled
+    }
+}
+
 /// What a member's node is to do about what the member was told.
 #[derive(Debug, Default)]
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
-    settled: Vec<(Height, Vec<Settled>)>,
+    settled: Vec<(Height, Vec<Ran>)>,
     timer: Option<Wait>,
     certified: Option<Certificate>,
     leapt: Option<Height>,
@@ -87,10 +117,10 @@ impl Done {
         &self.sends
     }
 
-    /// The heights the ledger went on to, and what became of each
-    /// command there, in the order the commands ran.
+    /// The heights the ledger went on to, with each command that ran
+    /// there and what became of it, in the order the commands ran.
     #[must_use]
-    pub fn settled(&self) -> &[(Height, Vec<Settled>)] {
+    pub fn settled(&self) -> &[(Height, Vec<Ran>)] {
         &self.settled
     }
 
@@ -166,6 +196,9 @@ pub struct Member {
     /// The change that ended the epoch it sits in, as a member of the
     /// next showed it: it takes the state that committee names.
     ahead: Option<ChangeCertificate>,
+    /// What the heights of its epoch hold of the members' consent to a
+    /// change of the committee, and to a split of the shard.
+    consents: Consents,
 }
 
 impl Member {
@@ -188,9 +221,9 @@ impl Member {
     ) -> oleaph_wal::Result<Self> {
         let dir = dir.into();
         let mut depot = Depot::open(dir.join(STATES))?;
-        let ledger = match depot.newest()? {
-            Some((height, state)) => ledger.resume(height, &state)?,
-            None => ledger,
+        let (ledger, consents) = match depot.newest()? {
+            Some((height, state)) => (ledger.resume(height, &state)?, Consents::kept(&state)),
+            None => (ledger, Consents::default()),
         };
         let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
         // The consensus learns of the ledger it starts again with: it
@@ -238,6 +271,7 @@ impl Member {
             retired,
             handover,
             ahead: None,
+            consents,
             config,
         })
     }
@@ -252,6 +286,91 @@ impl Member {
     #[must_use]
     pub const fn ledger(&self) -> &Ledger {
         &self.ledger
+    }
+
+    /// The height its ledger is at.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.ledger.height()
+    }
+
+    /// The shard its ledger is of.
+    #[must_use]
+    pub fn shard(&self) -> Shard {
+        self.ledger.shard().clone()
+    }
+
+    /// What became of the ingress `id`, which expires at `expiry`, as of
+    /// the last height it applied.
+    #[must_use]
+    pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
+        self.ledger.status(id, expiry)
+    }
+
+    /// The terms the shard decides its parts of transactions across
+    /// shards on, as of the last height it applied.
+    #[must_use]
+    pub fn terms(&self) -> Terms {
+        self.ledger.terms().clone()
+    }
+
+    /// The registry's version the shard would take from `listed`, as
+    /// of the last height it applied: one later than its terms follow.
+    ///
+    /// # Errors
+    ///
+    /// Why the ledger would not take it now.
+    pub fn listing(&self, listed: &Listed) -> Result<u64, Unlisted> {
+        self.ledger.listing(listed)
+    }
+
+    /// The splits of the shard's span that `listed` proves its
+    /// registry records, earliest first.
+    ///
+    /// # Errors
+    ///
+    /// Why the proofs prove nothing of the registry.
+    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
+        self.ledger.splits(listed)
+    }
+
+    /// Where the members of the committee of its epoch are, as the
+    /// change that began the epoch says, if it is not the first the
+    /// member knew of.
+    pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
+        self.handover.iter().flat_map(Handover::peers)
+    }
+
+    /// The key to split the shard at, as its ledger has it, if an
+    /// import's sender asked for a split or the state is above
+    /// `ceiling`: the key the sender asked, or else the key that halves
+    /// the state.
+    #[must_use]
+    pub fn split_point(&self, ceiling: Ceiling) -> Option<Vec<u8>> {
+        let asked = self.ledger.asked().map(<[u8]>::to_vec);
+        asked.or_else(|| ceiling.split_point(self.ledger.kv()).sure())
+    }
+
+    /// What it consents to, and what the heights it applied in its
+    /// epoch hold of the committee's consent.
+    #[must_use]
+    pub const fn consent(&self) -> Consent<'_> {
+        self.consents.of(&self.config)
+    }
+
+    /// The epoch it follows.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.config.epoch()
+    }
+
+    /// Whether the committee of the epoch it follows holds it: one it
+    /// does not hold follows what the committee commits, and makes no
+    /// block, so no command given to it runs. No committee holds a
+    /// member that retired.
+    #[must_use]
+    pub fn seated(&self) -> bool {
+        self.vouchers.committee().key(self.core.node()).is_some()
     }
 
     /// The epoch whose committee leaves the member out, once the shard
@@ -422,6 +541,7 @@ impl Member {
             return Ok(());
         };
         self.depot.take(&snapshot)?;
+        self.consents = Consents::kept(&encoded);
         self.core.leap(base.clone());
         self.core.tick(now);
         self.journal.rebase(&self.core, &base)?;
@@ -462,6 +582,8 @@ impl Member {
         };
         self.depot.take(&snapshot)?;
         self.enter(handover, &start, done)?;
+        // What the next committee consented to up to the state.
+        self.consents = Consents::kept(encoded);
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
@@ -611,6 +733,7 @@ impl Member {
         self.journal.succeed(handover.clone(), &self.core, base)?;
         self.handover = Some(handover);
         self.ahead = None;
+        self.consents = Consents::default();
         let node = self.core.node();
         let others = self.vouchers.committee().members();
         self.others = others.filter(|other| other.ne(&node)).collect();
@@ -633,13 +756,13 @@ impl Member {
     }
 
     /// Applies the commands of `subdag`, the ledger's next height, whose
-    /// time is `time`, and returns what became of each. The first
+    /// time is `time`, and returns each with what became of it. The first
     /// height of a window it says it applied until the next.
     ///
     /// The first change among them that the committee made ends its
     /// epoch at this height: the state there is kept, whenever the
     /// last was, for the next committee starts from it.
-    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<(Vec<Settled>, Option<Handover>)> {
+    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<(Vec<Ran>, Option<Handover>)> {
         let prior = self.ledger.now();
         let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
         let advanced = commands.iter().copied();
@@ -659,6 +782,21 @@ impl Member {
                 _ => Settled::Garbled,
             };
         }
+        for (command, became) in commands.iter().zip(&settled) {
+            if *became == Settled::Endorsed {
+                self.consents.note(&self.config, command);
+            }
+        }
+        if ended.is_none() {
+            let urged = self.consents.urge(&self.config);
+            self.due.extend(urged);
+        }
+        let ran = commands.iter().zip(settled);
+        let ran = ran.map(|(command, became)| Ran {
+            command: command.to_vec(),
+            settled: became,
+        });
+        let ran: Vec<Ran> = ran.collect();
         if Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
@@ -668,7 +806,12 @@ impl Member {
                 base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
             let mut start = Vec::new();
             base.encode(&mut start)?;
-            let snapshot = self.ledger.checkpoint_from(&start)?;
+            // The epoch after one that ended starts with no consent.
+            let consents = match ended {
+                Some(_) => Consents::default(),
+                None => self.consents.clone(),
+            };
+            let snapshot = consents.snapshot(&mut self.ledger, &start)?;
             if ended.is_some() {
                 // The journal lets the epoch's blocks go next: the state
                 // is whole on disk before that.
@@ -681,7 +824,7 @@ impl Member {
             None
         };
         self.due.extend(saved.map(Event::Saved));
-        Ok((settled, ended))
+        Ok((ran, ended))
     }
 
     /// The epoch that `change` starts after this one, if the committee
@@ -747,7 +890,7 @@ mod tests {
     use oleaph_wal::Options;
     use tempfile::TempDir;
 
-    use super::{Done, Handover, Member, Scores, Told};
+    use super::{Done, Handover, Member, Ran, Scores, Told};
     use crate::attest::Attesting;
     use crate::chain::block::Order;
     use crate::checkpoint::Part;
@@ -788,7 +931,7 @@ mod tests {
         leapt: Vec<Option<Height>>,
         /// The epoch each member saw the shard go on to.
         succeeded: Vec<Option<Epoch>>,
-        settled: Vec<Vec<(Height, Vec<Settled>)>>,
+        settled: Vec<Vec<(Height, Vec<Ran>)>>,
         clock: u64,
         /// What makes a member's configuration of the plain one.
         shape: fn(Config) -> Config,
@@ -998,7 +1141,8 @@ mod tests {
                 "each once"
             );
             let settled = self.settled[seat].iter();
-            settled.flat_map(|(_, settled)| settled.clone()).collect()
+            let ran = settled.flat_map(|(_, ran)| ran.iter());
+            ran.map(|ran| ran.settled().clone()).collect()
         }
     }
 
@@ -1082,7 +1226,7 @@ mod tests {
             assert_eq!(heights.first(), before.0.next().map(Height::get).as_ref());
             let last: Vec<Settled> = table.settled[2]
                 .iter()
-                .flat_map(|(_, settled)| settled.clone())
+                .flat_map(|(_, height)| height.iter().map(|one| one.settled().clone()))
                 .collect();
             assert_eq!(applied(&last), 1);
         }

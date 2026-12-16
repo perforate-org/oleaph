@@ -1375,7 +1375,9 @@ mod taken {
             if !ledger.falls() {
                 continue;
             }
-            let snapshot = ledger.checkpoint_from(start).unwrap();
+            let snapshot = ledger
+                .checkpoint_from(&crate::Annals::default(), start)
+                .unwrap();
             kept.push((snapshot.milestone(), ledger.encoded_from(start)));
         }
         (ledger, kept)
