@@ -12,7 +12,7 @@ use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
 use crate::dag::{Block, Payload};
-use crate::dag::{BlockId, Round, Slot};
+use crate::dag::{BlockId, Cited, Round, Slot};
 use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, read_count};
 
@@ -560,15 +560,23 @@ impl Ledger {
     }
 
     fn subdag(&mut self, dag: &Dag, held: &impl Shelf, slot: Slot, leader: BlockId) -> Subdag {
-        let mut fresh: Vec<(Round, usize, BlockId)> = dag
-            .history(leader)
+        // Those under the leader block's floor are in no sub-DAG, and a
+        // block one took went with all it reaches above a floor no
+        // higher than this one: the walk passes neither.
+        let floor = dag.depth();
+        let open = |cited: Cited| {
+            floor.reaches(slot.round(), cited.round()) && !self.done.contains_key(&cited.id())
+        };
+        let reached = dag
+            .cite(leader)
+            .filter(|cited| open(*cited))
+            .map_or_else(BTreeSet::new, |_| dag.history(leader, open));
+        let mut fresh: Vec<(Round, usize, BlockId)> = reached
             .into_iter()
-            .filter(|id| !self.done.contains_key(id))
             .filter_map(|id| {
                 let header = dag.get(id)?;
                 let round = header.round();
-                // Those under the leader block's floor are in no sub-DAG.
-                (round != Round::FIRST && dag.depth().reaches(slot.round(), round))
+                (round != Round::FIRST)
                     .then(|| (round, self.turns.place(slot, round, header.author()), id))
             })
             .collect();

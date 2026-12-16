@@ -158,7 +158,10 @@ impl<'a> Decider<'a> {
     /// commits it, and more are an equivocating leader's that the history
     /// cannot tell apart.
     fn anchored(self, anchor: BlockId, slot: Slot) -> Option<Decision> {
-        let reached = self.dag.history(anchor);
+        // What settles the slot lies in its round or above.
+        let reached = self
+            .dag
+            .history(anchor, |cited| cited.round() >= slot.round());
         let scope = Scope::Within(&reached);
         let candidates = self.dag.candidates(slot, self.rota, scope);
         let claimed = candidates.iter().find(|block| {
