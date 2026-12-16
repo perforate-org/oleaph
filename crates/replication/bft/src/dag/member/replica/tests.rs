@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use futures_util::task::noop_waker_ref;
@@ -904,4 +904,32 @@ fn a_replica_takes_in_what_its_transport_gathered_as_it_does_each_alone() {
     for node in 1..=4 {
         assert_eq!(cluster.read(node, "a").as_deref(), Some(b"1".as_slice()));
     }
+}
+
+/// A host with the clock every host has unless it brings its own.
+#[derive(Debug)]
+struct Idle(SigningKey);
+
+impl Host for Idle {
+    fn send(&self, _to: NodeId, _message: &Message) {}
+
+    fn meet(&self, _node: NodeId, _peer: &Peer) {}
+
+    fn part(&self, _parted: &Parted) {}
+
+    fn wake(&self, _round: Round, _after: Duration) {}
+
+    fn caller(&self) -> &SigningKey {
+        &self.0
+    }
+}
+
+#[test]
+fn a_host_tells_the_time_of_its_nodes_clock() {
+    let before = Time::of(SystemTime::now());
+    let now = Idle(caller()).now();
+    assert!(now >= before, "{now} before {before}");
+    let after = Time::of(SystemTime::now());
+    assert!(now <= after, "{now} after the system clock");
+    assert!(now > Time::ZERO);
 }
