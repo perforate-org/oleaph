@@ -217,6 +217,7 @@ mod tests {
     #[test]
     fn a_key_outside_the_map_does_not_read_and_an_empty_range_is_none() {
         assert!(format!("{:?}", users()).starts_with("Map {"), "debug");
+        assert_eq!(users().prefix(), b"users\x00\x01", "the name as a part");
         let other: Map<u32, String> = Map::named("posts");
         assert!(users().read_key(&other.key(&1)).is_err(), "outside");
         assert_eq!(users().range(&(5..5)), None);
