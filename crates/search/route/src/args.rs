@@ -3,28 +3,46 @@
 
 use glev_general_router::{SlotExtraction, SlotLiteral};
 use oleaph_client::{Asking, Chosen, Routed};
-use oleaph_storage::{Kind, Need};
+use oleaph_storage::{Kind, Need, Parameter};
 
 use crate::Offer;
 
-/// The call of `offer` with what `extraction` took from the question: its
-/// arguments are those it found in order, up to the first it did not.
+mod guess;
+
+use guess::Guesses;
+
+/// The call of `offer` with what `extraction` took from `question` by the
+/// parameters' names, or else what its form gives ([`guess`]):
+/// its arguments are those found in order, up to the first that was not.
 /// When a required one is missing or unclear, the asker has to give it.
-pub(crate) fn fill(offer: &Offer, extraction: &SlotExtraction) -> Routed {
+pub(crate) fn fill(offer: &Offer, extraction: &SlotExtraction, question: &str) -> Routed {
+    let parameters = offer.card.parameters();
+    let unclear = |name: &str| extraction.ambiguous.iter().any(|unclear| unclear == name);
+    let named: Vec<Option<Vec<u8>>> = parameters
+        .iter()
+        .map(|parameter| {
+            extraction
+                .values
+                .get(parameter.name())
+                .and_then(|slot| bytes(parameter.kind(), &slot.value))
+        })
+        .collect();
+    let wanting: Vec<&Parameter> = parameters
+        .iter()
+        .zip(&named)
+        .filter(|(parameter, found)| found.is_none() && !unclear(parameter.name()))
+        .map(|(parameter, _)| parameter)
+        .collect();
+    let mut guessed = Guesses::of(question).assign(&wanting);
     let mut args = Vec::new();
     let mut missing = Vec::new();
     let mut given = Given::InTurn;
-    for (place, parameter) in offer.card.parameters().iter().enumerate() {
-        let found = extraction
-            .values
-            .get(parameter.name())
-            .filter(|_| {
-                !extraction
-                    .ambiguous
-                    .iter()
-                    .any(|name| name == parameter.name())
-            })
-            .and_then(|slot| bytes(parameter.kind(), &slot.value));
+    for ((place, parameter), by_name) in parameters.iter().enumerate().zip(named) {
+        let found = if unclear(parameter.name()) {
+            None
+        } else {
+            by_name.or_else(|| guessed.remove(parameter.name()))
+        };
         match (found, given) {
             (Some(arg), Given::InTurn) => args.push(arg),
             (Some(_), Given::Stopped) => {}

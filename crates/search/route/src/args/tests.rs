@@ -4,8 +4,13 @@ use glev_general_router::{SlotExtraction, SlotLiteral, SlotValue};
 use oleaph_client::{Asking, Chosen, Routed};
 use oleaph_storage::{Access, Card, Kind, Need, Parameter};
 
-use super::fill;
 use crate::Offer;
+
+/// The call of `offer` with what `extraction` took from a question that
+/// gives nothing by form.
+fn fill(offer: &Offer, extraction: &SlotExtraction) -> Routed {
+    super::fill(offer, extraction, "")
+}
 
 /// The `find` procedure of the notes app, which takes `parameters`.
 fn offer(parameters: &[(&str, Kind, Need)]) -> Offer {
@@ -142,4 +147,44 @@ fn a_required_argument_after_a_gap_is_asked_for() {
         &took(&[("a", text("x")), ("b", text("y"))], &[]),
     );
     assert_eq!(both, called(&[b"x", b"y"]));
+}
+
+#[test]
+fn parameters_no_rule_names_take_what_the_question_gives_by_form() {
+    let parameters = [
+        ("player", Kind::Text, Need::Required),
+        ("round", Kind::Integer, Need::Optional),
+    ];
+    let route = super::fill(
+        &offer(&parameters),
+        &took(&[], &[]),
+        "how much stamina did Alice have left in round 3?",
+    );
+    assert_eq!(route, called(&[b"Alice", b"3"]));
+    let by_name = super::fill(
+        &offer(&parameters),
+        &took(&[("player", text("bob"))], &[]),
+        "how much stamina did Alice have left in round 3?",
+    );
+    assert_eq!(
+        by_name,
+        called(&[b"bob", b"3"]),
+        "a rule by name comes first"
+    );
+    let unclear = super::fill(
+        &offer(&parameters),
+        &took(&[], &["player"]),
+        "how much stamina did Alice have left?",
+    );
+    assert_eq!(
+        unclear,
+        asking(&["player"]),
+        "nor is an unclear one guessed"
+    );
+    let two = super::fill(
+        &offer(&parameters),
+        &took(&[], &[]),
+        "did Alice or Bob have more stamina?",
+    );
+    assert_eq!(two, asking(&["player"]), "two names for one parameter");
 }

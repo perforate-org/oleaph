@@ -1,36 +1,33 @@
 //! Routes a question asked in words to the procedure that answers it.
 //!
 //! Each app of a namespace says what its procedures do on
-//! [`Card`]s. A question goes to the procedure whose card glev's routing
-//! hybrid ranks first, the reranker over the cards' features with an
-//! n-gram student and a static embedding (`glev_student::frozen_hybrid`,
-//! as Gleaph routes its questions), with the arguments taken from the
-//! question by the card's parameters. Only procedures that only read are
-//! offered: an answer to a question writes nothing.
+//! [`Card`]s. A question goes to the procedure whose card answers it,
+//! with the arguments taken from the question by the card's parameters.
+//! Only procedures that only read are offered: an answer to a question
+//! writes nothing. When no card answers, the router abstains and the
+//! question goes to search instead.
 //!
-//! The router abstains, and the question goes to search instead, when
-//! the question is out of scope by glev's rule, when it is nearer the
-//! hybrid's "none of these" card than every card, or when the top card's
-//! probability is at most [`ABSTAIN_AT_MOST`]. The probabilities are
-//! shared among the cards offered, so with one card only the first two
-//! can make it abstain.
+//! The node's embedding model judges which card answers, when it has one
+//! ([`Router::embedded`]); otherwise glev's routing hybrid does, as Gleaph
+//! routes its questions ([`Router::new`]), which reads English only.
 
 mod args;
 mod cards;
+mod judge;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use glev_general_router::context::SCHEMA_VERSION;
-use glev_general_router::{
-    GraphSchema, OperationCard, ParameterSpec, RoutingContext, extract_slots, rule_abstain,
-};
+use glev_general_router::{OperationCard, ParameterSpec, extract_slots};
 use glev_student::{HybridError, frozen_hybrid};
 use oleaph_client::Routed;
+use oleaph_infer::Embedder;
 use oleaph_storage::{Access, AppName, Card, Digest, Kind};
 
 pub use cards::Installed;
+pub use judge::NEAR_ENOUGH;
 
-/// The highest probability of the top card at which the router still
+/// The highest probability of the top card at which glev's hybrid still
 /// abstains: Gleaph's default for a graph it has not calibrated.
 pub const ABSTAIN_AT_MOST: f64 = 0.2;
 
@@ -95,27 +92,40 @@ impl std::fmt::Display for Unloaded {
 
 impl std::error::Error for Unloaded {}
 
-/// Routes questions with the hybrid that ships with glev, among the
-/// cards of the apps installed where they are asked.
+/// Routes questions among the cards of the apps installed where they are
+/// asked.
 #[derive(Debug)]
 pub struct Router {
-    hybrid: glev_student::Hybrid<'static>,
+    judge: judge::Judge,
     cards: cards::Cards,
 }
 
 impl Router {
-    /// The router, its models checked as they load.
+    /// The router that judges with the hybrid that ships with glev, its
+    /// models checked as they load.
     ///
     /// # Errors
     ///
     /// When a model that ships with glev does not check out.
     pub fn new() -> Result<Self, Unloaded> {
         frozen_hybrid()
-            .map(|hybrid| Self {
-                hybrid,
-                cards: cards::Cards::default(),
-            })
+            .map(|hybrid| Self::judging(judge::Judge::Glev(hybrid)))
             .map_err(Unloaded)
+    }
+
+    /// The router that judges with `model`: a card answers a question that
+    /// lies at least [`NEAR_ENOUGH`] from it, in any language the model
+    /// reads.
+    #[must_use]
+    pub fn embedded(model: Arc<Embedder>) -> Self {
+        Self::judging(judge::Judge::Embedded(judge::Embedded::new(model)))
+    }
+
+    fn judging(judge: judge::Judge) -> Self {
+        Self {
+            judge,
+            cards: cards::Cards::default(),
+        }
     }
 
     /// Whether it has read the cards of the version `digest` of an app:
@@ -146,29 +156,11 @@ impl Router {
     /// that write are never offered.
     #[must_use]
     pub fn route(&self, question: &str, offers: &[Offer]) -> Routed {
-        let offered = readers(offers);
-        let context = RoutingContext {
-            schema_version: SCHEMA_VERSION,
-            graph: GraphSchema::default(),
-            operations: offered.iter().map(|offer| offer.operation()).collect(),
-            abstain_option: "none-of-these".to_owned(),
-        };
-        if context.validate().is_err() || rule_abstain(question) {
-            return Routed::Abstained;
-        }
-        let (probabilities, none_wins) = self.hybrid.route(question, &context);
-        let top = probabilities
-            .iter()
-            .zip(&offered)
-            .max_by(|(left, _), (right, _)| left.1.total_cmp(&right.1));
-        let Some(((_, probability), offer)) = top else {
+        let Some(offer) = self.judge.choose(question, &readers(offers)) else {
             return Routed::Abstained;
         };
-        if none_wins || *probability <= ABSTAIN_AT_MOST {
-            return Routed::Abstained;
-        }
         let extraction = extract_slots(question, &offer.operation());
-        args::fill(offer, &extraction)
+        args::fill(offer, &extraction, question)
     }
 }
 
