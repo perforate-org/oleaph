@@ -73,7 +73,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Member};
+use oleaph_bft::dag::{Cadence, Config, Member};
 use oleaph_bft::{
     Change, Committee, Domain, Epoch, Ledger, Pace, Setting, Terms, Unfit, Vouchers, Writers,
 };
@@ -586,7 +586,9 @@ impl Seat<'_> {
             pace,
         };
         let vouchers = Vouchers::new(committee, domain);
-        let config = Config::new(self.node, key, vouchers, Epoch::FIRST);
+        let config = Config::new(self.node, key, vouchers, Epoch::FIRST)
+            .led_by_all()
+            .paced(Cadence::default());
         let ledger = Ledger::new(state)
             .on(Terms::first().with(Setting::Prove))
             .writers(writers)
@@ -678,7 +680,9 @@ impl Kin {
     ) -> Result<Arc<BftReplica>, NodeError> {
         let shard = ledger.shard().id();
         let key = self.consensus.clone();
-        let config = Config::new(self.node, key, vouchers.clone(), Epoch::FIRST);
+        let config = Config::new(self.node, key, vouchers.clone(), Epoch::FIRST)
+            .led_by_all()
+            .paced(Cadence::default());
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())

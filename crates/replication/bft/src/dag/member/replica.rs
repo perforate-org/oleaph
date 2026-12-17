@@ -110,8 +110,9 @@ struct Inner {
     /// The highest ledger it knows a committee certified, the last
     /// it learned of.
     attested: Option<Certificate>,
-    /// The round whose leaders it waits for with a timer of the host.
-    timed: Option<Round>,
+    /// The round whose leaders it waits for, or after which it waits
+    /// briefly, with a timer of the host.
+    timed: Option<Wait>,
     health: Health,
 }
 
@@ -226,7 +227,7 @@ impl<H: Host> Replica<H> {
     /// Waits for the leaders of `round` no longer.
     pub fn expire(&self, round: Round) {
         let inner = &mut self.inner.lock();
-        inner.timed = inner.timed.filter(|timed| timed.ne(&round));
+        inner.timed = inner.timed.filter(|timed| timed.round().ne(&round));
         self.handle(inner, Told::Expired(round));
     }
 
@@ -674,13 +675,12 @@ impl<H: Host> Replica<H> {
             self.host.send(*to, message);
         }
         // The member names the round it waits for with every step: the
-        // timer that runs for it already runs on.
-        let waits = done
-            .timer()
-            .filter(|wait| inner.timed != Some(wait.round()));
+        // timer that runs for it already runs on, unless the member now
+        // waits for it in another way.
+        let waits = done.timer().filter(|wait| wait.starts(inner.timed));
         let first = self.pace.rank();
         if let Some(wait) = waits {
-            inner.timed = Some(wait.round());
+            inner.timed = Some(wait);
             self.host.wake(
                 wait.round(),
                 wait.lasts(first, first.saturating_mul(LONGEST_WAIT)),
@@ -691,7 +691,7 @@ impl<H: Host> Replica<H> {
         }
         if done.succeeded().is_some() {
             // The rounds of the next epoch count from the first again.
-            inner.timed = done.timer().map(Wait::round);
+            inner.timed = done.timer();
             self.meet(inner);
         }
         let heights = done.settled().iter();

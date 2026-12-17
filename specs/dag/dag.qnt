@@ -107,7 +107,10 @@ module dag {
   const Leaders: int -> (int -> str)
   /// Whether the members stop proposing when idle (`idle`). Without, they
   /// propose whenever they may, as under a steady load: the instances
-  /// that are about the decisions.
+  /// that are about the decisions. A member of the code may go on a
+  /// while after it is idle (`Cadence`'s linger), as one without does,
+  /// and may wait before it proposes (the cadence's grace and hold):
+  /// nothing here asks when a member proposes, only that it may.
   const Drains: bool
   /// The commands the clients may submit.
   const Commands: int

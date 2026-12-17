@@ -7,7 +7,7 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::{Config, Core, Event, Step, Wait};
+use super::{Cadence, Config, Core, Event, Patience, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
@@ -199,20 +199,26 @@ impl Network {
     /// runs, and each node has applied what its member committed and
     /// told it so.
     fn rest(&mut self) {
-        for _turn in 0_u32..20_000 {
+        assert!(self.rest_within(20_000), "the members do not rest");
+    }
+
+    /// Runs as [`Network::rest`] does for `turns` blocks delivered at
+    /// most, and tells whether every member rests then.
+    fn rest_within(&mut self, turns: u32) -> bool {
+        for _turn in 0..turns {
             self.apply();
             if self.sent.is_empty() {
                 self.time_out();
             }
             if self.sent.is_empty() {
-                return;
+                return true;
             }
             let waiting = u64::try_from(self.sent.len()).unwrap();
             let pick = usize::try_from(self.draw(waiting)).unwrap();
             let (to, block) = self.sent.swap_remove(pick);
             self.deliver(to, &block);
         }
-        panic!("the members do not rest");
+        false
     }
 
     /// Each node applies what its member committed since it last did,
@@ -408,6 +414,7 @@ fn a_wait_lasts_twice_as_long_for_each_that_ran_out_since_a_commit() {
     let wait = |lapses| Wait {
         round: Round::new(3),
         lapses,
+        patience: Patience::Leaders,
     };
     let first = Duration::from_millis(100);
     let most = Duration::from_secs(1);
@@ -418,6 +425,22 @@ fn a_wait_lasts_twice_as_long_for_each_that_ran_out_since_a_commit() {
     assert_eq!(wait(4).lasts(first, most), most);
     assert_eq!(wait(32).lasts(first, most), most);
     assert_eq!(wait(u32::MAX).lasts(first, most), most);
+    let brief = Wait {
+        patience: Patience::Brief(Duration::from_millis(3)),
+        ..wait(4)
+    };
+    assert_eq!(brief.lasts(first, most), Duration::from_millis(3), "brief");
+    // A wait for the same round in the same way lets the running timer
+    // run on, whatever its lapses; one for another round, or another
+    // way, or with no timer running, starts one.
+    assert!(!wait(2).starts(Some(wait(0))));
+    assert!(brief.starts(Some(wait(4))));
+    let later = Wait {
+        round: Round::new(4),
+        ..wait(0)
+    };
+    assert!(later.starts(Some(wait(0))));
+    assert!(wait(0).starts(None));
     // Three members wait for the fourth, silent, each time it leads,
     // and commit the others' slots between: each wait is a first one.
     let mut network = Network::new(CALM, &[1]);
@@ -1644,4 +1667,141 @@ fn a_node_the_committee_does_not_hold_decides_what_the_members_do() {
     assert_eq!(node.round(), Round::FIRST);
     assert!(commits(&decided) > 3, "{}", commits(&decided));
     assert_eq!(decided, network.agreed()[..decided.len()]);
+}
+
+/// A member of a committee all of whose members lead every round, that
+/// waits `brief` nanoseconds for the last leaders once one's block came
+/// and holds an empty block back as long, and rests `linger` after its
+/// last command.
+fn brisk(node: u64, brief: u64, linger: u64) -> Config {
+    let brief = Duration::from_nanos(brief);
+    let cadence = Cadence::new(brief, brief, Duration::from_nanos(linger));
+    config(node).led_by_all().paced(cadence)
+}
+
+/// The first blocks of `nodes`, each as a member of its own makes it.
+fn firsts(nodes: &[u64]) -> Vec<Block> {
+    nodes
+        .iter()
+        .map(|node| Core::new(config(*node)).handle(Event::Start).made()[0].clone())
+        .collect()
+}
+
+#[test]
+fn a_member_waits_for_the_last_leaders_briefly_once_one_came() {
+    let mut member = Core::new(brisk(2, 3, 0));
+    let _first = member.handle(Event::Start);
+    let mut steps: Vec<Step> = firsts(&[1, 3])
+        .into_iter()
+        .map(|block| member.handle(Event::Received(Box::new(block))))
+        .collect();
+    // Member 4 leads round 1 too: its block has not come.
+    let waited = steps.pop().unwrap();
+    assert!(waited.made().is_empty(), "it waits");
+    let wait = waited.timer().unwrap();
+    assert_eq!(wait.round(), Round::new(1));
+    assert_eq!(wait.patience(), Patience::Brief(Duration::from_nanos(3)));
+    // A member that waits for every leader asks for the long wait.
+    let mut strict = Core::new(config(2).led_by_all());
+    let _start = strict.handle(Event::Start);
+    let long = firsts(&[1, 3])
+        .into_iter()
+        .map(|block| strict.handle(Event::Received(Box::new(block))))
+        .last()
+        .unwrap();
+    assert_eq!(long.timer().unwrap().patience(), Patience::Leaders);
+    // The brief wait runs out: it goes on, and counts no lapse of the
+    // leaders.
+    let after = member.handle(Event::Expired(Round::new(1)));
+    assert_eq!(after.made().len(), 1, "its block of round 2");
+    assert_eq!(member.lapses(), 0);
+    assert!(member.brief.is_empty(), "it waits briefly after no round");
+    // Without one leader's block, it waits for the leaders as long as
+    // its timer runs: member 1 alone leads round 1 here.
+    let mut one = Core::new(config(2).paced(Cadence::new(
+        Duration::from_nanos(3),
+        Duration::ZERO,
+        Duration::ZERO,
+    )));
+    let _begin = one.handle(Event::Start);
+    let unled = firsts(&[3, 4])
+        .into_iter()
+        .map(|block| one.handle(Event::Received(Box::new(block))))
+        .last()
+        .unwrap();
+    assert_eq!(unled.timer().unwrap().patience(), Patience::Leaders);
+}
+
+#[test]
+fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
+    let held = |member: &mut Core| {
+        let _first = member.handle(Event::Start);
+        let steps: Vec<Step> = firsts(&[1, 3, 4])
+            .into_iter()
+            .map(|block| member.handle(Event::Received(Box::new(block))))
+            .collect();
+        steps
+            .into_iter()
+            .filter_map(|step| step.timer())
+            .next_back()
+    };
+    let mut member = Core::new(brisk(2, 3, 0));
+    let wait = held(&mut member).unwrap();
+    assert_eq!(wait.patience(), Patience::Brief(Duration::from_nanos(3)));
+    assert_eq!(member.round(), Round::new(1), "no block of round 2 yet");
+    let given = member.handle(Event::Submitted(command(7, 3)));
+    assert_eq!(given.made().len(), 1, "a command makes it at once");
+    assert_eq!(given.made()[0].batch().commands(), [command(7, 3)]);
+    assert!(member.brief.is_empty(), "it forgets the hold");
+    // The hold runs out with no command: the block carries none.
+    let mut idle = Core::new(brisk(2, 3, 0));
+    let _wait = held(&mut idle).unwrap();
+    let after = idle.handle(Event::Expired(Round::new(1)));
+    assert_eq!(after.made().len(), 1);
+    assert_eq!(after.made()[0].batch().commands(), []);
+    // Nor is a block held back that says a ledger the last did not.
+    let mut saying = Core::new(brisk(2, 3, 0));
+    let _held = held(&mut saying).unwrap();
+    let applied = Applied::new(Height::ZERO, Digest::new([5; 32]));
+    let said = saying.handle(Event::Applied(Attested::new(applied, Applied::NONE)));
+    assert_eq!(said.made().len(), 1, "it says so at once");
+    // A member that holds nothing back makes it with the last block.
+    let mut eager = Core::new(config(2).led_by_all());
+    let _waits = held(&mut eager);
+    assert_eq!(eager.round(), Round::new(2));
+}
+
+/// A member of a committee all of whose members lead every round, that
+/// rests 5000 nanoseconds after its last command.
+fn lingering(node: u64) -> Config {
+    resting(node).led_by_all().paced(Cadence::new(
+        Duration::from_nanos(1),
+        Duration::from_nanos(1),
+        Duration::from_micros(5),
+    ))
+}
+
+#[test]
+fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later() {
+    // With `brief`, the round after the one a member is in when given a
+    // second command: its block of that round carries it.
+    let second = |member: fn(u64) -> Config| {
+        let mut network = Network::of(CALM, &[], member);
+        network.act(0, Event::Submitted(command(1, 3)));
+        let _rests = network.rest_within(300);
+        let round = network.seats[0].core.round().get();
+        network.act(0, Event::Submitted(command(2, 3)));
+        network.run(round + 1);
+        let block = made(&network, 1, round + 1);
+        let carried = block.batch().commands().to_vec();
+        network.rest();
+        (carried, network.clock)
+    };
+    // Resting at once, the first block after carries nothing.
+    let (rested, _) = second(resting);
+    assert_eq!(rested, []);
+    let (lingered, clock) = second(lingering);
+    assert_eq!(lingered, [command(2, 3)]);
+    // And it rests in the end.
+    assert!(clock > 5_000, "{clock}");
 }

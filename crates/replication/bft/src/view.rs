@@ -104,6 +104,15 @@ impl Rank {
         }
     }
 
+    /// The last rank of a round with a leader for each of `leaders`,
+    /// as many as a round has at most: the top for none or one.
+    #[must_use]
+    pub fn below(leaders: usize) -> Self {
+        let most = usize::from(Self::COUNT);
+        let last = leaders.clamp(1, most).saturating_sub(1);
+        u8::try_from(last).map_or(Self::TOP, Self)
+    }
+
     /// Its place, from 0.
     #[must_use]
     pub const fn get(self) -> u8 {
@@ -193,13 +202,19 @@ impl Default for Pace {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Height, Pace, Time};
+    use super::{Height, Pace, Rank, Time};
 
     #[test]
     fn a_pace_is_the_wait_it_was_given() {
         let wait = Duration::from_millis(30);
         assert_eq!(Pace::new(wait).rank(), wait);
         assert_eq!(Pace::default().rank(), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_round_has_a_rank_for_each_leader_as_many_as_there_are() {
+        let last = |leaders| Rank::below(leaders).get();
+        assert_eq!([0, 1, 2, 4, 6, 7, 100].map(last), [0, 0, 1, 3, 5, 5, 5]);
     }
 
     #[test]
