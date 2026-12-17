@@ -47,6 +47,9 @@ struct Rouse {
     /// Set once the replica let the way go: a wake can be spent on a job
     /// still queued, so the thread must not sleep again after it.
     gone: AtomicBool,
+    /// How many times it was woken.
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicU64,
 }
 
 impl Rouse {
@@ -56,6 +59,8 @@ impl Rouse {
     }
 
     fn wake(&self) {
+        #[cfg(test)]
+        let _before = self.wakes.fetch_add(1, Ordering::Relaxed);
         if let Some(thread) = self.thread.get() {
             thread.unpark();
         }
@@ -147,6 +152,12 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn here(&self) {
         self.rouse.here();
+    }
+
+    /// How many times the replica woke the disk's thread.
+    #[cfg(test)]
+    pub(super) fn wakes(&self) -> u64 {
+        self.rouse.wakes.load(Ordering::Relaxed)
     }
 
     /// The next job, waiting at most `wait` for it.

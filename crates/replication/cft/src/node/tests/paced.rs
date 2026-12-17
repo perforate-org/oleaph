@@ -341,6 +341,22 @@ fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
 }
 
 #[test]
+fn proposals_go_to_the_core_without_waiting_for_the_clock() {
+    let mut paced = Paced::new(1);
+    let founding = paced.handle(1).found(std::iter::once(node(1)).collect());
+    assert!(paced.until(&founding, 100).is_some(), "founded");
+    // From here on the clock stands still: only the disk syncs.
+    for n in 0..20_u8 {
+        let proposed = paced.handle(1).propose(vec![n]);
+        take(&paced);
+        assert!(
+            matches!(proposed.try_take(), Some(Outcome::Applied(..))),
+            "{n} commits once its disk holds it"
+        );
+    }
+}
+
+#[test]
 fn a_loose_paced_replica_syncs_once_its_period_is_up() {
     let mut paced = Paced::new(1);
     let founding = paced.handle(1).found(std::iter::once(node(1)).collect());

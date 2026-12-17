@@ -103,6 +103,9 @@ pub struct Replica<C: Config> {
     /// The writes it proposed and the reads it served, as the leader: how
     /// busy the shard is, and where it would split evenly.
     load: Load,
+    /// When `load` began counting, on the runtime's clock: the times it
+    /// is told are from here.
+    counting: RuntimeInstant<C>,
     /// The callers that wait for keys to be written, as the leader.
     waiters: Waiters,
     config: std::marker::PhantomData<fn() -> C>,
@@ -193,7 +196,8 @@ impl<C: Config> Replica<C> {
             directory,
             commits: Histogram::default(),
             committed: OnceLock::new(),
-            load: Load::new(Instant::now()),
+            load: Load::default(),
+            counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
             waiters: Waiters::default(),
             config: std::marker::PhantomData,
         })
@@ -289,7 +293,7 @@ impl<C: Config> Replica<C> {
         let proposal = Proposal::new(command, C::now())?;
         if let Body::Command(_, encoded) = proposal.body() {
             self.load.wrote(
-                Instant::now(),
+                self.counting.elapsed(),
                 encoded.payload().len(),
                 encoded.command().reach(),
             );
@@ -300,7 +304,7 @@ impl<C: Config> Replica<C> {
     /// Counts a read this replica serves, on keys from `reach`'s first to
     /// its last.
     pub fn served(&self, reach: oleaph_storage::Reach<'_>) {
-        self.load.read(Instant::now(), Some(reach));
+        self.load.read(self.counting.elapsed(), Some(reach));
     }
 
     /// Waits until a write to one of `keys` applied here, as the leader,
@@ -311,10 +315,44 @@ impl<C: Config> Replica<C> {
         self.waiters.wait(keys)
     }
 
-    /// How busy the shard is at `now`, as this replica led it: the writes
-    /// it proposed and the reads it served, and where it would split.
-    pub fn busy(&self, now: Instant) -> Busy {
-        self.load.busy(now)
+    /// The leader of the shard, once this replica knows one: at once if
+    /// it knows one now. `None` once it stopped.
+    pub async fn led(&self) -> Option<NodeId> {
+        self.handle.led().await
+    }
+
+    /// As [`Replica::led`], a leader other than `gone`, once this replica
+    /// gave up on it.
+    pub async fn led_besides(&self, gone: NodeId) -> Option<NodeId> {
+        self.handle.led_besides(gone).await
+    }
+
+    /// Waits until where its core stands changes from where it stands
+    /// as this is called: its part or term, its log, what it committed or
+    /// applied, or its members. The wait begins at the call, so a caller
+    /// that looks at the replica after it misses no change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] once it stopped.
+    pub fn changes(&self) -> impl Future<Output = Result<()>> + Send + 'static {
+        let change = self.handle.status().map(|seen| self.handle.changed(&seen));
+        async move {
+            let changed = match change {
+                Some(ticket) => ticket.await,
+                None => None,
+            };
+            changed
+                .map(drop)
+                .ok_or_else(|| Error::Stopped("the replica stopped".into()))
+        }
+    }
+
+    /// How busy the shard is now, on the runtime's clock, as this replica
+    /// led it: the writes it proposed and the reads it served, and where it
+    /// would split.
+    pub fn busy(&self) -> Busy {
+        self.load.busy(self.counting.elapsed())
     }
 
     /// Appends `fast`, a write on the fast path that applies to the state

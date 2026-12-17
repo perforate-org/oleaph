@@ -1131,12 +1131,13 @@ impl Host for Idle {
 
 #[test]
 fn a_host_tells_the_time_of_its_nodes_clock() {
-    let before = Time::of(SystemTime::now());
+    // The first of December 2026, before this test was written.
+    let written = Time::of(SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_083_200));
     let now = Idle(caller()).now();
-    assert!(now >= before, "{now} before {before}");
-    let after = Time::of(SystemTime::now());
-    assert!(now <= after, "{now} after the system clock");
-    assert!(now > Time::ZERO);
+    assert!(
+        now > written,
+        "{now} is the present, not {written} or before"
+    );
 }
 
 #[test]

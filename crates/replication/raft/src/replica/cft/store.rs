@@ -65,6 +65,8 @@ struct Shared<C: Config, T> {
     /// Held while a replica opens or a seed is planted, so that a shard
     /// opens once.
     opening: Mutex<()>,
+    /// Counts the replicas opened, for whoever waits for one.
+    opened: Mutex<<<C::Runtime as AsyncRuntime>::Watch as Watch>::Sender<u64>>,
 }
 
 impl<C: Config, T: Transport> Store<C, T> {
@@ -92,6 +94,9 @@ impl<C: Config, T: Transport> Store<C, T> {
                 replicas: Arc::default(),
                 nursery: Nursery::driven(C::DRIVE),
                 opening: Mutex::new(()),
+                opened: Mutex::new(
+                    <<C::Runtime as AsyncRuntime>::Watch as Watch>::channel(0_u64).0,
+                ),
             }),
         };
         store.plant_sown();
@@ -211,6 +216,20 @@ impl<C: Config, T: Transport> Store<C, T> {
         self.shared.replicas.lock().values().cloned().collect()
     }
 
+    /// The replica of `shard`, once the store opens one: at once if it
+    /// holds one now, else once a split here or a seed planted opens it.
+    pub async fn opened(&self, shard: ShardId) -> Arc<Replica<C>> {
+        let mut opened = self.shared.opened.lock().subscribe();
+        loop {
+            let held = self.shared.replicas.lock().get(&shard).cloned();
+            if let Some(replica) = held {
+                return replica;
+            }
+            // The store holds the sender, so it never goes before `self`.
+            let _changed = opened.changed().await;
+        }
+    }
+
     /// Splits `shard` at `at` through this node's replica, which must
     /// lead: the keys from `at` on go to the new shard `right`. Returns the
     /// two halves once the split applied here and the new shard's replica
@@ -307,6 +326,10 @@ impl<C: Config, T: Transport> Shared<C, T> {
             self.reach.clone(),
         )?);
         drop(self.replicas.lock().insert(shard, Arc::clone(&replica)));
+        let _told = self.opened.lock().send_if_modified(|count| {
+            *count = count.wrapping_add(1);
+            true
+        });
         Ok(replica)
     }
 

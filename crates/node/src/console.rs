@@ -92,7 +92,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use oleaph_bft::dag::Track;
 use oleaph_bft::{Committee, Settled};
@@ -422,7 +421,7 @@ pub async fn execute(
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
         },
-        Command::Load => by_shard(store, |replica| busy(&replica.busy(Instant::now()))),
+        Command::Load => by_shard(store, |replica| busy(&replica.busy())),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => add(store, id, &peer).await,

@@ -126,7 +126,7 @@ impl Balancing {
             .collect();
         let now = Instant::now();
         let peers = store.inbox().memberships().nodes();
-        let mut busy = BTreeMap::from([(me, leading(store.replicas(), now))]);
+        let mut busy = BTreeMap::from([(me, leading(store.replicas()))]);
         for (node, peer) in peers.iter().filter(|(node, _)| **node != me) {
             // A node that does not answer is left out of this round.
             if let Ok(Steered::Leading(leading)) = ask.steer(*node, peer, &Steer::Busy).await {
