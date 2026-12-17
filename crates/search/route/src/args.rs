@@ -62,6 +62,11 @@ fn bytes(kind: Kind, value: &SlotLiteral) -> Option<Vec<u8>> {
             Some(number.to_string().into_bytes())
         }
         (Kind::Text | Kind::Bytes, SlotLiteral::Text(text)) => Some(text.clone().into_bytes()),
+        (Kind::Integer, SlotLiteral::Text(text)) => text
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .map(|number| number.to_string().into_bytes()),
         (Kind::Boolean, SlotLiteral::Text(text)) => match text.to_lowercase().as_str() {
             "true" | "yes" => Some(b"true".to_vec()),
             "false" | "no" => Some(b"false".to_vec()),
@@ -70,3 +75,6 @@ fn bytes(kind: Kind, value: &SlotLiteral) -> Option<Vec<u8>> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

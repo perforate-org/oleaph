@@ -175,3 +175,31 @@ fn cards_that_could_not_be_read_are_read_again() {
     assert!(matches!(said, Routed::Call(_)), "{said:?}");
     assert_eq!(reads_of(digest), 2, "read again");
 }
+
+#[test]
+fn a_card_that_says_nothing_is_never_offered() {
+    let offer = notes_about();
+    let blank = Offer::new(
+        app(),
+        Card::new(
+            offer.card.name().to_owned(),
+            " ".to_owned(),
+            Access::Read,
+            offer.card.prefixes().to_vec(),
+        )
+        .taking(offer.card.parameters().to_vec()),
+    );
+    assert_eq!(
+        router().route("find my notes about gardening", &[blank]),
+        Routed::Abstained
+    );
+}
+
+#[test]
+fn a_procedure_offered_twice_is_offered_once() {
+    let route = router().route(
+        "find my notes about gardening",
+        &[notes_about(), notes_about()],
+    );
+    assert!(matches!(route, Routed::Call(_)), "{route:?}");
+}

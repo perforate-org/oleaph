@@ -275,9 +275,14 @@ mod tests {
             "about".to_owned(),
             vec!["topic".to_owned()],
         );
+        let most = (0..MOST_PARTS)
+            .map(|arg| arg.to_le_bytes().to_vec())
+            .collect();
+        let full = Chosen::new(chosen.app().clone(), "about".to_owned(), Vec::new(), most);
         for routed in [
             Routed::Abstained,
             Routed::Call(chosen),
+            Routed::Call(full),
             Routed::NeedsInput(asking),
         ] {
             assert_eq!(round_trip(&routed), routed);
