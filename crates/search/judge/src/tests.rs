@@ -11,7 +11,9 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::{CANDIDATES, Endpoint, FINAL, Misjudged, PER_REQUEST, Passage, READ_CHARS, state};
+use crate::{
+    CANDIDATES, Endpoint, FINAL, Judged, Misjudged, PER_REQUEST, Passage, READ_CHARS, state,
+};
 
 /// How a fake judge answers a request's body.
 type Answering = Arc<dyn Fn(&Value) -> (StatusCode, String) + Send + Sync>;
@@ -117,6 +119,11 @@ fn texts(scores: &[f64]) -> Vec<String> {
         .collect()
 }
 
+/// Which passages `judged` puts in which order.
+fn places(judged: &[Judged]) -> Vec<usize> {
+    judged.iter().map(|judged| judged.place).collect()
+}
+
 fn passages(texts: &[String]) -> Vec<Passage<'_>> {
     texts.iter().map(|text| Passage::new(None, text)).collect()
 }
@@ -125,7 +132,7 @@ fn passages(texts: &[String]) -> Vec<Passage<'_>> {
 async fn the_judge_orders_by_likelihood_then_by_its_final_choice() {
     let (judge, sent) = fake(reading("#0.3")).await;
     let texts = texts(&[0.2, 0.9, 0.3, 0.5]);
-    let order = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    let order = places(&judge.judged("tea?", &passages(&texts)).await.unwrap());
     // By likelihood 1, 3, 2, 0; the final choice then puts 2 first.
     assert_eq!(order, [2, 1, 3, 0]);
     let sent = sent.lock().unwrap().clone();
@@ -156,7 +163,7 @@ async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
     let (judge, sent) = fake(reading("none")).await;
     let scores: Vec<f64> = (0..60).map(|n| f64::from(n) / 100.0).collect();
     let texts = texts(&scores);
-    let order = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    let order = places(&judge.judged("tea?", &passages(&texts)).await.unwrap());
     // The first 50 by likelihood, highest first; the rest as they came.
     let judged: Vec<usize> = (0..CANDIDATES).rev().collect();
     let rest: Vec<usize> = (CANDIDATES..60).collect();
@@ -194,11 +201,11 @@ async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
 async fn one_passage_needs_no_choice_and_none_no_request() {
     let (judge, sent) = fake(reading("none")).await;
     let one = texts(&[0.4]);
-    assert_eq!(judge.judged("tea?", &passages(&one)).await.unwrap(), [0]);
     assert_eq!(
-        judge.judged("tea?", &[]).await.unwrap(),
-        Vec::<usize>::new()
+        places(&judge.judged("tea?", &passages(&one)).await.unwrap()),
+        [0]
     );
+    assert_eq!(judge.judged("tea?", &[]).await.unwrap(), []);
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
@@ -277,4 +284,28 @@ async fn a_judge_that_is_not_there_or_too_slow_fails() {
         slow.judged("tea?", &passages(&texts)).await,
         Err(Misjudged::TimedOut)
     ));
+}
+
+#[tokio::test]
+async fn scores_order_as_the_judge_did() {
+    let (judge, _) = fake(reading("#0.3")).await;
+    let texts = texts(&[0.2, 0.9, 0.3]);
+    let judged = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    let scores: Vec<u32> = judged.iter().map(|judged| judged.score).collect();
+    // The choice's favourite at 1 + 0.9, the others at 1 + 0.005.
+    assert_eq!(scores, [31_876_710, 16_861_102, 16_861_102]);
+}
+
+#[tokio::test]
+async fn past_the_choice_passages_score_how_likely_they_answer() {
+    let (judge, _) = fake(reading("#0.3")).await;
+    let halves: Vec<f64> = (0..55).map(|_| 0.5).collect();
+    let texts = texts(&halves);
+    let judged = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    assert_eq!(
+        judged[FINAL].score,
+        1 << 23,
+        "read but not chosen: its likelihood"
+    );
+    assert_eq!(judged[CANDIDATES].score, 0, "not read");
 }

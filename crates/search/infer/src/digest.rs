@@ -1,12 +1,16 @@
 //! The SHA-256 digest that names a model file.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::str::FromStr;
 
 use sha2::{Digest as _, Sha256};
 
 /// Bytes in a SHA-256 digest.
 const LEN: usize = 32;
+
+/// Bytes [`Digest::of_read`] reads at a time.
+const BLOCK: usize = 1 << 20;
 
 /// The SHA-256 digest of a model file's bytes.
 ///
@@ -20,6 +24,26 @@ impl Digest {
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// The digest of what `reader` reads to its end, read a block at a
+    /// time: a model of gigabytes is never held whole.
+    ///
+    /// # Errors
+    ///
+    /// When reading fails.
+    pub fn of_read(mut reader: impl Read) -> io::Result<Self> {
+        let mut hasher = Sha256::new();
+        let mut block = vec![0; BLOCK];
+        loop {
+            let read = match reader.read(&mut block) {
+                Ok(0) => return Ok(Self(hasher.finalize().into())),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            hasher.update(block.get(..read).unwrap_or_default());
+        }
     }
 
     /// The digest whose bytes are `bytes`.

@@ -40,6 +40,9 @@ pub enum Misjudged {
     /// It answered with an error status.
     #[error("the judge answered {0}")]
     Refused(StatusCode),
+    /// It is still loading its model, or starting again after it stopped.
+    #[error("the judge is not ready")]
+    Loading,
     /// Its answer was not what was asked for.
     #[error("the judge's answer is malformed: {0}")]
     Malformed(&'static str),
@@ -66,7 +69,8 @@ impl Endpoint {
     }
 
     /// The order the judge puts `passages` in for `question`, best first,
-    /// as indexes into `passages`, which a search ranked best first: the
+    /// with [`Judged`](crate::Judged) scores, of `passages`, which a search
+    /// ranked best first: the
     /// first [`CANDIDATES`](crate::CANDIDATES) by how likely each answers
     /// it, the best [`FINAL`](crate::FINAL) of those by the final choice,
     /// and the rest as they came.
@@ -79,7 +83,7 @@ impl Endpoint {
         &self,
         question: &str,
         passages: &[crate::Passage<'_>],
-    ) -> Result<Vec<usize>, Misjudged> {
+    ) -> Result<Vec<crate::Judged>, Misjudged> {
         crate::flat(self, question, passages).await
     }
 
@@ -160,8 +164,27 @@ impl Endpoint {
             .ok_or(Misjudged::Malformed("no answers"))
     }
 
+    /// Whether the server answers its health check: it does once its
+    /// model is loaded.
+    pub(crate) async fn healthy(&self) -> bool {
+        self.exchange(Method::GET, "/health", Bytes::new())
+            .await
+            .is_ok()
+    }
+
     /// Posts `body` to the endpoint: the body of its answer.
     async fn post(&self, body: String) -> Result<Bytes, Misjudged> {
+        self.exchange(Method::POST, "/v1/systemone", Bytes::from(body))
+            .await
+    }
+
+    /// Sends `body` to `path` by `method`: the body of the answer.
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &'static str,
+        body: Bytes,
+    ) -> Result<Bytes, Misjudged> {
         let unreached = |error: &dyn std::fmt::Display| Misjudged::Unreached(error.to_string());
         let stream = TcpStream::connect(self.addr)
             .await
@@ -171,11 +194,11 @@ impl Endpoint {
             .map_err(|error| unreached(&error))?;
         let _driven = tokio::spawn(connection);
         let request = Request::builder()
-            .method(Method::POST)
-            .uri("/v1/systemone")
+            .method(method)
+            .uri(path)
             .header(HOST, self.addr.to_string())
             .header(CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from(body)))
+            .body(Full::new(body))
             .map_err(|error| unreached(&error))?;
         let response = sender
             .send_request(request)

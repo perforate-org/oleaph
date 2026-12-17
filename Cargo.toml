@@ -57,6 +57,7 @@ oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-infer = { path = "crates/search/infer" }
+oleaph-judge = { path = "crates/search/judge" }
 oleaph-index = { path = "crates/search/index" }
 oleaph-route = { path = "crates/search/route" }
 # glev's model runtime: the embedding model and its late-interaction head.

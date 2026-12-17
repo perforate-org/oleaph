@@ -11,8 +11,10 @@
 //! prompts here are glev's, word for word, so a node scores as glev did.
 
 mod endpoint;
+mod served;
 
 pub use endpoint::{Endpoint, Misjudged};
+pub use served::{Judge, Launch, Readiness};
 
 /// How many of a ranking's best passages the judge reads.
 pub const CANDIDATES: usize = 50;
@@ -61,13 +63,30 @@ impl<'a> Passage<'a> {
     }
 }
 
+/// A passage as the judge ranked it: which of those it was given, and its
+/// score, higher better, as a fixed-point number whose 1 is 2^24.
+///
+/// A passage the final choice ordered scores 1 plus how likely it is the
+/// best; another the judge read scores how likely it answers; one it did
+/// not read scores 0. So scores order passages as the judge did, and the
+/// passages of several searches judged apart merge by how likely each
+/// answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Judged {
+    /// Which of the passages it is, from 0.
+    pub place: usize,
+    /// Its score.
+    pub score: u32,
+}
+
 /// The order the judge at `endpoint` puts `passages` in for `question`,
 /// as [`Endpoint::judged`] says.
 async fn flat(
     endpoint: &Endpoint,
     question: &str,
     passages: &[Passage<'_>],
-) -> Result<Vec<usize>, Misjudged> {
+) -> Result<Vec<Judged>, Misjudged> {
     let read = passages.len().min(CANDIDATES);
     let mut scored = Vec::with_capacity(read);
     let mut start = 0;
@@ -79,27 +98,49 @@ async fn flat(
         scored.extend((start..end).zip(probabilities));
         start = end;
     }
-    let mut order = ranked(scored);
+    let mut order = ranked(scored, 0.0);
     let head = order.len().min(FINAL);
     if head > 1 {
         let rest = order.split_off(head);
         let best: Vec<Passage<'_>> = order
             .iter()
-            .filter_map(|&place| passages.get(place).copied())
+            .filter_map(|judged| passages.get(judged.place).copied())
             .collect();
         let chosen = endpoint.choice(&state(question, &best), BEST, head).await?;
-        order = ranked(order.into_iter().zip(chosen).collect());
+        let places = order.into_iter().map(|judged| judged.place);
+        order = ranked(places.zip(chosen).collect(), 1.0);
         order.extend(rest);
     }
-    order.extend(read..passages.len());
+    order.extend((read..passages.len()).map(|place| Judged { place, score: 0 }));
     Ok(order)
 }
 
-/// `scored` passages, best first; those scored alike in the order they
-/// came.
-fn ranked(mut scored: Vec<(usize, f64)>) -> Vec<usize> {
+/// `scored` passages, best first, each scoring `above` plus its
+/// probability; those scored alike in the order they came.
+fn ranked(mut scored: Vec<(usize, f64)>, above: f64) -> Vec<Judged> {
     scored.sort_by(|left, right| right.1.total_cmp(&left.1));
-    scored.into_iter().map(|(place, _)| place).collect()
+    scored
+        .into_iter()
+        .map(|(place, probability)| Judged {
+            place,
+            score: fixed(above, probability),
+        })
+        .collect()
+}
+
+/// What a score of 1 is worth in a [`Judged`] score.
+const UNIT: f64 = 16_777_216.0;
+
+/// `above` plus `probability`, as a [`Judged`] score.
+#[expect(
+    clippy::float_arithmetic,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a probability is in [0, 1] and `above` is 0 or 1, so the product is in [0, 2^25] and fits a u32"
+)]
+fn fixed(above: f64, probability: f64) -> u32 {
+    ((above + probability.clamp(0.0, 1.0)) * UNIT) as u32
 }
 
 /// What the judge reads: the question, then `passages` numbered from 1,

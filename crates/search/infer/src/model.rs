@@ -37,6 +37,23 @@ impl ModelFile {
         self.digest
     }
 
+    /// Whether the file's bytes have the expected digest, read a block at
+    /// a time: for a model that another program loads from the path, such
+    /// as a judge's weights.
+    ///
+    /// # Errors
+    ///
+    /// As [`ModelFile::read`].
+    pub fn verify(&self) -> Result<(), LoadError> {
+        let found = fs::File::open(&self.path)
+            .and_then(Digest::of_read)
+            .map_err(|source| LoadError::Read {
+                path: self.path.clone(),
+                source,
+            })?;
+        self.expect(found)
+    }
+
     /// The file's bytes, once their digest is the expected one.
     ///
     /// # Errors
@@ -48,9 +65,14 @@ impl ModelFile {
             path: self.path.clone(),
             source,
         })?;
-        let found = Digest::of(&bytes);
+        self.expect(Digest::of(&bytes))?;
+        Ok(bytes)
+    }
+
+    /// Whether `found` is the expected digest.
+    fn expect(&self, found: Digest) -> Result<(), LoadError> {
         if found == self.digest {
-            Ok(bytes)
+            Ok(())
         } else {
             Err(LoadError::Mismatch {
                 path: self.path.clone(),
@@ -131,5 +153,25 @@ mod tests {
             matches!(file.read(), Err(LoadError::Read { .. })),
             "nothing to read"
         );
+    }
+
+    #[test]
+    fn a_file_is_verified_a_block_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model");
+        // Longer than a block, so read in several.
+        let weights: Vec<u8> = (0..3_000_000_u32).map(|n| n.to_le_bytes()[0]).collect();
+        fs::write(&path, &weights).unwrap();
+        ModelFile::new(&path, Digest::of(&weights))
+            .verify()
+            .unwrap();
+        assert!(matches!(
+            ModelFile::new(&path, Digest::of(b"weights")).verify(),
+            Err(LoadError::Mismatch { .. })
+        ));
+        assert!(matches!(
+            ModelFile::new(dir.path().join("absent"), Digest::of(b"")).verify(),
+            Err(LoadError::Read { .. })
+        ));
     }
 }
