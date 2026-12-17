@@ -299,9 +299,24 @@ async fn signed() {
         Reply::Status(Status::Pending),
         "not yet"
     );
+    let watch = |within| Call::Watch {
+        ingress: *ingress.id().as_bytes(),
+        expiry: expiry.get(),
+        within,
+    };
+    assert_eq!(
+        ask(&client, &nodes, 3, watch(Duration::from_millis(50))).await,
+        Reply::Status(Status::Pending),
+        "a watch that runs out tells it pending"
+    );
+    let watched = ask(&client, &nodes, 3, watch(Duration::from_secs(10)));
     let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
     let order = Order::Command(SignedIngress::sign(&key, &shard, ingress)).encode();
-    let submitted = ask(&client, &nodes, 2, Call::Submit(order)).await;
+    let (submitted, watched) = tokio::join!(ask(&client, &nodes, 2, Call::Submit(order)), watched);
+    assert_eq!(
+        watched, submitted,
+        "the watch on another member is told alike"
+    );
     let Reply::Status(Status::Applied(Outcome::Committed(_))) = submitted else {
         panic!("{submitted:?}");
     };

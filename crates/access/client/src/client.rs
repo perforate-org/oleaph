@@ -29,7 +29,7 @@ use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled, tell, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
@@ -731,6 +731,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Scan { .. }
             | Call::Submit(_)
             | Call::Status { .. }
+            | Call::Watch { .. }
             | Call::Certified(_)
             | Call::Vouchers
             | Call::Txn(_)
@@ -811,9 +812,11 @@ impl<R: Reach, T: Time> Client<R, T> {
         asks: Vec<Call>,
     ) -> Vec<Option<Reply>> {
         // Members that take longer to settle an ingress than the client
-        // waits still hand it on: the client asks what became of it, as
-        // one member proves or enough agree, until it settled, or until
-        // it expired on every member's clock.
+        // waits still hand it on: the client watches for what became of
+        // it, as enough members agree once a height they apply settles it,
+        // until it settled, or until it expired on every member's clock. A
+        // watch that ends unsettled sooner than a pause is not asked again
+        // before the pause is over.
         let mut told = match self.agree(committee, submit, shard).await {
             Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
                 statuses.into_iter().map(settled).collect()
@@ -826,18 +829,31 @@ impl<R: Reach, T: Time> Client<R, T> {
             if told.iter().all(Option::is_some) {
                 break;
             }
-            self.time.pause(STATUS_PAUSE).await;
-            let unsettled = told
-                .iter_mut()
-                .zip(&asks)
-                .filter(|(told, _)| told.is_none());
-            let asked = unsettled.map(|(slot, ask)| async move {
-                *slot = match self.read(committee, ask.clone(), shard).await {
-                    Some(Reply::Status(status)) => settled(status),
-                    other => other,
-                };
-            });
-            let _all: Vec<()> = futures_util::future::join_all(asked).await;
+            let unsettled = told.iter().zip(&asks).enumerate();
+            let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
+                |(slot, (_, ask))| async move {
+                    let reply = match self.agree(committee, watch(ask), shard).await {
+                        Some(Reply::Status(status)) => settled(status),
+                        other => other,
+                    };
+                    (slot, reply)
+                },
+            );
+            let watched = std::pin::pin!(futures_util::future::join_all(watched));
+            let paused = std::pin::pin!(self.time.pause(STATUS_PAUSE));
+            let unpaused = match futures_util::future::select(watched, paused).await {
+                futures_util::future::Either::Left((replies, rest)) => {
+                    tell(&mut told, replies);
+                    Some(rest)
+                }
+                futures_util::future::Either::Right(((), watched)) => {
+                    tell(&mut told, watched.await);
+                    None
+                }
+            };
+            if let Some(rest) = unpaused.filter(|_| told.iter().any(Option::is_none)) {
+                rest.await;
+            }
         }
         told
     }

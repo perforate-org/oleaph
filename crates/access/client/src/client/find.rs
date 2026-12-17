@@ -291,6 +291,7 @@ mod tests {
                 | Call::Propose(_)
                 | Call::Submit(_)
                 | Call::Status { .. }
+                | Call::Watch { .. }
                 | Call::Certified(_)
                 | Call::Vouchers
                 | Call::Txn(_)

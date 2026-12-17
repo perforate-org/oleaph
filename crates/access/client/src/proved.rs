@@ -70,6 +70,7 @@ pub(crate) fn answer(
         | Call::LatestIndexing(_)
         | Call::Search(_)
         | Call::Await { .. }
+        | Call::Watch { .. }
         | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)

@@ -629,6 +629,7 @@ mod tests {
                 | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }
+                | Call::Watch { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
                 | Call::Divided
@@ -880,6 +881,7 @@ mod tests {
                 | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }
+                | Call::Watch { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
                 | Call::Divided

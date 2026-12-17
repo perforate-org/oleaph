@@ -491,6 +491,13 @@ fn call() -> impl Strategy<Value = Call> {
         bytes().prop_map(Call::Submit),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        (any::<[u8; 32]>(), any::<u64>(), any::<u32>()).prop_map(|(ingress, expiry, millis)| {
+            Call::Watch {
+                ingress,
+                expiry,
+                within: std::time::Duration::from_millis(u64::from(millis)),
+            }
+        }),
         (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Divided),

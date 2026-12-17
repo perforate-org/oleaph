@@ -808,8 +808,8 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
     );
     assert_eq!(
         client.reach.calls(),
-        [1, 2, 1, 1, 2],
-        "handed to f + 1, then asked for a proof, then f + 1"
+        [1, 2, 1, 2],
+        "handed to f + 1, then watched by f + 1"
     );
     let asked = client.reach.asked.lock().clone();
     let submits: Vec<&Vec<u8>> = asked
@@ -948,7 +948,7 @@ fn a_write_that_stays_pending_gives_up() {
     assert_eq!(
         u128::from(*client.time.pauses.lock()),
         crate::signed::STATUS_POLLS,
-        "a pause before each ask"
+        "a pause after each watch that ended at once"
     );
 }
 
@@ -967,7 +967,18 @@ fn a_write_handed_in_unanswered_is_asked_after() {
         Some(Reply::Applied(committed)),
         "applied"
     );
-    assert_eq!(*client.time.pauses.lock(), 1, "asked after once");
+    assert_eq!(
+        *client.time.pauses.lock(),
+        0,
+        "watched at once, and told before any pause"
+    );
+    let watched = client.reach.asked.lock().iter().any(|(_, request)| {
+        matches!(
+            request,
+            Request::Shard(_, Call::Watch { within, .. }) if *within == crate::signed::WATCH
+        )
+    });
+    assert!(watched, "watched, not asked");
 }
 
 /// A proof of what the fixture's ledger of [`ledger`] holds at `a`.
