@@ -1,0 +1,90 @@
+//! Checking the signatures a message carries before the replica holds
+//! its state for it.
+//!
+//! A member checks each block's signature as it takes the block in, and
+//! each ingress's as a height applies it, both while the replica holds
+//! its state, which clients and timers wait for. Checking them first,
+//! without the hold, lets the checks under it find each signature good
+//! already ([`oleaph_crypto`] remembers the good ones lately checked):
+//! what the member decides is the same, only sooner.
+
+use oleaph_crypto::Trust;
+use oleaph_shard::Shard;
+
+use crate::committee::Vouchers;
+use crate::dag::{Member, Message};
+use crate::order::Order;
+use crate::vertex::Block;
+use crate::view::Time;
+
+/// What a replica checks signatures with: who signs its epoch's blocks,
+/// the shard its ingresses are for, and whose chains its callers' are.
+#[derive(Debug, Clone)]
+pub(super) struct Foresight {
+    vouchers: Vouchers,
+    shard: Shard,
+    trust: Trust,
+}
+
+impl Foresight {
+    /// What `member` checks signatures with now.
+    pub(super) fn of(member: &Member) -> Self {
+        Self {
+            vouchers: member.vouchers().clone(),
+            shard: member.shard(),
+            trust: member.trust().clone(),
+        }
+    }
+
+    /// Whether `message` carries signatures to check.
+    pub(super) const fn signed(message: &Message) -> bool {
+        matches!(message, Message::Blocks(_) | Message::Parcel(_))
+    }
+
+    /// Checks the signatures `message` carries: of its blocks, and of
+    /// the ingresses they or it carry. A parcel's ingresses are checked
+    /// as of `now`. It counts the good ones.
+    pub(super) fn message(&self, message: &Message, now: Time) -> usize {
+        if let Message::Blocks(blocks) = message {
+            blocks.iter().map(|block| self.block(block)).sum()
+        } else if let Message::Parcel(parcel) = message {
+            self.order(parcel.as_bytes(), now)
+        } else {
+            0
+        }
+    }
+
+    /// Checks `block`'s signature, and its ingresses' as of the time it
+    /// says it was made, and counts the good ones.
+    fn block(&self, block: &Block) -> usize {
+        let committee = self.vouchers.committee();
+        let sound = block.verify(committee, self.vouchers.domain()).is_ok();
+        let made = block.header().proposed_at();
+        let commands = block.batch().commands().iter();
+        let carried: usize = commands
+            .map(|command| self.order(command.as_bytes(), made))
+            .sum();
+        carried.saturating_add(usize::from(sound))
+    }
+
+    /// Checks the signature of the ingress or ingresses the order of
+    /// `bytes` carries, as of `time`: one, if it is good.
+    pub(super) fn order(&self, bytes: &[u8], time: Time) -> usize {
+        let (shard, trust) = (&self.shard, &self.trust);
+        let good = match Order::decode(bytes) {
+            Ok(Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _)) => {
+                signed.verify(shard, time, trust).is_ok()
+            }
+            Ok(Order::Batch(batch)) => batch.verified(shard, time, trust).is_ok(),
+            Ok(
+                Order::Change(_)
+                | Order::Amend(_)
+                | Order::List(_)
+                | Order::Endorse(..)
+                | Order::Divide(..),
+            )
+            | Err(_) => false,
+        };
+        usize::from(good)
+    }
+}

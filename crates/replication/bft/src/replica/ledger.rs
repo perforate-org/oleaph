@@ -294,6 +294,11 @@ impl Ledger {
         Self { trust, ..self }
     }
 
+    /// What it checks callers' chains with.
+    pub(crate) const fn trusted(&self) -> &Trust {
+        &self.trust
+    }
+
     /// The same ledger, which starts on `terms`, as the charter sets
     /// them, before any block is decided. Every replica of the shard must
     /// take the same, before it replays; amendments change them after.

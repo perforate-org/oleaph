@@ -389,6 +389,46 @@ fn a_client_that_watches_an_ingress_given_elsewhere_learns_once_a_height_settles
 }
 
 #[test]
+fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state() {
+    use super::foresight::Foresight;
+    let cluster = Cluster::new();
+    let foresight = Foresight::of(&cluster.replica(1).inner.lock().member);
+    let signed = put(1, "a", b"1");
+    let order = |given: SignedIngress| Order::Command(given).encode();
+    assert_eq!(foresight.order(&order(signed.clone()), Time::ZERO), 1);
+    assert_eq!(foresight.order(b"junk", Time::ZERO), 0, "garbled");
+    let elsewhere = Shard::whole(NamespaceId::new(9), ShardId::new(9));
+    let command = signed.ingress().clone();
+    let forged = SignedIngress::sign(&caller(), &elsewhere, command);
+    assert_eq!(foresight.order(&order(forged), Time::ZERO), 0, "forged");
+    let _given = cluster.put(2, signed);
+    let mut carried = None;
+    while carried.is_none() {
+        let next = cluster.net.flights.lock().pop_front();
+        let (from, to, message) = next.expect("a block carries the ingress");
+        if let Message::Blocks(blocks) = &message
+            && blocks
+                .iter()
+                .any(|block| !block.batch().commands().is_empty())
+        {
+            carried = Some(blocks.clone());
+        }
+        cluster.replica(to.get()).receive(from, message);
+    }
+    let blocks = carried.unwrap_or_default();
+    let count = blocks.len();
+    let message = Message::Blocks(blocks);
+    assert!(Foresight::signed(&message));
+    assert_eq!(
+        foresight.message(&message, Time::ZERO),
+        count.saturating_add(1),
+        "each block's, and the ingress's"
+    );
+    assert!(!Foresight::signed(&Message::Awaits));
+    assert_eq!(foresight.message(&Message::Awaits, Time::ZERO), 0);
+}
+
+#[test]
 fn a_replica_signs_what_its_node_issues_as_its_caller() {
     let cluster = Cluster::new();
     let command = Write::Kv(WriteBatch::new().put("a", b"1")).encode();

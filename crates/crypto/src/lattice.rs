@@ -22,7 +22,7 @@
 //! goes through the crate's own `ML-DSA.Verify`, so a mistake in that `μ`
 //! would fail every check.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ml_dsa::{MlDsa65, MlDsaParams};
@@ -290,6 +290,81 @@ fn recall<K>(
     Some(key)
 }
 
+/// How many good signatures [`remembered`] keeps.
+const REMEMBERED: usize = 1 << 12;
+
+/// The good signatures checked lately, by [`Checked::digest`].
+static CHECKED: Mutex<Checked> = Mutex::new(Checked {
+    order: VecDeque::new(),
+    held: BTreeSet::new(),
+});
+
+/// Good signatures, by the digest of what each signed with which key,
+/// oldest first in `order`.
+struct Checked {
+    order: VecDeque<[u8; 32]>,
+    held: BTreeSet<[u8; 32]>,
+}
+
+impl Checked {
+    /// What names `signature` by `key`, of `algorithm`, over `message`:
+    /// each length-prefixed, so that no two triples run together alike.
+    fn digest(algorithm: Algorithm, key: &[u8], message: &[u8], signature: &[u8]) -> [u8; 32] {
+        let mut hash = sha2::Sha256::new();
+        sha2::Digest::update(&mut hash, [algorithm.id()]);
+        for part in [key, message, signature] {
+            let length = u64::try_from(part.len()).unwrap_or(u64::MAX);
+            sha2::Digest::update(&mut hash, length.to_le_bytes());
+            sha2::Digest::update(&mut hash, part);
+        }
+        hash.finalize().into()
+    }
+
+    fn keep(&mut self, digest: [u8; 32]) {
+        if self.held.insert(digest) {
+            self.order.push_back(digest);
+        }
+        while self.order.len() > REMEMBERED {
+            if let Some(oldest) = self.order.pop_front() {
+                let _gone = self.held.remove(&oldest);
+            }
+        }
+    }
+}
+
+/// Whether `signature` is `key`'s over `message`, as `check` says, or
+/// as it said lately: a signature that checked out is not checked again,
+/// so that whoever checks one first, off a hold that others wait for,
+/// spares the holder. Only a good signature is kept, so a forgery is
+/// checked each time it comes.
+pub(crate) fn remembered(
+    algorithm: Algorithm,
+    key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    check: impl FnOnce() -> bool,
+) -> bool {
+    let digest = Checked::digest(algorithm, key, message, signature);
+    // A thread that panicked holding the set left it whole: each change
+    // keeps `order` and `held` alike before it can.
+    if CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .held
+        .contains(&digest)
+    {
+        return true;
+    }
+    let good = check();
+    if good {
+        CHECKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep(digest);
+    }
+    good
+}
+
 impl<P: MlDsaParams> PartialEq for LatticePublic<P> {
     fn eq(&self, other: &Self) -> bool {
         self.encoded == other.encoded
@@ -443,9 +518,10 @@ mod tests {
     use ml_dsa::MlDsa65;
 
     use super::{
-        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECALLED, Swift,
-        representative,
+        Checked, Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret,
+        RECALLED, REMEMBERED, Swift, remembered, representative,
     };
+    use crate::Algorithm;
     use zeroize::Zeroize as _;
 
     #[test]
@@ -584,6 +660,61 @@ mod tests {
             hybrid.public().as_bytes(),
             "the seeds give the public key"
         );
+    }
+
+    #[test]
+    fn a_good_signature_is_checked_once_and_a_bad_one_each_time() {
+        let checks = std::cell::Cell::new(0_u32);
+        let check = |good| {
+            checks.set(checks.get().saturating_add(1));
+            good
+        };
+        let alg = Algorithm::MlDsa65Ed25519;
+        let seen = |message: &[u8], good| remembered(alg, b"key", message, b"sig", || check(good));
+        let fresh = [0xA5; 9];
+        assert!(seen(&fresh, true), "good");
+        assert!(seen(&fresh, false), "remembered as good");
+        assert_eq!(checks.get(), 1, "checked once");
+        assert!(!seen(b"bad", false) && !seen(b"bad", false), "bad");
+        assert_eq!(checks.get(), 3, "a bad one each time");
+        let other =
+            |key: &[u8], signature: &[u8]| remembered(alg, key, &fresh, signature, || check(false));
+        assert!(!other(b"kez", b"sig"), "another key");
+        assert!(!other(b"key", b"sih"), "another signature");
+        assert!(
+            !remembered(Algorithm::MlDsa65, b"key", &fresh, b"sig", || check(false)),
+            "another algorithm"
+        );
+        assert_eq!(
+            Checked::digest(alg, b"ke", b"ymessage", b"sig"),
+            Checked::digest(alg, b"ke", b"ymessage", b"sig"),
+        );
+        assert_ne!(
+            Checked::digest(alg, b"key", b"message", b"sig"),
+            Checked::digest(alg, b"ke", b"ymessage", b"sig"),
+            "the parts do not run together"
+        );
+    }
+
+    #[test]
+    fn the_good_signatures_kept_are_the_latest_few() {
+        let mut checked = Checked {
+            order: std::collections::VecDeque::new(),
+            held: std::collections::BTreeSet::new(),
+        };
+        let digest = |at: usize| {
+            let mut digest = [0; 32];
+            digest[..8].copy_from_slice(&u64::try_from(at).unwrap().to_le_bytes());
+            digest
+        };
+        for at in 0..=REMEMBERED {
+            checked.keep(digest(at));
+        }
+        checked.keep(digest(REMEMBERED));
+        assert_eq!(checked.order.len(), REMEMBERED, "the oldest let go");
+        assert_eq!(checked.held.len(), REMEMBERED);
+        assert!(!checked.held.contains(&digest(0)));
+        assert!(checked.held.contains(&digest(1)));
     }
 
     #[test]
