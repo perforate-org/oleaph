@@ -1,7 +1,7 @@
 //! Routes a question asked in words to the procedure that answers it.
 //!
 //! Each app of a namespace says what its procedures do on
-//! [`Card`]s. A question goes to the procedure whose card answers it,
+//! [`Card`](oleaph_storage::Card)s. A question goes to the procedure whose card answers it,
 //! with the arguments taken from the question by the card's parameters.
 //! Only procedures that only read are offered: an answer to a question
 //! writes nothing. When no card answers, the router abstains and the
@@ -22,51 +22,37 @@ use glev_general_router::{OperationCard, ParameterSpec, extract_slots};
 use glev_student::{HybridError, frozen_hybrid};
 use oleaph_client::Routed;
 use oleaph_infer::Embedder;
-use oleaph_storage::{Access, AppName, Card, Digest, Kind};
+use oleaph_storage::{Access, Digest, Kind};
 
 pub use cards::Installed;
 pub use judge::NEAR_ENOUGH;
+pub use oleaph_client::Procedure;
 
 /// The highest probability of the top card at which glev's hybrid still
 /// abstains: Gleaph's default for a graph it has not calibrated.
 pub const ABSTAIN_AT_MOST: f64 = 0.2;
 
-/// A procedure of an app that a question may go to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Offer {
-    app: AppName,
-    card: Card,
+/// The id the router knows `procedure` by: the app, then the procedure.
+fn id(procedure: &Procedure) -> String {
+    format!("{}/{}", procedure.app(), procedure.card().name())
 }
 
-impl Offer {
-    /// The procedure `card` says, of `app`.
-    #[must_use]
-    pub const fn new(app: AppName, card: Card) -> Self {
-        Self { app, card }
-    }
-
-    /// The id the router knows it by: the app, then the procedure.
-    fn id(&self) -> String {
-        format!("{}/{}", self.app, self.card.name())
-    }
-
-    /// As glev's router reads it.
-    fn operation(&self) -> OperationCard {
-        OperationCard {
-            id: self.id(),
-            description: self.card.description().to_owned(),
-            parameters: self
-                .card
-                .parameters()
-                .iter()
-                .map(|parameter| ParameterSpec {
-                    name: parameter.name().to_owned(),
-                    parameter_type: type_of(parameter.kind()).to_owned(),
-                    required: parameter.need() == oleaph_storage::Need::Required,
-                })
-                .collect(),
-            result: self.card.results().to_vec(),
-        }
+/// `procedure` as glev's router reads it.
+fn operation(procedure: &Procedure) -> OperationCard {
+    let card = procedure.card();
+    OperationCard {
+        id: id(procedure),
+        description: card.description().to_owned(),
+        parameters: card
+            .parameters()
+            .iter()
+            .map(|parameter| ParameterSpec {
+                name: parameter.name().to_owned(),
+                parameter_type: type_of(parameter.kind()).to_owned(),
+                required: parameter.need() == oleaph_storage::Need::Required,
+            })
+            .collect(),
+        result: card.results().to_vec(),
     }
 }
 
@@ -135,43 +121,50 @@ impl Router {
         self.cards.knows(digest)
     }
 
-    /// Where `question` goes, among the procedures of the apps
-    /// `installed` where it is asked: those that write are never offered.
+    /// The procedures of the apps `installed` that a question may go to:
+    /// those that only read and say what they do, each once.
     #[must_use]
-    pub fn route_installed(&self, question: &str, installed: Vec<Installed>) -> Routed {
-        let offers: Vec<Offer> = installed
+    pub fn offered(&self, installed: Vec<Installed>) -> Vec<Procedure> {
+        let procedures: Vec<Procedure> = installed
             .into_iter()
             .flat_map(|installed| {
                 let (app, cards) = self.cards.of(installed);
                 cards
                     .iter()
-                    .map(|card| Offer::new(app.clone(), card.clone()))
+                    .map(|card| Procedure::new(app.clone(), card.clone()))
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.route(question, &offers)
+        readers(&procedures).into_iter().cloned().collect()
     }
 
-    /// Where `question` goes, among the procedures `offers` name: those
-    /// that write are never offered.
+    /// Where `question` goes, among the procedures of the apps
+    /// `installed` where it is asked: those that write are never offered.
     #[must_use]
-    pub fn route(&self, question: &str, offers: &[Offer]) -> Routed {
-        let Some(offer) = self.judge.choose(question, &readers(offers)) else {
+    pub fn route_installed(&self, question: &str, installed: Vec<Installed>) -> Routed {
+        self.route(question, &self.offered(installed))
+    }
+
+    /// Where `question` goes, among `procedures`: those that write are
+    /// never offered.
+    #[must_use]
+    pub fn route(&self, question: &str, procedures: &[Procedure]) -> Routed {
+        let Some(chosen) = self.judge.choose(question, &readers(procedures)) else {
             return Routed::Abstained;
         };
-        let extraction = extract_slots(question, &offer.operation());
-        args::fill(offer, &extraction, question)
+        let extraction = extract_slots(question, &operation(chosen));
+        args::fill(chosen, &extraction, question)
     }
 }
 
-/// The offers of procedures that only read, each id once and described.
-fn readers(offers: &[Offer]) -> Vec<&Offer> {
+/// Those of `procedures` that only read, each id once and described.
+fn readers(procedures: &[Procedure]) -> Vec<&Procedure> {
     let mut seen = BTreeSet::new();
-    offers
+    procedures
         .iter()
-        .filter(|offer| offer.card.access() == Access::Read)
-        .filter(|offer| !offer.card.description().trim().is_empty())
-        .filter(|offer| seen.insert(offer.id()))
+        .filter(|procedure| procedure.card().access() == Access::Read)
+        .filter(|procedure| !procedure.card().description().trim().is_empty())
+        .filter(|procedure| seen.insert(id(procedure)))
         .collect()
 }
 

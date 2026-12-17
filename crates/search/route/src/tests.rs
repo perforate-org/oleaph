@@ -8,14 +8,14 @@ use oleaph_storage::{
 
 use oleaph_client::Routed;
 
-use crate::{Installed, Offer, Router};
+use crate::{Installed, Procedure, Router};
 
 fn app() -> AppName {
     "notes".parse().expect("a plain name")
 }
 
 /// A card of the notes app that reads, finding notes about a topic.
-fn notes_about() -> Offer {
+fn notes_about() -> Procedure {
     let card = Card::new(
         "about".to_owned(),
         "Find the notes I wrote about a topic".to_owned(),
@@ -29,13 +29,13 @@ fn notes_about() -> Offer {
         Need::Required,
     )])
     .answering(vec!["note".to_owned()]);
-    Offer::new(app(), card)
+    Procedure::new(app(), card)
 }
 
 /// The same card, but one that writes.
-fn writing(offer: &Offer) -> Offer {
-    let card = &offer.card;
-    Offer::new(
+fn writing(offer: &Procedure) -> Procedure {
+    let card = offer.card();
+    Procedure::new(
         app(),
         Card::new(
             card.name().to_owned(),
@@ -133,7 +133,7 @@ impl Interpret for Saying {
             *count = count.saturating_add(1);
         }
         if body.bytes() == b"notes" {
-            Ok(vec![notes_about().card])
+            Ok(vec![notes_about().card().clone()])
         } else {
             Err("no cards".to_owned())
         }
@@ -179,15 +179,15 @@ fn cards_that_could_not_be_read_are_read_again() {
 #[test]
 fn a_card_that_says_nothing_is_never_offered() {
     let offer = notes_about();
-    let blank = Offer::new(
+    let blank = Procedure::new(
         app(),
         Card::new(
-            offer.card.name().to_owned(),
+            offer.card().name().to_owned(),
             " ".to_owned(),
             Access::Read,
-            offer.card.prefixes().to_vec(),
+            offer.card().prefixes().to_vec(),
         )
-        .taking(offer.card.parameters().to_vec()),
+        .taking(offer.card().parameters().to_vec()),
     );
     assert_eq!(
         router().route("find my notes about gardening", &[blank]),
@@ -234,7 +234,7 @@ fn the_router_reads_a_card_as_it_says_itself() {
         Parameter::new("raw".to_owned(), String::new(), Kind::Bytes, Need::Optional),
     ])
     .answering(vec!["note".to_owned()]);
-    let operation = Offer::new(app(), card).operation();
+    let operation = crate::operation(&Procedure::new(app(), card));
     assert_eq!(operation.id, "notes/about");
     assert_eq!(operation.description, "Find notes");
     assert_eq!(operation.result, ["note".to_owned()]);

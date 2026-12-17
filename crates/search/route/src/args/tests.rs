@@ -4,16 +4,16 @@ use glev_general_router::{SlotExtraction, SlotLiteral, SlotValue};
 use oleaph_client::{Asking, Chosen, Routed};
 use oleaph_storage::{Access, Card, Kind, Need, Parameter};
 
-use crate::Offer;
+use crate::Procedure;
 
 /// The call of `offer` with what `extraction` took from a question that
 /// gives nothing by form.
-fn fill(offer: &Offer, extraction: &SlotExtraction) -> Routed {
+fn fill(offer: &Procedure, extraction: &SlotExtraction) -> Routed {
     super::fill(offer, extraction, "")
 }
 
 /// The `find` procedure of the notes app, which takes `parameters`.
-fn offer(parameters: &[(&str, Kind, Need)]) -> Offer {
+fn offer(parameters: &[(&str, Kind, Need)]) -> Procedure {
     let card = Card::new(
         "find".to_owned(),
         "Find notes".to_owned(),
@@ -26,7 +26,7 @@ fn offer(parameters: &[(&str, Kind, Need)]) -> Offer {
             .map(|&(name, kind, need)| Parameter::new(name.to_owned(), String::new(), kind, need))
             .collect(),
     );
-    Offer::new("notes".parse().unwrap(), card)
+    Procedure::new("notes".parse().unwrap(), card)
 }
 
 /// What the router took from a question: `values`, of which `ambiguous`

@@ -458,9 +458,11 @@ impl Serving {
 #[derive(Debug)]
 struct Routes(oleaph_route::Router);
 
-impl oleaph_net::Routing for Routes {
-    fn route(&self, replica: &oleaph_net::Replica, question: &str) -> oleaph_client::Routed {
-        let installed = replica.read_local(|state| {
+impl Routes {
+    /// The apps installed on `replica`'s shard, with the bodies of the
+    /// versions whose cards the router has not read yet.
+    fn installed(&self, replica: &oleaph_net::Replica) -> Vec<oleaph_route::Installed> {
+        replica.read_local(|state| {
             let kv = state.kv();
             kv.apps()
                 .map(|(app, digest)| {
@@ -470,8 +472,17 @@ impl oleaph_net::Routing for Routes {
                     oleaph_route::Installed::new(app.clone(), digest, body)
                 })
                 .collect()
-        });
-        self.0.route_installed(question, installed)
+        })
+    }
+}
+
+impl oleaph_net::Routing for Routes {
+    fn route(&self, replica: &oleaph_net::Replica, question: &str) -> oleaph_client::Routed {
+        self.0.route_installed(question, self.installed(replica))
+    }
+
+    fn procedures(&self, replica: &oleaph_net::Replica) -> Vec<oleaph_client::Procedure> {
+        self.0.offered(self.installed(replica))
     }
 }
 

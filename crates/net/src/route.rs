@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use oleaph_client::Routed;
+use oleaph_client::{Procedure, Routed};
 
 use crate::Replica;
 
@@ -14,4 +14,8 @@ pub trait Routing: Send + Sync + fmt::Debug {
     /// Where `question` goes, among the procedures of the apps
     /// installed on `replica`'s shard.
     fn route(&self, replica: &Replica, question: &str) -> Routed;
+
+    /// The procedures of the apps installed on `replica`'s shard that a
+    /// question may go to, which a client may also call by name.
+    fn procedures(&self, replica: &Replica) -> Vec<Procedure>;
 }

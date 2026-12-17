@@ -38,6 +38,7 @@ fn numbers_are_whole_and_may_be_negative_or_full_width() {
         [3, 12, -4, 5, 2026]
     );
     assert_eq!(numbers("no numbers"), Vec::<i64>::new());
+    assert_eq!(numbers("１：２"), [1, 2], "a full-width colon is no digit");
     assert_eq!(
         numbers("99999999999999999999"),
         Vec::<i64>::new(),
@@ -59,6 +60,13 @@ fn names_are_capitalized_words_and_honored_ones() {
     assert_eq!(names("the player's stamina"), Vec::<String>::new());
     assert_eq!(names("アリスさんと田中様のスタミナ"), ["アリス", "田中"]);
     assert_eq!(names("Bobさんの残り"), ["Bob"]);
+    assert_eq!(
+        names("田中様とアリスさん"),
+        ["田中", "アリス"],
+        "in the order asked"
+    );
+    assert_eq!(names("ボブ・アリスさん"), ["ボブ・アリス"], "a full name");
+    assert_eq!(names("それはアリスさん"), ["アリス"], "after a particle");
     assert_eq!(
         names("のさん"),
         Vec::<String>::new(),

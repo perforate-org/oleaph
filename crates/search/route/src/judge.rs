@@ -19,7 +19,7 @@ use glev_student::Hybrid;
 use oleaph_infer::Embedder;
 use sextant_index::F32Row;
 
-use crate::{ABSTAIN_AT_MOST, Offer};
+use crate::{ABSTAIN_AT_MOST, Procedure};
 
 /// The least dot product of a question's embedding with its card's at
 /// which the card answers it.
@@ -49,7 +49,11 @@ pub(crate) enum Judge {
 
 impl Judge {
     /// The offer among `offered` that answers `question`, or none.
-    pub(crate) fn choose<'a>(&self, question: &str, offered: &[&'a Offer]) -> Option<&'a Offer> {
+    pub(crate) fn choose<'a>(
+        &self,
+        question: &str,
+        offered: &[&'a Procedure],
+    ) -> Option<&'a Procedure> {
         match self {
             Self::Glev(hybrid) => by_glev(hybrid, question, offered),
             Self::Embedded(embedded) => embedded.choose(question, offered),
@@ -62,11 +66,18 @@ impl Judge {
 /// every card, or the top card's probability is at most
 /// [`ABSTAIN_AT_MOST`]. The probabilities are shared among the cards
 /// offered, so with one card only the first two can make it abstain.
-fn by_glev<'a>(hybrid: &Hybrid<'_>, question: &str, offered: &[&'a Offer]) -> Option<&'a Offer> {
+fn by_glev<'a>(
+    hybrid: &Hybrid<'_>,
+    question: &str,
+    offered: &[&'a Procedure],
+) -> Option<&'a Procedure> {
     let context = RoutingContext {
         schema_version: SCHEMA_VERSION,
         graph: GraphSchema::default(),
-        operations: offered.iter().map(|offer| offer.operation()).collect(),
+        operations: offered
+            .iter()
+            .map(|offer| crate::operation(offer))
+            .collect(),
         abstain_option: "none-of-these".to_owned(),
     };
     if context.validate().is_err() || rule_abstain(question) {
@@ -106,10 +117,10 @@ impl Embedded {
 
     /// The offer whose card lies nearest `question`, if near enough. A
     /// question or card the model cannot embed answers nothing.
-    fn choose<'a>(&self, question: &str, offered: &[&'a Offer]) -> Option<&'a Offer> {
+    fn choose<'a>(&self, question: &str, offered: &[&'a Procedure]) -> Option<&'a Procedure> {
         let asked = self.model.embed(question).ok()?;
         nearest(offered.iter().filter_map(|offer| {
-            let card = self.card(offer.card.description())?;
+            let card = self.card(offer.card().description())?;
             Some((F32Row::new(&card).dot(asked.as_slice()), *offer))
         }))
     }
@@ -153,11 +164,13 @@ impl Embedded {
 
 /// The offer of the nearest of `scored`, by dot product (the first of
 /// those tied), if it is at least [`NEAR_ENOUGH`].
-pub(crate) fn nearest<'a>(scored: impl Iterator<Item = (f32, &'a Offer)>) -> Option<&'a Offer> {
+pub(crate) fn nearest<'a>(
+    scored: impl Iterator<Item = (f32, &'a Procedure)>,
+) -> Option<&'a Procedure> {
     scored
         .fold(
             None,
-            |best: Option<(f32, &Offer)>, (score, offer)| match best {
+            |best: Option<(f32, &Procedure)>, (score, offer)| match best {
                 Some((top, _)) if top >= score => best,
                 _ => Some((score, offer)),
             },

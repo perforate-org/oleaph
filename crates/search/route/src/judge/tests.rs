@@ -8,7 +8,7 @@ use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
 
 use super::{Embedded, MOST_KEPT, NEAR_ENOUGH, nearest};
-use crate::{Offer, Router};
+use crate::{Procedure, Router};
 
 /// oleaph-infer's tiny random model (`crates/search/infer/tests/tiny`).
 const TINY: &[u8] = include_bytes!("../../../infer/tests/tiny.glevemb1");
@@ -22,8 +22,8 @@ fn app() -> AppName {
 }
 
 /// A card of `app()` that reads, saying `description`.
-fn card(name: &str, description: &str, parameters: Vec<Parameter>) -> Offer {
-    Offer::new(
+fn card(name: &str, description: &str, parameters: Vec<Parameter>) -> Procedure {
+    Procedure::new(
         app(),
         Card::new(
             name.to_owned(),
@@ -72,7 +72,7 @@ fn a_model_routes_a_question_to_the_card_that_says_it() {
 fn a_model_keeps_each_card_it_meets_until_it_keeps_too_many() {
     let embedded = Embedded::new(tiny());
     let offers = [card("nerve", NERVE, vec![]), card("ship", SHIP, vec![])];
-    let offered: Vec<&Offer> = offers.iter().collect();
+    let offered: Vec<&Procedure> = offers.iter().collect();
     for _ in 0..2 {
         let _chosen = embedded.choose(SHIP, &offered);
         assert_eq!(embedded.kept(), 2);

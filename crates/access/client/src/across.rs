@@ -623,6 +623,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::Search(_)
                 | Call::Route(_)
+                | Call::Procedures
                 | Call::Await { .. }
                 | Call::Scan { .. }
                 | Call::Propose(_)
@@ -877,6 +878,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::Search(_)
                 | Call::Route(_)
+                | Call::Procedures
                 | Call::Await { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)

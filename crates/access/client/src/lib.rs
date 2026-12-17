@@ -46,8 +46,8 @@ pub use flush::{Round, Unflushed, flush};
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, MOST_HITS,
-    MOST_LATEST, MOST_RANKED, Order, Place, Ranked, Ranking, Reach, Reply, Request, Routed, Search,
-    Sorted, Standing, Status, answer,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Order, Place, Procedure, Ranked, Ranking, Reach,
+    Reply, Request, Routed, Search, Sorted, Standing, Status, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]

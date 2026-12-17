@@ -201,19 +201,19 @@ impl Asking {
 }
 
 /// Writes the app and the procedure, each length prefixed.
-fn put_named(out: &mut Vec<u8>, app: &AppName, procedure: &str) -> io::Result<()> {
+pub(super) fn put_named(out: &mut Vec<u8>, app: &AppName, procedure: &str) -> io::Result<()> {
     put_bytes(out, app.as_str().as_bytes())?;
     put_bytes(out, procedure.as_bytes())
 }
 
 /// Reads what [`put_named`] wrote.
-fn read_named(reader: &mut Reader<'_>) -> Result<(AppName, String), DecodeError> {
+pub(super) fn read_named(reader: &mut Reader<'_>) -> Result<(AppName, String), DecodeError> {
     let app = utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?;
     Ok((app, utf8(reader)?))
 }
 
 /// Writes how many of `parts` there are, then each length prefixed.
-fn put_all(out: &mut Vec<u8>, parts: &[impl AsRef<[u8]>]) -> io::Result<()> {
+pub(super) fn put_all(out: &mut Vec<u8>, parts: &[impl AsRef<[u8]>]) -> io::Result<()> {
     put_count(out, parts.len())?;
     parts
         .iter()
@@ -221,7 +221,7 @@ fn put_all(out: &mut Vec<u8>, parts: &[impl AsRef<[u8]>]) -> io::Result<()> {
 }
 
 /// Reads what [`put_all`] wrote, each part as `read` takes it.
-fn read_all<T>(
+pub(super) fn read_all<T>(
     reader: &mut Reader<'_>,
     read: impl Fn(&[u8]) -> Result<T, DecodeError>,
 ) -> Result<Vec<T>, DecodeError> {
@@ -233,12 +233,12 @@ fn read_all<T>(
 }
 
 /// Length-prefixed bytes that are UTF-8.
-fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
+pub(super) fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     text(reader.bytes()?)
 }
 
 /// `bytes` as UTF-8.
-fn text(bytes: &[u8]) -> Result<String, DecodeError> {
+pub(super) fn text(bytes: &[u8]) -> Result<String, DecodeError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| DecodeError::Invalid)
 }
 
