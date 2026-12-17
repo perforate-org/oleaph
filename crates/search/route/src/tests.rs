@@ -270,3 +270,21 @@ fn a_question_glev_s_rule_puts_out_of_scope_abstains() {
         Routed::Abstained
     );
 }
+
+#[test]
+fn a_router_whose_models_did_not_load_says_why() {
+    let unloaded = crate::Unloaded(glev_student::HybridError::Student(
+        glev_student::ArtifactError::Checksum,
+    ));
+    let said = unloaded.to_string();
+    assert!(
+        said.starts_with("the router's models did not load: "),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(
+            &glev_student::HybridError::Student(glev_student::ArtifactError::Checksum).to_string()
+        ),
+        "{said}"
+    );
+}
