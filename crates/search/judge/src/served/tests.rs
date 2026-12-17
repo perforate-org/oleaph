@@ -117,8 +117,13 @@ async fn a_dropped_judge_stops_its_server() {
     let endpoint = judge.state.borrow().ready.clone().unwrap();
     assert!(endpoint.healthy().await);
     drop(judge);
-    // Killed as the task that watches it ends; asked until it is gone.
-    while endpoint.healthy().await {
+    // Killed as the task that watches it ends: gone after a few asks,
+    // each a connection refused or answered.
+    for _ in 0..10_000 {
+        if !endpoint.healthy().await {
+            return;
+        }
         tokio::task::yield_now().await;
     }
+    panic!("the server outlived its judge");
 }

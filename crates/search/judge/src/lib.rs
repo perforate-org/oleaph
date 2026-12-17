@@ -98,14 +98,14 @@ pub async fn judged(
 ) -> Result<Vec<Judged>, Misjudged> {
     let read = passages.len().min(CANDIDATES);
     let mut scored = Vec::with_capacity(read);
-    let mut start = 0;
-    while start < read {
-        let end = read.min(start.saturating_add(PER_REQUEST));
-        let group = passages.get(start..end).unwrap_or_default();
+    let candidates = passages.get(..read).unwrap_or_default();
+    for (start, group) in (0..)
+        .step_by(PER_REQUEST)
+        .zip(candidates.chunks(PER_REQUEST))
+    {
         let asked: Vec<String> = (1..=group.len()).map(asked_of).collect();
         let probabilities = endpoint.noul(&state(question, group), &asked).await?;
-        scored.extend((start..end).zip(probabilities));
-        start = end;
+        scored.extend((start..).zip(probabilities));
     }
     let mut order = ranked(scored, 0.0);
     let head = order.len().min(FINAL);
