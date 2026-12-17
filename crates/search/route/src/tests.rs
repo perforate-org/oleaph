@@ -203,3 +203,59 @@ fn a_procedure_offered_twice_is_offered_once() {
     );
     assert!(matches!(route, Routed::Call(_)), "{route:?}");
 }
+
+#[test]
+fn the_router_reads_a_card_as_it_says_itself() {
+    let card = Card::new(
+        "about".to_owned(),
+        "Find notes".to_owned(),
+        Access::Read,
+        Vec::new(),
+    )
+    .taking(vec![
+        Parameter::new(
+            "topic".to_owned(),
+            String::new(),
+            Kind::Text,
+            Need::Required,
+        ),
+        Parameter::new(
+            "hops".to_owned(),
+            String::new(),
+            Kind::Integer,
+            Need::Optional,
+        ),
+        Parameter::new(
+            "deep".to_owned(),
+            String::new(),
+            Kind::Boolean,
+            Need::Optional,
+        ),
+        Parameter::new("raw".to_owned(), String::new(), Kind::Bytes, Need::Optional),
+    ])
+    .answering(vec!["note".to_owned()]);
+    let operation = Offer::new(app(), card).operation();
+    assert_eq!(operation.id, "notes/about");
+    assert_eq!(operation.description, "Find notes");
+    assert_eq!(operation.result, ["note".to_owned()]);
+    let read: Vec<(&str, &str, bool)> = operation
+        .parameters
+        .iter()
+        .map(|spec| {
+            (
+                spec.name.as_str(),
+                spec.parameter_type.as_str(),
+                spec.required,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("topic", "string", true),
+            ("hops", "int", false),
+            ("deep", "bool", false),
+            ("raw", "bytes", false),
+        ]
+    );
+}
