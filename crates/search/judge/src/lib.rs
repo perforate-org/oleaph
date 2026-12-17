@@ -6,9 +6,11 @@
 //! [`CANDIDATES`] passages together, judges for each how likely it
 //! answers the question, and then chooses among the best [`FINAL`] which
 //! one answers it best. This is glev's `judge-flat` (`DecisionRAG` read flat,
-//! without its tree), which took MIRACL-ja's nDCG@10 from 0.594 for the
-//! fused ranking to 0.722 (`experiments/decision_rag` in glev); the
-//! prompts here are glev's, word for word, so a node scores as glev did.
+//! without its tree), which took MIRACL-ja's nDCG@10 on 200 questions
+//! from 0.519 for the fused top 50 to 0.725 (`experiments/decision_rag`
+//! in glev, E1). The prompts and their order here are glev's, word for
+//! word: given the same passages and model (Clef-Flash), this crate
+//! scored the same 0.725 (`examples/parity.rs`).
 
 mod endpoint;
 mod served;
