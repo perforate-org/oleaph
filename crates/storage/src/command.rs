@@ -3,6 +3,7 @@
 
 pub(crate) mod batch;
 pub(crate) mod call;
+pub(crate) mod card;
 pub(crate) mod install;
 pub(crate) mod kept;
 pub(crate) mod library;

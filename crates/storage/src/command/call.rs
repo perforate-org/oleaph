@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
+use super::card::{Access, Card};
 use super::install::{AppName, Fuel};
 use super::library::Library;
 use super::outcall::{Outcall, Outcalled, Sent};
@@ -634,17 +635,6 @@ const WASM: u8 = 2;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
-/// Whether a call may write: `EVAL_RO`, `FCALL_RO` and a call of a
-/// function flagged `no-writes` must not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Access {
-    /// It may.
-    Write,
-    /// It must not: its script fails if it tries.
-    Read,
-}
-
 /// What of its body a call runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -734,6 +724,17 @@ pub trait Interpret: Send + Sync {
     ///
     /// When `code` is no library: what it says, its code first.
     fn register(&self, code: &[u8]) -> Result<Library, String>;
+
+    /// The cards of the procedures `body` holds, by which a question may
+    /// be answered: none unless it names some.
+    ///
+    /// # Errors
+    ///
+    /// When `body` holds no procedures of the language, or they could not
+    /// say: what went wrong.
+    fn catalog(&self, _body: Body<'_>) -> Result<Vec<Card>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// The session a script runs on.
@@ -791,6 +792,32 @@ pub fn register(code: &[u8]) -> Result<Library, Unregistered> {
         .ok_or(Unregistered::Uninterpreted)?
         .register(code)
         .map_err(Unregistered::Refused)
+}
+
+/// The cards of the procedures `body`, of `language`, holds, as the
+/// process's interpreter of the language reads them.
+///
+/// # Errors
+///
+/// When the process has no interpreter of `language`, or it could not
+/// read the cards.
+pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalogued> {
+    interpreter(language)
+        .ok_or(Uncatalogued::Uninterpreted)?
+        .catalog(body)
+        .map_err(Uncatalogued::Unread)
+}
+
+/// Why the cards of a body could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Uncatalogued {
+    /// The process has no interpreter of its language.
+    #[error("the process runs no procedures of the language")]
+    Uninterpreted,
+    /// The interpreter could not read them, and said this.
+    #[error("{0}")]
+    Unread(String),
 }
 
 /// Why code could not be read as a library.

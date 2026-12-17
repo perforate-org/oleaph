@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Error, Failed, Map, Method, Procedures, Raw, Refusal, Request};
+use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request};
 
 struct Guest;
 
@@ -60,6 +60,21 @@ fn integer(call: &Call, index: usize, or: i64) -> i64 {
 }
 
 impl Procedures for Guest {
+    fn catalog() -> Vec<Card> {
+        vec![
+            Card::query("left", "How much stamina a player has left.")
+                .reads(&stamina())
+                .takes("player", Kind::Text, "the player's name")
+                .answers(&["stamina"]),
+            Card::update("stamina", "Spends a player's stamina when enough is left.")
+                .reads(&stamina())
+                .takes("player", Kind::Text, "the player's name")
+                .may_take("cost", Kind::Integer, "how much to spend")
+                .takes("note", Kind::Text, "why, which a call may leave out too")
+                .answers(&["stamina"]),
+        ]
+    }
+
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
         let prefix = call.prefixes().first().cloned().unwrap_or_default();
         let at = |rest: &[u8]| Raw::new([prefix.as_slice(), rest].concat());
@@ -95,6 +110,12 @@ impl Procedures for Guest {
                     }
                     Ok(update.add(&counters(), &at(b"n"), -cost)?.to_string().into_bytes())
                 })())
+            }
+            // The stamina the player the first argument names has left.
+            "left" => {
+                let player = call.text(0)?;
+                let left = call.query().get(&stamina(), &player)?.unwrap_or(0);
+                Ok(left.to_string().into_bytes())
             }
             // The same on a typed map: the player is the first argument,
             // the cost the second.
