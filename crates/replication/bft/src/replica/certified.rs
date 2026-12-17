@@ -31,12 +31,12 @@
 //! that the committee signed.
 
 use oleaph_storage::Sure;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Batch, Digest, Invalid, Tree, Witness};
+use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -50,7 +50,7 @@ use crate::committee::Vouchers;
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
-use crate::view::Time;
+use crate::view::{Height, Time};
 
 /// What a key's label starts with.
 const KEY: u8 = b'k';
@@ -73,6 +73,24 @@ fn key_label(key: &[u8]) -> Vec<u8> {
 /// The label of the moment of `version` in the tree.
 fn moment_label(version: Version) -> Vec<u8> {
     [&[MOMENT][..], &version.get().to_be_bytes()].concat()
+}
+
+/// The moments a proof of version `at` shows: from the last one made at
+/// or before `at` (or the first version, if none was) to `at`, with the
+/// labels of both ends.
+fn clock_span(kv: &KvState, at: Version) -> (Version, Vec<u8>, Vec<u8>) {
+    let from = kv
+        .moments()
+        .take_while(|&(version, _)| version <= at)
+        .last()
+        .map_or(Version::ZERO, |(version, _)| version);
+    (from, moment_label(from), moment_label(at))
+}
+
+/// What the leaf of the moment labelled `label` holds in `kv`.
+fn marked(kv: &KvState, label: &[u8]) -> Option<Vec<u8>> {
+    let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
+    Some(moment_content(kv.moment_of(version)?))
 }
 
 /// The label of the receipt of ingress `id` in the tree.
@@ -344,10 +362,17 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
     };
 }
 
+/// How many of the last heights a ledger keeps the tree of, to prove
+/// reads against the state a committee certified while it applies more.
+const RECENT: usize = 32;
+
 /// The tree a ledger keeps over its keys and receipts, as they change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateTree {
     tree: Tree,
+    /// The trees of the last heights, oldest first, each with what its
+    /// attested root says besides.
+    recent: VecDeque<(Height, Sealed, Summary)>,
 }
 
 impl PartialEq for StateTree {
@@ -383,7 +408,83 @@ impl StateTree {
             set(&mut batch, &import_label(id), imports.content(id));
         }
         drop(batch);
-        Self { tree }
+        Self {
+            tree,
+            recent: VecDeque::new(),
+        }
+    }
+
+    /// Keeps the tree as it is now, the tree of `height`, whose attested
+    /// root says `summary` besides: for the last [`RECENT`] heights.
+    pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
+        self.recent.push_back((height, self.tree.seal(), summary));
+        if self.recent.len() > RECENT {
+            let _oldest = self.recent.pop_front();
+        }
+        if let Some((_, oldest, _)) = self.recent.front() {
+            self.tree.release(oldest);
+        }
+    }
+
+    /// [`StateTree::prove_keys`] against the tree of `height`, one of
+    /// the last it kept, with what `kv`, now, says it held then: unless
+    /// it no longer keeps that tree, or `kv` forgot what it held there.
+    /// It proves `span` at version `at`, or at the version of that height
+    /// without one.
+    pub(crate) fn prove_keys_back(
+        &self,
+        height: Height,
+        kv: &KvState,
+        span: &Span,
+        at: Option<Version>,
+    ) -> Option<Proof> {
+        let (_, sealed, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+        let then = summary.version();
+        let at = at.unwrap_or(then);
+        if at > then {
+            return None;
+        }
+        let (start, end) = span_labels(span);
+        let range = (
+            start.as_ref().map(Vec::as_slice),
+            end.as_ref().map(Vec::as_slice),
+        );
+        let content = |label: &[u8]| {
+            let versions = kv.versions(label.get(1..)?).sure()?;
+            Some(versions_content(versions.as_of(then)?.as_ref()))
+        };
+        let shown = self.show_back(sealed, range, content)?;
+        let (from, first, last) = clock_span(kv, at);
+        let moments = (
+            Bound::Included(first.as_slice()),
+            Bound::Included(last.as_slice()),
+        );
+        let clock = self.show_back(sealed, moments, |label| marked(kv, label))?;
+        Some(Proof {
+            summary: summary.clone(),
+            tree: sealed.root(),
+            shown,
+            clock: Some((from, clock)),
+        })
+    }
+
+    /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
+    /// gives a leaf is not what that tree held.
+    fn show_back(
+        &self,
+        sealed: &Sealed,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    ) -> Option<Shown> {
+        let witness = self.tree.witness_at(sealed, range)?;
+        let leaves = witness.verify(sealed.root(), range).ok()?;
+        let contents = leaves
+            .into_iter()
+            .filter_map(|(label, digest)| {
+                contents(label).map(|content| (Digest::of(&content) == digest).then_some(content))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Shown { witness, contents })
     }
 
     /// Brings every leaf `touched` names up to date with `kv`, `receipts`
@@ -499,21 +600,12 @@ impl StateTree {
             ),
             content,
         );
-        let from = kv
-            .moments()
-            .take_while(|&(version, _)| version <= at)
-            .last()
-            .map_or(Version::ZERO, |(version, _)| version);
-        let (first, last) = (moment_label(from), moment_label(at));
-        let marked = |label: &[u8]| {
-            let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
-            Some(moment_content(kv.moment_of(version)?))
-        };
+        let (from, first, last) = clock_span(kv, at);
         let range = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        proof.clock = Some((from, self.show(range, marked)));
+        proof.clock = Some((from, self.show(range, |label| marked(kv, label))));
         proof
     }
 
@@ -985,7 +1077,8 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::{Keys, Proof, StateTree, Unproved, moment_label};
+    use super::{Keys, Proof, RECENT, StateTree, Unproved, moment_label};
+    use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
@@ -1126,6 +1219,34 @@ mod tests {
             forged.keys(rebuilt, second, &Span::FULL),
             Err(Unproved::Content),
             "a range that skips the version's moment"
+        );
+    }
+
+    #[test]
+    fn a_tree_keeps_the_last_heights_it_sealed() {
+        let ledger = ledger();
+        let summary = ledger.prove_keys(&Span::FULL).summary().clone();
+        let kv = ledger.kv();
+        let mut tree = StateTree::of(kv, &Receipts::new(), &Imports::default());
+        let newest = u64::try_from(RECENT).unwrap() + 1;
+        for height in 1..=newest {
+            tree.seal(Height::new(height), summary.clone());
+        }
+        let proved = |height| tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None);
+        assert!(proved(newest).is_some(), "the newest height");
+        assert!(proved(2).is_some(), "the oldest of the last {RECENT}");
+        assert!(proved(1).is_none(), "one older than those");
+        let then = summary.version();
+        let at =
+            |version| tree.prove_keys_back(Height::new(newest), kv, &Span::FULL, Some(version));
+        assert!(
+            at(Version::new(1)).is_some(),
+            "a version before the height's"
+        );
+        assert!(at(then).is_some(), "the height's own version");
+        assert!(
+            at(Version::new(then.get() + 1)).is_none(),
+            "a version past the height's"
         );
     }
 

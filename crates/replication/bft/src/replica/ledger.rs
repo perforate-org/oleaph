@@ -414,6 +414,7 @@ impl Ledger {
             self.state.kv(),
             (&self.receipts, &self.imports),
         );
+        self.tree.seal(self.height, self.summary());
         settled
     }
 
@@ -612,6 +613,28 @@ impl Ledger {
                     |span| self.prove_keys(&span),
                 )
             }
+        }
+    }
+
+    /// [`Ledger::prove`] against the state it reached at `height`, one
+    /// of the last few it applied: unless `claim` is of more than keys,
+    /// or the ledger no longer keeps that state.
+    #[must_use]
+    pub fn prove_back(&self, height: Height, claim: &Claim) -> Option<Proof> {
+        if height == self.height {
+            return Some(self.prove(claim));
+        }
+        let kv = self.state.kv();
+        match claim {
+            Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None),
+            Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at)),
+            Claim::State => {
+                let start = self.shard().span().start();
+                let first = Span::new(start, End::Before([start, &[0]].concat()));
+                let span = first.unwrap_or(Span::FULL);
+                self.tree.prove_keys_back(height, kv, &span, None)
+            }
+            Claim::Receipt(_) | Claim::Txn(_) => None,
         }
     }
 

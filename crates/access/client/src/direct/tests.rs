@@ -590,10 +590,50 @@ fn keys_on_a_byzantine_shard_are_read_at_one_version() {
 }
 
 #[test]
+fn a_byzantine_shard_is_read_in_one_round_as_a_member_proves() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([Reply::Values(Version::new(4), vec![Some(b"1".to_vec())])])
+    };
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(vec![b"a".to_vec()])],
+        "one call"
+    );
+}
+
+#[test]
+fn a_key_alone_on_a_byzantine_shard_is_read_in_one_round() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([Reply::Values(Version::new(4), vec![None])])
+    };
+    let read = Direct::new(&shards)
+        .get_all(NamespaceId::DEFAULT, &[b"a".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(vec![None]), "absent");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(vec![b"a".to_vec()])],
+        "one call"
+    );
+}
+
+#[test]
 fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
-        ..Scripted::new([begun(), Reply::Value(Some(b"1".to_vec()))])
+        ..Scripted::new([
+            Reply::Failed("no proof, nor members alike".to_owned()),
+            begun(),
+            Reply::Value(Some(b"1".to_vec())),
+        ])
     };
     let read = Direct::new(&shards)
         .get(NamespaceId::DEFAULT, b"a")
@@ -604,7 +644,11 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
         at: Version::new(4),
         key: b"a".to_vec(),
     };
-    assert_eq!(*shards.calls.lock(), [Call::Begin, get], "begin, then get");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(vec![b"a".to_vec()]), Call::Begin, get],
+        "the newest, else begin, then get"
+    );
 }
 
 #[test]

@@ -126,7 +126,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// The value of `key` of `namespace`, as of the newest version its
     /// shard's leader applied: in one round on a crash fault tolerant
-    /// shard. A Byzantine fault tolerant shard's members agree on a
+    /// shard, and on a Byzantine fault tolerant one as one member proves
+    /// it. Else a Byzantine fault tolerant shard's members agree on a
     /// version first.
     ///
     /// # Errors
@@ -135,7 +136,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     pub async fn get(self, namespace: NamespaceId, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         match self.shards.assurance(namespace) {
             Some(Assurance::Cft) => {}
-            Some(Assurance::Bft | _) => return Ok(self.read(namespace, key).await?.1),
+            Some(Assurance::Bft | _) => {
+                let shard = self.locate(namespace, key)?;
+                if let Some([value]) = self.newest(shard, key).await {
+                    return Ok(value);
+                }
+                return Ok(self.read(namespace, key).await?.1);
+            }
             None => return Err(Error::Unmapped(namespace)),
         }
         let mut values = self.latest(namespace, &[key.to_vec()]).await?;
@@ -256,8 +263,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
         let mut values = Vec::with_capacity(keys.len());
-        for key in keys {
-            let shard = self.locate(namespace, key)?;
+        let shards = keys
+            .iter()
+            .map(|key| self.locate(namespace, key))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (key, shard) in keys.iter().zip(&shards) {
+            let shard = *shard;
+            let alone = shards.iter().filter(|other| **other == shard).count() == 1;
+            if alone && let Some([value]) = self.newest(shard, key).await {
+                values.push(value);
+                continue;
+            }
             let value = if let Some((held, at)) = versions.get(&shard) {
                 self.value(held, *at, key).await?
             } else {
@@ -894,6 +910,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// The newest value of `key` on the Byzantine fault tolerant shard
+    /// `shard`, in one round: one member proves it, as its committee
+    /// certified it lately, or enough members agree on it. `None` when
+    /// neither came, and the key is to be read at a version begun first.
+    async fn newest(self, shard: ShardId, key: &[u8]) -> Option<[Option<Vec<u8>>; 1]> {
+        let reply = self.call(shard, Call::Latest(vec![key.to_vec()])).await;
+        let Ok(Reply::Values(_, read)) = reply else {
+            return None;
+        };
+        <[Option<Vec<u8>>; 1]>::try_from(read).ok()
     }
 
     /// The shard `key` of `namespace` is on, its newest version, and the

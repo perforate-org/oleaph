@@ -796,7 +796,7 @@ fn only_a_read_or_a_status_is_certified() {
         at: Version::new(1),
         span: Span::FULL,
     };
-    for call in [Call::Begin, scan] {
+    for call in [Call::Begin, scan, Call::Latest(vec![b"k".to_vec()])] {
         assert!(call.is_provable(), "{call:?}");
         let request = certified(call);
         assert_eq!(
@@ -814,6 +814,7 @@ fn only_a_read_or_a_status_is_certified() {
         ),
         Call::Certified(Box::new(Call::Begin)),
         Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
+        Call::Latest(vec![b"j".to_vec(), b"k".to_vec()]),
     ] {
         assert!(!call.is_provable(), "{call:?}");
         let bytes = certified(call.clone()).encode().unwrap();
