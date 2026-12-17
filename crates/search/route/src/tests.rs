@@ -259,3 +259,14 @@ fn the_router_reads_a_card_as_it_says_itself() {
         ]
     );
 }
+
+#[test]
+fn a_question_glev_s_rule_puts_out_of_scope_abstains() {
+    // The hybrid alone would take it to the notes.
+    let question = "find my notes about the weather in tokyo";
+    assert!(glev_general_router::rule_abstain(question));
+    assert_eq!(
+        router().route(question, &[notes_about()]),
+        Routed::Abstained
+    );
+}
