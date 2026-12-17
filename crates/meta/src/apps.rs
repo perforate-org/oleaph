@@ -31,7 +31,7 @@ use oleaph_storage::{
     AppName, Destinations, Digest, Fuel, Install, KvStateOn, Medium, Searchable, Writers,
 };
 
-use crate::error::{self, Unread};
+use crate::Unread;
 use crate::namespace::{Namespace, NamespaceName};
 
 /// The prefix of every app's key.
@@ -325,7 +325,7 @@ pub(crate) fn record(
     txn: &mut impl Transaction,
     namespace: NamespaceId,
     install: &Install,
-) -> error::Result<()> {
+) -> crate::Result<()> {
     match install {
         Install::App { app, body } => {
             let digest = Digest::of(body);
@@ -380,7 +380,7 @@ fn forget(
     txn: &mut impl Transaction,
     before: Option<Vec<u8>>,
     now: Option<Digest>,
-) -> error::Result<()> {
+) -> crate::Result<()> {
     let Some(before) = before else {
         return Ok(());
     };

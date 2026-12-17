@@ -29,7 +29,7 @@ use mlua::{
     Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value, Variadic, VmState,
 };
 use oleaph_resp::{Local, Reply};
-use oleaph_storage::{Body, Call, Callee, Digest, Fuel, Registered, Writes};
+use oleaph_storage::{Body, Call, Digest, Fuel, Registered, Writes};
 
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
@@ -412,7 +412,7 @@ impl Ground {
                 )
             })?;
             let env = self.open(strings(lua, call.keys())?, strings(lua, call.args())?)?;
-            if let Callee::Function(name) = call.callee() {
+            if let Some(name) = call.function_name() {
                 let source = Source::Library(digest);
                 let chunk = self.kept_chunk(Code::Library(body), source, env.clone())?;
                 let library: Function = lua.registry_value(&self.library)?;

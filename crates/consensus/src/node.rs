@@ -81,7 +81,7 @@ impl Peer {
     /// When the input is not one, or its key is not a valid key of its
     /// algorithm.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let addr = reader.addr()?;
+        let addr = reader.read::<SocketAddr>()?;
         let id = reader.read::<u8>()?;
         let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
         let key =

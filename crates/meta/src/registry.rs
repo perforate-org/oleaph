@@ -10,8 +10,8 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{AppName, Destinations, Digest, Fuel, KvStateOn, Medium, Searchable, Writers};
 use oleaph_wal::{Protection, Signer};
 
+use crate::Unread;
 use crate::apps::Apps;
-use crate::error::Unread;
 
 use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::gateway::{GATEWAYS, GATEWAYS_END, Gateway};
@@ -576,8 +576,8 @@ mod tests {
     use oleaph_codec::{Reader, put_bytes};
 
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
+    use crate::Unread;
     use crate::durability::{Durability, Period};
-    use crate::error::Unread;
     use crate::gateway::Gateway;
     use crate::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
