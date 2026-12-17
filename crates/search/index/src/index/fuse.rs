@@ -149,7 +149,7 @@ impl MinMax {
 
 #[cfg(test)]
 mod tests {
-    use super::{Scored, fixed, normalized, rerank};
+    use super::{Scored, fixed, hybrid, normalized, rerank};
 
     fn scored(list: &[(&str, f64)]) -> Vec<Scored> {
         list.iter()
@@ -173,6 +173,23 @@ mod tests {
         let first = fused.first().map_or(0.0, |(_, score)| *score);
         // 0.3·(5 − 1)/8 + 0.7·(0.8 − 0.1)/0.8
         assert!((first - 0.7625).abs() < 1e-12, "b gains from both: {first}");
+    }
+
+    #[test]
+    fn the_embedding_gives_most_of_a_hybrid_score() {
+        let words = scored(&[("a", 2.0), ("b", 1.0)]);
+        let meaning = scored(&[("b", 0.9), ("a", 0.1)]);
+        let scores: Vec<u32> = hybrid(&words, Some(&meaning), 2)
+            .iter()
+            .map(|(_, score)| fixed(*score))
+            .collect();
+        // b: 0.7 from the embedding alone; a: 0.3 from words alone.
+        assert_eq!(scores, [11_744_051, 5_033_164]);
+        let alone: Vec<u32> = hybrid(&words, None, 2)
+            .iter()
+            .map(|(_, score)| fixed(*score))
+            .collect();
+        assert_eq!(alone, [1 << 24, 0], "words alone weigh fully");
     }
 
     #[test]

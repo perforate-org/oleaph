@@ -144,14 +144,39 @@ mod tests {
     /// The tiny random model `oleaph-infer`'s tests use.
     const TINY: &[u8] = include_bytes!("../../../infer/tests/tiny.glevemb1");
 
+    /// The same model without its late-interaction head.
+    const PLAIN: &[u8] = include_bytes!("../../../infer/tests/plain.glevemb1");
+
     fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
+        open(TINY)
+    }
+
+    fn open(image: &[u8]) -> Result<Arc<Embedder>, Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("tiny.glevemb1");
-        fs::write(&path, TINY)?;
+        let path = dir.path().join("model.glevemb1");
+        fs::write(&path, image)?;
         Ok(Arc::new(Embedder::open(&ModelFile::new(
             path,
-            Digest::of(TINY),
+            Digest::of(image),
         ))?))
+    }
+
+    #[test]
+    fn a_model_without_a_late_interaction_head_embeds_and_does_not_rerank() {
+        let model = open(PLAIN).unwrap();
+        let encoder = Encoder::Embedded(Arc::clone(&model));
+        let text = "the ship opened the harbour";
+        let probe = encoder.query(text).unwrap().unwrap();
+        let expected = model.embed(text).unwrap();
+        assert_eq!(probe.embedding(), expected.as_slice(), "its embedding");
+        let passages = encoder.encode(&[text]).unwrap();
+        let dense = passages.first().and_then(Option::as_ref);
+        assert!(dense.is_some(), "embedded");
+        assert_eq!(
+            encoder.rerank(&probe, dense).unwrap(),
+            None,
+            "nothing to rerank by"
+        );
     }
 
     #[test]

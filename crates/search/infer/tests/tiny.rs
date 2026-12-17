@@ -13,16 +13,24 @@ use oleaph_infer::{Digest, Embedder, Embedding, LateVectors, LoadError, ModelFil
 /// The image `tests/tiny/make.py` and glev's exporter wrote.
 const IMAGE: &[u8] = include_bytes!("tiny.glevemb1");
 
+/// The same model without its late-interaction head.
+const PLAIN: &[u8] = include_bytes!("plain.glevemb1");
+
 /// Words of `tests/tiny/make.py`'s vocabulary.
 const SHIP: &str = "the ship opened the harbour";
 const NERVE: &str = "which nerve signal is in the brain";
 
 /// The tiny model, read from a file as a node reads it.
 fn model() -> Result<Embedder, Box<dyn Error>> {
+    open(IMAGE)
+}
+
+/// The model `image` holds, read from a file as a node reads it.
+fn open(image: &[u8]) -> Result<Embedder, Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("tiny.glevemb1");
-    fs::write(&path, IMAGE)?;
-    Ok(Embedder::open(&ModelFile::new(path, Digest::of(IMAGE)))?)
+    let path = dir.path().join("model.glevemb1");
+    fs::write(&path, image)?;
+    Ok(Embedder::open(&ModelFile::new(path, Digest::of(image)))?)
 }
 
 fn dot(a: &Embedding, b: &Embedding) -> f32 {
@@ -44,6 +52,19 @@ fn the_model_has_the_shape_its_image_gives() {
         model.reranks(),
         "the tiny model has a late-interaction head"
     );
+}
+
+#[test]
+fn a_model_without_a_late_interaction_head_embeds_but_does_not_rerank() {
+    let plain = open(PLAIN).unwrap();
+    assert!(!plain.reranks(), "no head");
+    assert_eq!(
+        plain.embed(SHIP).unwrap(),
+        model().unwrap().embed(SHIP).unwrap(),
+        "the same embedding as with the head"
+    );
+    assert!(plain.query(SHIP).is_err(), "no late-interaction vectors");
+    assert!(plain.passage(SHIP).is_err(), "nor for a passage");
 }
 
 #[test]
