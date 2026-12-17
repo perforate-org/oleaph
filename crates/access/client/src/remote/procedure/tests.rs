@@ -68,7 +68,13 @@ fn written(procedures: &[Procedure]) -> Vec<u8> {
 
 #[test]
 fn what_no_list_writes_does_not_read() {
-    let over = (MOST_PROCEDURES + 1).to_le_bytes();
+    let mut over = (MOST_PROCEDURES + 1).to_le_bytes().to_vec();
+    for _ in 0..=MOST_PROCEDURES {
+        // The app `a`'s procedure of no name, saying and taking nothing.
+        over.extend_from_slice(&1u32.to_le_bytes());
+        over.push(b'a');
+        over.extend_from_slice(&[0; 20]);
+    }
     assert!(
         read_procedures(&mut Reader::new(&over)).is_err(),
         "too many"

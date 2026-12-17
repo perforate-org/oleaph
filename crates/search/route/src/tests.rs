@@ -288,3 +288,29 @@ fn a_router_whose_models_did_not_load_says_why() {
         "{said}"
     );
 }
+
+/// Five cards alike share the probability evenly: the top one's is the
+/// threshold itself, at which the router still abstains.
+#[test]
+fn five_alike_cards_abstain_at_the_threshold() {
+    let offers: Vec<Procedure> = ["a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| {
+            let card = notes_about().card().clone();
+            Procedure::new(
+                app(),
+                Card::new(
+                    name.to_owned(),
+                    card.description().to_owned(),
+                    Access::Read,
+                    card.prefixes().to_vec(),
+                )
+                .taking(card.parameters().to_vec()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        router().route("find my notes about gardening", &offers),
+        Routed::Abstained
+    );
+}
