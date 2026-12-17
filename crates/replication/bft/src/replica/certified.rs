@@ -31,12 +31,12 @@
 //! that the committee signed.
 
 use oleaph_storage::Sure;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Batch, Digest, Invalid, Tree, Witness};
+use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -50,7 +50,7 @@ use crate::committee::Vouchers;
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
-use crate::view::Time;
+use crate::view::{Height, Time};
 
 /// What a key's label starts with.
 const KEY: u8 = b'k';
@@ -344,10 +344,17 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
     };
 }
 
+/// How many of the last heights a ledger keeps the tree of, to prove
+/// reads against the state a committee certified while it applies more.
+const RECENT: usize = 32;
+
 /// The tree a ledger keeps over its keys and receipts, as they change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateTree {
     tree: Tree,
+    /// The trees of the last heights, oldest first, each with what its
+    /// attested root says besides.
+    recent: VecDeque<(Height, Sealed, Summary)>,
 }
 
 impl PartialEq for StateTree {
@@ -383,7 +390,90 @@ impl StateTree {
             set(&mut batch, &import_label(id), imports.content(id));
         }
         drop(batch);
-        Self { tree }
+        Self {
+            tree,
+            recent: VecDeque::new(),
+        }
+    }
+
+    /// Keeps the tree as it is now, the tree of `height`, whose attested
+    /// root says `summary` besides: for the last [`RECENT`] heights.
+    pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
+        self.recent.push_back((height, self.tree.seal(), summary));
+        while self.recent.len() > RECENT {
+            let _oldest = self.recent.pop_front();
+        }
+        if let Some((_, oldest, _)) = self.recent.front() {
+            self.tree.release(oldest);
+        }
+    }
+
+    /// [`StateTree::prove_keys`] against the tree of `height`, one of
+    /// the last it kept, with what `kv`, now, says it held then: unless
+    /// it no longer keeps that tree, or `kv` forgot what it held there.
+    /// It proves `span` at version `at`, or at the version of that height
+    /// without one.
+    pub(crate) fn prove_keys_back(
+        &self,
+        height: Height,
+        kv: &KvState,
+        span: &Span,
+        at: Option<Version>,
+    ) -> Option<Proof> {
+        let (_, sealed, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+        let then = summary.version();
+        let at = at.unwrap_or(then);
+        if at > then {
+            return None;
+        }
+        let (start, end) = span_labels(span);
+        let range = (
+            start.as_ref().map(Vec::as_slice),
+            end.as_ref().map(Vec::as_slice),
+        );
+        let content = |label: &[u8]| {
+            let versions = kv.versions(label.get(1..)?).sure()?;
+            Some(versions_content(versions.as_of(then)?.as_ref()))
+        };
+        let shown = self.show_back(sealed, range, content)?;
+        let from = kv
+            .moments()
+            .take_while(|&(version, _)| version <= at)
+            .last()
+            .map_or(Version::ZERO, |(version, _)| version);
+        let (first, last) = (moment_label(from), moment_label(at));
+        let marked = |label: &[u8]| {
+            let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
+            Some(moment_content(kv.moment_of(version)?))
+        };
+        let moments = (
+            Bound::Included(first.as_slice()),
+            Bound::Included(last.as_slice()),
+        );
+        let clock = self.show_back(sealed, moments, marked)?;
+        Some(Proof {
+            summary: summary.clone(),
+            tree: sealed.root(),
+            shown,
+            clock: Some((from, clock)),
+        })
+    }
+
+    /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
+    /// gives a leaf is not what that tree held.
+    fn show_back(
+        &self,
+        sealed: &Sealed,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    ) -> Option<Shown> {
+        let witness = self.tree.witness_at(sealed, range)?;
+        let leaves = witness.verify(sealed.root(), range).ok()?;
+        let contents = leaves
+            .into_iter()
+            .map(|(label, digest)| contents(label).filter(|content| Digest::of(content) == digest))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Shown { witness, contents })
     }
 
     /// Brings every leaf `touched` names up to date with `kv`, `receipts`

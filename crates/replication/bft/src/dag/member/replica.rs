@@ -555,15 +555,16 @@ impl<H: Host> Replica<H> {
     fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
         let inner = self.inner.lock();
         // The ledger may have moved on since the certificate.
+        // The ledger may have moved on since the certificate: it proves
+        // against the state of the certificate's height, which it keeps
+        // for a few heights.
         let certificate = inner.attested.as_ref()?;
-        if certificate.applied() != inner.member.applied() {
-            return None;
-        }
+        let height = certificate.applied().height();
         let certified = claims.iter().map(|claim| {
-            let proof = inner.member.prove(claim);
-            Certified::new(proof, certificate.clone())
+            let proof = inner.member.prove(height, claim)?;
+            Some(Certified::new(proof, certificate.clone()))
         });
-        let certified = certified.collect();
+        let certified = certified.collect::<Option<Vec<_>>>()?;
         drop(inner);
         Some(certified)
     }

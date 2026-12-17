@@ -33,8 +33,8 @@ use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, v
 use crate::order::{Order, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Ledger,
-    Listed, Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
+    Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
+    Ledger, Listed, Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -1248,8 +1248,8 @@ fn a_member_proves_what_the_committee_says_it_applied() {
         None,
         "too many spans"
     );
-    // A certificate of a ledger the replica has moved on from proves
-    // nothing of the state it holds.
+    // A certificate of a ledger the replica has moved on from proves the
+    // state it held there, which it keeps for a few heights.
     cluster.run(3, put(2, "b", b"2"));
     for _ in 0..4 {
         cluster.beat();
@@ -1258,7 +1258,14 @@ fn a_member_proves_what_the_committee_says_it_applied() {
     assert!(second.applied().height() > first.applied().height());
     assert!(replica.certify(&Claim::State).is_some());
     replica.inner.lock().attested = Some(first);
-    assert_eq!(replica.certify(&Claim::State), None);
+    let then = replica.certify(&Claim::Keys(Span::FULL)).unwrap();
+    let earlier = then.open(&vouchers()).unwrap();
+    let at = earlier.state().unwrap().version();
+    assert_eq!(
+        earlier.keys(at, &Span::FULL),
+        Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
+        "as it was then: without `b`"
+    );
 }
 
 #[test]

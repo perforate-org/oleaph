@@ -317,11 +317,12 @@ impl Member {
         Applied::new(self.ledger.height(), self.ledger.attested())
     }
 
-    /// A proof of `claim`, against the attested root of
-    /// [`Member::applied`].
+    /// A proof of `claim` against the attested root of the ledger at
+    /// `height`: [`Member::applied`], or one of the last few heights it
+    /// applied, for a claim of keys alone.
     #[must_use]
-    pub fn prove(&self, claim: &Shown) -> Proof {
-        self.ledger.prove(claim)
+    pub fn prove(&self, height: Height, claim: &Shown) -> Option<Proof> {
+        self.ledger.prove_back(height, claim)
     }
 
     /// What `read` makes of the keys and values its ledger holds.
