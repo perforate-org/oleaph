@@ -84,6 +84,9 @@ if runs mutants; then
   check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f0p n4f1g
 fi
 
+# A run of the simulations takes most of an hour on a CI runner's four
+# cores: CI splits them into this many jobs (specs/parts.sh).
+simulate_shards=4
 if runs simulate; then
   # A run of a hundred steps takes a second, ten times those of the other
   # specs, and there are a dozen instances: a tenth as many runs of each.
@@ -92,7 +95,9 @@ if runs simulate; then
 
   # Witnesses: random runs reach the ways of deciding a slot that a few
   # hundred of them seldom miss. The scenarios reach the others: a slot
-  # skipped by an anchor, and one an anchor leaves to the next.
+  # skipped by an anchor, and one an anchor leaves to the next. They
+  # share the shards with the instances, after them.
+  position="${#instances[@]}"
   reaches() {
     step "simulation of $1 reaches: not $2"
     if quint run "${backend[@]}" --main "$1" --invariant "$2" \
@@ -101,11 +106,12 @@ if runs simulate; then
       return 1
     fi
   }
-  for witness in noFastCommit noDirectSkip noSurvivorCommit; do
-    reaches n4f1 "$witness"
-  done
-  for witness in noSlowCommit noClaimedCommit; do
-    reaches n4f1p0 "$witness"
+  for witness in n4f1:noFastCommit n4f1:noDirectSkip n4f1:noSurvivorCommit \
+    n4f1p0:noSlowCommit n4f1p0:noClaimedCommit; do
+    if mine "$position"; then
+      reaches "${witness%%:*}" "${witness#*:}"
+    fi
+    position=$((position + 1))
   done
 fi
 

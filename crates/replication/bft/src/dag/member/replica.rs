@@ -20,6 +20,7 @@ use oleaph_storage::Sure as _;
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Memory, Outcome, Span, Version};
 use parking_lot::Mutex;
 
+use self::foresight::Foresight;
 use super::Track;
 use super::{Done, Member, Told};
 use crate::checkpoint::{Height, Succession};
@@ -290,12 +291,24 @@ impl<H: Host> Replica<H> {
 
     /// Takes in `message`, which the transport authenticated as `from`'s.
     pub fn receive(&self, from: NodeId, message: Message) {
-        self.handle(&mut self.inner.lock(), Told::Heard(from, message));
+        self.receive_all([(from, message)]);
     }
 
     /// Takes in each of `messages`, in order, under one hold of its
-    /// state: what a transport gathered while the replica was busy.
+    /// state: what a transport gathered while the replica was busy. The
+    /// signatures they carry are checked before the hold.
     pub fn receive_all(&self, messages: impl IntoIterator<Item = (NodeId, Message)>) {
+        let messages: Vec<(NodeId, Message)> = messages.into_iter().collect();
+        if messages
+            .iter()
+            .any(|(_, message)| Foresight::signed(message))
+        {
+            let foresight = Foresight::of(&self.inner.lock().member);
+            let now = self.host.now();
+            for (_, message) in &messages {
+                let _good = foresight.message(message, now);
+            }
+        }
         let inner = &mut self.inner.lock();
         for (from, message) in messages {
             self.handle(inner, Told::Heard(from, message));
@@ -775,6 +788,8 @@ impl<H: Host> Replica<H> {
             Given::Short(short) => Told::Submitted(short),
             Given::Long(parcel) => Told::Consigned(parcel),
         };
+        let foresight = Foresight::of(&self.inner.lock().member);
+        let _good = foresight.order(&command, self.host.now());
         let (sender, receiver) = oneshot::channel();
         let mut inner = self.inner.lock();
         inner.check()?;
@@ -983,5 +998,6 @@ fn misrouted(shard: Shard) -> Error {
     }
 }
 
+mod foresight;
 #[cfg(test)]
 mod tests;

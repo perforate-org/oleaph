@@ -13,6 +13,10 @@
 #                    subdirectory per spec, kept after the checks to look
 #                    into a run the code did not follow
 #                    (default a temporary one)
+# QUINT_SHARD    I/N: of the instances a part runs, only those whose
+#                position among them leaves I divided by N, so that CI
+#                can run a long part as N jobs side by side
+#                (default 0/1, all of them)
 
 # Which checks run, the first argument of specs/check.sh: `all` (the
 # default), `run` (the evaluator's: `mutants`, `simulate` and `replay`),
@@ -42,6 +46,12 @@ runs() {
     *) [ "$part" = all ] || [ "$part" = "$1" ] ;;
   esac
 }
+
+shard="${QUINT_SHARD:-0/1}"
+shard_index="${shard%/*}"
+shard_count="${shard#*/}"
+# Whether the shard runs the instance at POSITION among a part's.
+mine() { [ $(($1 % shard_count)) -eq "$shard_index" ]; }
 
 samples="${QUINT_SAMPLES:-2000}"
 steps="${QUINT_STEPS:-40}"
@@ -139,14 +149,24 @@ check_mutant() {
   echo "caught by the scenarios of $caught"
 }
 
-# Random simulations of the instances, side by side, each checking the
-# invariant `safety`.
+# Random simulations of the instances (those of the shard), side by
+# side, each checking the invariant `safety`.
 #
 # Usage: simulate SPEC INSTANCE...
 simulate() {
   simulated_spec="$1"
   shift
-  side_by_side simulate_one "$@"
+  local -a kept=()
+  local position=0 instance
+  for instance in "$@"; do
+    if mine "$position"; then
+      kept+=("$instance")
+    fi
+    position=$((position + 1))
+  done
+  if [ "${#kept[@]}" -gt 0 ]; then
+    side_by_side simulate_one "${kept[@]}"
+  fi
 }
 
 # Writes QUINT_TRACES random runs of each instance, of QUINT_TRACE_STEPS

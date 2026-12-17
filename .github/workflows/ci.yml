@@ -156,13 +156,13 @@ jobs:
   # validation. Within one, check.sh runs the mutants and the simulations
   # side by side too.
   quint:
-    name: quint specs (${{ matrix.spec }}, ${{ matrix.part }})
+    name: quint specs (${{ matrix.spec }}, ${{ matrix.part }} ${{ matrix.shard }})
     needs: quint-parts
     if: needs.quint-parts.outputs.parts != '[]'
     runs-on: ubuntu-latest
-    # The simulations of dag.qnt's ten instances take most of half an
-    # hour side by side.
-    timeout-minutes: 45
+    # dag.qnt's simulations, the longest part, took 35 to over 45 minutes
+    # in one job; they run as four (specs/dag/check.sh).
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -188,6 +188,7 @@ jobs:
       - run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
         env:
           QUINT_SAMPLES: 3000
+          QUINT_SHARD: ${{ matrix.shard }}
 
   simulation:
     name: simulation, 500 seeds (${{ matrix.shard }}/4)

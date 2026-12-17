@@ -14,7 +14,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::Algorithm;
 use crate::der;
 use crate::hashed::{HashedPublic, HashedSecret};
-use crate::lattice::{HybridPublic, HybridSecret, LatticePublic, LatticeSecret};
+use crate::lattice::{HybridPublic, HybridSecret, LatticePublic, LatticeSecret, remembered};
 use ml_dsa::MlDsa87;
 use slh_dsa::{Sha2_128f, Sha2_128s};
 
@@ -360,10 +360,22 @@ impl VerifyingKey {
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
             Public::EcdsaSecp256k1(point) => k256::ecdsa::Signature::from_slice(bytes)
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
-            Public::MlDsa65(key) => key.verify(message, bytes),
-            Public::MlDsa65Ed25519(key) => key.verify(message, bytes),
+            Public::MlDsa65(key) => {
+                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                    key.verify(message, bytes)
+                })
+            }
+            Public::MlDsa65Ed25519(key) => {
+                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                    key.verify(message, bytes)
+                })
+            }
             Public::SlhDsaSha2_128f(key) => key.verify(message, bytes),
-            Public::MlDsa87(key) => key.verify(message, bytes),
+            Public::MlDsa87(key) => {
+                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                    key.verify(message, bytes)
+                })
+            }
             Public::SlhDsaSha2_128s(key) => key.verify(message, bytes),
         }
     }

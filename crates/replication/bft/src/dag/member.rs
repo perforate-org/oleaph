@@ -363,6 +363,11 @@ impl Member {
         self.vouchers.committee().members()
     }
 
+    /// What it checks its callers' chains of delegations with.
+    pub(crate) const fn trust(&self) -> &oleaph_crypto::Trust {
+        self.ledger.trusted()
+    }
+
     /// The shard its ledger is of.
     #[must_use]
     pub fn shard(&self) -> Shard {

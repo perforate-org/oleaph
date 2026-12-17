@@ -873,6 +873,19 @@ module dag {
   /// And commit the same sub-DAGs, one height each, in the same order.
   val ordered: bool = outputs.forall(a => outputs.forall(b => consistent(a.subdags, b.subdags)))
 
+  /// A leader block that `n - p` members' blocks of the next round vote
+  /// for, among all the blocks made, whoever holds them, is what every
+  /// output decides of its slot, once it decides it: those blocks alone
+  /// show one who holds no more of the DAG that the block is committed,
+  /// though no correct member holds them all yet. A faulty member's vote
+  /// counts only as a block it made: its word that it voted does not.
+  val votesBind: bool =
+    blocks.keys().filter(t => supporters(blocks.keys(), t).size() >= FastQuorum).forall(t =>
+      outputs.forall(o => o.decided.indices().forall(i =>
+        inSlot(t, slotOf(i)) implies (o.decided[i] == Commit(t) or o.decided[i] == Undecided)
+      ))
+    )
+
   /// A correct member makes one block a round, well formed.
   val proposesOnce: bool =
     blocks.keys().forall(b => (Correct.contains(b.author) and b.round >= 1) implies and {
@@ -944,6 +957,7 @@ module dag {
   val sound: bool = and {
     agreement,
     ordered,
+    votesBind,
     proposesOnce,
     claimsAgree,
     closed,
@@ -1003,6 +1017,7 @@ module n4f1 {
   ).*
 
   run toleratedTest = assert(tolerated)
+
 
   pure val All: Set[str] = Set("n2", "n3", "n4")
   pure val b0: Block = block("n1", 1)
@@ -1974,6 +1989,7 @@ module n6f1 {
 
   run toleratedTest = assert(tolerated)
 
+
   /// Three members' blocks vote for n1's block of round 1 and three's
   /// to skip it: no claim on either, where quorums of `2f + 1` would
   /// claim both.
@@ -2012,6 +2028,7 @@ module n7f2 {
   ).*
 
   run toleratedTest = assert(tolerated)
+
 
   /// Four members' blocks vote to skip n1's block of round 1, as many
   /// as eliminate a block and one fewer than a quorum: no claim that the
@@ -2055,6 +2072,7 @@ module n9f2 {
   ).*
 
   run toleratedTest = assert(tolerated)
+
 }
 
 /// n4f1 with two faulty members, more than it tolerates: each of two
@@ -2095,7 +2113,7 @@ module n4f2 {
       .then(take(Set("n3"), Set(second("n1", 2), second("n4", 2))))
       .then(commit("n2"))
       .then(commit("n3"))
-      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety))
+      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety) and not(votesBind))
   }
 }
 
@@ -2135,6 +2153,6 @@ module n4f1p2 {
       .then(take(Set("n3"), Set(second("n1", 2))))
       .then(commit("n2"))
       .then(commit("n3"))
-      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety))
+      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety) and not(votesBind))
   }
 }
