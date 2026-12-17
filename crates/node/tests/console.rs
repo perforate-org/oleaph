@@ -151,8 +151,18 @@ impl Console {
 
     /// Waits through rounds of `chore` until `done` holds, at most
     /// [`ROUNDS`] of them, and says whether it came to hold.
-    fn rounds_until(&mut self, chore: &str, mut done: impl FnMut(&mut Self) -> bool) -> bool {
-        for _ in 0..ROUNDS {
+    fn rounds_until(&mut self, chore: &str, done: impl FnMut(&mut Self) -> bool) -> bool {
+        self.rounds_within(chore, ROUNDS, done)
+    }
+
+    /// As [`Console::rounds_until`], but at most `rounds` rounds.
+    fn rounds_within(
+        &mut self,
+        chore: &str,
+        rounds: usize,
+        mut done: impl FnMut(&mut Self) -> bool,
+    ) -> bool {
+        for _ in 0..rounds {
             if done(self) {
                 return true;
             }

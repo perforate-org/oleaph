@@ -346,8 +346,16 @@ impl Cluster {
                     *self.led.lock().unwrap() = Some(to);
                     return index;
                 }
-                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
-                    to = leader;
+                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                // The voter it hands to may still follow it: wait until
+                // that voter knows another leader, itself once it took
+                // the lead, so the two do not send the proposal back and
+                // forth.
+                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
+                    to = self
+                        .handle(heir)
+                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
                 | None => to = handle.next_after(to),
@@ -377,8 +385,16 @@ impl Cluster {
             };
             match handle.read().settle() {
                 Some(Outcome::Readable(index)) => return (to, index),
-                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
-                    to = leader;
+                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                // The voter it hands to may still follow it: wait until
+                // that voter knows another leader, itself once it took
+                // the lead, so the two do not send the proposal back and
+                // forth.
+                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
+                    to = self
+                        .handle(heir)
+                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown)) | None => to = handle.next_after(to),
                 Some(

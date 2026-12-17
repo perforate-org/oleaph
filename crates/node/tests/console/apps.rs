@@ -2,6 +2,8 @@
 
 use std::io::{Read as _, Write as _};
 
+use oleaph_node::chores::outcall::{EVERY, PATIENCE};
+
 use super::{ANSWER_TIMEOUT, Console, ask_for};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -215,9 +217,14 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let target = format!("/default/shop/fetch?key=k&arg=http://127.0.0.1:{port}/price");
     let asked = http_until(&mut console, (addr, "POST", &target), "HTTP/1.1 200 ");
     assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    // A request in flight may take the sender's whole patience, and
+    // sending looks again every few moments: wait through as many looks
+    // as that patience lasts, twice over.
+    let flight = PATIENCE.as_millis().div_ceil(EVERY.as_millis());
+    let looks = usize::try_from(flight).unwrap().saturating_mul(2);
     let mut taken = String::new();
     assert!(
-        console.rounds_until("send", |_| {
+        console.rounds_within("send", looks, |_| {
             taken = http(addr, "POST", "/default/shop/take?key=k", "");
             taken.ends_with("\r\n\r\nctx 200 price")
         }),
