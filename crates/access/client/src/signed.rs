@@ -363,6 +363,28 @@ fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         .unwrap_or(Reply::Uncertified)
 }
 
+/// Puts each of `replies` in the slot of `told` it answers.
+pub(crate) fn tell(told: &mut [Option<Reply>], replies: Vec<(usize, Option<Reply>)>) {
+    for (slot, reply) in replies {
+        if let Some(told) = told.get_mut(slot) {
+            *told = reply;
+        }
+    }
+}
+
+/// The call that waits for what `ask`, a [`Call::Status`], asks of.
+pub(crate) fn watch(ask: &Call) -> Call {
+    if let Call::Status { ingress, expiry } = *ask {
+        Call::Watch {
+            ingress,
+            expiry,
+            within: WATCH,
+        }
+    } else {
+        ask.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_bft::{Grounds, Order, Time};
@@ -494,27 +516,5 @@ mod tests {
                 "{failed:?}"
             );
         }
-    }
-}
-
-/// Puts each of `replies` in the slot of `told` it answers.
-pub(crate) fn tell(told: &mut [Option<Reply>], replies: Vec<(usize, Option<Reply>)>) {
-    for (slot, reply) in replies {
-        if let Some(told) = told.get_mut(slot) {
-            *told = reply;
-        }
-    }
-}
-
-/// The call that waits for what `ask`, a [`Call::Status`], asks of.
-pub(crate) fn watch(ask: &Call) -> Call {
-    if let Call::Status { ingress, expiry } = *ask {
-        Call::Watch {
-            ingress,
-            expiry,
-            within: WATCH,
-        }
-    } else {
-        ask.clone()
     }
 }
