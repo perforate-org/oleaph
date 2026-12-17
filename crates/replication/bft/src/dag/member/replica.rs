@@ -677,9 +677,7 @@ impl<H: Host> Replica<H> {
         // The member names the round it waits for with every step: the
         // timer that runs for it already runs on, unless the member now
         // waits for it in another way.
-        let waits = done
-            .timer()
-            .filter(|wait| inner.timed.is_none_or(|timed| !wait.continues(timed)));
+        let waits = done.timer().filter(|wait| wait.starts(inner.timed));
         let first = self.pace.rank();
         if let Some(wait) = waits {
             inner.timed = Some(wait);

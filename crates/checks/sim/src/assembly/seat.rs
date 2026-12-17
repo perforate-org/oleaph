@@ -394,9 +394,7 @@ impl Seat {
             // A timer that runs already for the round runs on, unless
             // the member now waits for it in another way.
             if let Some(wait) = step.timer()
-                && self
-                    .timer
-                    .is_none_or(|(running, _)| !wait.continues(running))
+                && wait.starts(self.timer.map(|(running, _)| running))
             {
                 // The first wait lasts `patience`, the longest eight
                 // times that.

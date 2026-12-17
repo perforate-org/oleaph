@@ -382,12 +382,14 @@ impl Wait {
         self.patience
     }
 
-    /// Whether it is the wait `running` is, for the same round and in
-    /// the same way: the timer that runs for that then runs on, and one
-    /// set again for it would never run out while steps name it.
+    /// Whether a timer is to be set for it, with `running` the wait a
+    /// timer runs for: unless that is this wait, for the same round and
+    /// in the same way. The timer runs on then: one set again each step
+    /// that names the wait would never run out.
     #[must_use]
-    pub fn continues(self, running: Self) -> bool {
-        (self.round, self.patience) == (running.round, running.patience)
+    pub fn starts(self, running: Option<Self>) -> bool {
+        running
+            .is_none_or(|running| (self.round, self.patience) != (running.round, running.patience))
     }
 
     /// How long it lasts: a brief wait as long as it says, and one for

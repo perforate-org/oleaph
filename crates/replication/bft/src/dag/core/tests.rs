@@ -430,16 +430,17 @@ fn a_wait_lasts_twice_as_long_for_each_that_ran_out_since_a_commit() {
         ..wait(4)
     };
     assert_eq!(brief.lasts(first, most), Duration::from_millis(3), "brief");
-    // A wait for the same round in the same way continues the running
-    // one, whatever its lapses; one for another round, or another way,
-    // does not.
-    assert!(wait(2).continues(wait(0)));
-    assert!(!brief.continues(wait(4)));
+    // A wait for the same round in the same way lets the running timer
+    // run on, whatever its lapses; one for another round, or another
+    // way, or with no timer running, starts one.
+    assert!(!wait(2).starts(Some(wait(0))));
+    assert!(brief.starts(Some(wait(4))));
     let later = Wait {
         round: Round::new(4),
         ..wait(0)
     };
-    assert!(!later.continues(wait(0)));
+    assert!(later.starts(Some(wait(0))));
+    assert!(wait(0).starts(None));
     // Three members wait for the fourth, silent, each time it leads,
     // and commit the others' slots between: each wait is a first one.
     let mut network = Network::new(CALM, &[1]);
