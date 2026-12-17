@@ -62,7 +62,9 @@ impl Indexes {
         let mut indexed = 0_usize;
         let replicas = replicas
             .into_iter()
-            .filter(|replica| replica.is_initialized() && replica.shard_id() != ShardId::META);
+            // One that holds no state yet is not searchable, so its index
+            // is dropped, if any.
+            .filter(|replica| replica.shard_id() != ShardId::META);
         for replica in replicas {
             if replica.read_local(|state| state.kv().searchable()) == Searchable::Not {
                 self.drop_index(&replica);

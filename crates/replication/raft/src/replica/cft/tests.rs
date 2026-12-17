@@ -656,6 +656,39 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
     });
 }
 
+/// What a follower of `replica`'s changes is handed now.
+fn followed(replica: &Replica<Test>) -> crate::Followed {
+    replica.follow_changes(|_, followed| followed)
+}
+
+#[test]
+fn a_follower_hears_of_each_key_written_until_it_stops() {
+    SimRuntime::with_seed(22).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        assert_eq!(followed(&leader), crate::Followed::Everything, "at first");
+        let _written = leader.replicate(put("a")).await.unwrap();
+        assert_eq!(
+            followed(&leader),
+            crate::Followed::Keys(vec![b"a".to_vec()]),
+            "the key written since"
+        );
+        assert_eq!(
+            followed(&leader),
+            crate::Followed::Keys(Vec::new()),
+            "nothing since"
+        );
+        leader.unfollow_changes();
+        let _unheard = leader.replicate(put("b")).await.unwrap();
+        assert_eq!(
+            followed(&leader),
+            crate::Followed::Everything,
+            "once it stopped, it starts over"
+        );
+    });
+}
+
 #[test]
 fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others() {
     SimRuntime::with_seed(21).block_on(async {
