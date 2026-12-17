@@ -264,6 +264,14 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
         Direct::new(&self.0).search(namespace, &search).await
     }
+
+    async fn ask(
+        &self,
+        namespace: NamespaceId,
+        question: String,
+    ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
+        Direct::new(&self.0).ask(namespace, &question).await
+    }
 }
 
 /// How often a node that serves Redis clients as a node of a Redis

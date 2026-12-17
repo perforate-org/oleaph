@@ -188,6 +188,12 @@ fn a_node_answers_searches_over_http() {
     };
     assert!(found.starts_with("HTTP/1.1 200 "), "{found}");
     assert!(found.contains(r#""text":"green""#), "{found}");
+    let answered = super::apps::http(&addr, "POST", "/notes/_ask", "which one is green?");
+    assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
+    assert!(
+        answered.contains(r#"{"answer":"passages","passages":[{"key":"tea""#),
+        "{answered}"
+    );
     let missing = super::apps::http_until(&addr, "GET", "/diary/_search?q=green", "HTTP/1.1 404 ");
     assert!(missing.contains("no namespace diary"), "{missing}");
     assert!(console.quit().is_empty(), "nothing more");

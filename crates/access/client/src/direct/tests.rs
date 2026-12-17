@@ -17,7 +17,8 @@ use parking_lot::Mutex;
 
 use super::{Direct, MOST_PAUSE, Next, TRIES};
 use crate::remote::{
-    Ask, Call, Hit, Indexed, Indexing, Order, Place, Ranked, Ranking, Reply, Search,
+    ASKED_PASSAGES, Answered, Ask, Call, Hit, Indexed, Indexing, Order, Place, Ranked, Ranking,
+    Reply, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1080,4 +1081,25 @@ fn a_search_a_shard_cannot_answer_fails() {
         .now_or_never()
         .unwrap();
     assert!(matches!(looped, Err(Error::Misrouted(_))), "{looped:?}");
+}
+
+#[test]
+fn a_question_is_answered_with_the_passages_a_search_finds() {
+    let shards = Scripted::new([Reply::Found(
+        stretch(1, b"", oleaph_storage::End::Unbounded),
+        vec![hit("tea", 2)],
+    )]);
+    let answered = Direct::new(&shards)
+        .ask(NamespaceId::DEFAULT, "how is tea made?")
+        .now_or_never()
+        .unwrap();
+    assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
+    assert_eq!(
+        *shards.calls.lock(),
+        vec![Call::Search(Search::new(
+            "how is tea made?",
+            ASKED_PASSAGES
+        ))],
+        "a search of the question"
+    );
 }

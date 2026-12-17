@@ -27,7 +27,10 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
-use crate::remote::{Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply, Search};
+use crate::remote::{
+    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply,
+    Search,
+};
 use crate::resolve::resolve_expired;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -324,6 +327,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.score()));
         hits.truncate(usize::from(search.most()));
         Ok(hits)
+    }
+
+    /// The answer to `question` from what `namespace` holds. For now a
+    /// search answers every question: [`Answered::Passages`], the
+    /// [`ASKED_PASSAGES`] best.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::search`].
+    pub async fn ask(self, namespace: NamespaceId, question: &str) -> Result<Answered, Error> {
+        let search = Search::new(question, ASKED_PASSAGES);
+        Ok(Answered::Passages(self.search(namespace, &search).await?))
     }
 
     /// The entries of `span` of `namespace`, in key order, all at one

@@ -1,5 +1,5 @@
 //! What a request asks: the call of an app's procedure on a namespace,
-//! or a search of its passages.
+//! a search of its passages, or a question.
 
 use hyper::{Method, Uri};
 use oleaph_client::Search;
@@ -22,11 +22,30 @@ pub(crate) enum Asked {
         /// The search.
         search: Search,
     },
+    /// A question in words about what the namespace holds.
+    Ask {
+        /// The namespace's name.
+        namespace: String,
+        /// The question.
+        question: String,
+    },
+}
+
+/// What a path that names no app asks of its namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// `/<namespace>/_search`: a search, by GET.
+    Search,
+    /// `/<namespace>/_ask`: a question, by POST, the body.
+    Ask,
 }
 
 /// The path's last part that asks for a search: no app is so named, as
 /// an app's name starts with a letter.
 const SEARCH: &str = "_search";
+
+/// The path's last part that asks a question, as [`SEARCH`].
+const ASK: &str = "_ask";
 
 /// How many hits a search asks for unless its query says.
 const MOST: u16 = 10;
@@ -38,7 +57,8 @@ pub(crate) enum Unasked {
     /// app.
     Unnamed,
     /// Its query holds a field other than `key` and `arg` (`q` and
-    /// `most` for a search), or one that does not decode.
+    /// `most` for a search), or one that does not decode; or a
+    /// question's body is empty or not UTF-8.
     Malformed,
     /// Its method is neither a query's nor an update's.
     Method,
@@ -51,14 +71,22 @@ impl Asked {
     ///
     /// As [`Unasked`] says.
     pub(crate) fn new(method: &Method, uri: &Uri, body: Vec<u8>) -> Result<Self, Unasked> {
-        if let Some(namespace) = searched(uri.path()) {
-            if method != Method::GET {
-                return Err(Unasked::Method);
-            }
-            return Ok(Self::Search {
-                namespace: text(namespace).ok_or(Unasked::Unnamed)?,
-                search: search(uri.query().unwrap_or_default())?,
-            });
+        if let Some((namespace, named)) = named(uri.path()) {
+            let namespace = text(namespace).ok_or(Unasked::Unnamed)?;
+            return match named {
+                Named::Search if method == Method::GET => Ok(Self::Search {
+                    namespace,
+                    search: search(uri.query().unwrap_or_default())?,
+                }),
+                Named::Ask if method == Method::POST => Ok(Self::Ask {
+                    namespace,
+                    question: String::from_utf8(body)
+                        .ok()
+                        .filter(|question| !question.trim().is_empty())
+                        .ok_or(Unasked::Malformed)?,
+                }),
+                Named::Search | Named::Ask => Err(Unasked::Method),
+            };
         }
         let access = access(method)?;
         let mut path = uri.path().split('/');
@@ -87,11 +115,13 @@ impl Asked {
     }
 }
 
-/// The namespace `path` asks to search, if it is `/<namespace>/_search`.
-fn searched(path: &str) -> Option<&str> {
+/// The namespace `path` names and what it asks of it, if `path` is
+/// `/<namespace>/_search` or `/<namespace>/_ask`.
+fn named(path: &str) -> Option<(&str, Named)> {
     let mut parts = path.split('/');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some(""), Some(namespace), Some(SEARCH), None) => Some(namespace),
+        (Some(""), Some(namespace), Some(SEARCH), None) => Some((namespace, Named::Search)),
+        (Some(""), Some(namespace), Some(ASK), None) => Some((namespace, Named::Ask)),
         _ => None,
     }
 }
@@ -253,6 +283,38 @@ mod tests {
         );
         assert_eq!(
             asked(&Method::GET, "/no%ZZ/_search?q=tea", b""),
+            Err(Unasked::Unnamed),
+            "a bad name"
+        );
+    }
+
+    #[test]
+    fn a_post_to_ask_asks_its_body() {
+        assert_eq!(
+            asked(&Method::POST, "/notes/_ask", "緑茶の淹れ方は？".as_bytes()),
+            Ok(Asked::Ask {
+                namespace: "notes".to_owned(),
+                question: "緑茶の淹れ方は？".to_owned(),
+            })
+        );
+        for (body, why) in [
+            (b"".as_slice(), "no question"),
+            (b"  ", "blank"),
+            (b"\xFF", "not UTF-8"),
+        ] {
+            assert_eq!(
+                asked(&Method::POST, "/notes/_ask", body),
+                Err(Unasked::Malformed),
+                "{why}"
+            );
+        }
+        assert_eq!(
+            asked(&Method::GET, "/notes/_ask", b"tea?"),
+            Err(Unasked::Method),
+            "a question is posted"
+        );
+        assert_eq!(
+            asked(&Method::POST, "/no%ZZ/_ask", b"tea?"),
             Err(Unasked::Unnamed),
             "a bad name"
         );

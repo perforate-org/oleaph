@@ -63,6 +63,23 @@ impl Search {
     }
 }
 
+/// How many passages a question is answered with when a search answers
+/// it.
+pub const ASKED_PASSAGES: u16 = 10;
+
+/// What a question in words is answered with, and so how it was answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "each entry point (SDK, HTTP, MCP) shows every way of answering in its own form, so a new one must fail to build until each shows it"
+)]
+pub enum Answered {
+    /// The passages a search found for it, best first, to read the answer
+    /// from: the caller (a person or their model) writes the answer, and
+    /// each passage says where it came from.
+    Passages(Vec<Hit>),
+}
+
 /// A passage a [`Search`] found: of which document, which of its
 /// passages, the passage's text and how well it matched.
 #[derive(Debug, Clone, PartialEq, Eq)]

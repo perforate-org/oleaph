@@ -2,7 +2,7 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_client::{Direct, Hit, Next, Search, Shards};
+use oleaph_client::{Answered, Direct, Hit, Next, Search, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{End, Span};
 
@@ -80,6 +80,17 @@ impl<'shards, S: Shards> Db<'shards, S> {
             .direct
             .search(namespace, &Search::new(query, most))
             .await?)
+    }
+
+    /// The answer to `question`, in words, from what `namespace` holds:
+    /// for now the passages a search finds for it, for the caller to
+    /// read the answer from.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::search`].
+    pub async fn ask(self, namespace: NamespaceId, question: &str) -> Result<Answered, Error> {
+        Ok(self.direct.ask(namespace, question).await?)
     }
 
     /// The values `keys` of `map` hold, in their order: one round trip to
