@@ -55,6 +55,7 @@ use oleaph_storage::{
 mod indexing;
 #[cfg(feature = "json")]
 pub mod json;
+mod procedure;
 mod ranking;
 mod route;
 mod search;
@@ -66,6 +67,7 @@ static WRITERS: std::sync::LazyLock<writers::Writers> =
     std::sync::LazyLock::new(writers::Writers::default);
 
 pub use self::indexing::{Indexed, Indexing};
+pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
 pub use self::route::{Asking, Chosen, Routed};
 pub use self::search::{ASKED_PASSAGES, Answered, Hit, MOST_HITS, Search};
@@ -98,6 +100,7 @@ const AWAIT: u8 = 22;
 const SEARCH: u8 = 23;
 const WATCH: u8 = 24;
 const ROUTE: u8 = 25;
+const CARDS: u8 = 26;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -127,6 +130,7 @@ const INDEXED: u8 = 25;
 const STATUSES: u8 = 26;
 const FOUND: u8 = 27;
 const ROUTED: u8 = 28;
+const PROCEDURES: u8 = 29;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -313,6 +317,11 @@ pub enum Call {
     /// history; a node that routes nothing answers
     /// [`Routed::Abstained`].
     Route(String),
+    /// The procedures of the shard's namespace's apps that only read, as
+    /// their cards say them: a [`Reply::Procedures`]. Any replica
+    /// answers, outside the shard's history; a node that routes nothing
+    /// answers none.
+    Procedures,
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -433,6 +442,8 @@ pub enum Reply {
     Found(Shard, Vec<Hit>),
     /// The answer to [`Call::Route`].
     Routed(Routed),
+    /// The answer to [`Call::Procedures`].
+    Procedures(Vec<Procedure>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -546,6 +557,7 @@ impl Call {
             | Self::Digests { .. }
             | Self::Search(_)
             | Self::Route(_)
+            | Self::Procedures
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -578,6 +590,7 @@ impl Call {
             }
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
+            Self::Procedures => out.push(CARDS),
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
             Self::Propose(command) => {
                 out.push(PROPOSE);
@@ -673,6 +686,7 @@ impl Call {
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            CARDS => Ok(Self::Procedures),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -787,6 +801,7 @@ impl Reply {
             | Self::Statuses(_)
             | Self::Found(..)
             | Self::Routed(_)
+            | Self::Procedures(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
@@ -865,6 +880,7 @@ impl Reply {
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
+            Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
             Self::Vouchers(vouchers) => put_tagged(&mut out, VOUCHED, vouchers)?,
@@ -946,6 +962,7 @@ impl Reply {
                 Self::Found(shard, hits)
             }
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
+            PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
@@ -1299,6 +1316,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Search(_) => Reply::NoReplica,
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
+        Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica

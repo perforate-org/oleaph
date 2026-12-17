@@ -651,6 +651,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     redis_clients_read_and_write(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
     search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
+    apps::an_ai_calls_a_procedure_over_mcp(&mut console, dir, &peer);
     // The node reaps the value that expired now and then on its own, so
     // this pass may find it gone already; the next finds nothing.
     console.after("reap");

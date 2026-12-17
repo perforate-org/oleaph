@@ -2411,7 +2411,10 @@ dependencies = [
  "glev-general-router",
  "glev-student",
  "oleaph-client",
+ "oleaph-infer",
  "oleaph-storage",
+ "sextant-index",
+ "tempfile",
 ]
 
 [[package]]
