@@ -1006,7 +1006,9 @@ specs/check.sh
 `specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外で、次の 3 つを合わせたもの:
 `mutants` は型検査・シナリオ・感度分析、`simulate` はランダムシミュレーションと目撃条件、`replay` はトレースの再生
 (CI の `quint` ジョブは仕様ごと・この 3 つごとに別のジョブ。PR では変えた仕様の `mutants`・`simulate` と、
-仕様か再生先の crate(とその依存先)を変えた仕様の `replay` だけを `specs/parts.sh` が選び、main への push では全部)。
+仕様か再生先の crate(とその依存先)を変えた仕様の `replay` だけを `specs/parts.sh` が選び、main への push では全部。
+`check.sh` に `simulate_shards=N` を書いた仕様(dag)は `simulate` を N 個のジョブに分け、各ジョブは `QUINT_SHARD=I/N` で
+インスタンスと目撃条件の I 番目の組だけを走らせる)。
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる)、
 `replay` は夜間にも(`quint-verify.yml` が、`traces/` を持つ仕様を

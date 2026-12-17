@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The parts of the specs' checks that ci.yml runs on every change, as a
-# JSON array of {"spec": ..., "part": ...}: one CI job each. The parts are
-# `mutants`, `simulate` and `replay` (see common.sh), and only those a
-# spec's check.sh has.
+# JSON array of {"spec": ..., "part": ..., "shard": "I/N"}: one CI job
+# each. The parts are `mutants`, `simulate` and `replay` (see common.sh),
+# and only those a spec's check.sh has. A check.sh that sets
+# `simulate_shards=N` has its simulations run as N jobs, one to a shard
+# (QUINT_SHARD in common.sh); every other part is one shard, 0/1.
 #
 # Usage: specs/parts.sh [BASE [PATH...]]
 #
@@ -70,8 +72,15 @@ for check in specs/*/check.sh; do
     else
       continue
     fi
-    printf '%s{"spec":"%s","part":"%s"}' "$separator" "$spec" "$part"
-    separator=','
+    shards=1
+    if [ "$part" = simulate ]; then
+      shards="$(sed -n 's/^simulate_shards=\([0-9][0-9]*\)$/\1/p' "$check")"
+      shards="${shards:-1}"
+    fi
+    for ((shard = 0; shard < shards; shard++)); do
+      printf '%s{"spec":"%s","part":"%s","shard":"%s/%s"}' "$separator" "$spec" "$part" "$shard" "$shards"
+      separator=','
+    done
   done
 done
 printf ']\n'
