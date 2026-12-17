@@ -837,6 +837,34 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn writes_take_turns_at_the_members_that_carry_them() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Settles(committed.clone())),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed)),
+    ]);
+    for _ in 0..4 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(
+        handed,
+        [1, 2, 2, 3, 3, 4, 4, 1],
+        "each write goes to f + 1 members from the next one on"
+    );
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn writes_that_come_together_are_signed_together() {
     let client = signing(&[
         (1, Node::Applies),
