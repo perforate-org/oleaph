@@ -418,7 +418,7 @@ impl StateTree {
     /// root says `summary` besides: for the last [`RECENT`] heights.
     pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
         self.recent.push_back((height, self.tree.seal(), summary));
-        while self.recent.len() > RECENT {
+        if self.recent.len() > RECENT {
             let _oldest = self.recent.pop_front();
         }
         if let Some((_, oldest, _)) = self.recent.front() {
@@ -1077,7 +1077,8 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::{Keys, Proof, StateTree, Unproved, moment_label};
+    use super::{Keys, Proof, RECENT, StateTree, Unproved, moment_label};
+    use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
@@ -1219,6 +1220,22 @@ mod tests {
             Err(Unproved::Content),
             "a range that skips the version's moment"
         );
+    }
+
+    #[test]
+    fn a_tree_keeps_the_last_heights_it_sealed() {
+        let ledger = ledger();
+        let summary = ledger.prove_keys(&Span::FULL).summary().clone();
+        let kv = ledger.kv();
+        let mut tree = StateTree::of(kv, &Receipts::new(), &Imports::default());
+        let newest = u64::try_from(RECENT).unwrap() + 1;
+        for height in 1..=newest {
+            tree.seal(Height::new(height), summary.clone());
+        }
+        let proved = |height| tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None);
+        assert!(proved(newest).is_some(), "the newest height");
+        assert!(proved(2).is_some(), "the oldest of the last {RECENT}");
+        assert!(proved(1).is_none(), "one older than those");
     }
 
     #[test]
