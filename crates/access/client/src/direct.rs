@@ -27,7 +27,7 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
-use crate::remote::{Call, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply};
+use crate::remote::{Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply, Search};
 use crate::resolve::resolve_expired;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -294,6 +294,36 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// The passages of `namespace` that best match `search`, best first:
+    /// each shard's leader answers from the index its node keeps, in one
+    /// round a shard, and the hits of all are merged by score.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`], and [`Error::Unanswered`] when a shard's
+    /// leader keeps no index of it: the namespace is not searchable, or
+    /// the leader has not indexed it yet.
+    pub async fn search(self, namespace: NamespaceId, search: &Search) -> Result<Vec<Hit>, Error> {
+        let mut hits = Vec::new();
+        let mut start = Vec::new();
+        loop {
+            let shard = self.locate(namespace, &start)?;
+            let reply = self.call(shard, Call::Search(search.clone())).await?;
+            let Reply::Found(held, found) = reply else {
+                return Err(Error::of(reply));
+            };
+            hits.extend(found);
+            match held.span().end() {
+                End::Before(end) if *end > start => start.clone_from(end),
+                End::Before(_) => return Err(Error::Misrouted(Box::new(held))),
+                End::Unbounded | _ => break,
+            }
+        }
+        hits.sort_by_key(|hit| std::cmp::Reverse(hit.score()));
+        hits.truncate(usize::from(search.most()));
+        Ok(hits)
     }
 
     /// The entries of `span` of `namespace`, in key order, all at one

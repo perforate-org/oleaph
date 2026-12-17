@@ -18,6 +18,8 @@ oleaph-storage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
+oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true

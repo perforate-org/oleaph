@@ -2154,6 +2154,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-shard",
  "oleaph-storage",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -2351,8 +2352,10 @@ dependencies = [
 name = "oleaph-sdk"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "oleaph-client",
  "oleaph-data",
+ "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",

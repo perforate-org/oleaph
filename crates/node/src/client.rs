@@ -53,7 +53,7 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
             }
         }
     }
-    let mut shown = apply(&mut txn, &steps).await?;
+    let mut shown = apply(&client, &mut txn, &steps).await?;
     let outcome = match txn.commit().await {
         Transacted::Committed(version) => format!("committed at {version}"),
         Transacted::Aborted => "aborted: try again".to_owned(),
@@ -256,6 +256,14 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
         Direct::new(&self.0).run_call(namespace, &call).await
     }
+
+    async fn search(
+        &self,
+        namespace: NamespaceId,
+        search: oleaph_client::Search,
+    ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
+        Direct::new(&self.0).search(namespace, &search).await
+    }
 }
 
 /// How often a node that serves Redis clients as a node of a Redis
@@ -431,6 +439,7 @@ pub async fn id(
 /// Applies `steps`, each an operation on a key of a namespace, to `txn`,
 /// and shows each value read, one per line.
 async fn apply(
+    client: &Client<Quic, Wall>,
     txn: &mut Across<'_, Client<Quic, Wall>>,
     steps: &[(NamespaceId, &Op)],
 ) -> Result<String, NodeError> {
@@ -448,10 +457,19 @@ async fn apply(
             }
             Op::Put(key, value) => txn.put_in(namespace, key, value.clone()).await?,
             Op::Delete(key) => txn.delete_in(namespace, key).await?,
+            Op::Search(query) => {
+                let search = oleaph_client::Search::new(query.as_str(), SEARCHED);
+                for hit in Direct::new(client).search(namespace, &search).await? {
+                    let _infallible = writeln!(shown, "{}", crate::index::line(&hit));
+                }
+            }
         }
     }
     Ok(shown)
 }
+
+/// How many passages a client's `search` shows.
+const SEARCHED: u16 = 10;
 
 /// Where a client binds to reach `peer`: any port, on any address of the
 /// peer's family.

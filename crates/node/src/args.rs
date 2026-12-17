@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--embedder <sha256>=<path>] [--awake <µs>] [--found | --restore <backup>]
-//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
+//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
 //!
@@ -12,6 +12,11 @@
 //! `--namespace`, or else of `default`. Namespaces of different
 //! assurances mix only where the meta shard gives them leave (the
 //! console's `mix`).
+//!
+//! `search` stands outside the transaction: it shows the passages of a
+//! searchable namespace that best match its query, one a line as
+//! `<key> #<passage> <text>`, as each shard's leader finds them in the
+//! index its node keeps.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
 //! of `--namespace`, or else of `default`, to Redis clients at
@@ -260,6 +265,8 @@ pub enum Op {
     Put(Vec<u8>, Vec<u8>),
     /// Remove a key.
     Delete(Vec<u8>),
+    /// Search a namespace's passages.
+    Search(String),
 }
 
 /// How a replica runs.
@@ -585,6 +592,7 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
                 Op::Put(key, value("put")?.into_bytes())
             }
             "del" => Op::Delete(value("del")?.into_bytes()),
+            "search" => Op::Search(value("search")?),
             _ => return Err(UsageError::Option(arg)),
         };
         let within = match args.next_if(|next| next == "in") {

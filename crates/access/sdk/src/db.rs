@@ -2,7 +2,7 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_client::{Direct, Next, Shards};
+use oleaph_client::{Direct, Hit, Next, Search, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{End, Span};
 
@@ -58,6 +58,28 @@ impl<'shards, S: Shards> Db<'shards, S> {
     pub async fn get<K: Key, V: Value>(self, map: &Map<K, V>, key: &K) -> Result<Option<V>, Error> {
         let held = self.direct.get(map.namespace(), &map.key(key)).await?;
         Ok(held.map(V::from_bytes).transpose()?)
+    }
+
+    /// The passages of `namespace` that best match `query`, in words or
+    /// in meaning, best first, at most `most` of them (and at most
+    /// [`oleaph_client::MOST_HITS`]): one round trip to each of its
+    /// shards. The namespace must be searchable, and each shard's leader
+    /// answers from the index its node keeps, which follows the shard a
+    /// moment behind.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Client`] as [`Direct::search`].
+    pub async fn search(
+        self,
+        namespace: NamespaceId,
+        query: &str,
+        most: u16,
+    ) -> Result<Vec<Hit>, Error> {
+        Ok(self
+            .direct
+            .search(namespace, &Search::new(query, most))
+            .await?)
     }
 
     /// The values `keys` of `map` hold, in their order: one round trip to
@@ -209,3 +231,6 @@ impl<'shards, S: Shards> Db<'shards, S> {
         Ok(decided?)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Client, Collected, Collector, Coordinator, Reach as _, Reply,
-    Request as ClientRequest, Transacted,
+    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Reach as _, Reply,
+    Request as ClientRequest, Search, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
@@ -556,6 +556,50 @@ async fn a_node_reaches_itself_without_the_network(nodes: &BTreeMap<u64, Node>) 
     assert!(over.is_err(), "over the network: {over:?}");
 }
 
+/// Finds one passage in whatever shard it searches.
+#[derive(Debug)]
+struct Searched;
+
+impl oleaph_net::Searching for Searched {
+    fn search(&self, shard: ShardId, search: &Search) -> Option<Vec<Hit>> {
+        (shard == ShardId::FIRST).then(|| {
+            vec![Hit::new(
+                b"k".to_vec(),
+                0,
+                search.query().to_owned(),
+                u64::from(search.most()),
+            )]
+        })
+    }
+}
+
+/// A node answers a client's search with what searches its shards once
+/// one is given: none before, and none for a shard it holds no replica
+/// of or keeps no index of.
+async fn a_node_searches_with_what_it_was_given(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let first = NodeId::new(1);
+    let peer = &nodes[&1].peer;
+    let search = |shard| ClientRequest::Shard(shard, ClientCall::Search(Search::new("tea", 3)));
+    let asked = client.reach(first, peer, &search(ShardId::FIRST)).await;
+    assert_eq!(asked.unwrap(), Reply::NoReplica, "nothing searches yet");
+    nodes[&1].server.search_with(Arc::new(Searched));
+    let Reply::Found(shard, hits) = client
+        .reach(first, peer, &search(ShardId::FIRST))
+        .await
+        .unwrap()
+    else {
+        panic!("not found");
+    };
+    assert_eq!(shard.id(), ShardId::FIRST, "the shard as the node holds it");
+    assert_eq!(
+        hits,
+        vec![Hit::new(b"k".to_vec(), 0, "tea".to_owned(), 3)],
+        "what it found"
+    );
+    let elsewhere = client.reach(first, peer, &search(ShardId::new(99))).await;
+    assert_eq!(elsewhere.unwrap(), Reply::NoReplica, "no replica");
+}
+
 async fn client_requests() {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
@@ -643,6 +687,7 @@ async fn client_requests() {
 
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
+    a_node_searches_with_what_it_was_given(&client, &nodes).await;
 
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);

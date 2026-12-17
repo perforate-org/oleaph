@@ -22,6 +22,7 @@ use std::sync::Mutex;
 use super::STATUSED;
 use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
 use super::{DIGESTED, MAX_DIGESTS};
+use super::{Hit, Search};
 
 /// A replica of the keys before `m`, or of every key, led by node 1 or
 /// not.
@@ -479,6 +480,7 @@ fn call() -> impl Strategy<Value = Call> {
             Place::Ahead(at),
             Place::Behind(at)
         ))),
+        (".{0,8}", 0..=200_u16).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
             span: left().span().clone()
@@ -547,6 +549,14 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u64>().prop_map(|count| Reply::Ranked(Ranked::Count(count))),
         (any::<u64>(), proptest::collection::vec(bytes(), 0..3))
             .prop_map(|(length, values)| Reply::Indexed(Indexed::Window { length, values })),
+        proptest::collection::vec((bytes(), any::<u16>(), ".{0,8}", any::<u64>()), 0..3).prop_map(
+            |hits| Reply::Found(
+                left(),
+                hits.into_iter()
+                    .map(|(key, passage, text, score)| Hit::new(key, passage, text, score))
+                    .collect()
+            )
+        ),
         any::<u64>().prop_map(|at| Reply::Applied(Outcome::Prepared(Version::new(at)))),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),
@@ -1077,5 +1087,15 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
             Reply::Misrouted(_)
         ),
         "not this shard's key"
+    );
+}
+
+#[test]
+fn a_replica_alone_keeps_no_index_to_search() {
+    let replica = Fake::new(Route::Here);
+    assert_eq!(
+        ask(&replica, Call::Search(Search::new("tea", 3))),
+        Reply::NoReplica,
+        "the node beside it searches"
     );
 }

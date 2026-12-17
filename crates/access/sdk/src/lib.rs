@@ -17,6 +17,9 @@
 //! - [`Db::change`] reads a value, lets the caller decide, and writes
 //!   back: two round trips, and again when another write came between.
 //!   What only needs the shard to decide belongs in a [`Guarded`] batch.
+//! - [`Db::search`] finds the passages of a searchable namespace that
+//!   best match a query, in words or in meaning: one round trip to each
+//!   shard, whose leader answers from the index its node keeps.
 //!
 //! Keys are encoded so that their byte order is their order as values
 //! ([`KeyPart`]), so a range of typed keys is a range of the namespace.
@@ -43,4 +46,5 @@ pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
 pub use error::Error;
 pub use map::Map;
+pub use oleaph_client::Hit;
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Raw, Value};
