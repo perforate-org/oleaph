@@ -163,3 +163,22 @@ fn arguments_are_given_in_turn() {
     let second = |parameter: &Parameter| (parameter.name() == "b").then(|| b"b".to_vec());
     assert_eq!(optional.given(second), call(&[]), "nothing after a gap");
 }
+
+#[test]
+fn a_list_as_long_as_may_be_reads_back() {
+    let most = usize::try_from(MOST_PROCEDURES).unwrap();
+    let parameters = vec![parameter("p", Kind::Text, Need::Optional); most];
+    let wide = Procedure::new(
+        "game".parse().unwrap(),
+        Card::new("w".to_owned(), String::new(), Access::Read, Vec::new()).taking(parameters),
+    );
+    let read = read_procedures(&mut Reader::new(&written(std::slice::from_ref(&wide)))).unwrap();
+    assert_eq!(
+        read,
+        std::slice::from_ref(&wide),
+        "as many parameters as may be"
+    );
+    let all = vec![wide; most];
+    let listed = read_procedures(&mut Reader::new(&written(&all))).unwrap();
+    assert_eq!(listed.len(), most, "as many procedures as may be");
+}
