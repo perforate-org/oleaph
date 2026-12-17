@@ -320,14 +320,17 @@ impl Checked {
         hash.finalize().into()
     }
 
+    /// Keeps `digest`, and lets the oldest go once it keeps more than
+    /// [`REMEMBERED`]: one comes in at a time, so one goes.
     fn keep(&mut self, digest: [u8; 32]) {
-        if self.held.insert(digest) {
-            self.order.push_back(digest);
+        if !self.held.insert(digest) {
+            return;
         }
-        while self.order.len() > REMEMBERED {
-            if let Some(oldest) = self.order.pop_front() {
-                let _gone = self.held.remove(&oldest);
-            }
+        self.order.push_back(digest);
+        if self.order.len() > REMEMBERED
+            && let Some(oldest) = self.order.pop_front()
+        {
+            let _gone = self.held.remove(&oldest);
         }
     }
 }
