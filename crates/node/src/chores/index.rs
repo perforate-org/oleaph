@@ -122,8 +122,9 @@ impl Indexes {
         };
         let held = {
             let mut indexes = self.lock();
-            let fresh = followed == Followed::Everything || !indexes.contains_key(&shard);
-            if fresh {
+            // Everything comes whenever the replica's state was replaced,
+            // so the index starts over too.
+            if followed == Followed::Everything {
                 let _was = indexes.insert(
                     shard,
                     Held {
@@ -134,9 +135,8 @@ impl Indexes {
             }
             indexes.get(&shard).cloned()
         };
-        let Some(held) = held else {
-            return Ok(());
-        };
+        // Changes with no index to take them: start over from everything.
+        let held = held.ok_or(Unkept)?;
         let _applied = held
             .index
             .lock()
