@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use super::{Direct, MOST_PAUSE, Next, TRIES};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
-    Ranked, Ranking, Reply, Routed, Search,
+    Procedure, Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1242,4 +1242,148 @@ fn a_byzantine_fault_tolerant_namespace_answers_a_question_with_a_search() {
         ))],
         "no route: its shards run no procedures"
     );
+}
+
+/// The notes app's `about`, which reads the notes about a topic in a
+/// year, both required, as its card says.
+fn notes_about() -> Procedure {
+    let parameter = |name: &str, kind| {
+        oleaph_storage::Parameter::new(
+            name.to_owned(),
+            String::new(),
+            kind,
+            oleaph_storage::Need::Required,
+        )
+    };
+    let card = oleaph_storage::Card::new(
+        "about".to_owned(),
+        "Notes about a topic".to_owned(),
+        oleaph_storage::Access::Read,
+        vec![b"note/".to_vec()],
+    )
+    .taking(vec![
+        parameter("topic", oleaph_storage::Kind::Text),
+        parameter("year", oleaph_storage::Kind::Integer),
+    ]);
+    Procedure::new("notes".parse().unwrap(), card)
+}
+
+#[test]
+fn the_procedures_are_those_the_first_shard_s_node_lists() {
+    let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
+    let listed = Direct::new(&shards)
+        .procedures(NamespaceId::DEFAULT)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(listed, Ok(vec![notes_about()]));
+    assert_eq!(*shards.calls.lock(), vec![Call::Procedures]);
+    let wrong = Scripted::new([Reply::NoReplica]);
+    let failed = Direct::new(&wrong)
+        .procedures(NamespaceId::DEFAULT)
+        .now_or_never()
+        .unwrap();
+    assert!(failed.is_err(), "{failed:?}");
+}
+
+#[test]
+fn a_byzantine_namespace_lists_no_procedures() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([Reply::Procedures(vec![notes_about()])])
+    };
+    let listed = Direct::new(&shards)
+        .procedures(NamespaceId::DEFAULT)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(listed, Ok(Vec::new()));
+    assert!(shards.calls.lock().is_empty(), "nothing asked");
+}
+
+/// Arguments by name.
+fn given(arguments: &[(&str, &str)]) -> BTreeMap<String, String> {
+    arguments
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_procedure_is_invoked_with_its_arguments_by_name() {
+    let shards = Scripted::new([
+        Reply::Procedures(vec![notes_about()]),
+        Reply::Applied(Outcome::Called {
+            at: Version::new(5),
+            reply: Interpreted::Replied(b"green".to_vec()),
+        }),
+    ]);
+    let answered = Direct::new(&shards)
+        .invoke(
+            NamespaceId::DEFAULT,
+            &"notes".parse().unwrap(),
+            "about",
+            &given(&[("year", " 2026 "), ("topic", "tea")]),
+        )
+        .now_or_never()
+        .unwrap();
+    let chosen = Chosen::new(
+        "notes".parse().unwrap(),
+        "about".to_owned(),
+        vec![b"note/".to_vec()],
+        vec![b"tea".to_vec(), b"2026".to_vec()],
+    );
+    assert_eq!(
+        answered,
+        Ok(Answered::Called(
+            chosen.clone(),
+            Interpreted::Replied(b"green".to_vec())
+        ))
+    );
+    assert_eq!(
+        *shards.calls.lock(),
+        vec![
+            Call::Procedures,
+            Call::Propose(Command::Call(chosen.call()))
+        ]
+    );
+}
+
+#[test]
+fn an_argument_left_out_or_misspelled_is_asked_for() {
+    let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
+    let answered = Direct::new(&shards)
+        .invoke(
+            NamespaceId::DEFAULT,
+            &"notes".parse().unwrap(),
+            "about",
+            &given(&[("year", "last year")]),
+        )
+        .now_or_never()
+        .unwrap();
+    let asking = Asking::new(
+        "notes".parse().unwrap(),
+        "about".to_owned(),
+        vec!["topic".to_owned(), "year".to_owned()],
+    );
+    assert_eq!(answered, Ok(Answered::NeedsInput(asking)));
+    assert_eq!(shards.calls.lock().len(), 1, "no call");
+}
+
+#[test]
+fn a_procedure_the_namespace_lacks_is_not_invoked() {
+    for (app, procedure) in [("notes", "below"), ("other", "about")] {
+        let shards = Scripted::new([Reply::Procedures(vec![notes_about()])]);
+        let invoked = Direct::new(&shards)
+            .invoke(
+                NamespaceId::DEFAULT,
+                &app.parse().unwrap(),
+                procedure,
+                &given(&[("topic", "tea"), ("year", "2026")]),
+            )
+            .now_or_never()
+            .unwrap();
+        assert!(
+            matches!(invoked, Err(Error::Failed(_))),
+            "{app}/{procedure}: {invoked:?}"
+        );
+    }
 }

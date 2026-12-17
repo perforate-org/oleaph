@@ -7,15 +7,22 @@
 //! {"answer": "needs_input", "app": "..", "procedure": "..", "missing": [".."]}
 //! ```
 //!
+//! The procedures a client may call by name, likewise:
+//!
+//! ```json
+//! [{"app": "..", "procedure": "..", "description": "..", "results": [".."],
+//!   "parameters": [{"name": "..", "description": "..", "kind": "text", "required": true}]}]
+//! ```
+//!
 //! Keys and arguments are read as UTF-8, any other bytes replaced. A
 //! reply that is not UTF-8 is given in hexadecimal, as `reply_hex`.
 
 use std::fmt::Write as _;
 
-use oleaph_storage::Interpreted;
+use oleaph_storage::{Interpreted, Kind, Need};
 use serde_json::{Map, Value, json};
 
-use crate::{Answered, Hit};
+use crate::{Answered, Hit, Procedure};
 
 /// `answered` as JSON: how the question was answered, and with what.
 #[must_use]
@@ -72,6 +79,46 @@ pub fn hits(found: &[Hit]) -> Vec<Value> {
         .collect()
 }
 
+/// `procedures` as JSON, in order: what each does and takes.
+#[must_use]
+pub fn procedures(procedures: &[Procedure]) -> Vec<Value> {
+    procedures
+        .iter()
+        .map(|procedure| {
+            let card = procedure.card();
+            let parameters: Vec<Value> = card
+                .parameters()
+                .iter()
+                .map(|parameter| {
+                    json!({
+                        "name": parameter.name(),
+                        "description": parameter.description(),
+                        "kind": kind(parameter.kind()),
+                        "required": parameter.need() == Need::Required,
+                    })
+                })
+                .collect();
+            json!({
+                "app": procedure.app().as_str(),
+                "procedure": card.name(),
+                "description": card.description(),
+                "parameters": parameters,
+                "results": card.results(),
+            })
+        })
+        .collect()
+}
+
+/// The name of `kind` in JSON.
+const fn kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Integer => "integer",
+        Kind::Boolean => "boolean",
+        Kind::Bytes => "bytes",
+        Kind::Text | _ => "text",
+    }
+}
+
 /// `bytes` as UTF-8, any other bytes replaced.
 fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -87,11 +134,11 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Interpreted;
+    use oleaph_storage::{Access, Card, Interpreted, Kind, Need, Parameter};
     use serde_json::json;
 
-    use super::answered;
-    use crate::{Answered, Asking, Chosen, Hit};
+    use super::{answered, procedures};
+    use crate::{Answered, Asking, Chosen, Hit, Procedure};
 
     fn chosen() -> Chosen {
         Chosen::new(
@@ -144,6 +191,43 @@ mod tests {
             answered(&Answered::NeedsInput(asking)),
             json!({ "answer": "needs_input", "app": "notes", "procedure": "about",
                     "missing": ["topic"] })
+        );
+    }
+
+    #[test]
+    fn procedures_say_what_they_do_and_take() {
+        let parameter = |name: &str, kind, need| {
+            Parameter::new(name.to_owned(), format!("the {name}"), kind, need)
+        };
+        let card = Card::new(
+            "left".to_owned(),
+            "Stamina left".to_owned(),
+            Access::Read,
+            vec![b"s/".to_vec()],
+        )
+        .taking(vec![
+            parameter("player", Kind::Text, Need::Required),
+            parameter("round", Kind::Integer, Need::Optional),
+            parameter("live", Kind::Boolean, Need::Optional),
+            parameter("raw", Kind::Bytes, Need::Optional),
+        ])
+        .answering(vec!["stamina".to_owned()]);
+        let said = procedures(&[Procedure::new("game".parse().unwrap(), card)]);
+        let parameters = [
+            ("player", "text", true),
+            ("round", "integer", false),
+            ("live", "boolean", false),
+            ("raw", "bytes", false),
+        ]
+        .map(|(name, kind, required)| {
+            json!({ "name": name, "description": format!("the {name}"), "kind": kind, "required": required })
+        });
+        assert_eq!(
+            said,
+            [
+                json!({ "app": "game", "procedure": "left", "description": "Stamina left",
+                     "parameters": parameters, "results": ["stamina"] })
+            ]
         );
     }
 }

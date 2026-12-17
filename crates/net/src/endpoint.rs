@@ -510,7 +510,20 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
             searched(shard, search, serving).await
         }
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
-            routed(shard, question, serving).await
+            let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
+            routing(shard, serving, abstained, move |routing, replica| {
+                Reply::Routed(routing.route(replica, &question))
+            })
+            .await
+        }
+        Request::Shard(shard, oleaph_client::Call::Procedures) => {
+            routing(
+                shard,
+                serving,
+                Reply::Procedures(Vec::new()),
+                |routing, replica| Reply::Procedures(routing.procedures(replica)),
+            )
+            .await
         }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {
@@ -554,19 +567,25 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     }
 }
 
-/// The answer to [`oleaph_client::Call::Route`] on `shard`: where the
-/// question goes among the procedures of the apps installed on this
-/// node's replica of it, routed off the runtime's threads, as reading
-/// the question takes a while. A node that routes nothing abstains.
-async fn routed(shard: ShardId, question: String, serving: &Serving) -> Reply {
+/// The answer to [`oleaph_client::Call::Route`] or
+/// [`oleaph_client::Call::Procedures`] on `shard`, which `answer` gives
+/// from the apps installed on this node's replica of it, off the
+/// runtime's threads, as reading a question or an app's cards takes a
+/// while. A node that routes nothing answers `unrouted`.
+async fn routing(
+    shard: ShardId,
+    serving: &Serving,
+    unrouted: Reply,
+    answer: impl FnOnce(&dyn Routing, &crate::Replica) -> Reply + Send + 'static,
+) -> Reply {
     let Some(replica) = serving.inbox.replica(shard) else {
         return Reply::NoReplica;
     };
     let Some(routing) = serving.routing.get().cloned() else {
-        return Reply::Routed(oleaph_client::Routed::Abstained);
+        return unrouted;
     };
-    match tokio::task::spawn_blocking(move || routing.route(&replica, &question)).await {
-        Ok(routed) => Reply::Routed(routed),
+    match tokio::task::spawn_blocking(move || answer(routing.as_ref(), &replica)).await {
+        Ok(reply) => reply,
         Err(error) => Reply::Failed(format!("the routing failed: {error}")),
     }
 }

@@ -21,16 +21,16 @@ use oleaph_consensus::GivenUp;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome, Parcel,
-    Script, Span, Version, WriteBatch,
+    Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
+    Parcel, Script, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply,
-    Routed, Search,
+    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Procedure, Ranked,
+    Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -375,6 +375,67 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let search = Search::new(question, ASKED_PASSAGES);
         Ok(Answered::Passages(self.search(namespace, &search).await?))
+    }
+
+    /// The procedures of `namespace`'s apps that only read, as their
+    /// cards say them, which [`Direct::invoke`] calls: as the leader of
+    /// its first shard reads them on a crash fault tolerant namespace,
+    /// none on another, whose shards run no such procedures.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn procedures(self, namespace: NamespaceId) -> Result<Vec<Procedure>, Error> {
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+            return Ok(Vec::new());
+        }
+        let first = self.locate(namespace, &[])?;
+        let reply = self.call(first, Call::Procedures).await?;
+        let Reply::Procedures(procedures) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(procedures)
+    }
+
+    /// Calls the procedure `procedure` of `app` in `namespace`, one of
+    /// [`Direct::procedures`], with the arguments `given` spells by name
+    /// as its card's kinds read them: what it answers
+    /// ([`Answered::Called`]), or which required arguments `given` left
+    /// out or spelled wrong ([`Answered::NeedsInput`]). The call may only
+    /// read, and runs as any call of the app, checked as one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] when the namespace has no such procedure, and as
+    /// [`Direct::run_call`].
+    pub async fn invoke(
+        self,
+        namespace: NamespaceId,
+        app: &AppName,
+        procedure: &str,
+        given: &BTreeMap<String, String>,
+    ) -> Result<Answered, Error> {
+        let procedures = self.procedures(namespace).await?;
+        let Some(called) = procedures
+            .iter()
+            .find(|offered| offered.app() == app && offered.card().name() == procedure)
+        else {
+            return Err(Error::Failed(format!(
+                "{app} has no procedure {procedure} that reads"
+            )));
+        };
+        match called.given(|parameter| {
+            given
+                .get(parameter.name())
+                .and_then(|text| parameter.kind().argument(text))
+        }) {
+            Routed::Call(chosen) => {
+                let answer = self.run_call(namespace, &chosen.call()).await?;
+                Ok(Answered::Called(chosen, answer))
+            }
+            Routed::NeedsInput(asking) => Ok(Answered::NeedsInput(asking)),
+            Routed::Abstained => Err(Error::Failed(format!("{app} cannot call {procedure}"))),
+        }
     }
 
     /// The entries of `span` of `namespace`, in key order, all at one

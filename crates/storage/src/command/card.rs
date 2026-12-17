@@ -28,6 +28,29 @@ pub enum Kind {
     Bytes,
 }
 
+impl Kind {
+    /// The bytes that spell `text` as an argument of this kind, if it can
+    /// be one: text and bytes as they are; an integer in decimal, around
+    /// spaces; a boolean as `true` or `false`, which `yes` and `no` also
+    /// say, in any case.
+    #[must_use]
+    pub fn argument(self, text: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Text | Self::Bytes => Some(text.as_bytes().to_vec()),
+            Self::Integer => text
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .map(|number| number.to_string().into_bytes()),
+            Self::Boolean => match text.to_lowercase().as_str() {
+                "true" | "yes" => Some(b"true".to_vec()),
+                "false" | "no" => Some(b"false".to_vec()),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// Whether a call must give an argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -164,5 +187,29 @@ impl Card {
     #[must_use]
     pub fn results(&self) -> &[String] {
         &self.results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+
+    #[test]
+    fn text_spells_an_argument_of_each_kind() {
+        let cases: [(Kind, &str, Option<&[u8]>); 10] = [
+            (Kind::Text, " tea ", Some(b" tea ")),
+            (Kind::Bytes, "tea", Some(b"tea")),
+            (Kind::Integer, " 012 ", Some(b"12")),
+            (Kind::Integer, "-3", Some(b"-3")),
+            (Kind::Integer, "twelve", None),
+            (Kind::Boolean, "Yes", Some(b"true")),
+            (Kind::Boolean, "TRUE", Some(b"true")),
+            (Kind::Boolean, "no", Some(b"false")),
+            (Kind::Boolean, "False", Some(b"false")),
+            (Kind::Boolean, "maybe", None),
+        ];
+        for (kind, text, spelled) in cases {
+            assert_eq!(kind.argument(text).as_deref(), spelled, "{kind:?} {text:?}");
+        }
     }
 }

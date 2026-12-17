@@ -14,7 +14,12 @@ categories.workspace = true
 glev-general-router.workspace = true
 glev-student.workspace = true
 oleaph-client.workspace = true
+oleaph-infer.workspace = true
 oleaph-storage.workspace = true
+sextant-index.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

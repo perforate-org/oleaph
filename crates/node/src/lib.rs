@@ -212,14 +212,21 @@ async fn keep_namespaces(store: &Store) {
     let _applied = install::install(store).await;
 }
 
-/// What embeds passages and queries for search: the model `settings`
-/// name, or none.
-fn encoder(settings: &Settings) -> Result<oleaph_index::Encoder, NodeError> {
+/// What embeds passages and queries for search, and what routes
+/// questions: the embedding model `settings` name judges which card
+/// answers when there is one, glev's routing hybrid otherwise.
+fn encoder_and_router(
+    settings: &Settings,
+) -> Result<(oleaph_index::Encoder, oleaph_route::Router), NodeError> {
     Ok(match settings.embedder() {
         Some(file) => {
-            oleaph_index::Encoder::Embedded(Arc::new(oleaph_infer::Embedder::open(file)?))
+            let model = Arc::new(oleaph_infer::Embedder::open(file)?);
+            (
+                oleaph_index::Encoder::Embedded(Arc::clone(&model)),
+                oleaph_route::Router::embedded(model),
+            )
         }
-        None => oleaph_index::Encoder::Lexical,
+        None => (oleaph_index::Encoder::Lexical, oleaph_route::Router::new()?),
     })
 }
 
@@ -265,9 +272,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
-    let indexes = index::Indexes::new(encoder(&settings)?);
+    let (encoder, router) = encoder_and_router(&settings)?;
+    let indexes = index::Indexes::new(encoder);
     server.search_with(&indexes);
-    server.route_with(oleaph_route::Router::new()?);
+    server.route_with(router);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     // The console reads no line while it waits for a chore's round.
@@ -450,9 +458,11 @@ impl Serving {
 #[derive(Debug)]
 struct Routes(oleaph_route::Router);
 
-impl oleaph_net::Routing for Routes {
-    fn route(&self, replica: &oleaph_net::Replica, question: &str) -> oleaph_client::Routed {
-        let installed = replica.read_local(|state| {
+impl Routes {
+    /// The apps installed on `replica`'s shard, with the bodies of the
+    /// versions whose cards the router has not read yet.
+    fn installed(&self, replica: &oleaph_net::Replica) -> Vec<oleaph_route::Installed> {
+        replica.read_local(|state| {
             let kv = state.kv();
             kv.apps()
                 .map(|(app, digest)| {
@@ -462,8 +472,17 @@ impl oleaph_net::Routing for Routes {
                     oleaph_route::Installed::new(app.clone(), digest, body)
                 })
                 .collect()
-        });
-        self.0.route_installed(question, installed)
+        })
+    }
+}
+
+impl oleaph_net::Routing for Routes {
+    fn route(&self, replica: &oleaph_net::Replica, question: &str) -> oleaph_client::Routed {
+        self.0.route_installed(question, self.installed(replica))
+    }
+
+    fn procedures(&self, replica: &oleaph_net::Replica) -> Vec<oleaph_client::Procedure> {
+        self.0.offered(self.installed(replica))
     }
 }
 

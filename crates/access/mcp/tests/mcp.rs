@@ -5,10 +5,13 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Mutex, PoisonError};
 
-use oleaph_client::{Call, Hit, Reply, Routed, Shards};
+use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Command, Deadline, KvOp, Outcome, TxnId, Version};
+use oleaph_storage::{
+    Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, TxnId,
+    Version,
+};
 use serde_json::{Value, json};
 
 /// One shard that holds what was written, and whose search finds the
@@ -75,6 +78,12 @@ impl Shards for Held {
             }
             // A node that routes nothing: every question goes to search.
             Call::Route(_) => Some(Reply::Routed(Routed::Abstained)),
+            Call::Procedures => Some(Reply::Procedures(vec![notes_about()])),
+            // A procedure answers with its arguments, joined.
+            Call::Propose(Command::Call(called)) => Some(Reply::Applied(Outcome::Called {
+                at: Version::new(5),
+                reply: Interpreted::Replied(called.args().join(&b'+')),
+            })),
             _ => None,
         }
     }
@@ -86,6 +95,32 @@ impl Shards for Held {
     fn next_txn(&self) -> TxnId {
         TxnId::new(1)
     }
+}
+
+/// The notes app's `about`, which reads the notes about a topic.
+#[expect(clippy::expect_used, reason = "the app's name is a plain name")]
+fn notes_about() -> Procedure {
+    let card = Card::new(
+        "about".to_owned(),
+        "Find the notes about a topic".to_owned(),
+        Access::Read,
+        vec![b"note/".to_vec()],
+    )
+    .taking(vec![
+        Parameter::new(
+            "topic".to_owned(),
+            "What they are about".to_owned(),
+            Kind::Text,
+            Need::Required,
+        ),
+        Parameter::new(
+            "year".to_owned(),
+            String::new(),
+            Kind::Integer,
+            Need::Optional,
+        ),
+    ]);
+    Procedure::new("notes".parse().expect("a plain name"), card)
 }
 
 /// What the server answers `requests`, one a line.
@@ -158,12 +193,12 @@ async fn a_modern_client_discovers_the_server_and_its_tools() {
         .collect();
     assert_eq!(
         names,
-        ["ask", "get", "remember", "search"],
+        ["ask", "call", "get", "procedures", "remember", "search"],
         "in a fixed order"
     );
     assert_eq!(listed["result"]["cacheScope"], "public");
     assert_eq!(
-        listed["result"]["tools"][2]["annotations"]["readOnlyHint"], false,
+        listed["result"]["tools"][4]["annotations"]["readOnlyHint"], false,
         "remember writes"
     );
 }
@@ -196,7 +231,7 @@ async fn a_legacy_client_initializes_then_calls() {
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "oleaph");
     assert_eq!(replies[2]["id"], 3);
     assert!(replies[2]["result"].is_object(), "ping answers");
-    assert_eq!(replies[3]["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(replies[3]["result"]["tools"].as_array().unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -272,6 +307,13 @@ async fn bad_requests_answer_why() {
             call(3, "forget", &json!({})),
             call(4, "ask", &json!({})),
             call(5, "remember", &json!({ "text": "x", "tags": [1] })),
+            call(7, "call", &json!({ "app": "notes" })),
+            call(8, "call", &json!({ "app": "Not An App", "procedure": "about" })),
+            call(9, "call", &json!({ "app": "notes", "procedure": "about", "arguments": [] })),
+            call(10, "call", &json!({ "app": "notes", "procedure": "about",
+                                       "arguments": { "topic": 1.5 } })),
+            call(11, "call", &json!({ "app": "notes", "procedure": "about",
+                                       "arguments": { "topic": null } })),
             json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list",
                     "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } } }),
         ],
@@ -284,10 +326,14 @@ async fn bad_requests_answer_why() {
         .collect();
     assert_eq!(
         codes,
-        [-32_600, -32_601, -32_602, -32_602, -32_602, -32_022]
+        [
+            -32_600, -32_601, -32_602, -32_602, -32_602, -32_602, -32_602, -32_602, -32_602,
+            -32_602, -32_022
+        ]
     );
-    assert_eq!(replies[5]["error"]["data"]["requested"], "1900-01-01");
-    assert_eq!(replies[5]["error"]["data"]["supported"][0], "2026-07-28");
+    let refused = replies.last().unwrap();
+    assert_eq!(refused["error"]["data"]["requested"], "1900-01-01");
+    assert_eq!(refused["error"]["data"]["supported"][0], "2026-07-28");
 }
 
 #[tokio::test]
@@ -301,4 +347,59 @@ async fn a_line_that_is_not_json_answers_a_parse_error() {
     let reply: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(reply["error"]["code"], -32_700);
     assert_eq!(reply["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_ai_lists_the_procedures_and_calls_one_with_what_was_missing() {
+    let replies = exchange(
+        &Held::default(),
+        &[
+            call(1, "procedures", &json!({})),
+            call(
+                2,
+                "call",
+                &json!({ "app": "notes", "procedure": "about",
+                                     "arguments": { "topic": "tea", "year": 2026 } }),
+            ),
+            call(
+                3,
+                "call",
+                &json!({ "app": "notes", "procedure": "about",
+                                     "arguments": { "topic": true, "year": -5 } }),
+            ),
+            call(4, "call", &json!({ "app": "notes", "procedure": "about" })),
+            call(
+                5,
+                "call",
+                &json!({ "app": "notes", "procedure": "below",
+                                     "arguments": { "topic": "tea" } }),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    let [listed, called, truth, asked, lacking] = replies.as_slice() else {
+        panic!("five replies: {replies:?}");
+    };
+    assert_eq!(
+        listed["result"]["structuredContent"]["procedures"],
+        json!([{ "app": "notes", "procedure": "about",
+                 "description": "Find the notes about a topic", "results": [],
+                 "parameters": [
+                     { "name": "topic", "description": "What they are about", "kind": "text", "required": true },
+                     { "name": "year", "description": "", "kind": "integer", "required": false },
+                 ] }])
+    );
+    let answer = &called["result"]["structuredContent"];
+    assert_eq!(answer["answer"], "called", "{answer}");
+    assert_eq!(answer["reply"], "tea+2026");
+    assert_eq!(
+        truth["result"]["structuredContent"]["reply"], "true+-5",
+        "a boolean and a negative number spelled as text"
+    );
+    assert_eq!(
+        asked["result"]["structuredContent"],
+        json!({ "answer": "needs_input", "app": "notes", "procedure": "about", "missing": ["topic"] })
+    );
+    assert_eq!(lacking["result"]["isError"], true, "{lacking}");
 }

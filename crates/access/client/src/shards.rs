@@ -231,6 +231,7 @@ impl Error {
             | Reply::Indexed(_)
             | Reply::Found(..)
             | Reply::Routed(_)
+            | Reply::Procedures(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

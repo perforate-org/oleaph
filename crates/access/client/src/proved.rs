@@ -83,6 +83,7 @@ pub(crate) fn answer(
         | Call::LatestIndexing(_)
         | Call::Search(_)
         | Call::Route(_)
+        | Call::Procedures
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)

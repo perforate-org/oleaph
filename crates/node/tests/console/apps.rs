@@ -64,6 +64,58 @@ fn a_question_goes_to_the_procedure_that_answers_it(addr: &str) {
         ),
         "{asked}"
     );
+    // A question that names the player is answered by the procedure.
+    let named = http(
+        addr,
+        "POST",
+        "/default/_ask",
+        "how much stamina does Alice have left?",
+    );
+    assert!(
+        named.ends_with(
+            r#"{"answer":"called","app":"shop","args":["Alice"],"ended":"replied","procedure":"left","reply":"0"}"#
+        ),
+        "{named}"
+    );
+}
+
+/// An AI that was asked for an argument lists the procedures through
+/// `oleaph mcp`, and calls the one it was pointed to with the argument.
+pub(super) fn an_ai_calls_a_procedure_over_mcp(console: &mut Console, dir: &str, peer: &str) {
+    drop(ask_for(
+        console,
+        &format!("install default shop {GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let joining = ["--dir", dir, "--peer", peer];
+    let request = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+        )
+    };
+    let mut listed = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            listed = super::mcp(&joining, &[request(1, "procedures", "{}")]);
+            listed.contains(r#""procedure":"left""#)
+        }),
+        "never listed: {listed}"
+    );
+    assert!(
+        !listed.contains(r#""procedure":"stamina""#),
+        "one that writes is not listed: {listed}"
+    );
+    let called = super::mcp(
+        &joining,
+        &[request(
+            2,
+            "call",
+            r#"{"app":"shop","procedure":"left","arguments":{"player":"alice"}}"#,
+        )],
+    );
+    assert!(called.contains(r#""answer":"called""#), "{called}");
+    assert!(called.contains(r#""reply":"0""#), "{called}");
 }
 
 #[test]

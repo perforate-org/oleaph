@@ -1,12 +1,13 @@
 //! The tools: what each takes, and what a call of it answers.
 
+use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, MOST_HITS, Search, Shards};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{AppName, WriteBatch};
 use serde_json::{Map, Value, json};
 
 /// How long a client may keep the list of tools, in milliseconds: it
@@ -54,19 +55,30 @@ impl<'shards, S: Shards> Served<'shards, S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Ask,
+    Call,
     Get,
+    Procedures,
     Remember,
     Search,
 }
 
 impl Tool {
     /// Every tool, in the order the list gives them.
-    const ALL: [Self; 4] = [Self::Ask, Self::Get, Self::Remember, Self::Search];
+    const ALL: [Self; 6] = [
+        Self::Ask,
+        Self::Call,
+        Self::Get,
+        Self::Procedures,
+        Self::Remember,
+        Self::Search,
+    ];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Ask => "ask",
+            Self::Call => "call",
             Self::Get => "get",
+            Self::Procedures => "procedures",
             Self::Remember => "remember",
             Self::Search => "search",
         }
@@ -80,13 +92,41 @@ impl Tool {
         let (title, description, input) = match self {
             Self::Ask => (
                 "Ask",
-                "Answers a question in words from what the namespace holds: the passages that best \
-                 match it, each with the key of its document, to read the answer from.",
+                "Answers a question in words from what the namespace holds: the reply of the \
+                 procedure that answers it, or the passages that best match it, each with the key \
+                 of its document, to read the answer from. When a procedure answers it but the \
+                 question left out an argument, it names the procedure and what is missing: give \
+                 them to call.",
                 json!({
                     "type": "object",
                     "properties": { "question": { "type": "string", "description": "The question." } },
                     "required": ["question"],
                 }),
+            ),
+            Self::Call => (
+                "Call",
+                "Calls a procedure of the namespace's apps that only reads, one that procedures \
+                 lists, with its arguments by name, and answers its reply; or names the \
+                 required arguments left out or spelled wrong for their kinds.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "app": { "type": "string" },
+                        "procedure": { "type": "string" },
+                        "arguments": {
+                            "type": "object",
+                            "description": "Each argument by its parameter's name.",
+                            "additionalProperties": { "type": ["string", "integer", "boolean"] },
+                        },
+                    },
+                    "required": ["app", "procedure"],
+                }),
+            ),
+            Self::Procedures => (
+                "Procedures",
+                "The procedures of the namespace's apps that only read: what each does, the \
+                 arguments it takes and what it answers, to call.",
+                json!({ "type": "object", "properties": {} }),
             ),
             Self::Get => (
                 "Get",
@@ -200,6 +240,26 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 .await
                 .map(|hits| json!({ "passages": oleaph_client::json::hits(&hits) }))
         }
+        Tool::Procedures => direct.procedures(namespace).await.map(
+            |procedures| json!({ "procedures": oleaph_client::json::procedures(&procedures) }),
+        ),
+        Tool::Call => {
+            let (Some(app), Some(procedure), Some(given)) = (
+                text("app").and_then(|app| app.parse::<AppName>().ok()),
+                text("procedure"),
+                given(args.get("arguments")),
+            ) else {
+                return Called::Unknown(
+                    "call takes an app, a procedure and arguments as strings, integers or \
+                     booleans"
+                        .to_owned(),
+                );
+            };
+            direct
+                .invoke(namespace, &app, procedure, &given)
+                .await
+                .map(|answered| oleaph_client::json::answered(&answered))
+        }
         Tool::Get => {
             let Some(key) = text("key") else {
                 return Called::Unknown("get takes a key".to_owned());
@@ -224,6 +284,28 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
         Ok(found) => result(&found, IsError::No),
         Err(error) => result(&json!({ "error": error.to_string() }), IsError::Yes),
     })
+}
+
+/// The arguments `arguments` gives by name, each spelled as text: none
+/// when it is absent; `None` when it is not an object of strings,
+/// integers and booleans.
+fn given(arguments: Option<&Value>) -> Option<BTreeMap<String, String>> {
+    let Some(arguments) = arguments.filter(|arguments| !arguments.is_null()) else {
+        return Some(BTreeMap::new());
+    };
+    arguments
+        .as_object()?
+        .iter()
+        .map(|(name, value)| {
+            let spelled = match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) if number.is_i64() || number.is_u64() => number.to_string(),
+                Value::Bool(truth) => truth.to_string(),
+                Value::Null | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+            };
+            Some((name.clone(), spelled))
+        })
+        .collect()
 }
 
 /// Whether a tool's result says it failed.
