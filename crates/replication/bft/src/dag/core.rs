@@ -382,6 +382,14 @@ impl Wait {
         self.patience
     }
 
+    /// Whether it is the wait `running` is, for the same round and in
+    /// the same way: the timer that runs for that then runs on, and one
+    /// set again for it would never run out while steps name it.
+    #[must_use]
+    pub fn continues(self, running: Self) -> bool {
+        (self.round, self.patience) == (running.round, running.patience)
+    }
+
     /// How long it lasts: a brief wait as long as it says, and one for
     /// leaders `first`, twice as long for each wait that ran out for a
     /// round after the last a slot of which committed, and `most` at

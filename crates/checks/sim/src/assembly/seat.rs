@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
-    Message, Parcel, Patience, Reach, Round, Slot, Step, Subdag, Waits,
+    Message, Parcel, Reach, Round, Slot, Step, Subdag, Wait, Waits,
 };
 use oleaph_bft::{ChangeCertificate, Epoch, Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -70,9 +70,8 @@ pub(super) struct Seat {
     /// The parcels it lacks, each with the author of a block that names
     /// it.
     lacking: BTreeSet<(NodeId, Carried)>,
-    /// The round it waits for the leaders of, or briefly after, how,
-    /// and until when.
-    timer: Option<(Round, Patience, u64)>,
+    /// The wait it runs a timer for, and until when.
+    timer: Option<(Wait, u64)>,
     /// The rounds it was sent a block of and may lack others of.
     waits: Waits,
     /// How many slots it has given the decisions of since it started.
@@ -281,8 +280,8 @@ impl Seat {
     /// once.
     pub(super) fn timed_out(&mut self, now: u64) -> Option<Round> {
         self.timer
-            .take_if(|(_, _, until)| now.checked_sub(*until).is_some())
-            .map(|(round, ..)| round)
+            .take_if(|(_, until)| now.checked_sub(*until).is_some())
+            .map(|(wait, _)| wait.round())
     }
 
     /// What it asks which members at `now`, having waited for blocks
@@ -397,7 +396,7 @@ impl Seat {
             if let Some(wait) = step.timer()
                 && self
                     .timer
-                    .is_none_or(|(waited, how, _)| (waited, how) != (wait.round(), wait.patience()))
+                    .is_none_or(|(running, _)| !wait.continues(running))
             {
                 // The first wait lasts `patience`, the longest eight
                 // times that.
@@ -405,7 +404,7 @@ impl Seat {
                 let lasts = wait.lasts(first, first.saturating_mul(8)).as_nanos();
                 let ticks = u64::try_from(lasts).unwrap_or(u64::MAX);
                 let until = now.saturating_add(ticks);
-                self.timer = Some((wait.round(), wait.patience(), until));
+                self.timer = Some((wait, until));
             }
             made.extend(step.made().iter().cloned());
             asked.extend(lacked);
