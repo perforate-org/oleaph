@@ -142,7 +142,12 @@ ael.Component("index") {
 
 ael.Component("route") {
     title = "Routing a question"
-    statement = "A question in words goes to the procedure that only reads whose card glev's routing hybrid ranks first, with arguments taken from the question, or to none, when search answers it. A route grants nothing: the call is checked as any call of the app."
+    statement = "A question in words goes to the procedure that only reads whose card is nearest it by the node's embedding model, or that glev's routing hybrid ranks first on a node without one, with arguments taken from the question, or to none, when search answers it. A route grants nothing: the call is checked as any call of the app."
+}
+
+ael.Component("judge") {
+    title = "Judging passages"
+    statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted. A search asks to be judged, and fails on a node that runs no judge or when its judge does, rather than answer unjudged."
 }
 
 ael.Component("procedure") {
@@ -257,6 +262,7 @@ impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**"
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
+impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }

@@ -224,5 +224,114 @@ fn a_node_answers_searches_over_http() {
     );
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
     assert!(missing.contains("no namespace diary"), "{missing}");
+    let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
+    assert!(unjudged.contains("this node runs no judge"), "{unjudged}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A judge that takes llama-server's options and finds a passage likely
+/// to answer, and the best, when it speaks of matcha.
+const JUDGE: &str = r#"#!/usr/bin/env python3
+import http.server, json, sys
+port = int(sys.argv[sys.argv.index("--port") + 1])
+class Judging(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def answer(self, body):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+    def do_GET(self):
+        self.answer({"status": "ok"})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        lines = asked["state"].split("Passages:\n", 1)[1].split("\n")
+        liked = [0.9 if "抹茶" in line else 0.1 for line in lines]
+        answers = {}
+        for id, question in asked["questions"].items():
+            if question["type"] == "choice":
+                answers[id] = {"probabilities": {str(n + 1): p for n, p in enumerate(liked)}}
+            else:
+                answers[id] = {"noul": liked[int(id[1:]) - 1]}
+        self.answer({"answers": answers})
+http.server.HTTPServer(("127.0.0.1", port), Judging).serve_forever()
+"#;
+
+#[test]
+fn a_node_with_a_judge_orders_what_a_judged_search_found() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("judge-server");
+    std::fs::write(&server, JUDGE).unwrap();
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let model = dir.path().join("judge.gguf");
+    std::fs::write(&model, b"weights").unwrap();
+    let judge = format!(
+        "{}={}",
+        oleaph_infer::Digest::of(b"weights"),
+        model.display()
+    );
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--judge",
+            &judge,
+            "--judge-server",
+            server.to_str().unwrap(),
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_for(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_for(&mut console, "searchable notes text", 1, "ok"));
+    for (key, title) in [("tea", "緑茶の淹れ方、緑茶"), ("scone", "抹茶のスコーン")]
+    {
+        let put = format!("put {key} {{\"title\":\"{title}\"}} in notes");
+        drop(ask_for(&mut console, &put, 1, "ok"));
+    }
+    // Words alone put the tea first; the judge, matcha.
+    let mut fast = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            fast = super::apps::http(
+                &addr,
+                "GET",
+                "/notes/_search?q=%E7%B7%91%E8%8C%B6+%E6%8A%B9%E8%8C%B6",
+                "",
+            );
+            fast.contains(r#""key":"scone""#)
+        }),
+        "never found: {fast}"
+    );
+    assert!(fast.contains(r#"{"hits":[{"key":"tea""#), "{fast}");
+    let mut judged = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            judged = super::apps::http(
+                &addr,
+                "GET",
+                "/notes/_search?q=%E7%B7%91%E8%8C%B6+%E6%8A%B9%E8%8C%B6&quality=judged",
+                "",
+            );
+            judged.starts_with("HTTP/1.1 200 ")
+        }),
+        "never judged: {judged}"
+    );
+    // 1 + 0.9 for the choice's favourite, as a fixed-point score.
+    assert!(
+        judged.contains(r#"{"hits":[{"key":"scone","passage":0,"score":31876710"#),
+        "{judged}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }

@@ -21,7 +21,7 @@ use crate::frame::{self, MAX_MESSAGE};
 use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
 use crate::route::Routing;
-use crate::search::Searching;
+use crate::search::{Searching, Unsearched};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -561,8 +561,9 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     };
     let held = oleaph_consensus::Replicated::shard(replica.as_ref());
     match tokio::task::spawn_blocking(move || searching.search(shard, &search)).await {
-        Ok(Some(hits)) => Reply::Found(held, hits),
-        Ok(None) => Reply::NoReplica,
+        Ok(Ok(hits)) => Reply::Found(held, hits),
+        Ok(Err(Unsearched::Unindexed)) => Reply::NoReplica,
+        Ok(Err(Unsearched::Failed(why))) => Reply::Failed(why),
         Err(error) => Reply::Failed(format!("the search failed: {error}")),
     }
 }

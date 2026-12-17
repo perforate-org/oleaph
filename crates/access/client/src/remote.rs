@@ -70,7 +70,7 @@ pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
 pub use self::route::{Asking, Chosen, Routed};
-pub use self::search::{ASKED_PASSAGES, Answered, Hit, MOST_HITS, Search};
+pub use self::search::{ASKED_PASSAGES, Answered, Hit, MOST_HITS, Quality, Search, UnknownQuality};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;

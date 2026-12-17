@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Mutex, PoisonError};
 
-use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
+use oleaph_client::{Call, Hit, Procedure, Quality, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -61,6 +61,12 @@ impl Shards for Held {
                 Some(Reply::Values(Version::new(5), found))
             }
             Call::Search(search) => {
+                // A judged search scores apart.
+                let score = if search.quality() == Quality::Judged {
+                    2
+                } else {
+                    1
+                };
                 let hits = self
                     .values()
                     .iter()
@@ -70,7 +76,7 @@ impl Shards for Held {
                             key.clone(),
                             0,
                             String::from_utf8_lossy(value).into_owned(),
-                            1,
+                            score,
                         )
                     })
                     .collect();
@@ -201,6 +207,13 @@ async fn a_modern_client_discovers_the_server_and_its_tools() {
         listed["result"]["tools"][4]["annotations"]["readOnlyHint"], false,
         "remember writes"
     );
+    for tool in [0, 5] {
+        assert_eq!(
+            listed["result"]["tools"][tool]["inputSchema"]["properties"]["quality"]["enum"],
+            json!(["fast", "judged"]),
+            "ask and search take how to rank"
+        );
+    }
 }
 
 #[tokio::test]
@@ -265,7 +278,11 @@ async fn what_is_remembered_is_found_and_read() {
         &held,
         &[
             call(2, "ask", &json!({ "question": "blue pot" })),
-            call(3, "search", &json!({ "query": "spare key", "most": 3 })),
+            call(
+                3,
+                "search",
+                &json!({ "query": "spare key", "most": 3, "quality": "judged" }),
+            ),
             call(4, "get", &json!({ "key": key })),
             call(5, "get", &json!({ "key": "nothing" })),
         ],
@@ -284,6 +301,11 @@ async fn what_is_remembered_is_found_and_read() {
     assert_eq!(
         replies[1]["result"]["structuredContent"]["passages"][0]["key"],
         key.as_str()
+    );
+    assert_eq!(asked["passages"][0]["score"], 1, "fast unless asked");
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["passages"][0]["score"], 2,
+        "judged as asked"
     );
     assert_eq!(
         replies[2]["result"]["structuredContent"]["value"]
@@ -314,6 +336,7 @@ async fn bad_requests_answer_why() {
                                        "arguments": { "topic": 1.5 } })),
             call(11, "call", &json!({ "app": "notes", "procedure": "about",
                                        "arguments": { "topic": null } })),
+            call(12, "ask", &json!({ "question": "tea?", "quality": "best" })),
             json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list",
                     "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } } }),
         ],
@@ -328,7 +351,7 @@ async fn bad_requests_answer_why() {
         codes,
         [
             -32_600, -32_601, -32_602, -32_602, -32_602, -32_602, -32_602, -32_602, -32_602,
-            -32_602, -32_022
+            -32_602, -32_602, -32_022
         ]
     );
     let refused = replies.last().unwrap();

@@ -1,12 +1,16 @@
 //! The SHA-256 digest that names a model file.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::str::FromStr;
 
 use sha2::{Digest as _, Sha256};
 
 /// Bytes in a SHA-256 digest.
 const LEN: usize = 32;
+
+/// Bytes [`Digest::of_read`] reads at a time.
+const BLOCK: usize = 1 << 20;
 
 /// The SHA-256 digest of a model file's bytes.
 ///
@@ -20,6 +24,26 @@ impl Digest {
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// The digest of what `reader` reads to its end, read a block at a
+    /// time: a model of gigabytes is never held whole.
+    ///
+    /// # Errors
+    ///
+    /// When reading fails.
+    pub fn of_read(mut reader: impl Read) -> io::Result<Self> {
+        let mut hasher = Sha256::new();
+        let mut block = vec![0; BLOCK];
+        loop {
+            let read = match reader.read(&mut block) {
+                Ok(0) => return Ok(Self(hasher.finalize().into())),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            hasher.update(block.get(..read).unwrap_or_default());
+        }
     }
 
     /// The digest whose bytes are `bytes`.
@@ -76,7 +100,51 @@ fn nibble(digit: u8) -> Result<u8, MalformedDigest> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Read};
+
     use super::{Digest, MalformedDigest};
+
+    /// What a scripted reader does on a read.
+    #[derive(Clone, Copy)]
+    enum Step {
+        Interrupted,
+        Gives(&'static [u8]),
+        Fails,
+    }
+
+    /// Does its steps in order, then reads the end.
+    struct Scripted<I>(I);
+
+    impl<I: Iterator<Item = Step>> Read for Scripted<I> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.next() {
+                None => Ok(0),
+                Some(Step::Interrupted) => Err(io::ErrorKind::Interrupted.into()),
+                Some(Step::Fails) => Err(io::ErrorKind::BrokenPipe.into()),
+                Some(Step::Gives(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_digest_goes_on_past_interruptions_and_not_past_failures() {
+        let reading = |steps: &[Step]| Digest::of_read(Scripted(steps.iter().copied()));
+        let interrupted = [
+            Step::Interrupted,
+            Step::Gives(b"wei"),
+            Step::Interrupted,
+            Step::Gives(b"ghts"),
+        ];
+        assert_eq!(reading(&interrupted).unwrap(), Digest::of(b"weights"));
+        let failing = [Step::Gives(b"wei"), Step::Fails, Step::Gives(b"ghts")];
+        assert_eq!(
+            reading(&failing).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
 
     #[test]
     fn the_digest_of_nothing_is_the_known_one() {

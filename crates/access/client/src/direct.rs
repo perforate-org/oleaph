@@ -29,8 +29,8 @@ use self::fast::Sent;
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Procedure, Ranked,
-    Ranking, Reply, Routed, Search,
+    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Procedure, Quality,
+    Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -352,12 +352,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// needs more from the asker ([`Answered::NeedsInput`]). The call runs
     /// as any call of the app, checked as one. Otherwise, or when no
     /// procedure answers it, a search does: [`Answered::Passages`], the
-    /// [`ASKED_PASSAGES`] best.
+    /// [`ASKED_PASSAGES`] best, ranked as `quality` says.
     ///
     /// # Errors
     ///
     /// As [`Direct::search`] and [`Direct::run_call`].
-    pub async fn ask(self, namespace: NamespaceId, question: &str) -> Result<Answered, Error> {
+    pub async fn ask(
+        self,
+        namespace: NamespaceId,
+        question: &str,
+        quality: Quality,
+    ) -> Result<Answered, Error> {
         if self.shards.assurance(namespace) == Some(Assurance::Cft) {
             let first = self.locate(namespace, &[])?;
             let reply = self.call(first, Call::Route(question.to_owned())).await?;
@@ -373,7 +378,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Routed::Abstained => {}
             }
         }
-        let search = Search::new(question, ASKED_PASSAGES);
+        let search = Search::new(question, ASKED_PASSAGES).ranked(quality);
         Ok(Answered::Passages(self.search(namespace, &search).await?))
     }
 

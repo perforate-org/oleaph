@@ -48,5 +48,5 @@ pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
 pub use error::Error;
 pub use map::Map;
-pub use oleaph_client::{Answered, Hit};
+pub use oleaph_client::{Answered, Hit, Quality};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Raw, Value};

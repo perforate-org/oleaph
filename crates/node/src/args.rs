@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--embedder <sha256>=<path>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -67,6 +67,13 @@
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
 //! matches words alone.
 //!
+//! `--judge` runs a judge beside the node, for searches that ask to be
+//! judged ([`oleaph_client::Quality::Judged`]): llama.cpp's
+//! `llama-server`, or `--judge-server`, serving the decision model at
+//! `<gguf>` (a Clef-Flash-class model) on a local port, once its bytes
+//! hash to `<sha256>`. The node starts it again whenever it stops, and
+//! stops it as the node stops. Unless given, the node judges no search.
+//!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
 //! it sleeps (see [`Waiting::Awake`]). It saves a lone client's write a
@@ -85,6 +92,7 @@ use std::time::Duration;
 
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
+use oleaph_judge::Launch;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
@@ -287,6 +295,7 @@ pub struct Settings {
     redis: Option<Redis>,
     http: Option<SocketAddr>,
     embedder: Option<ModelFile>,
+    judge: Option<Launch>,
     waiting: Waiting,
     start: Start,
 }
@@ -417,6 +426,12 @@ impl Settings {
         self.embedder.as_ref()
     }
 
+    /// How the node runs its judge, if it does.
+    #[must_use]
+    pub const fn judge(&self) -> Option<&Launch> {
+        self.judge.as_ref()
+    }
+
     /// How a task that awaits a CFT replica's answer waits.
     #[must_use]
     pub const fn waiting(&self) -> Waiting {
@@ -518,6 +533,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut redis = None;
     let mut http = None;
     let mut embedder = None;
+    let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut start = Start::Wait;
@@ -553,6 +569,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--http" => http = Some(read("--http", &value("--http")?, addr)?),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
+            "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
+            "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
@@ -563,6 +581,14 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         Some(Redis::Alone(at, _)) => Some(Redis::Alone(at, numbered)),
         other if numbered == Numbered::default() => other,
         Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
+    };
+    let judge = match (judge, judge_server) {
+        (Some(model), server) => Some(Launch::new(
+            server.unwrap_or_else(|| PathBuf::from(JUDGE_SERVER)),
+            model,
+        )),
+        (None, None) => None,
+        (None, Some(_)) => return Err(UsageError::Without("--judge-server", "--judge")),
     };
     Ok(Settings {
         id: id.ok_or(UsageError::Missing("--id"))?,
@@ -576,10 +602,15 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         redis,
         http,
         embedder,
+        judge,
         waiting,
         start,
     })
 }
+
+/// The program that serves a judge unless `--judge-server` names
+/// another: llama.cpp's server, found on the path.
+const JUDGE_SERVER: &str = "llama-server";
 
 fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
     let mut args = args.peekable();
@@ -966,6 +997,45 @@ mod tests {
                 Err(UsageError::Value { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_node_judges_with_the_model_its_digest_names() {
+        let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+        let model = || oleaph_infer::ModelFile::new("models/clef.gguf", digest.parse().unwrap());
+        let run = "run --id 4 --dir d --listen [::1]:1";
+        let Ok(Invocation::Run(settings)) =
+            parse(args(&format!("{run} --judge {digest}=models/clef.gguf")))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(
+            settings.judge(),
+            Some(&oleaph_judge::Launch::new("llama-server", model())),
+            "llama.cpp's server unless named"
+        );
+        let Ok(Invocation::Run(named)) = parse(args(&format!(
+            "{run} --judge-server /opt/llama/server --judge {digest}=models/clef.gguf"
+        ))) else {
+            panic!("parses");
+        };
+        assert_eq!(
+            named.judge(),
+            Some(&oleaph_judge::Launch::new("/opt/llama/server", model()))
+        );
+        let Ok(Invocation::Run(without)) = parse(args(run)) else {
+            panic!("parses");
+        };
+        assert_eq!(without.judge(), None, "none unless asked");
+        assert_eq!(
+            parse(args(&format!("{run} --judge-server llama-server"))),
+            Err(UsageError::Without("--judge-server", "--judge")),
+            "a server for no model"
+        );
+        assert!(matches!(
+            parse(args(&format!("{run} --judge models/clef.gguf"))),
+            Err(UsageError::Value { .. })
+        ));
     }
 
     #[test]
