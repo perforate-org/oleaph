@@ -44,6 +44,9 @@ impl Host {
     }
 }
 
+/// The cards interface holds types alone: it asks the host nothing.
+impl oleaph::db::cards::Host for Host {}
+
 impl oleaph::db::keys::Host for Host {
     async fn get(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox

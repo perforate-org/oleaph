@@ -44,6 +44,7 @@
 //! module a component with `wasm-tools component new`.
 
 mod call;
+mod card;
 mod error;
 mod outcall;
 
@@ -67,6 +68,7 @@ pub mod __bindings {
 }
 
 pub use call::{Call, Query, Update};
+pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
 pub use outcall::{Answer, Method, Request, Response, Unanswered};
@@ -81,6 +83,13 @@ pub trait Procedures {
     ///
     /// Whatever it fails with, which the caller gets as the call's error.
     fn call(call: Call) -> Result<Vec<u8>, Failed>;
+
+    /// The cards of the procedures a question may be answered by: none
+    /// unless it names some.
+    #[must_use]
+    fn catalog() -> Vec<Card> {
+        Vec::new()
+    }
 }
 
 /// Exports `$procedures`, a type that implements [`Procedures`], as the
@@ -99,6 +108,13 @@ macro_rules! procedures {
             ) -> ::std::result::Result<::std::vec::Vec<u8>, ::std::vec::Vec<u8>> {
                 <$procedures as $crate::Procedures>::call($crate::Call::__new(name, prefixes, args))
                     .map_err($crate::Failed::into_bytes)
+            }
+
+            fn catalog() -> ::std::vec::Vec<$crate::__bindings::oleaph::db::cards::Card> {
+                <$procedures as $crate::Procedures>::catalog()
+                    .into_iter()
+                    .map($crate::Card::__into_inner)
+                    .collect()
             }
         }
 

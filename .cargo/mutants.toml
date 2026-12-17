@@ -1,5 +1,9 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A component that says no cards says an empty list: Vec::new() and
+    # vec![] are the same empty list.
+    "replace Interpret::catalog -> Result<Vec<Card>, String> with Ok\\(vec!\\[\\]\\)",
+    "replace Procedures::catalog -> Vec<Card> with vec!\\[\\]",
     # A procedure's reads and writes call the host's imports, which only a
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
