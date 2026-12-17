@@ -13,7 +13,7 @@
 //! then the receipts of its recent ingress, then the open imports, then
 //! the shard's terms; a chunk of each parcel the imports staged follows,
 //! in the order they list them, and the other chunks hold the shard's
-//! state as [`ShardState::chunks`] cuts it. The root of a certified
+//! state as [`ShardState::chunks_after`] cuts it. The root of a certified
 //! checkpoint names the chunks, so loading checks them against the
 //! certificate.
 //!
@@ -105,7 +105,9 @@ impl Snapshot {
     pub(crate) fn take(height: Height, parts: Parts<'_>) -> io::Result<Self> {
         let (state, receipts, imports, terms, annals) = parts;
         let mut chunks = leading((receipts, imports, terms, annals), &[], Milestone::NONE)?;
-        chunks.extend(state.chunks()?);
+        for chunk in crate::checkpoint::cut(state) {
+            chunks.push(chunk?);
+        }
         Ok(Self::of(height, chunks.into_iter().map(Piece::fresh)))
     }
 
@@ -189,7 +191,9 @@ pub(crate) fn leading(
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
     let (state, receipts, imports, terms, annals) = parts;
     let mut chunks = leading((receipts, imports, terms, annals), start, kept)?;
-    chunks.extend(state.chunks()?);
+    for chunk in crate::checkpoint::cut(state) {
+        chunks.push(chunk?);
+    }
     Framed::frame(&chunks)
 }
 

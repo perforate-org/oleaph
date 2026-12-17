@@ -6,7 +6,7 @@
 //! An image in memory is the encoded state, stored as the replica's
 //! snapshot before the journal drops what it holds; one in pages is their
 //! checkpoint, which is durable as it is taken. Either goes out in chunks:
-//! first what [`Held`] says, then the state as [`ShardState::chunks`] cuts
+//! first what [`Held`] says, then the state as [`ShardState::chunks_after`] cuts
 //! it, so that a follower takes the chunks it holds from its own image.
 
 use std::collections::BTreeMap;

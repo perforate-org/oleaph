@@ -19,8 +19,8 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{KvStateOn, Medium, ParcelDigest, Span};
 
+use crate::Unread;
 use crate::durability::Period;
-use crate::error::Unread;
 use crate::namespace::NamespaceName;
 
 /// The prefix of every flush's progress.

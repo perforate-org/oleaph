@@ -37,7 +37,10 @@ fn manifests(c: &mut Criterion) {
     let mut group = c.benchmark_group("checkpoint");
     for keys in [10_000_u64, 100_000, 1_000_000] {
         let held = state(keys);
-        let length: usize = held.chunks().unwrap().iter().map(Vec::len).sum();
+        let length: usize = held
+            .chunks_after(None)
+            .map(|chunk| chunk.unwrap().0.len())
+            .sum();
         let bytes = u64::try_from(length).unwrap();
         let _: &mut _ = group.throughput(Throughput::Bytes(bytes));
         let _: &mut _ =

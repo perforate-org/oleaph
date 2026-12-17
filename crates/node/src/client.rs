@@ -94,6 +94,22 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
     Ok((endpoint, client))
 }
 
+/// Serves `joining`'s namespace to an AI as an MCP server, over standard
+/// input and output, until standard input ends.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such namespace,
+/// or standard input or output fails.
+pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
+    let (_endpoint, client) = join(joining).await?;
+    let namespace = id(&client, joining, joining.namespace()).await?;
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
+    oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
+    Ok(())
+}
+
 /// Serves `gateway`'s namespace to Redis clients until the process ends.
 ///
 /// # Errors
@@ -263,6 +279,14 @@ impl oleaph_http::Apps for Apps {
         search: oleaph_client::Search,
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
         Direct::new(&self.0).search(namespace, &search).await
+    }
+
+    async fn ask(
+        &self,
+        namespace: NamespaceId,
+        question: String,
+    ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
+        Direct::new(&self.0).ask(namespace, &question).await
     }
 }
 
@@ -687,26 +711,37 @@ mod tests {
         assert_eq!(local(None), "0.0.0.0:0".parse().unwrap(), "none");
     }
 
-    /// Whether connecting to `addr` is refused within a second.
-    async fn refused_soon(addr: SocketAddr) -> bool {
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(addr).await.is_err() {
-                return true;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        false
+    /// A task that holds `listener`, as serving does, until it is
+    /// stopped, and what hears once it let go of it.
+    fn holding(
+        listener: tokio::net::TcpListener,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let (told, let_go) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            // Dropped after the listener, as locals drop in reverse.
+            let _told = told;
+            let _held = listener;
+            std::future::pending::<()>().await;
+        });
+        (task, let_go)
+    }
+
+    /// Whether connecting to `addr` is refused once the task that held
+    /// its listener let go of it, as `let_go` hears.
+    async fn refused_once(addr: SocketAddr, let_go: tokio::sync::oneshot::Receiver<()>) -> bool {
+        // Nothing is ever sent: the channel closes as the task ends.
+        let _closed = let_go.await;
+        tokio::net::TcpStream::connect(addr).await.is_err()
     }
 
     #[tokio::test]
     async fn serving_stops_once_dropped() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        // Holds the listener, as serving does, until it is stopped.
-        let task = tokio::spawn(async move {
-            let _held = listener;
-            std::future::pending::<()>().await;
-        });
+        let (task, let_go) = holding(listener);
         let inside = Inside { task, addr };
         assert_eq!(inside.addr(), addr, "where it listens");
         assert!(
@@ -714,21 +749,18 @@ mod tests {
             "serving"
         );
         drop(inside);
-        assert!(refused_soon(addr).await, "stopped");
+        assert!(refused_once(addr, let_go).await, "stopped");
     }
 
     #[tokio::test]
     async fn answering_http_stops_once_dropped() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let _held = listener;
-            std::future::pending::<()>().await;
-        });
+        let (task, let_go) = holding(listener);
         let web = Web { task, addr };
         assert_eq!(web.addr(), addr, "where it listens");
         drop(web);
-        assert!(refused_soon(addr).await, "stopped");
+        assert!(refused_once(addr, let_go).await, "stopped");
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::Duration;
 
 use oleaph_storage::{Reach, Span, group};
 use parking_lot::Mutex;
@@ -30,10 +30,11 @@ const CANDIDATES: usize = 20;
 /// The seconds a load keeps counts of: a window's, and the one under way.
 const SECONDS: usize = 11;
 
-/// How busy one shard is.
-#[derive(Debug)]
-pub struct Load {
-    started: Instant,
+/// How busy one shard is. Each time it is told is how long after it
+/// began counting a request came, so its seconds count from then; a new
+/// one has counted nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Load {
     seconds: [Second; SECONDS],
     /// How many requests came, to pick each [`SAMPLED`]th.
     requests: AtomicU64,
@@ -262,32 +263,21 @@ fn splittable(key: &[u8]) -> &[u8] {
 }
 
 impl Load {
-    /// Nothing counted yet; seconds count from `started`.
-    #[must_use]
-    pub fn new(started: Instant) -> Self {
-        Self {
-            started,
-            seconds: Default::default(),
-            requests: AtomicU64::new(0),
-            sample: Mutex::new(Samples::default()),
-        }
-    }
-
     /// Counts a read the shard answered at `now`, on keys from `reach`'s
     /// first to its last, if it tells them.
-    pub fn read(&self, now: Instant, reach: Option<Reach<'_>>) {
+    pub(crate) fn read(&self, now: Duration, reach: Option<Reach<'_>>) {
         self.note(now, Kind::Read, reach);
     }
 
     /// Counts a write of about `bytes` the shard took at `now`, on keys
     /// from `reach`'s first to its last, if it tells them.
-    pub fn wrote(&self, now: Instant, bytes: usize, reach: Option<Reach<'_>>) {
+    pub(crate) fn wrote(&self, now: Duration, bytes: usize, reach: Option<Reach<'_>>) {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         self.note(now, Kind::Write(bytes), reach);
     }
 
-    fn note(&self, now: Instant, kind: Kind, reach: Option<Reach<'_>>) {
-        let second = self.second(now);
+    fn note(&self, now: Duration, kind: Kind, reach: Option<Reach<'_>>) {
+        let second = Self::second(now);
         if let Some(counted) = self.counted(second) {
             let _before = match kind {
                 Kind::Read => counted.reads.fetch_add(1, Ordering::Relaxed),
@@ -310,8 +300,8 @@ impl Load {
     }
 
     /// The second `now` falls in, counted from when the load started.
-    fn second(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.started).as_secs()
+    const fn second(now: Duration) -> u64 {
+        now.as_secs()
     }
 
     /// The counts of `second`, emptied first if they held another's.
@@ -340,8 +330,8 @@ impl Load {
 
     /// The requests a second over the ten whole seconds before `now`.
     #[must_use]
-    pub fn rate(&self, now: Instant) -> Rate {
-        let second = self.second(now);
+    pub(crate) fn rate(&self, now: Duration) -> Rate {
+        let second = Self::second(now);
         let mut sum = Rate::default();
         for past in second.saturating_sub(WINDOW)..second {
             let Some(counted) = self.slot(past) else {
@@ -373,13 +363,13 @@ impl Load {
     /// sides. `None` when no candidate has, as when every request falls
     /// on one key or one group of keys.
     #[must_use]
-    pub fn split(&self) -> Option<Candidate> {
+    pub(crate) fn split(&self) -> Option<Candidate> {
         self.sample.lock().split()
     }
 
     /// How busy the shard is at `now`, and where it would split.
     #[must_use]
-    pub fn busy(&self, now: Instant) -> Busy {
+    pub(crate) fn busy(&self, now: Duration) -> Busy {
         Busy {
             rate: self.rate(now),
             split: self.split(),
@@ -387,8 +377,8 @@ impl Load {
     }
 }
 
-/// How busy a shard is, and where it would split: what [`Load::busy`]
-/// tells.
+/// How busy a shard is, and where it would split: what
+/// [`Replica::busy`](crate::Replica::busy) tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Busy {
     rate: Rate,
@@ -396,7 +386,7 @@ pub struct Busy {
 }
 
 impl Busy {
-    /// The requests a second, as [`Load::rate`] counts them.
+    /// The requests a second, averaged over the last ten whole seconds.
     #[must_use]
     pub const fn rate(&self) -> Rate {
         self.rate

@@ -512,16 +512,15 @@ async fn is_due(
     let Ok(Ok(footprint)) = replica.read(oleaph_storage::KvStateOn::footprint).await else {
         return false;
     };
-    ripe(flushing.flow().cadence(), footprint, (last, now))
+    let since = last.map(|last| now.saturating_duration_since(last));
+    ripe(flushing.flow().cadence(), footprint, since)
 }
 
 /// Whether `cadence` calls for a round when the shard's keys take
-/// `footprint`, a round last ran at `last`, if one did, and now is `now`.
-fn ripe(cadence: Cadence, footprint: Footprint, (last, now): (Option<Instant>, Instant)) -> bool {
+/// `footprint`, and a round last ran `since` ago, if one did.
+fn ripe(cadence: Cadence, footprint: Footprint, since: Option<Duration>) -> bool {
     match cadence {
-        Cadence::Every(period) => {
-            last.is_none_or(|last| now.saturating_duration_since(last) >= period.get())
-        }
+        Cadence::Every(period) => since.is_none_or(|since| since >= period.get()),
         Cadence::Above(bytes) => footprint > Footprint::new(bytes.get()),
         Cadence::Manual | _ => false,
     }
@@ -852,7 +851,7 @@ fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>)
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
@@ -862,24 +861,17 @@ mod tests {
 
     #[test]
     fn a_cadence_says_when_a_round_is_due() {
-        let now = Instant::now();
-        let never = (None, now);
+        let never = None;
         let bytes = NonZeroU64::new(100).unwrap();
         let above = Cadence::Above(bytes);
         assert!(!ripe(above, Footprint::new(100), never), "at the bound");
         assert!(ripe(above, Footprint::new(101), never), "above it");
         let every = Cadence::Every(Period::from_millis(40).unwrap());
         assert!(ripe(every, Footprint::new(0), never), "never ran");
-        let soon = now.checked_sub(Duration::from_millis(39)).unwrap();
-        assert!(
-            !ripe(every, Footprint::new(0), (Some(soon), now)),
-            "too soon"
-        );
-        let since = now.checked_sub(Duration::from_millis(40)).unwrap();
-        assert!(
-            ripe(every, Footprint::new(0), (Some(since), now)),
-            "a period on"
-        );
+        let soon = Some(Duration::from_millis(39));
+        assert!(!ripe(every, Footprint::new(0), soon), "too soon");
+        let since = Some(Duration::from_millis(40));
+        assert!(ripe(every, Footprint::new(0), since), "a period on");
         assert!(!ripe(Cadence::Manual, Footprint::new(101), never), "asked");
     }
 

@@ -3,13 +3,14 @@
 //!
 //! ```text
 //! state = chunks u32 (length u32 chunk)*
-//!         a shard's state as `oleaph_shard::ShardState::chunks` cuts it
+//!         a shard's state as `oleaph_shard::ShardState::chunks_after` cuts it
 //! ```
 
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_shard::ShardState;
+use oleaph_shard::{ShardState, ShardStateOn};
+use oleaph_storage::Keys;
 
 /// What a snapshot says of the state it holds, written before the state:
 /// where in the log the state is, and what else a replica keeps with it.
@@ -25,8 +26,22 @@ pub(crate) trait Meta: Sized {
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
-/// Encodes a shard's state in its chunks, as [`ShardState::chunks`] cuts
-/// it.
+/// All the chunks of `state`, from its head, as
+/// [`ShardState::chunks_after`] cuts them: what [`put_state`] encodes,
+/// which counts them first.
+///
+/// # Errors
+///
+/// When a key, a value or a lock is too long for its prefix, or the
+/// medium fails.
+pub(crate) fn cut<M: Keys>(state: &ShardStateOn<M>) -> io::Result<Vec<Vec<u8>>> {
+    state
+        .chunks_after(None)
+        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+        .collect()
+}
+
+/// Encodes a shard's state in its chunks, as [`cut`] cuts it.
 ///
 /// # Errors
 ///

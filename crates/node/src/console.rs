@@ -92,7 +92,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use oleaph_bft::dag::Track;
 use oleaph_bft::{Committee, Settled};
@@ -106,8 +106,9 @@ use oleaph_meta::{
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_raft::Backup;
+use oleaph_raft::Busy;
 use oleaph_shard::Applied;
-use oleaph_shard::{Busy, NamespaceId, ShardId};
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     AppName, Destinations, Fuel, Install, KvState, Outcome, Searchable, WriteBatch, Writers,
@@ -116,6 +117,7 @@ use oleaph_storage::{
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
+use crate::chores::Chore;
 use crate::chores::index::{self, Indexes};
 use crate::chores::{follow, report};
 use crate::namespace::{self, Region};
@@ -257,6 +259,8 @@ pub enum Command {
     /// Removes the expired values among the first keys of each shard this
     /// node leads.
     Reap,
+    /// Answers once the node's next round of a chore is done.
+    After(Chore),
     /// Backs up every shard the node holds to a new directory.
     Backup(PathBuf),
     /// Stops the node.
@@ -269,6 +273,9 @@ pub enum Command {
 pub enum Reply {
     /// Show this and read the next line.
     Show(String),
+    /// Show nothing yet: answer once the node's next round of this
+    /// chore is done.
+    After(Chore),
     /// Stop.
     Quit,
 }
@@ -285,7 +292,8 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
-                    | collect | reap | backup <dir> | quit";
+                    | collect | reap | backup <dir> \
+                    | after beat|keep|reap|sweep|check|follow|endorse|index|record|send | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -369,6 +377,7 @@ impl Command {
             ["collect"] => Self::Collect,
             ["reap"] => Self::Reap,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
+            ["after", chore] => Self::After(chore.parse().ok()?),
             ["quit"] => Self::Quit,
             _ => return None,
         };
@@ -405,6 +414,7 @@ pub async fn execute(
         Command::SplitSlot(slot) => split_slot(store, ask, slot).await,
         Command::Shards => shards(store, ask).await,
         Command::Namespace(name, assurance) => {
+            meta_elected(store).await;
             match Box::pin(namespace::create(store, ask, &name, assurance)).await {
                 Ok(shard) => format!("ok: {name} starts as {shard}"),
                 Err(error) => format!("error: {error}"),
@@ -418,11 +428,11 @@ pub async fn execute(
         Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
-        Command::Region(region) => match meta(store) {
+        Command::Region(region) => match meta(store).await {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
         },
-        Command::Load => by_shard(store, |replica| busy(&replica.busy(Instant::now()))),
+        Command::Load => by_shard(store, |replica| busy(&replica.busy())),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => add(store, id, &peer).await,
@@ -472,6 +482,7 @@ pub async fn execute(
             crate::chores::reap::Reaping::default().next(store).await
         ),
         Command::Backup(dir) => back_up(store, &dir),
+        Command::After(chore) => return Reply::After(chore),
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
@@ -888,12 +899,32 @@ async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
 /// The replica of the shard that holds `key`, as this node knows it, or
 /// what to show instead. The meta shard holds none of the cluster's keys.
 async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, String> {
+    meta_elected(store).await;
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
     let namespace = Box::pin(namespace::resolve(store, ask, &key.namespace))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    held_in(store, namespace, key.key.as_bytes()).ok_or_else(unheld)
+    let replica = held_in(store, namespace, key.key.as_bytes()).ok_or_else(unheld)?;
+    elected(&replica).await;
+    Ok(replica)
+}
+
+/// How long the console waits for a shard to elect a leader it knows
+/// of no leader yet.
+const ELECTION: Duration = Duration::from_secs(20);
+
+/// Waits until `replica` knows its shard's leader, for a while: a command
+/// right after a shard starts or splits waits out its election rather
+/// than failing.
+async fn elected(replica: &Replica) {
+    drop(tokio::time::timeout(ELECTION, replica.led()).await);
+}
+
+/// Waits until this node's replica of the meta shard, if it holds one,
+/// knows its leader, as [`elected`] does.
+async fn meta_elected(store: &Store) {
+    drop(meta(store).await);
 }
 
 /// The replica of the shard of `namespace` that holds `key`, if this node
@@ -919,9 +950,12 @@ fn each_committee(
         .join("\n")
 }
 
-/// This node's replica of the meta shard.
-fn meta(store: &Store) -> Option<Arc<Replica>> {
-    store.inbox().replica(ShardId::META)
+/// This node's replica of the meta shard, once it knows its leader as
+/// [`elected`] waits for.
+async fn meta(store: &Store) -> Option<Arc<Replica>> {
+    let meta = store.inbox().replica(ShardId::META)?;
+    elected(&meta).await;
+    Some(meta)
 }
 
 fn no_meta() -> String {
@@ -963,6 +997,7 @@ async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
 /// Splits the default namespace's shard where `slot` begins.
 async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
     let name = NamespaceName::default_name();
+    meta_elected(store).await;
     let namespace = match Box::pin(namespace::resolve(store, ask, &name)).await {
         Ok(namespace) => namespace,
         Err(error) => return format!("error: {error}"),
@@ -971,6 +1006,7 @@ async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
     let Some(replica) = held_in(store, namespace, &at) else {
         return unheld();
     };
+    elected(&replica).await;
     match crate::chores::split::split(store, ask, replica.shard_id(), &at).await {
         Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
         Err(error) => format!("error: {error}"),
@@ -980,7 +1016,7 @@ async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
 /// Reports every shard this node leads to the meta shard, then lists what
 /// the meta shard records, one shard a line.
 async fn shards(store: &Store, ask: &Quic) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     if let Err(error) = report::heartbeat(store, ask, &mut None).await {
@@ -998,7 +1034,7 @@ async fn shards(store: &Store, ask: &Quic) -> String {
 /// Lists where each node serves Redis clients, as the meta shard
 /// records it, one a line.
 async fn gateways(store: &Store, ask: &Quic) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Meta::new(&meta, ask).registry().await {
@@ -1019,7 +1055,7 @@ async fn gateways(store: &Store, ask: &Quic) -> String {
 
 /// Lists the namespaces the meta shard records, one a line.
 async fn namespaces(store: &Store, ask: &Quic) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Meta::new(&meta, ask).registry().await {
@@ -1061,7 +1097,7 @@ async fn install(
     name: NamespaceName,
     installation: Installation,
 ) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     let install = match installation {
@@ -1123,7 +1159,7 @@ async fn search(
 const SEARCHED: usize = 10;
 
 async fn apps(store: &Store, ask: &Quic) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Meta::new(&meta, ask).registry().await {
@@ -1155,7 +1191,7 @@ async fn apps(store: &Store, ask: &Quic) -> String {
 /// Has the replicas of the namespace `name` keep its writes as
 /// `durability` says.
 async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Box::pin(Meta::new(&meta, ask).keep(name, durability)).await {
@@ -1177,7 +1213,7 @@ async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durabi
 /// Has the replicas of the namespace `name` protect their logs as
 /// `protection` says.
 async fn protect(store: &Store, ask: &Quic, name: NamespaceName, protection: Protection) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     match Box::pin(Meta::new(&meta, ask).protect(name, protection)).await {
@@ -1196,7 +1232,7 @@ async fn protect(store: &Store, ask: &Quic, name: NamespaceName, protection: Pro
 
 /// Gives one transaction leave to span the namespaces `one` and `other`.
 async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName) -> String {
-    let Some(meta) = meta(store) else {
+    let Some(meta) = meta(store).await else {
         return no_meta();
     };
     let (shown_one, shown_other) = (one.to_string(), other.to_string());

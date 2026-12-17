@@ -1,7 +1,7 @@
 //! Cutting a shard's keys into chunks at each checkpoint again only where
 //! the blocks since the last one wrote.
 //!
-//! [`oleaph_shard::ShardState::chunks`] cuts the keys by what they are: whether a chunk
+//! [`oleaph_shard::ShardState::chunks_after`] cuts the keys by what they are: whether a chunk
 //! ends after a key depends on that key's record and the records since the
 //! chunk began. So a chunk that began after the same key and holds no key
 //! written since is cut as it was, byte for byte, and its hash is the one

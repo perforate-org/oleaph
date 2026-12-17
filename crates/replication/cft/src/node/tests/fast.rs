@@ -4,7 +4,6 @@
 
 use crate::core::Witnessed;
 use crate::log::{Fast, FastId};
-use std::time::{Duration, Instant};
 
 use super::{Cluster, Outcome, node};
 
@@ -45,17 +44,23 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     cluster.stop(other);
     cluster.start(other);
     let handle = cluster.handles.lock().unwrap()[&other].clone();
-    let deadline = super::patience_ends();
-    loop {
-        match handle.witness(write(2, b"k")).settle() {
-            Some(Witnessed::Recorded(_)) => break,
-            Some(Witnessed::Clashes(id)) if Instant::now() < deadline => {
-                assert_eq!(id, FastId::new(1, 1), "only the first write's record");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            outcome => panic!("a write of the same key came to {outcome:?}"),
+    match handle.witness(write(2, b"k")).settle() {
+        Some(Witnessed::Recorded(_)) => return,
+        Some(Witnessed::Clashes(id)) => {
+            assert_eq!(id, FastId::new(1, 1), "only the first write's record");
         }
+        outcome => panic!("a write of the same key came to {outcome:?}"),
     }
+    // Once it applies a later write, it learned that the first committed.
+    let _later = cluster.commit(b"later");
+    assert!(cluster.applies(other, b"later"), "it caught up");
+    assert!(
+        matches!(
+            handle.witness(write(2, b"k")).settle(),
+            Some(Witnessed::Recorded(_))
+        ),
+        "and forgot the first write's record"
+    );
 }
 
 #[test]

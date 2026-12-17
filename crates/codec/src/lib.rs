@@ -26,7 +26,7 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 
 pub use format::Format;
-pub use reader::{Fixed, Reader};
+pub use reader::{Readable, Reader};
 
 /// Why bytes could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -78,7 +78,7 @@ const V4: u8 = 4;
 const V6: u8 = 6;
 
 /// Appends `addr` as `4 [4] port u16` or `6 [16] port u16`, which
-/// [`Reader::addr`] reads back.
+/// [`Reader::read`] reads back as a [`SocketAddr`].
 pub fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
     match addr {
         SocketAddr::V4(addr) => {

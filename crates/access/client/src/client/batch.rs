@@ -17,18 +17,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::task::Poll;
 
-use std::collections::BTreeSet;
-
 use futures_channel::oneshot;
-use oleaph_bft::SignedBatch;
-use oleaph_consensus::NodeId;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 
-use super::{Client, Time};
-use crate::remote::{Call, Reach, Reply};
-
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, settled};
+use crate::remote::Reply;
 
 /// The writes waiting to be signed, for each shard a client writes to.
 #[derive(Debug, Default)]
@@ -143,93 +136,6 @@ impl Batching {
         }
         let _idle = shards.remove(&shard);
     }
-}
-
-/// Writes `command`, the bytes of a command, to the shard `target`
-/// that `committee` keeps, signed by `signer` with the writes to it
-/// that wait meanwhile, as the module docs tell.
-pub(super) async fn batched<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    committee: &BTreeSet<NodeId>,
-    target: &Shard,
-    signer: &Signer,
-    command: Vec<u8>,
-) -> Option<Reply> {
-    let shard = target.id();
-    let mine = match client.batching.join(shard, command) {
-        Joined::Lead(mine) => mine,
-        Joined::Wait(turn) => match turn.await.ok()? {
-            Turn::Lead(mine) => mine,
-            Turn::Told(reply) => return reply,
-        },
-    };
-    // The writes ready at the same moment join it first.
-    yielded().await;
-    let (lead, others) = client.batching.lead(shard, SignedBatch::MAX - 1);
-    let commands = std::iter::once(mine)
-        .chain(others.iter().map(|other| other.command().to_vec()))
-        .collect();
-    let calls = signer.sign_batch(target, commands, client.time.now());
-    // Signed: the writes that came meanwhile sign theirs.
-    drop(lead);
-    let Some((submit, asks)) = calls else {
-        for other in others {
-            other.tell(None);
-        }
-        return None;
-    };
-    let mut replies = settle_each(client, committee, shard, submit, asks)
-        .await
-        .into_iter();
-    let reply = replies.next().flatten();
-    for (other, told) in others.into_iter().zip(replies) {
-        other.tell(told);
-    }
-    reply
-}
-
-/// Hands `submit`, one or a batch of signed ingresses, to the shard
-/// `shard` that `committee` keeps, then asks with each of `asks` what
-/// became of its ingress until one member proves, or enough agree, it
-/// settled: the reply each stands for, in order, `None` where that is
-/// unknown.
-pub(super) async fn settle_each<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    committee: &BTreeSet<NodeId>,
-    shard: ShardId,
-    submit: Call,
-    asks: Vec<Call>,
-) -> Vec<Option<Reply>> {
-    // Members that take longer to settle an ingress than the client
-    // waits still hand it on: the client asks what became of it, as
-    // one member proves or enough agree, until it settled, or until
-    // it expired on every member's clock.
-    let mut told = match client.agree(committee, submit, shard).await {
-        Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
-            statuses.into_iter().map(settled).collect()
-        }
-        Some(Reply::Status(status)) => vec![settled(status); asks.len()],
-        Some(Reply::Statuses(_)) | None => vec![None; asks.len()],
-        Some(other) => vec![Some(other); asks.len()],
-    };
-    for _ in 0..STATUS_POLLS {
-        if told.iter().all(Option::is_some) {
-            break;
-        }
-        client.time.pause(STATUS_PAUSE).await;
-        let unsettled = told
-            .iter_mut()
-            .zip(&asks)
-            .filter(|(told, _)| told.is_none());
-        let asked = unsettled.map(|(slot, ask)| async move {
-            *slot = match client.read(committee, ask.clone(), shard).await {
-                Some(Reply::Status(status)) => settled(status),
-                other => other,
-            };
-        });
-        let _all: Vec<()> = futures_util::future::join_all(asked).await;
-    }
-    told
 }
 
 /// Lets whatever else is ready run once: a future pending once, which

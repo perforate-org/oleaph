@@ -40,7 +40,7 @@ use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Decide, Decided, Decision, TxnId, Version};
 use oleaph_wal::sync_dir;
 
-use crate::codec::{put_state, state};
+use crate::codec::{cut, put_state, state};
 use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
@@ -131,7 +131,7 @@ impl Backup {
         for (id, held) in &self.shards {
             let framed = FORMAT.write(Vec::new(), |out| {
                 out.write_all(&held.applied.to_le_bytes())?;
-                put_state(out, &held.state.chunks()?)
+                put_state(out, &cut(&held.state)?)
             })?;
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
             file.write_all(&framed)?;

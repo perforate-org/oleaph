@@ -12,6 +12,7 @@
 //! [`flow`](Flow) says, rather than once.
 
 mod flow;
+pub(crate) mod operator;
 mod run;
 
 use std::collections::BTreeMap;
@@ -26,9 +27,9 @@ use oleaph_storage::{KvStateOn, Span, Spans};
 
 pub use self::flow::{After, Cadence, Deletes, Flow, Flushed, Flushing, Mark, Note, Noted, Pick};
 pub use self::run::{advance, moves, note, operate, order};
-use crate::error::Unread;
+use crate::Unread;
+use crate::moving::operator::{Handover, OPERATOR};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
-use crate::operator::{Handover, OPERATOR};
 
 /// The key of the serial the next move must have at least, `u64`.
 pub(crate) const NEXT_MOVE: &[u8] = b"next-move";
@@ -963,9 +964,9 @@ pub(crate) mod tests {
         Stage, Unordered,
     };
     use crate::NamespaceName;
+    use crate::moving::operator::Handover;
+    use crate::moving::operator::tests::{operator, signer};
     use crate::namespace::{Assurance, Namespace};
-    use crate::operator::Handover;
-    use crate::operator::tests::{operator, signer};
 
     fn logs() -> NamespaceName {
         "logs".parse().unwrap()

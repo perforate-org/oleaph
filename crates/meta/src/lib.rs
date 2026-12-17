@@ -58,14 +58,12 @@
 mod apps;
 mod client;
 mod durability;
-mod error;
 mod gateway;
 #[cfg(feature = "bft")]
 pub mod global;
 mod mix;
 mod moving;
 mod namespace;
-mod operator;
 mod placement;
 mod registry;
 mod remote;
@@ -77,9 +75,9 @@ pub use client::{
     protect, registry, report,
 };
 pub use durability::{BadDurability, Durability, Period};
-pub use error::{MetaError, Result, Unread};
 pub use gateway::Gateway;
 pub use mix::Mix;
+pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
     Advance, Advanced, After, BadMedium, Cadence, Deletes, Destination, Flow, Flushed, Flushing,
     Mark, Medium, Moves, Note, Noted, Order, Ordered, Pick, Stage, Unordered, advance, moves, note,
@@ -87,7 +85,76 @@ pub use moving::{
 };
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use oleaph_wal::Protection;
-pub use operator::{Handover, Operating, Unhanded};
 pub use placement::{Placement, Reported};
 pub use registry::Registry;
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
+
+use oleaph_codec::DecodeError;
+
+/// Why a meta operation failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum MetaError {
+    /// The meta shard's replica failed or refused: it is not the leader,
+    /// say.
+    #[error(transparent)]
+    Consensus(#[from] oleaph_consensus::Error),
+    /// A record does not decode.
+    #[error("a meta record does not decode: {0}")]
+    Record(#[from] DecodeError),
+    /// A record is too long to encode.
+    #[error("a meta record does not encode: {0}")]
+    Encode(#[from] std::io::Error),
+    /// Every shard id, or every namespace id, is taken.
+    #[error("every id is taken")]
+    Exhausted,
+    /// Other transactions kept changing the records this one read.
+    #[error("the meta shard stayed too busy to commit")]
+    Contended,
+    /// No node the call reached knew a leader of the meta shard.
+    #[error("the meta shard has no leader this node knows of")]
+    NoLeader,
+    /// A node could not be asked.
+    #[error("cannot ask {node}: {source}")]
+    Unreachable {
+        /// The node.
+        node: oleaph_consensus::NodeId,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The leader failed to run the call, for this reason.
+    #[error("the meta shard's leader failed: {0}")]
+    Remote(String),
+    /// The leader answered another call than the one asked.
+    #[error("the meta shard's leader answered another call")]
+    Mismatch,
+    /// The meta shard's replica could not read its keys: its disk failed.
+    #[error("the meta shard's keys could not be read: {0}")]
+    Medium(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Why records could not be read from a meta shard's state kept on a
+/// medium that fails with `E`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unread<E> {
+    /// The medium failed.
+    #[error("the keys could not be read: {0}")]
+    Medium(#[source] E),
+    /// A record does not decode.
+    #[error("a meta record does not decode: {0}")]
+    Record(#[from] DecodeError),
+}
+
+impl<E: std::error::Error + Send + Sync + 'static> From<Unread<E>> for MetaError {
+    fn from(unread: Unread<E>) -> Self {
+        match unread {
+            Unread::Medium(error) => Self::Medium(Box::new(error)),
+            Unread::Record(error) => Self::Record(error),
+        }
+    }
+}
+
+/// The result of a meta operation.
+pub type Result<T> = std::result::Result<T, MetaError>;

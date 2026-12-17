@@ -86,8 +86,9 @@ use std::time::Duration;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_meta::NamespaceName;
+use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::{Ceiling, Rate};
+use oleaph_shard::Ceiling;
 use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
 /// What the process was asked to do.
@@ -112,6 +113,9 @@ pub enum Invocation {
     Client(Session),
     /// Serve a namespace of a cluster to Redis clients.
     Redis(Gateway),
+    /// Serve a namespace of a cluster to an AI as an MCP server, over
+    /// standard input and output.
+    Mcp(Joining),
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
@@ -496,6 +500,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("redis") => redis(args).map(Invocation::Redis),
+        Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -632,6 +637,16 @@ fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> 
     })
 }
 
+fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
+    let mut joins = Joins::default();
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? != Taken::Taken {
+            return Err(UsageError::Option(arg));
+        }
+    }
+    joins.joining()
+}
+
 /// A namespace's name, the value of `option`.
 fn namespace(option: &'static str, text: &str) -> Result<NamespaceName, UsageError> {
     read(option, text, |name| name.parse().ok())
@@ -706,7 +721,7 @@ pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
 }
 
 /// How busy a shard may be before it splits: writes or reads a second,
-/// over the ten seconds its [`Load`](oleaph_shard::Load) averages.
+/// over the ten seconds a [`Rate`] averages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Heat {
     writes: NonZeroU64,
@@ -825,7 +840,8 @@ mod tests {
 
     use std::num::NonZeroU64;
 
-    use oleaph_shard::{Ceiling, Rate};
+    use oleaph_raft::Rate;
+    use oleaph_shard::Ceiling;
 
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
@@ -1192,6 +1208,25 @@ mod tests {
         ] {
             assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_mcp_line_parses() {
+        let Ok(Invocation::Mcp(joining)) =
+            parse(args("mcp --dir c --registry r --namespace memory"))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(joining.namespace().as_str(), "memory", "namespace");
+        assert_eq!(
+            parse(args("mcp --dir c --registry r --listen x")),
+            Err(UsageError::Option("--listen".to_owned())),
+            "nothing but how to join"
+        );
+        assert_eq!(
+            parse(args("mcp --registry r")),
+            Err(UsageError::Missing("--dir"))
+        );
     }
 
     #[test]

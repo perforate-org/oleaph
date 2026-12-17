@@ -101,15 +101,31 @@ fn start_serving(id: u64, bootstrap: &[u64], clients: &[u64]) -> Node {
     }
 }
 
-/// Polls `check` every 20 ms for up to ten seconds.
-async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..500 {
+/// How many times a test asks again of a live cluster, each time once
+/// something changed, before it gives up.
+const ATTEMPTS: usize = 100;
+
+/// Waits until `check` holds, looking again each time where `watched`
+/// stands changes: what `check` looks at moves only as replicas do.
+async fn until(watched: &Replica, mut check: impl FnMut() -> bool) {
+    loop {
+        let change = watched.changes();
         if check() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        change.await.unwrap();
     }
-    panic!("timed out waiting for {what}");
+}
+
+/// A replica of the first shard the nodes hold, to watch.
+fn watched(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
+    nodes.values().find_map(Node::first).unwrap()
+}
+
+/// The leader of the first shard, once one leads.
+async fn elected(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
+    until(&watched(nodes), || leader(nodes).is_some()).await;
+    leader(nodes).unwrap()
 }
 
 fn leader(nodes: &BTreeMap<u64, Node>) -> Option<Arc<Replica>> {
@@ -131,18 +147,19 @@ async fn three_nodes() -> BTreeMap<u64, Node> {
         .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
         .collect();
     nodes[&1].store.found(voters).unwrap();
-    eventually("a leader", || leader(&nodes).is_some()).await;
+    let _leader = elected(&nodes).await;
     nodes
 }
 
 async fn write(nodes: &BTreeMap<u64, Node>, key: &str) {
-    for _ in 0..100 {
-        if let Some(replica) = leader(nodes)
-            && replica.write(WriteBatch::new().put(key, "v")).await.is_ok()
-        {
+    for _ in 0..ATTEMPTS {
+        let replica = elected(nodes).await;
+        let change = replica.changes();
+        if replica.write(WriteBatch::new().put(key, "v")).await.is_ok() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // It no longer leads: it learns so as it stands otherwise.
+        change.await.unwrap();
     }
     panic!("no leader took {key}");
 }
@@ -156,14 +173,14 @@ async fn change_membership(
     done: impl Fn(&Replica) -> bool,
     change: impl AsyncFn(&Replica) -> oleaph_raft::Result<u64>,
 ) {
-    for _ in 0..100 {
-        if let Some(replica) = leader(nodes) {
-            if done(&replica) {
-                return;
-            }
-            let _tried = change(&replica).await;
+    for _ in 0..ATTEMPTS {
+        let replica = elected(nodes).await;
+        if done(&replica) {
+            return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let changed = replica.changes();
+        let _tried = change(&replica).await;
+        changed.await.unwrap();
     }
     panic!("no leader made the change: {what}");
 }
@@ -195,13 +212,13 @@ async fn membership_changes() {
         .await
         .unwrap();
     assert!(read, "a linearizable read sees the write");
-    eventually("every replica applies every write", || {
-        nodes.values().all(|node| {
-            node.replica()
-                .read_local(|state| state.kv().get(b"key-39").unwrap().is_some())
+    for node in nodes.values() {
+        let replica = node.store.opened(ShardId::FIRST).await;
+        until(&replica, || {
+            replica.read_local(|state| state.kv().get(b"key-39").unwrap().is_some())
         })
-    })
-    .await;
+        .await;
+    }
 
     // Node 4 trusts the founders, and key 9, until it learns the
     // membership. A connection key 9 keeps to it, which it posts on too,
@@ -218,10 +235,17 @@ async fn membership_changes() {
         async |replica| replica.add_learner(four, peer.clone()).await,
     )
     .await;
-    eventually("node 4 catches up", || {
-        leader(&nodes).is_some_and(|replica| replica.progress(four) == Progress::CaughtUp)
-    })
-    .await;
+    let caught_up = |replica: &Replica| replica.progress(four) == Progress::CaughtUp;
+    for _ in 0..ATTEMPTS {
+        let replica = elected(&nodes).await;
+        let change = replica.changes();
+        if caught_up(&replica) {
+            break;
+        }
+        change.await.unwrap();
+    }
+    let fourth = nodes[&4].store.opened(ShardId::FIRST).await;
+    until(&fourth, || fourth.members().peer(four).is_some()).await;
     assert!(
         closes(&mut kept, 9).await,
         "a key no longer trusted is cut off"
@@ -262,12 +286,11 @@ async fn membership_changes() {
     let gone = nodes.remove(&leaving).unwrap();
     gone.store.shutdown().unwrap();
 
+    until(&fourth, || fourth.members().peer(left).is_none()).await;
     shut_out(leaving, &nodes[&4]).await;
     write(&nodes, "after").await;
-    eventually("node 4 applies the write after the change", || {
-        nodes[&4]
-            .replica()
-            .read_local(|state| state.kv().get(b"after").unwrap().is_some())
+    until(&fourth, || {
+        fourth.read_local(|state| state.kv().get(b"after").unwrap().is_some())
     })
     .await;
     let voters = voters(&leader(&nodes).unwrap());
@@ -298,36 +321,19 @@ async fn shut_out(leaving: u64, four: &Node) {
     let former =
         Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(leaving), BTreeMap::new()).unwrap();
     let mut link = former.transport().connect(NodeId::new(4), &four.peer);
-    let mut refused = false;
-    for _ in 0..100 {
-        if link
-            .call(mail_from(leaving), Duration::from_secs(2))
-            .await
-            .is_err()
-        {
-            refused = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(refused, "a node that left is cut off");
+    let refused = link.call(mail_from(leaving), Duration::from_secs(2)).await;
+    assert!(refused.is_err(), "a node that left is cut off");
 }
 
-/// Whether `kept` is closed on one of its next calls: that call fails,
-/// and so does the next, rather than going unanswered on a connection
-/// left open.
+/// Whether `kept` is closed on its next call: that call fails, and so
+/// does the next, rather than going unanswered on a connection left open.
 async fn closes(kept: &mut oleaph_net::QuicLink, from: u64) -> bool {
-    for _ in 0..100 {
-        match kept.call(mail_from(from), Duration::from_secs(2)).await {
-            Err(Failure::Unreachable(_)) => {
-                let again = kept.call(mail_from(from), Duration::from_secs(2)).await;
-                return matches!(again, Err(Failure::Unreachable(_)));
-            }
-            Err(Failure::Timeout) => return false,
-            _ => tokio::time::sleep(Duration::from_millis(20)).await,
-        }
-    }
-    false
+    let first = kept.call(mail_from(from), Duration::from_secs(2)).await;
+    let again = kept.call(mail_from(from), Duration::from_secs(2)).await;
+    matches!(
+        (first, again),
+        (Err(Failure::Unreachable(_)), Err(Failure::Unreachable(_)))
+    )
 }
 
 /// Who votes in `replica`'s shard, as it knows.
@@ -423,16 +429,14 @@ async fn meta_calls() {
             .filter_map(Node::meta)
             .find(|replica| replica.status().role() == Role::Leader)
     };
-    eventually("a meta leader", || meta_leader().is_some()).await;
+    let founders = nodes[&1].store.opened(ShardId::META).await;
+    until(&founders, || meta_leader().is_some()).await;
     let leader = meta_leader().unwrap().id();
     // A node opens its replica of the meta shard once it hears of it.
-    eventually("every node knows it", || {
-        nodes.values().all(|node| {
-            node.meta()
-                .is_some_and(|replica| replica.status().leader() == Some(leader))
-        })
-    })
-    .await;
+    for node in nodes.values() {
+        let meta = node.store.opened(ShardId::META).await;
+        until(&meta, || meta.status().leader() == Some(leader)).await;
+    }
     let mut taken = Vec::new();
     let mut reported = Vec::new();
     for node in nodes.values() {
@@ -482,12 +486,18 @@ async fn a_trusted_client_writes_and_reads_through_the_leader() {
 /// the shard, is asked again: the calls here write the same value again
 /// or only read, so applying one twice changes nothing.
 async fn on_leader(
-    client: &Quic,
+    (client, nodes): (&Quic, &BTreeMap<u64, Node>),
     peers: &BTreeMap<NodeId, Peer>,
     mut target: NodeId,
     call: &ClientCall,
 ) -> Reply {
-    for _ in 0..100 {
+    for _ in 0..ATTEMPTS {
+        // A node that names no leader learns of one as its replica moves.
+        let change = nodes[&target.get()]
+            .store
+            .opened(ShardId::FIRST)
+            .await
+            .changes();
         let request = ClientRequest::Shard(ShardId::FIRST, call.clone());
         let reply = client
             .reach(target, &peers[&target], &request)
@@ -498,22 +508,28 @@ async fn on_leader(
         };
         match hint {
             Some(leader) => target = leader,
-            None => tokio::time::sleep(Duration::from_millis(50)).await,
+            None => change.await.unwrap(),
         }
     }
     panic!("no leader answered {call:?}");
 }
 
-/// The map `node` gives once it knows the shards.
-async fn mapped(client: &Quic, node: NodeId, peer: &Peer) -> (Registry, BTreeMap<NodeId, Peer>) {
-    for _ in 0..100 {
-        let reply = client.reach(node, peer, &ClientRequest::Map).await.unwrap();
+/// The map `node` gives once it knows the shards, as its replica of the
+/// meta shard learns them.
+async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeMap<NodeId, Peer>) {
+    let meta = node.store.opened(ShardId::META).await;
+    for _ in 0..ATTEMPTS {
+        let change = meta.changes();
+        let reply = client
+            .reach(id, &node.peer, &ClientRequest::Map)
+            .await
+            .unwrap();
         if let Reply::Map { registry, peers } = reply {
             return (registry, peers);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        change.await.unwrap();
     }
-    panic!("no map from {node:?}");
+    panic!("no map from {id:?}");
 }
 
 /// The connection kept for node 1 serves only node 1 as reached at that
@@ -611,14 +627,14 @@ async fn client_requests() {
         .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
         .collect();
     nodes[&1].store.found(voters).unwrap();
-    eventually("a leader", || leader(&nodes).is_some()).await;
+    let _leader = elected(&nodes).await;
     let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(7), BTreeMap::new())
         .unwrap()
         .transport();
     let first = NodeId::new(1);
 
     // Any node tells where the shards and the nodes are.
-    let (registry, peers) = mapped(&client, first, &nodes[&1].peer).await;
+    let (registry, peers) = mapped(&client, (first, &nodes[&1])).await;
     assert_eq!(peers.len(), 3, "every node: {peers:?}");
     assert!(
         registry.placement(ShardId::FIRST).is_some(),
@@ -627,12 +643,12 @@ async fn client_requests() {
 
     // A write goes to the leader, and reads see it at its version.
     let put = ClientCall::Propose(Command::Kv(WriteBatch::new().put("k", "v")));
-    let reply = on_leader(&client, &peers, first, &put).await;
+    let reply = on_leader((&client, &nodes), &peers, first, &put).await;
     let Reply::Applied(Outcome::Committed(at)) = reply else {
         panic!("the write did not commit: {reply:?}");
     };
     let Reply::Begun { at: begun, .. } =
-        on_leader(&client, &peers, first, &ClientCall::Begin).await
+        on_leader((&client, &nodes), &peers, first, &ClientCall::Begin).await
     else {
         panic!("no begin");
     };
@@ -642,12 +658,12 @@ async fn client_requests() {
         key: b"k".to_vec(),
     };
     assert_eq!(
-        on_leader(&client, &peers, first, &get(at)).await,
+        on_leader((&client, &nodes), &peers, first, &get(at)).await,
         Reply::Value(Some(b"v".to_vec())),
         "at the write"
     );
     assert_eq!(
-        on_leader(&client, &peers, first, &get(Version::ZERO)).await,
+        on_leader((&client, &nodes), &peers, first, &get(Version::ZERO)).await,
         Reply::Value(None),
         "before it"
     );
@@ -664,7 +680,7 @@ async fn client_requests() {
         panic!("the transaction did not commit");
     };
     assert_eq!(
-        on_leader(&client, &peers, first, &get(moved)).await,
+        on_leader((&client, &nodes), &peers, first, &get(moved)).await,
         Reply::Value(Some(b"w".to_vec())),
         "its write"
     );
@@ -747,10 +763,8 @@ async fn steering() {
     let hand = Steer::Lead(ShardId::FIRST, NodeId::new(other));
     let handed = asker.steer(node, peer, &hand).await.unwrap();
     assert_eq!(handed, Steered::Led, "the other node leads");
-    eventually("the lead moved", || {
-        leader(&nodes).is_some_and(|replica| replica.id() == NodeId::new(other))
-    })
-    .await;
+    let taking = nodes[&other].replica();
+    until(&taking, || taking.status().role() == Role::Leader).await;
     // The node that leads now splits the shard when asked; the one that
     // handed its lead over cannot.
     let third = (1..=3).find(|id| *id != leading && *id != other).unwrap();
@@ -767,11 +781,5 @@ async fn steering() {
         .await
         .unwrap();
     assert!(matches!(unsplit, Steered::Failed(_)), "{unsplit:?}");
-    eventually("the new half opened", || {
-        nodes[&other]
-            .store
-            .replica(right)
-            .is_ok_and(|replica| replica.is_some())
-    })
-    .await;
+    let _opened = nodes[&other].store.opened(right).await;
 }

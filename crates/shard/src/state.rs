@@ -261,27 +261,19 @@ impl<M: Keys> ShardStateOn<M> {
         Ok(Ok((halves, right)))
     }
 
-    /// The state in chunks: first its head, `shard | kv head` as
-    /// [`Shard::encode`] and [`oleaph_storage::KvState::encode_head`] write them, then its
-    /// keys as [`oleaph_storage::KvState::chunks`] cuts them by [`Cut::DEFAULT`]. A key
-    /// range that does not change keeps its chunk, so a replica that holds
-    /// an older state fetches only the chunks it lacks.
+    /// The state in chunks, each cut as it is taken, so the state is
+    /// never in memory whole: first its head, `shard | kv head` as
+    /// [`Shard::encode`] and [`oleaph_storage::KvState::encode_head`] write
+    /// them, then its keys as [`oleaph_storage::KvState::chunks`] cuts them
+    /// by [`Cut::DEFAULT`]. A key range that does not change keeps its
+    /// chunk, so a replica that holds an older state fetches only the
+    /// chunks it lacks.
     ///
-    /// # Errors
-    ///
-    /// When a key, a value or a lock is too long for its prefix, or the
-    /// medium fails.
-    pub fn chunks(&self) -> io::Result<Vec<Vec<u8>>> {
-        self.chunks_after(None)
-            .map(|chunk| chunk.map(|(bytes, _)| bytes))
-            .collect()
-    }
-
-    /// The chunks [`ShardState::chunks`] cuts, each cut as it is taken,
-    /// so the state is never in memory whole: from the head when `after`
-    /// is `None`, else from the chunk of keys after the one whose last
-    /// key it is. Each comes with its last key, `None` for the head, to
-    /// cut the chunks after it again. An error ends them.
+    /// They start from the head when `after` is `None`, else from the
+    /// chunk of keys after the one whose last key it is. Each comes with
+    /// its last key, `None` for the head, to cut the chunks after it
+    /// again. An error, when a key, a value or a lock is too long for its
+    /// prefix or the medium fails, ends them.
     pub fn chunks_after(
         &self,
         after: Option<&[u8]>,
@@ -317,7 +309,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// and the checkpoint is what comes back: the pages are written
     /// outside the lock that `lock` takes on what keeps the state, and
     /// the checkpoint is made the newest under it. Else the state is held
-    /// as it is and cut into the chunks [`ShardState::chunks`] cuts, a
+    /// as it is and cut into the chunks [`ShardState::chunks_after`] cuts, a
     /// chunk at a time, each under the lock alone, so entries apply
     /// between chunks; when the shard splits or the state is replaced
     /// meanwhile, it is held and cut again.
@@ -497,7 +489,7 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Holds the state as it is now, to be cut a chunk at a time by
     /// [`Cursor::next_chunk`] while entries go on applying: the same chunks
-    /// [`ShardState::chunks`] cuts now. The state keeps what a read of
+    /// [`ShardState::chunks_after`] cuts now. The state keeps what a read of
     /// this version sees until the last chunk is cut, the shard splits or
     /// the state is held again.
     ///
@@ -529,7 +521,7 @@ impl<M: Keys> ShardStateOn<M> {
         self.kv.restrata(layering)
     }
 
-    /// The head chunk, the first [`ShardState::chunks`] cuts: `shard | kv
+    /// The head chunk, the first [`ShardState::chunks_after`] cuts: `shard | kv
     /// head`.
     ///
     /// # Errors
@@ -559,7 +551,7 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Puts a state back together from its chunks in order, as
-    /// [`ShardState::chunks`] cut them. Each chunk must be read whole.
+    /// [`ShardState::chunks_after`] cut them. Each chunk must be read whole.
     ///
     /// # Errors
     ///
@@ -580,7 +572,7 @@ impl<M: Keys> ShardStateOn<M> {
         Ok(state)
     }
 
-    /// Puts the chunk of keys `chunk`, as [`ShardState::chunks`] cut it,
+    /// Puts the chunk of keys `chunk`, as [`ShardState::chunks_after`] cut it,
     /// into the state, past `after`, the last key of the chunk put in
     /// before it: a state put back together a chunk at a time, from one
     /// that holds its head alone, as [`ShardState::assemble`] does. Hands
@@ -669,9 +661,17 @@ mod tests {
         Command::Kv(WriteBatch::new().put(key, "v"))
     }
 
+    /// `state` cut into chunks, from its head.
+    fn chunks(state: &ShardState) -> Vec<Vec<u8>> {
+        state
+            .chunks_after(None)
+            .map(|chunk| chunk.unwrap().0)
+            .collect()
+    }
+
     /// `state` cut into chunks and put back together.
     fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
-        let chunks = state.chunks().map_err(|_| DecodeError::Truncated)?;
+        let chunks = chunks(state);
         ShardState::assemble(chunks.iter().map(Vec::as_slice))
     }
 
@@ -716,7 +716,7 @@ mod tests {
                 .apply(Version::new(version), Command::Kv(batch))
                 .sure();
         }
-        let chunks = state.chunks().unwrap();
+        let chunks = chunks(&state);
         assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
         let machine = std::cell::RefCell::new(Machine(state));
         let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
@@ -734,7 +734,7 @@ mod tests {
         }
         let then = state.clone();
         let mut cursor = state.hold().unwrap();
-        let mut chunks = then.chunks().unwrap().into_iter();
+        let mut chunks = chunks(&then).into_iter();
         assert_eq!(
             cursor.next_chunk(&mut state).unwrap(),
             chunks.next(),
@@ -765,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             cut_held(&mut state, &mut second).unwrap(),
-            state.chunks().unwrap(),
+            chunks(&state),
             "the second cuts"
         );
     }
@@ -1022,8 +1022,8 @@ mod tests {
             cut.iter()
                 .map(|(chunk, _)| chunk.clone())
                 .collect::<Vec<_>>(),
-            state.chunks().unwrap(),
-            "as chunks() cuts them"
+            chunks(&state),
+            "as chunks_after cuts them"
         );
         assert_eq!(cut.first().map(|(_, last)| last), Some(&None), "the head");
         for (at, (_, last)) in cut.iter().enumerate().skip(1) {

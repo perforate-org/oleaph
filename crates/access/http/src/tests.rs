@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Error, Hit, Search};
+use oleaph_client::{Answered, Error, Hit, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, Call, Interpreted};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -45,6 +45,11 @@ impl Apps for Echo {
             search.query().to_owned(),
             u64::from(search.most()),
         )])
+    }
+
+    async fn ask(&self, namespace: NamespaceId, question: String) -> Result<Answered, Error> {
+        let hits = self.search(namespace, Search::new(question, 1)).await?;
+        Ok(Answered::Passages(hits))
     }
 }
 
@@ -127,6 +132,30 @@ async fn a_get_of_search_answers_what_it_found() {
         ("/other/_search?q=tea", "404"),
     ] {
         let failed = exchange(&apps, &request("GET", target, "")).await;
+        assert!(
+            failed.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{status}: {failed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_post_to_ask_answers_the_question() {
+    let apps = Arc::new(Echo::default());
+    let response = exchange(&apps, &request("POST", "/games/_ask", "tea?")).await;
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(
+        response.ends_with(
+            r#"{"answer":"passages","passages":[{"key":"k","passage":0,"score":1,"text":"tea?"}]}"#
+        ),
+        "{response}"
+    );
+    for (body, target, status) in [
+        ("down", "/games/_ask", "503"),
+        ("tea?", "/other/_ask", "404"),
+        ("", "/games/_ask", "400"),
+    ] {
+        let failed = exchange(&apps, &request("POST", target, body)).await;
         assert!(
             failed.starts_with(&format!("HTTP/1.1 {status} ")),
             "{status}: {failed}"

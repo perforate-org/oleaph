@@ -153,10 +153,8 @@ impl Base {
         for (&page, &(layer, position)) in newest.range(..PageId::new(count)) {
             folding.copy(next, page.get())?;
             let overlay = overlays.get(layer).ok_or(PagesError::Stale)?;
-            let (_, crc) = overlay.index.get(position).ok_or(PagesError::Stale)?;
-            folding
-                .out
-                .write_all(&overlay.read(page)?.ok_or(PagesError::Stale)?)?;
+            let (bytes, crc) = overlay.at(position)?.ok_or(PagesError::Stale)?;
+            folding.out.write_all(&bytes)?;
             folding.folded.extend_from_slice(&crc.to_le_bytes());
             next = page.get().saturating_add(1);
         }
@@ -263,7 +261,13 @@ impl Overlay {
         let Ok(position) = self.index.binary_search_by_key(&id, |(page, _)| *page) else {
             return Ok(None);
         };
-        let Some((_, crc)) = self.index.get(position) else {
+        Ok(self.at(position)?.map(|(page, _)| page))
+    }
+
+    /// The page at `position` among those it holds, ascending, with its
+    /// checksum, if it holds that many.
+    fn at(&self, position: usize) -> Result<Option<(Bytes, u32)>, PagesError> {
+        let Some(&(id, crc)) = self.index.get(position) else {
             return Ok(None);
         };
         let mut page = [0; PAGE];
@@ -272,13 +276,13 @@ impl Overlay {
             .checked_add(pages(u64::try_from(position).map_err(|_| too_large())?)?)
             .ok_or_else(too_large)?;
         self.file.read_exact_at(&mut page, at)?;
-        if checksum(&page) != *crc {
+        if checksum(&page) != crc {
             return Err(PagesError::Damaged {
                 path: self.path.clone(),
                 page: id,
             });
         }
-        Ok(Some(page))
+        Ok(Some((page, crc)))
     }
 
     /// One past the highest page it holds: 0 when it holds none.

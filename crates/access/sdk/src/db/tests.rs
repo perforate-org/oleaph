@@ -1,5 +1,5 @@
 use futures_util::FutureExt as _;
-use oleaph_client::{Call, Hit, Reply, Shards};
+use oleaph_client::{ASKED_PASSAGES, Answered, Call, Hit, Reply, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Deadline, TxnId};
@@ -59,5 +59,24 @@ fn a_search_finds_what_the_shards_found() {
         found,
         vec![Hit::new(b"tea".to_vec(), 0, "green tea".to_owned(), 3)],
         "the query and the limit asked for"
+    );
+}
+
+#[test]
+fn a_question_is_answered_with_what_a_search_found() {
+    let answered = Db::new(&Found)
+        .ask(NamespaceId::DEFAULT, "green tea")
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        answered,
+        Answered::Passages(vec![Hit::new(
+            b"tea".to_vec(),
+            0,
+            "green tea".to_owned(),
+            u64::from(ASKED_PASSAGES)
+        )]),
+        "the passages a search of the question found"
     );
 }

@@ -163,6 +163,10 @@ impl Keyspace for Memory {
         Some(self.side(key))
     }
 
+    fn time(&self) -> Duration {
+        Duration::from_millis(*self.now.lock())
+    }
+
     fn cluster(&self) -> Option<std::sync::Arc<Cluster>> {
         self.cluster.clone()
     }

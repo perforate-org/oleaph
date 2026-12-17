@@ -20,6 +20,8 @@
 //! - [`Db::search`] finds the passages of a searchable namespace that
 //!   best match a query, in words or in meaning: one round trip to each
 //!   shard, whose leader answers from the index its node keeps.
+//! - [`Db::ask`] answers a question in words: for now with the passages
+//!   a search finds for it.
 //!
 //! Keys are encoded so that their byte order is their order as values
 //! ([`KeyPart`]), so a range of typed keys is a range of the namespace.
@@ -46,5 +48,5 @@ pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
 pub use error::Error;
 pub use map::Map;
-pub use oleaph_client::Hit;
+pub use oleaph_client::{Answered, Hit};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Raw, Value};

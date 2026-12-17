@@ -5,12 +5,12 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Instant;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_raft::NodeId;
-use oleaph_shard::{Rate, ShardId};
+use oleaph_raft::Rate;
+use oleaph_shard::ShardId;
 
 use crate::Replica;
 
@@ -119,14 +119,14 @@ impl Leading {
 }
 
 /// The shards of `replicas` that their node leads, but the meta shard,
-/// how busy each was at `now`, and where each would split evenly.
+/// how busy each is, and where each would split evenly.
 #[must_use]
-pub fn leading(replicas: Vec<Arc<Replica>>, now: Instant) -> Vec<Leading> {
+pub fn leading(replicas: Vec<Arc<Replica>>) -> Vec<Leading> {
     replicas
         .into_iter()
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine)
         .map(|replica| {
-            let busy = replica.busy(now);
+            let busy = replica.busy();
             let even = busy.even(replica.shard().span()).map(<[u8]>::to_vec);
             Leading::new(replica.shard_id(), busy.rate(), even)
         })
@@ -237,7 +237,8 @@ impl Steered {
 mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_raft::NodeId;
-    use oleaph_shard::{Rate, ShardId};
+    use oleaph_raft::Rate;
+    use oleaph_shard::ShardId;
 
     use super::{Leading, Steer, Steered};
 

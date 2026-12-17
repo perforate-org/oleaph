@@ -1328,7 +1328,7 @@ mod tests {
         };
         let keys = oleaph_storage::Span::new("a", oleaph_storage::End::Before(b"m".to_vec()));
         assert_eq!(
-            (certificate.feeding().shard(), certificate.feeding().feed()),
+            (certificate.shard(), certificate.feed()),
             (
                 ShardId::new(40),
                 &oleaph_bft::Feed::new(principal, oleaph_shard::NamespaceId::new(3), keys.unwrap())
@@ -1344,7 +1344,7 @@ mod tests {
             panic!("a feed")
         };
         assert_eq!(
-            withdrawal.feeding().feed(),
+            withdrawal.feed(),
             &oleaph_bft::Feed::withdrawn(principal, oleaph_shard::NamespaceId::new(3)),
             "withdrawn"
         );
