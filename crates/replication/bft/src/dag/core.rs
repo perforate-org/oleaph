@@ -37,8 +37,7 @@ use crate::checkpoint::Height;
 use crate::committee::{Change, Division, Domain, Endorsement, Vouchers};
 use crate::dag::Certificate;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel,
-    Payload, Unsound,
+    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload, Unsound,
 };
 use crate::view::{Epoch, Rank, Time};
 
@@ -65,6 +64,7 @@ pub struct Config {
     quota: Quota,
     depth: Depth,
     keep: Keep,
+    cadence: Cadence,
     /// The votes of the epoch before, by which this one's leaders are
     /// picked: none in a shard's first.
     led: Scores,
@@ -80,6 +80,61 @@ enum Keep {
     /// under the leader block that committed the last height its node
     /// saved ([`Depth::keeps`]).
     Needed,
+}
+
+/// How briefly a member waits for what may come at once, and how long
+/// it goes on after its last command before it rests.
+///
+/// None of it bears on what commits, only on when blocks are made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cadence {
+    /// How long it waits for the other leaders of a round once it holds
+    /// a quorum's blocks of the round and one leader's: none, to wait
+    /// for every leader or as long as its timer runs.
+    grace: Option<Duration>,
+    /// How long it holds a block back that would carry nothing while no
+    /// block it holds waits to commit commands: a command given meanwhile
+    /// goes with it, not with the block a round later.
+    hold: Duration,
+    /// How long it goes on making blocks after the last time it held a
+    /// command that did not commit, before it rests: a command given
+    /// meanwhile finds the committee awake.
+    linger: Duration,
+}
+
+impl Cadence {
+    /// Waits for every leader, holds no block back, and rests as soon
+    /// as it may.
+    pub const STRICT: Self = Self {
+        grace: None,
+        hold: Duration::ZERO,
+        linger: Duration::ZERO,
+    };
+
+    /// Waits `grace` for the other leaders once it holds one's block,
+    /// holds an empty block back `hold`, and rests `linger` after its
+    /// last command.
+    #[must_use]
+    pub const fn new(grace: Duration, hold: Duration, linger: Duration) -> Self {
+        Self {
+            grace: Some(grace),
+            hold,
+            linger,
+        }
+    }
+}
+
+impl Default for Cadence {
+    /// A quorum and a leader, then 3 ms for the other leaders; an empty
+    /// block held back 1 ms; at rest half a second after the last
+    /// command.
+    fn default() -> Self {
+        Self::new(
+            Duration::from_millis(3),
+            Duration::from_millis(1),
+            Duration::from_millis(500),
+        )
+    }
 }
 
 /// How many rounds past its last block the others are when a member
@@ -105,6 +160,7 @@ enum Rest {
 impl Config {
     /// Member `node`, which signs with `key`, of the committee of
     /// `vouchers` in `epoch`, whose members lead in turn, one a round.
+    /// It paces itself [`Cadence::STRICT`].
     #[must_use]
     pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
@@ -118,6 +174,7 @@ impl Config {
             quota: Quota::default(),
             depth: Depth::default(),
             keep: Keep::Needed,
+            cadence: Cadence::STRICT,
             led: Scores::default(),
         }
     }
@@ -137,6 +194,23 @@ impl Config {
     #[must_use]
     pub const fn keeping(mut self) -> Self {
         self.keep = Keep::All;
+        self
+    }
+
+    /// The same member, in a committee whose members all lead every
+    /// round, as many as a round has ranks ([`Rank::COUNT`]): in turn,
+    /// a different one at the top each round. Each block of a leader
+    /// is then a leader block, and commits two rounds on.
+    #[must_use]
+    pub fn led_by_all(mut self) -> Self {
+        self.rota = Rota::of_all(self.vouchers.committee().members());
+        self
+    }
+
+    /// The same member, which paces itself as `cadence` says.
+    #[must_use]
+    pub const fn paced(mut self, cadence: Cadence) -> Self {
+        self.cadence = cadence;
         self
     }
 
@@ -212,7 +286,7 @@ impl Config {
     pub fn led_after(mut self, scores: &Scores) -> Self {
         let members = self.vouchers.committee().members();
         let score = |member| scores.of(member);
-        self.rota = Rota::of_the_best(members, score, self.tolerance(), Rank::TOP);
+        self.rota = self.rota.of_the_best(members, score, self.tolerance());
         self.led = scores.clone();
         self
     }
@@ -265,34 +339,62 @@ pub enum Unfit {
     Refused(#[from] Refusal),
 }
 
-/// A wait for the leaders of a round.
+/// A wait for the leaders of a round, or a brief one before the block
+/// after them.
 ///
-/// A wait that runs out makes the next one longer: leaders that are
-/// slow, not silent, are then waited for long enough, and their slots
-/// commit again. A slot that commits makes the waits that ran out
-/// before it count no more.
+/// A wait for leaders that runs out makes the next one longer: leaders
+/// that are slow, not silent, are then waited for long enough, and
+/// their slots commit again. A slot that commits makes the waits that
+/// ran out before it count no more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wait {
     round: Round,
     /// How many waits ran out for rounds after the last a slot of
     /// which committed.
     lapses: u32,
+    patience: Patience,
+}
+
+/// How long a [`Wait`] lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Patience {
+    /// As long as its node waits for leaders.
+    Leaders,
+    /// This long, whatever its node's wait for leaders: for the last of
+    /// a round's leaders once a quorum's blocks and one leader's came,
+    /// or for a command to go with a block that would carry none
+    /// ([`Cadence`]).
+    Brief(Duration),
 }
 
 impl Wait {
-    /// The round whose leaders it is for.
+    /// The round whose leaders it is for, or after which the block is
+    /// held back.
     #[must_use]
     pub const fn round(self) -> Round {
         self.round
     }
 
-    /// How long it lasts: `first`, twice as long for each wait that ran
-    /// out for a round after the last a slot of which committed, and
-    /// `most` at most.
+    /// How long it lasts, in kind.
+    #[must_use]
+    pub const fn patience(self) -> Patience {
+        self.patience
+    }
+
+    /// How long it lasts: a brief wait as long as it says, and one for
+    /// leaders `first`, twice as long for each wait that ran out for a
+    /// round after the last a slot of which committed, and `most` at
+    /// most.
     #[must_use]
     pub fn lasts(self, first: Duration, most: Duration) -> Duration {
-        let times = 1_u32.checked_shl(self.lapses).unwrap_or(u32::MAX);
-        first.saturating_mul(times).min(most)
+        match self.patience {
+            Patience::Brief(brief) => brief,
+            Patience::Leaders => {
+                let times = 1_u32.checked_shl(self.lapses).unwrap_or(u32::MAX);
+                first.saturating_mul(times).min(most)
+            }
+        }
     }
 }
 
@@ -395,6 +497,15 @@ impl Step {
     }
 }
 
+/// Whether a member need wait no more for a round's leaders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Led {
+    Yes,
+    /// Not until it has waited this long more.
+    After(Duration),
+    No,
+}
+
 /// Whether a member has made a block since it started or last rested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wake {
@@ -426,6 +537,12 @@ pub struct Core {
     /// The rounds whose leaders it waited for in vain, after the last
     /// round a slot of which committed.
     lapsed: BTreeSet<Round>,
+    /// The rounds it waits briefly after, before its next block.
+    brief: BTreeSet<Round>,
+    /// The rounds up to this one it has waited briefly after.
+    hurried: Round,
+    /// The last time it held a command that did not commit.
+    busy: Time,
     /// The first round with a slot it has not given the decision of,
     /// and how many of that round's slots it has given.
     open: (Round, usize),
@@ -481,6 +598,9 @@ impl Core {
             first: BTreeMap::new(),
             expired: Round::FIRST,
             lapsed: BTreeSet::new(),
+            brief: BTreeSet::new(),
+            hurried: Round::FIRST,
+            busy: Time::ZERO,
             open: (Round::new(1), 0),
             ledger,
             base: None,
@@ -742,7 +862,10 @@ impl Core {
             }
             Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
             Event::Expired(round) => {
-                if self.expired.lt(&round) {
+                // A brief wait that ran out is no lapse of the leaders.
+                if self.brief.remove(&round) {
+                    self.hurried = self.hurried.max(round);
+                } else if self.expired.lt(&round) {
                     self.expired = round;
                     let _new = self.lapsed.insert(round);
                 }
@@ -759,8 +882,13 @@ impl Core {
             }
             Event::Saved(height) => step.base = self.rebase(height),
         }
-        self.advance(&mut step);
+        // What it commits first it need not wait for: its next block
+        // holds back only when nothing waits to commit.
         self.decide(&mut step);
+        self.advance(&mut step);
+        if !self.unladen() {
+            self.busy = self.now;
+        }
         step.unshown = self.claims.values().copied().collect();
         step.lacking = self.freight.lacking().collect();
         // A slot that this step commits makes the wait the first again.
@@ -937,16 +1065,62 @@ impl Core {
     }
 
     /// Whether it need wait no more for the leaders of `round`: it holds
-    /// a block of each, or has waited long enough.
-    fn led(&self, round: Round) -> bool {
-        round == Round::FIRST
+    /// a block of each, or has waited long enough; or how briefly it
+    /// waits yet, holding one's.
+    fn led(&self, round: Round) -> Led {
+        let rota = &self.config.rota;
+        let leaders = rota
+            .ranks()
+            .filter_map(|rank| rota.leader(Slot::new(round, rank)));
+        let (held, lacked): (Vec<NodeId>, Vec<NodeId>) =
+            leaders.partition(|leader| self.first.contains_key(&(round, *leader)));
+        if round == Round::FIRST
             || self.expired >= round
-            || self.config.rota.ranks().all(|rank| {
-                self.config
-                    .rota
-                    .leader(Slot::new(round, rank))
-                    .is_none_or(|leader| self.first.contains_key(&(round, leader)))
+            || self.hurried >= round
+            || lacked.is_empty()
+        {
+            return Led::Yes;
+        }
+        match self.config.cadence.grace {
+            Some(grace) if !held.is_empty() => Led::After(grace),
+            _ => Led::No,
+        }
+    }
+
+    /// Whether it holds no command, and no block it holds waits to
+    /// commit any.
+    fn unladen(&self) -> bool {
+        self.pending.is_empty() && self.freight.idle() && self.drain.unladen()
+    }
+
+    /// What its last block says it has applied: nothing, its first.
+    fn said(&self) -> Attested {
+        self.blocks
+            .get(&self.own)
+            .map(Block::header)
+            .map_or(Attested::NONE, |own| {
+                Attested::new(own.latest_applied(), own.pinned_applied())
             })
+    }
+
+    /// How long it holds back the block after `round`, which would carry
+    /// nothing, for a command to go with it: not if it was at rest, as
+    /// its first block after carries none anyway, nor if the block says
+    /// a ledger its last did not, which makes a certificate.
+    fn held_back(&self, round: Round) -> Option<Duration> {
+        let hold = self.config.cadence.hold;
+        let empty = self.wake == Wake::Awake && self.unladen() && self.said() == self.attested;
+        (!hold.is_zero() && self.hurried < round && empty).then_some(hold)
+    }
+
+    /// Waits briefly after `round`, for `brief`.
+    fn wait_briefly(&mut self, round: Round, brief: Duration, step: &mut Step) {
+        let _new = self.brief.insert(round);
+        step.timer = Some(Wait {
+            round,
+            lapses: self.lapses(),
+            patience: Patience::Brief(brief),
+        });
     }
 
     /// How many waits ran out for rounds after the last a slot of which
@@ -964,16 +1138,11 @@ impl Core {
     /// word a member could stop on that of a faulty one whose block
     /// others lack, and they would miss its word for theirs.
     fn idle(&self) -> bool {
-        // Its first block says it applied nothing.
-        let (ledger, pinned) = self
-            .blocks
-            .get(&self.own)
-            .map(Block::header)
-            .map_or((Applied::NONE, Applied::NONE), |own| {
-                (own.latest_applied(), own.pinned_applied())
-            });
-        let said = Attested::new(ledger, pinned);
+        let said = self.said();
+        let ledger = said.latest();
+        let rested = self.busy.after(self.config.cadence.linger);
         self.config.rest == Rest::Idle
+            && self.now >= rested
             && !self.ledger.opens()
             && self.pending.is_empty()
             && self.freight.idle()
@@ -1011,13 +1180,26 @@ impl Core {
             let Some(before) = rules.round().before() else {
                 return;
             };
-            if !self.led(before) {
-                step.timer = Some(Wait {
-                    round: before,
-                    lapses: self.lapses(),
-                });
+            match self.led(before) {
+                Led::Yes => {}
+                Led::After(grace) => {
+                    self.wait_briefly(before, grace, step);
+                    return;
+                }
+                Led::No => {
+                    step.timer = Some(Wait {
+                        round: before,
+                        lapses: self.lapses(),
+                        patience: Patience::Leaders,
+                    });
+                    return;
+                }
+            }
+            if let Some(hold) = self.held_back(before) {
+                self.wait_briefly(before, hold, step);
                 return;
             }
+            self.brief = self.brief.split_off(&rules.round());
             let block = self.sign(&rules);
             let read = block.rules();
             let id = block.header().id();
@@ -1050,10 +1232,7 @@ impl Core {
     /// its committee has made the first height of its epoch.
     fn spent(&mut self, step: &mut Step) -> bool {
         self.decide(step);
-        self.pending.is_empty()
-            && self.freight.idle()
-            && self.drain.unladen()
-            && !self.ledger.opens()
+        self.unladen() && !self.ledger.opens()
     }
 
     /// The block of `rules`, dated and signed, with the commands that
