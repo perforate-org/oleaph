@@ -287,3 +287,16 @@ async fn bad_requests_answer_why() {
     assert_eq!(replies[5]["error"]["data"]["requested"], "1900-01-01");
     assert_eq!(replies[5]["error"]["data"]["supported"][0], "2026-07-28");
 }
+
+#[tokio::test]
+async fn a_line_that_is_not_json_answers_a_parse_error() {
+    let held = Held::default();
+    let mut output = Vec::new();
+    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(&held), NamespaceId::DEFAULT);
+    oleaph_mcp::serve(served, b"{not json\n".as_slice(), &mut output)
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(reply["error"]["code"], -32_700);
+    assert_eq!(reply["id"], Value::Null);
+}
