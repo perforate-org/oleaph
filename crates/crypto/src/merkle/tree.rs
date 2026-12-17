@@ -5,6 +5,11 @@
 //! it holds keys (`a`, `aa`, `aaa`, ...), and anyone allowed to write
 //! chooses the keys, so nothing here recurses: nodes live in one arena
 //! and every walk keeps its own path.
+//!
+//! A tree can [`Tree::seal`] what it holds: the nodes the seal names are
+//! never changed again, and a write copies the ones on its path instead.
+//! Nodes a write replaced stay until [`Tree::release`] lets every seal
+//! that could name them go.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -16,6 +21,9 @@ use crate::merkle::{Digest, empty, fork, leaf};
 
 /// Where a node is in the arena.
 type Index = usize;
+
+/// The count of seals before a node was made, or a write replaced it.
+type Generation = u64;
 
 #[derive(Debug, Clone)]
 enum Node {
@@ -48,10 +56,36 @@ impl Node {
 /// named all together by [`Tree::root`].
 #[derive(Debug, Clone, Default)]
 pub struct Tree {
-    nodes: Vec<Option<Node>>,
+    /// Each node, with the generation that made it.
+    nodes: Vec<Option<(Generation, Node)>>,
     vacant: Vec<Index>,
     root: Option<Index>,
     len: usize,
+    /// The generation writes make nodes in now: as many as there were
+    /// seals.
+    generation: Generation,
+    /// The first generation whose seal may still be read.
+    kept: Generation,
+    /// Nodes a seal names that writes replaced since, with the
+    /// generation that replaced each: the seals before it name them.
+    retired: Vec<(Generation, Index)>,
+}
+
+/// What a tree held when it was sealed: read it with [`Tree::witness_at`]
+/// until [`Tree::release`] lets it go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sealed {
+    generation: Generation,
+    root: Option<Index>,
+    hash: Digest,
+}
+
+impl Sealed {
+    /// The root of what the tree held.
+    #[must_use]
+    pub const fn root(&self) -> Digest {
+        self.hash
+    }
 }
 
 impl Tree {
@@ -63,7 +97,50 @@ impl Tree {
             vacant: Vec::new(),
             root: None,
             len: 0,
+            generation: 0,
+            kept: 0,
+            retired: Vec::new(),
         }
+    }
+
+    /// Keeps what it holds now readable, however it changes after: until
+    /// [`Tree::release`] lets this seal go.
+    pub fn seal(&mut self) -> Sealed {
+        let sealed = Sealed {
+            generation: self.generation,
+            root: self.root,
+            hash: self.root(),
+        };
+        self.generation = self.generation.saturating_add(1);
+        sealed
+    }
+
+    /// Lets every seal before `sealed` go: the nodes only they named are
+    /// made again.
+    pub fn release(&mut self, sealed: &Sealed) {
+        self.kept = self.kept.max(sealed.generation);
+        let kept = self.kept;
+        let (free, retired) = std::mem::take(&mut self.retired)
+            .into_iter()
+            .partition(|(replaced, _)| *replaced <= kept);
+        self.retired = retired;
+        let free: Vec<(Generation, Index)> = free;
+        for (_, index) in free {
+            self.vacate(index);
+        }
+    }
+
+    /// The witness [`Tree::witness`] would have given when it was
+    /// `sealed`, unless [`Tree::release`] let that seal go.
+    #[must_use]
+    pub fn witness_at(
+        &self,
+        sealed: &Sealed,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Option<Witness> {
+        (self.kept..self.generation)
+            .contains(&sealed.generation)
+            .then(|| self.witness_from(sealed.root, sealed.hash, range))
     }
 
     /// How many keys it holds.
@@ -123,12 +200,22 @@ impl Tree {
     /// either side, and the hashes of everything else.
     #[must_use]
     pub fn witness(&self, range: (Bound<&[u8]>, Bound<&[u8]>)) -> Witness {
-        let Some(root) = self.root else {
+        self.witness_from(self.root, self.root(), range)
+    }
+
+    /// [`Tree::witness`] of the tree under `root`, whose hash is `hash`.
+    fn witness_from(
+        &self,
+        root: Option<Index>,
+        hash: Digest,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Witness {
+        let Some(root) = root else {
             return Witness::new(vec![Item::Empty]);
         };
         let span = crate::merkle::witness::Span::new(range);
         if span.is_empty() {
-            return Witness::new(vec![Item::Pruned(self.root())]);
+            return Witness::new(vec![Item::Pruned(hash)]);
         }
         let shown = Shown {
             below: self.nearest(root, |key| span.is_below(key), Side::Right),
@@ -221,11 +308,52 @@ impl Tree {
     }
 
     fn node(&self, index: Index) -> Option<&Node> {
-        self.nodes.get(index)?.as_ref()
+        self.nodes.get(index)?.as_ref().map(|(_, node)| node)
     }
 
+    /// The node at `index`, to change: only one no seal names.
     fn slot(&mut self, index: Index) -> Option<&mut Node> {
-        self.nodes.get_mut(index)?.as_mut()
+        let generation = self.generation;
+        self.nodes
+            .get_mut(index)?
+            .as_mut()
+            .filter(|(made, _)| *made == generation)
+            .map(|(_, node)| node)
+    }
+
+    /// The node at `index` as one a write may change: itself, or a copy
+    /// where a seal names it, which replaces it from now on.
+    fn owned(&mut self, index: Index) -> Option<Index> {
+        let (made, node) = self.nodes.get(index)?.as_ref()?;
+        if *made == self.generation {
+            return Some(index);
+        }
+        let copy = node.clone();
+        self.retired.push((self.generation, index));
+        Some(self.put(copy))
+    }
+
+    /// Makes the branches on `path`, from the root down, nodes a write
+    /// may change: copies where a seal names them, each hung where the one
+    /// it copies was.
+    fn own(&mut self, path: &mut [(Index, Side)]) -> Option<()> {
+        let mut above: Option<(Index, Side)> = None;
+        for step in path.iter_mut() {
+            let (index, went) = *step;
+            *step = (self.own_below(above, index)?, went);
+            above = Some(*step);
+        }
+        Some(())
+    }
+
+    /// Makes `node`, which hangs on `above`'s side or is the root, a node a
+    /// write may change, as [`Tree::own`] does: gives where it is then.
+    fn own_below(&mut self, above: Option<(Index, Side)>, node: Index) -> Option<Index> {
+        let mine = self.owned(node)?;
+        if mine != node {
+            self.link(above, mine);
+        }
+        Some(mine)
     }
 
     fn key(&self, index: Index) -> Option<&[u8]> {
@@ -329,17 +457,32 @@ impl Tree {
     }
 
     fn put(&mut self, node: Node) -> Index {
+        let made = Some((self.generation, node));
         if let Some(index) = self.vacant.pop()
             && let Some(slot) = self.nodes.get_mut(index)
         {
-            *slot = Some(node);
+            *slot = made;
             return index;
         }
-        self.nodes.push(Some(node));
+        self.nodes.push(made);
         self.nodes.len().saturating_sub(1)
     }
 
+    /// Takes a node out: at once, unless a seal names it.
     fn free(&mut self, index: Index) {
+        let sealed = self
+            .nodes
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|(made, _)| *made != self.generation);
+        if sealed {
+            self.retired.push((self.generation, index));
+        } else {
+            self.vacate(index);
+        }
+    }
+
+    fn vacate(&mut self, index: Index) {
         if let Some(slot) = self.nodes.get_mut(index)
             && slot.take().is_some()
         {
@@ -371,15 +514,18 @@ impl Batch<'_> {
             self.tree.len = 1;
             return None;
         };
-        let Node::Leaf {
-            key: held,
-            digest: old,
-            hash,
-        } = self.tree.slot(found)?
-        else {
+        let Node::Leaf { key: held, .. } = self.tree.node(found)? else {
             return None;
         };
         let Some(at) = split(key, held) else {
+            self.tree.own(&mut path)?;
+            let found = self.tree.own_below(path.last().copied(), found)?;
+            let Some(Node::Leaf {
+                digest: old, hash, ..
+            }) = self.tree.slot(found)
+            else {
+                return None;
+            };
             let replaced = *old;
             *old = digest;
             *hash = leaf(key, digest);
@@ -396,6 +542,7 @@ impl Batch<'_> {
             .unwrap_or(path.len());
         let below = path.get(depth).map_or(found, |(index, _)| *index);
         path.truncate(depth);
+        self.tree.own(&mut path)?;
         let added = self.tree.put(Node::Leaf {
             key: key.to_vec(),
             digest,
@@ -435,6 +582,7 @@ impl Batch<'_> {
             Some((parent, went)) => {
                 let sibling = self.tree.child(parent, went.other())?;
                 self.tree.free(parent);
+                self.tree.own(&mut path)?;
                 self.tree.link(path.last().copied(), sibling);
                 self.mark(&path);
             }
@@ -579,6 +727,46 @@ mod tests {
         assert!(tree.nodes.len() <= 3, "{} nodes", tree.nodes.len());
     }
 
+    #[test]
+    fn a_seal_keeps_what_the_tree_held_until_released() {
+        let mut tree = Tree::new();
+        assert_eq!(tree.insert(b"a", digest(1)), None, "new");
+        assert_eq!(tree.insert(b"b", digest(1)), None, "new");
+        let sealed = tree.seal();
+        assert_eq!(sealed.root(), tree.root(), "the root it sealed");
+        assert_eq!(tree.insert(b"a", digest(2)), Some(digest(1)), "replaced");
+        assert_eq!(tree.remove(b"b"), Some(digest(1)), "removed");
+        assert_ne!(tree.root(), sealed.root(), "moved on");
+        let everything = (Bound::Unbounded, Bound::Unbounded);
+        let witness = tree.witness_at(&sealed, everything).unwrap();
+        let shown = witness.verify(sealed.root(), everything).unwrap();
+        let shown: Vec<(&[u8], Digest)> = shown.into_iter().collect();
+        assert_eq!(
+            shown,
+            vec![(b"a".as_slice(), digest(1)), (b"b".as_slice(), digest(1))],
+            "as it was"
+        );
+        let later = tree.seal();
+        tree.release(&later);
+        assert_eq!(tree.witness_at(&sealed, everything), None, "let go");
+        assert!(tree.witness_at(&later, everything).is_some(), "kept");
+        assert_eq!(tree.nodes.iter().flatten().count(), 1, "only `a` left");
+    }
+
+    #[test]
+    fn a_seal_not_made_yet_reads_nothing() {
+        let mut tree = Tree::new();
+        let sealed = tree.seal();
+        let mut other = Tree::new();
+        let everything = (Bound::Unbounded, Bound::Unbounded);
+        assert_eq!(other.witness_at(&sealed, everything), None, "not its seal");
+        let _own = other.seal();
+        assert!(
+            other.witness_at(&sealed, everything).is_some(),
+            "as old as one of its own"
+        );
+    }
+
     proptest! {
         /// Writes made in a batch, on a tree that held some keys, leave
         /// it as the same writes made one by one would: the same root,
@@ -627,6 +815,58 @@ mod tests {
                 shown.map(|shown| shown.into_iter().map(|(key, held)| (key.to_vec(), held)).collect::<Vec<_>>()),
                 Ok(expected)
             );
+        }
+
+        /// Every seal a tree keeps shows what it held then, however it
+        /// changed after, and the nodes of seals let go are made again.
+        #[test]
+        fn seals_show_what_the_tree_held(
+            steps in proptest::collection::vec(writes(), 1..6),
+            kept in 0usize..4,
+            low in proptest::collection::vec(0u8..3, 0..3),
+        ) {
+            let mut tree = Tree::new();
+            let mut model = BTreeMap::new();
+            let mut seals = Vec::new();
+            for step in steps {
+                for (key, content) in step {
+                    if let Some(content) = content {
+                        let _old = tree.insert(&key, digest(content));
+                        let _held = model.insert(key, digest(content));
+                    } else {
+                        let _old = tree.remove(&key);
+                        let _held = model.remove(&key);
+                    }
+                }
+                seals.push((tree.seal(), model.clone()));
+                let past = seals.len().saturating_sub(kept.saturating_add(1));
+                if let Some((oldest, _)) = seals.get(past) {
+                    tree.release(&oldest.clone());
+                    let _gone: Vec<_> = seals.drain(..past).collect();
+                }
+                let range = (Bound::Included(low.as_slice()), Bound::Unbounded);
+                let now = tree.witness(range).verify(tree.root(), range).map(|shown| shown.len());
+                prop_assert_eq!(now, Ok(model.range::<[u8], _>(range).count()));
+                for (sealed, then) in &seals {
+                    prop_assert_eq!(sealed.root(), rebuilt(then).root());
+                    let witness = tree.witness_at(sealed, range).unwrap();
+                    let shown: Vec<(Vec<u8>, Digest)> = witness
+                        .verify(sealed.root(), range)
+                        .unwrap()
+                        .into_iter()
+                        .map(|(key, held)| (key.to_vec(), held))
+                        .collect();
+                    let expected: Vec<(Vec<u8>, Digest)> = then
+                        .range::<[u8], _>(range)
+                        .map(|(key, held)| (key.clone(), *held))
+                        .collect();
+                    prop_assert_eq!(shown, expected);
+                }
+            }
+            let latest = tree.seal();
+            tree.release(&latest);
+            let live = tree.nodes.iter().flatten().count();
+            prop_assert_eq!(live, model.len().saturating_mul(2).saturating_sub(1));
         }
 
         /// A tree holds what a map holds, and its root follows from what

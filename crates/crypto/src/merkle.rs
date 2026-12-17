@@ -38,7 +38,7 @@ mod witness;
 
 use std::fmt;
 
-pub use tree::{Batch, Tree};
+pub use tree::{Batch, Sealed, Tree};
 pub use witness::{Invalid, Witness};
 
 /// A 32-byte hash.
