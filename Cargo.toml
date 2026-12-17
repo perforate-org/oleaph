@@ -56,8 +56,15 @@ oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-infer = { path = "crates/search/infer" }
+oleaph-index = { path = "crates/search/index" }
 # glev's model runtime: the embedding model and its late-interaction head.
 glev-infer = { git = "https://github.com/perforate-org/glev", rev = "12658b23f034e54ef3732cc5db2374c7edd8cd7b", features = ["tokenizer"] }
+# concorde's immutable inverted-index segments, searched with BM25.
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
+# sextant's distance kernels, the same on every target.
+sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
+unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"

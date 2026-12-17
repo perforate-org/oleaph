@@ -1,0 +1,28 @@
+[package]
+name = "oleaph-index"
+description = "The search index an OleaphDB replica keeps beside its key-value state: passages of each document's text, BM25 over them and their embeddings, searched together"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+concorde-rank.workspace = true
+concorde-segment.workspace = true
+oleaph-infer.workspace = true
+oleaph-storage.workspace = true
+serde_json.workspace = true
+sextant-index.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

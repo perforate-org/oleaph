@@ -459,6 +459,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "concorde-index"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+
+[[package]]
+name = "concorde-rank"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+dependencies = [
+ "concorde-index",
+]
+
+[[package]]
+name = "concorde-segment"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/concorde?rev=d6ed20f91e52100baf823476af0a262ff2f88bac#d6ed20f91e52100baf823476af0a262ff2f88bac"
+dependencies = [
+ "concorde-index",
+ "concorde-rank",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2138,6 +2161,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-index"
+version = "0.0.1"
+dependencies = [
+ "concorde-rank",
+ "concorde-segment",
+ "oleaph-infer",
+ "oleaph-storage",
+ "proptest",
+ "serde_json",
+ "sextant-index",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "oleaph-infer"
 version = "0.0.1"
 dependencies = [
@@ -3174,6 +3213,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "sextant-index"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/sextant?rev=cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28#cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28"
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3608,6 +3652,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-normalization-alignments"
@@ -4397,6 +4450,12 @@ dependencies = [
  "hybrid-array",
  "primefield",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "zerocopy"
