@@ -10,7 +10,6 @@ use oleaph_wal::Protection;
 
 use crate::apps::{self, Installing};
 use crate::durability::Durability;
-use crate::error::{MetaError, Result};
 use crate::gateway::Gateway;
 use crate::mix::Mix;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
@@ -19,6 +18,7 @@ use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
 use crate::signing;
+use crate::{MetaError, Result};
 
 /// How many times a transaction that another one overtook is run again.
 const ATTEMPTS: usize = 8;
@@ -455,7 +455,7 @@ mod tests {
     use oleaph_storage::{Abort, TxnId};
 
     use super::{ATTEMPTS, retried};
-    use crate::error::{MetaError, Result};
+    use crate::{MetaError, Result};
 
     fn aborted() -> MetaError {
         let abort = Abort::RolledBack(TxnId::new(1));

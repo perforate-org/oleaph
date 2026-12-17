@@ -10,8 +10,8 @@ use super::{
     Advance, Advanced, Destination, Moves, Moving, NEXT_MOVE, Order, Ordered, Stage, next_move,
 };
 use crate::client::{recorded, retried};
-use crate::error::{MetaError, Result};
-use crate::operator::{Handover, OPERATOR, Operating};
+use crate::moving::operator::{Handover, OPERATOR, Operating};
+use crate::{MetaError, Result};
 
 /// Records `handover` through `meta`, the meta shard's leader.
 ///
@@ -168,7 +168,7 @@ mod tests {
     use super::super::flow::Flushed;
     use super::super::{Destination, Flow, Medium, Move, Moving, Note, Noted, Order, Stage};
     use super::note;
-    use crate::operator::tests::signer;
+    use crate::moving::operator::tests::signer;
 
     /// The meta shard's replica alone, which leads and applies each
     /// transaction's writes as it commits.

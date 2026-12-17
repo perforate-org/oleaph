@@ -22,6 +22,9 @@
 //! other shards, as their members prove where the transaction stands, and
 //! offers the decision again with them.
 
+pub(crate) mod collect;
+pub(crate) mod resolve;
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -33,8 +36,8 @@ use oleaph_storage::{
     Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
 };
 
+use self::resolve::{decide, decision, resolve_expired};
 use crate::remote::{Call, Reply, bounds};
-use crate::resolve::{decide, decision, resolve_expired};
 use crate::shards::{Error, Shards};
 
 /// How long a coordinator means to take over a transaction across shards,

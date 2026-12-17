@@ -24,6 +24,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::ShardState;
 
 use crate::attest::Certificate;
@@ -191,6 +192,11 @@ impl Succession {
         self.change.committee()
     }
 
+    /// Where the members of the committee it starts listen.
+    pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
+        self.change.peers()
+    }
+
     /// The domain the epoch decides in.
     #[must_use]
     pub const fn domain(&self) -> Domain {
@@ -328,6 +334,14 @@ pub(crate) struct Framed<'a> {
     body: &'a [u8],
 }
 
+/// The chunks of `state`, from its head, as
+/// [`ShardState::chunks_after`] cuts them, each cut as it is taken.
+pub(crate) fn cut(state: &ShardState) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
+    state
+        .chunks_after(None)
+        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+}
+
 impl<'a> Framed<'a> {
     /// Frames `chunks`.
     pub(crate) fn frame(chunks: &[Vec<u8>]) -> io::Result<Vec<u8>> {
@@ -404,17 +418,22 @@ pub struct Manifest {
 
 impl Manifest {
     /// The manifest of `state` alone, in its chunks as
-    /// [`ShardState::chunks`] cuts them.
+    /// [`ShardState::chunks_after`] cuts them from its head,
+    /// each hashed as it is cut.
     ///
     /// # Errors
     ///
     /// When a key or value is too long for its length prefix, which a
     /// state that took it in never holds.
     pub fn of(state: &ShardState) -> io::Result<Self> {
-        Ok(Self::over(state.chunks()?.iter().map(Vec::as_slice)))
+        cut(state)
+            .map(|chunk| chunk.map(|bytes| ChunkHash::of(&bytes)))
+            .collect::<io::Result<_>>()
+            .map(Self::named)
     }
 
     /// The manifest of `chunks`, in order.
+    #[cfg(test)]
     pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Self {
         Self::named(chunks.into_iter().map(ChunkHash::of).collect())
     }

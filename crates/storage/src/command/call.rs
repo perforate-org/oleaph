@@ -279,6 +279,15 @@ impl Call {
         &self.callee
     }
 
+    /// The name of the function of its library it calls, if it calls one.
+    #[must_use]
+    pub fn function_name(&self) -> Option<&[u8]> {
+        match &self.callee {
+            Callee::Function(name) => Some(name),
+            Callee::Script | Callee::Wasm(_) => None,
+        }
+    }
+
     /// The name of the Wasm procedure it calls, if it calls one.
     #[must_use]
     pub fn procedure_name(&self) -> Option<&[u8]> {

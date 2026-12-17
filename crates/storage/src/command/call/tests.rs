@@ -269,6 +269,12 @@ fn a_call_of_a_function_names_it() {
     );
     assert_eq!(call.callee().language(), Language::Lua, "a library is Lua");
     assert_eq!(call.procedure_name(), None, "no procedure");
+    assert_eq!(call.function_name(), Some(b"f".as_slice()), "the function");
+    assert_eq!(
+        Call::new(digest(3), Vec::new(), Vec::new()).function_name(),
+        None,
+        "a script calls none"
+    );
 }
 
 #[test]
@@ -414,6 +420,7 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
     interpreting();
     let call = procedure(Some("echo"));
     assert_eq!(call.callee(), &Callee::Wasm(b"p".as_slice().into()));
+    assert_eq!(call.function_name(), None, "a procedure is no function");
     assert_eq!(
         call.callee().language(),
         Language::Wasm,

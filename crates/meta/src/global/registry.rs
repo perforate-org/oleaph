@@ -39,6 +39,8 @@ use oleaph_bft::{
     Height, Listing, Peers, Rejection, Rules, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
+
+use super::whole;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{DualKey, Principal};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
@@ -963,7 +965,7 @@ impl Registry {
     /// withdrawn does not, as the namespace may have changed hands since
     /// it was granted.
     fn feed(&self, kv: &KvState, certificate: &FeedingCertificate) -> Result<WriteBatch, Refusal> {
-        let (shard, feed) = (certificate.feeding().shard(), certificate.feeding().feed());
+        let (shard, feed) = (certificate.shard(), certificate.feed());
         if shard == self.meta {
             return Err(Refusal::Registry);
         }
@@ -1166,17 +1168,6 @@ fn under(prefix: &[u8]) -> Option<Span> {
         None => End::Unbounded,
     };
     Span::new(prefix, end)
-}
-
-/// What `decode` reads of all of `bytes`.
-pub(super) fn whole<T>(
-    bytes: &[u8],
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-) -> Result<T, DecodeError> {
-    let mut reader = Reader::new(bytes);
-    let value = decode(&mut reader)?;
-    reader.finish()?;
-    Ok(value)
 }
 
 /// Reads a namespace's id, as a name's key holds it.

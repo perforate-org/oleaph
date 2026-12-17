@@ -71,19 +71,19 @@ use crate::client::{
     registry, report,
 };
 use crate::durability::Durability;
-use crate::error::{MetaError, Result};
 use crate::gateway::Gateway;
 use crate::mix::Mix;
 #[cfg(doc)]
 use crate::moving::Flushed;
+use crate::moving::operator::{Handover, Operating};
 use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
 use crate::namespace::{Namespace, NamespaceName};
-use crate::operator::{Handover, Operating};
 use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::signing;
+use crate::{MetaError, Result};
 
 const ALLOCATE: u8 = 1;
 const REPORT: u8 = 2;
@@ -1019,14 +1019,14 @@ mod tests {
     use crate::durability::tests::durabilities;
     use crate::gateway::tests::gateways;
     use crate::mix::tests::mixes;
+    use crate::moving::operator::tests::{operator, signer};
+    use crate::moving::operator::{Handover, Operating, Unhanded};
     use crate::moving::tests::stages;
     use crate::moving::{
         Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
         Ordered, Unordered,
     };
     use crate::namespace::tests::{names, namespaces};
-    use crate::operator::tests::{operator, signer};
-    use crate::operator::{Handover, Operating, Unhanded};
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
     use crate::registry::Registry;

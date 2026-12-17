@@ -289,19 +289,18 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
         assert_eq!(keys(&leader).len(), 3);
         // Its load counts the writes it proposed in the second they fell
         // in, which the ten whole seconds before one of these include.
-        let counted = std::time::Instant::now();
-        let busy = [9, 10].into_iter().any(|ahead| {
-            let later = counted.checked_add(Duration::from_secs(ahead)).unwrap();
-            leader.busy(later).rate().bytes() > 0
-        });
-        assert!(busy, "it counts the bytes it wrote");
+        // Ten seconds on, every write fell in the ten whole seconds before.
+        let window = Duration::from_secs(10);
+        SimRuntime::sleep(window).await;
+        assert!(
+            leader.busy().rate().bytes() > 0,
+            "it counts the bytes it wrote"
+        );
         for _ in 0..10 {
             leader.served(oleaph_storage::Reach::of([b"a".as_slice()]).unwrap());
         }
-        let read = [9, 10].into_iter().any(|ahead| {
-            let later = counted.checked_add(Duration::from_secs(ahead)).unwrap();
-            leader.busy(later).rate().reads() > 0
-        });
+        SimRuntime::sleep(window).await;
+        let read = leader.busy().rate().reads() > 0;
         assert!(read, "and the reads it served");
         assert!(leader.is_initialized(), "it committed entries");
         cluster.stop(1, Stop::Cleanly);

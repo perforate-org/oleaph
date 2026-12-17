@@ -12,13 +12,15 @@
 use std::collections::BTreeMap;
 
 use oleaph_codec::DecodeError;
+
+use super::whole;
 use oleaph_crypto::Principal;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, Split};
 
 use super::namespace::Holder;
 use super::region::Region;
 use super::registry::{
-    Standing, name_key, namespace_key, read_id, region_key, shard_key, split_key, whole,
+    Standing, name_key, namespace_key, read_id, region_key, shard_key, split_key,
 };
 use crate::NamespaceName;
 

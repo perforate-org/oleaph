@@ -22,6 +22,17 @@
 //! UTF-8 is shown with its bad bytes replaced. The namespace must be
 //! searchable; `503` says that a shard's leader keeps no index of it.
 //!
+//! A `POST` to a namespace's `_ask` asks the question its body holds, in
+//! UTF-8:
+//!
+//! ```text
+//! POST /<namespace>/_ask
+//! ```
+//!
+//! It answers `200 OK` with `{"answer": "passages", "passages": […]}`, the
+//! hits of a search for the question as above; `answer` says how it was
+//! answered.
+//!
 //! Each `key` and `arg` may repeat, and is percent-decoded into bytes
 //! (`+` stays `+`). A body that is not empty is the last argument. `GET`
 //! is a query: the call may only read, so a node that leads the shard
@@ -59,7 +70,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
-use oleaph_client::{Hit, Search};
+use oleaph_client::{Answered, Hit, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Call, Interpreted};
 use tokio::net::TcpListener;
@@ -95,6 +106,13 @@ pub trait Apps: Send + Sync + 'static {
         namespace: NamespaceId,
         search: Search,
     ) -> impl Future<Output = Result<Vec<Hit>, Error>> + Send;
+
+    /// The answer to `question` from what `namespace` holds.
+    fn ask(
+        &self,
+        namespace: NamespaceId,
+        question: String,
+    ) -> impl Future<Output = Result<Answered, Error>> + Send;
 }
 
 /// Answers the HTTP/1.1 requests of every connection to `listener` with
@@ -142,6 +160,13 @@ async fn called(apps: &impl Apps, asked: Asked) -> Answer {
         },
         Asked::Search { namespace, search } => match apps.namespace(&namespace).await {
             Some(id) => Answer::found(apps.search(id, search).await),
+            None => Answer::unnamed(&namespace),
+        },
+        Asked::Ask {
+            namespace,
+            question,
+        } => match apps.namespace(&namespace).await {
+            Some(id) => Answer::answered(apps.ask(id, question).await),
             None => Answer::unnamed(&namespace),
         },
     }

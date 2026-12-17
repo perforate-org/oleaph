@@ -43,7 +43,7 @@ use tokio::sync::mpsc;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{
-    balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
+    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
@@ -266,29 +266,38 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     server.search_with(&indexes);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
+    // The console reads no line while it waits for a chore's round.
+    let mut awaited = Awaited::Nothing;
     loop {
         let line = tokio::select! {
-            line = lines.next_line() => line?,
+            line = lines.next_line(), if awaited == Awaited::Nothing => line?,
             _ = beats.tick() => {
                 // A beat that failed is made again on the next one.
                 drop(report::heartbeat(&store, &quic, &mut unannounced).await);
+                awaited.ran(Chore::Beat, &mut out).await?;
                 continue;
             }
             _ = keeps.tick() => {
                 keep_namespaces(&store).await;
                 placing.next(&store);
                 flushes.next(&store, &quic).await;
+                awaited.ran(Chore::Keep, &mut out).await?;
                 continue;
             }
-            () = sending.look(&store) => continue,
+            () = sending.look(&store) => {
+                awaited.ran(Chore::Send, &mut out).await?;
+                continue;
+            }
             _ = reaps.tick() => {
                 // A value left unreaped is found again on the next pass.
                 let _proposed = reaping.next(&store).await;
+                awaited.ran(Chore::Reap, &mut out).await?;
                 continue;
             }
             _ = sweeps.tick() => {
                 // A sweep that did not finish is made again on the next one.
                 let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic).await;
+                awaited.ran(Chore::Sweep, &mut out).await?;
                 continue;
             }
             connection = scrapes.accept() => {
@@ -303,6 +312,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
                 // A lead or shard left as it is moves on a later check.
                 let _stepped = balancing.next(&store, &quic, &settings).await;
+                awaited.ran(Chore::Check, &mut out).await?;
                 continue;
             }
             Some(birth) = born.recv() => {
@@ -320,23 +330,28 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 for adoption in &missed {
                     tell(lineage.adopt(adoption, &replicas)).await?;
                 }
+                awaited.ran(Chore::Follow, &mut out).await?;
                 continue;
             }
             _ = replaces.tick() => {
                 endorse_all(&store, &replicas, &quic).await;
+                awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
             _ = indexings.tick() => {
                 // One round at a time: embedding may take longer than a tick.
                 if indexing.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                    awaited.ran(Chore::Index, &mut out).await?;
                     let indexes = indexes.clone();
                     let held = store.replicas();
                     indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                    awaited.began(Chore::Index);
                 }
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {
                 unrecorded = Box::pin(record(&store, &quic, unrecorded)).await?;
+                awaited.ran(Chore::Record, &mut out).await?;
                 continue;
             }
         };
@@ -344,15 +359,60 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             break;
         };
         match execute((&store, &indexes), &replicas.all(), &quic, &caller, &line).await {
-            Reply::Show(text) => {
-                out.write_all(text.as_bytes()).await?;
-                out.write_all(b"\n").await?;
+            Reply::Show(text) => say(&mut out, &text).await?,
+            // Charters left to record are all recorded: no round comes.
+            Reply::After(Chore::Record) if unrecorded.is_empty() => {
+                say(&mut out, "ok: nothing to record").await?;
             }
+            Reply::After(chore) => awaited = Awaited::Next(chore),
             Reply::Quit => break,
         }
     }
     store.shutdown()?;
     Ok(())
+}
+
+/// Writes `text` as a line of the console's.
+async fn say(out: &mut tokio::io::Stdout, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes()).await?;
+    out.write_all(b"\n").await
+}
+
+/// What the console waits for before it reads its next line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    /// Nothing: it reads on.
+    Nothing,
+    /// The next round of a chore to begin and end.
+    Next(Chore),
+    /// The end of a round of a chore that began since it asked.
+    Begun(Chore),
+}
+
+impl Awaited {
+    /// Notes that a round of `chore` began: one the console awaits the
+    /// end of, if it awaits the next.
+    fn began(&mut self, chore: Chore) {
+        if *self == Self::Next(chore) {
+            *self = Self::Begun(chore);
+        }
+    }
+
+    /// Notes that a round of `chore` ran to its end, and says so on the
+    /// console if it awaited one. A chore whose rounds run elsewhere says
+    /// when one began, and this ends only that round.
+    async fn ran(&mut self, chore: Chore, out: &mut tokio::io::Stdout) -> io::Result<()> {
+        let ended = match *self {
+            Self::Begun(begun) => begun == chore,
+            Self::Next(next) => next == chore && chore != Chore::Index,
+            Self::Nothing => false,
+        };
+        if ended {
+            *self = Self::Nothing;
+            say(out, &format!("ok: {chore} ran")).await?;
+        }
+        Ok(())
+    }
 }
 
 /// What keeps a node serving: peers and clients over QUIC, and Redis

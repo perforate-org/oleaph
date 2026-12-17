@@ -25,7 +25,8 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::Meta;
 use oleaph_net::{Leading, Quic, Steer, Steered, Store, leading};
 use oleaph_raft::NodeId;
-use oleaph_shard::{Rate, ShardId};
+use oleaph_raft::Rate;
+use oleaph_shard::ShardId;
 
 use crate::args::{Heat, Settings};
 use crate::chores::split;
@@ -126,7 +127,7 @@ impl Balancing {
             .collect();
         let now = Instant::now();
         let peers = store.inbox().memberships().nodes();
-        let mut busy = BTreeMap::from([(me, leading(store.replicas(), now))]);
+        let mut busy = BTreeMap::from([(me, leading(store.replicas()))]);
         for (node, peer) in peers.iter().filter(|(node, _)| **node != me) {
             // A node that does not answer is left out of this round.
             if let Ok(Steered::Leading(leading)) = ask.steer(*node, peer, &Steer::Busy).await {

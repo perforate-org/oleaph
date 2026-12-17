@@ -75,7 +75,7 @@ impl Gateway {
         let id = key.strip_prefix(GATEWAYS).ok_or(DecodeError::Invalid)?;
         let id: [u8; 8] = id.try_into().map_err(|_| DecodeError::Invalid)?;
         let mut reader = Reader::new(value);
-        let addr = reader.addr()?;
+        let addr = reader.read::<SocketAddr>()?;
         reader.finish()?;
         Ok(Self::new(NodeId::new(u64::from_be_bytes(id)), addr))
     }
@@ -89,7 +89,7 @@ impl Gateway {
     /// Reads what [`Gateway::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let node = NodeId::new(reader.read()?);
-        Ok(Self::new(node, reader.addr()?))
+        Ok(Self::new(node, reader.read::<SocketAddr>()?))
     }
 }
 

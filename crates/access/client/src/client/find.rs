@@ -80,7 +80,7 @@ impl Global {
         let (epoch, vouchers) = Succession::chain(&self.vouchers, self.epoch, successions).ok()?;
         let mut peers = self.peers.clone();
         for succession in successions {
-            peers.extend(succession.change().peers());
+            peers.extend(succession.peers());
         }
         let followed = Self {
             shard: self.shard,
@@ -563,8 +563,8 @@ mod tests {
         assert_eq!(client.locate(ledger, b"k"), Some(shard), "to its shard");
         assert_eq!(client.assurance(ledger), Some(Assurance::Bft), "BFT");
         assert_eq!(
-            client.known.lock().committees.get(&shard),
-            Some(&(11..=14).map(NodeId::new).collect()),
+            client.committee(shard),
+            Some((11..=14).map(NodeId::new).collect()),
             "its committee"
         );
         assert!(
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(split_client.locate(ledger, b"z"), Some(right), "after");
         assert_eq!(split_client.locate(ledger, b"a"), Some(shard), "the left");
         assert!(
-            split_client.known.lock().committees.contains_key(&right),
+            split_client.committee(right).is_some(),
             "the new shard's committee"
         );
         let other = Shard::whole(NamespaceId::new(6), shard);

@@ -4,7 +4,8 @@ use oleaph_net::Leading;
 use oleaph_raft::NodeId;
 use std::num::NonZeroU64;
 
-use oleaph_shard::{Rate, ShardId};
+use oleaph_raft::Rate;
+use oleaph_shard::ShardId;
 
 use super::{Cut, Move, Step, closest, plan};
 use crate::args::Heat;

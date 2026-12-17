@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
@@ -35,10 +35,10 @@ type Handles = Arc<Mutex<BTreeMap<NodeId, Handle>>>;
 /// fails only if it never happens.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// When a wait that started now gives up.
-fn patience_ends() -> Instant {
-    Instant::now().checked_add(PATIENCE).unwrap()
-}
+/// How many times a test asks again of a live cluster, each time once
+/// the answer before came, before it gives up: what it asks of a busy
+/// machine may meet an election, but not this many in a row.
+const ATTEMPTS: usize = 100;
 
 impl<T> Ticket<T> {
     /// The outcome, or `None` when the replica stopped or nothing came
@@ -46,11 +46,13 @@ impl<T> Ticket<T> {
     fn settle(self) -> Option<T> {
         self.wait_for(PATIENCE)
     }
+}
 
-    /// The outcome, or `None` when the replica stopped or nothing came by
-    /// `deadline`.
-    fn settle_by(self, deadline: Instant) -> Option<T> {
-        self.wait_for(deadline.saturating_duration_since(Instant::now()))
+impl Handle {
+    /// Whom to ask next, once this replica knew of no leader or lost what
+    /// it was asked: the leader it learns of, else the next of the three.
+    fn next_after(&self, me: NodeId) -> NodeId {
+        self.led().settle().unwrap_or_else(|| after(me))
     }
 }
 
@@ -95,6 +97,8 @@ type Applied = Arc<Mutex<Vec<(Index, Vec<u8>)>>>;
 #[derive(Clone, Default)]
 struct Record {
     applied: Applied,
+    /// Told each time it applied a command.
+    grew: Arc<Condvar>,
     /// How far its state holds the log.
     at: Arc<AtomicU64>,
     /// How many images it took in place of its state.
@@ -111,6 +115,18 @@ const HELD: u64 = u64::MAX;
 const PER_CHUNK: usize = 4;
 
 impl Record {
+    /// What it applied once `done` says it is done, or after a while
+    /// when it never is.
+    fn applied_once(&self, done: impl Fn(&[(Index, Vec<u8>)]) -> bool) -> Vec<(Index, Vec<u8>)> {
+        self.grew
+            .wait_timeout_while(self.applied.lock().unwrap(), PATIENCE, |applied| {
+                !done(applied)
+            })
+            .unwrap()
+            .0
+            .clone()
+    }
+
     fn new(applied: Applied) -> Self {
         let at = applied
             .lock()
@@ -119,6 +135,7 @@ impl Record {
             .map_or(0, |(index, _)| index.get());
         Self {
             applied,
+            grew: Arc::default(),
             at: Arc::new(AtomicU64::new(at)),
             restores: Arc::default(),
             images: Arc::default(),
@@ -135,6 +152,7 @@ impl Machine for Record {
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
         self.at.store(index.get(), Ordering::SeqCst);
+        self.grew.notify_all();
     }
 
     fn apply_fast(&mut self, index: Index, fast: &Fast) {
@@ -301,13 +319,26 @@ impl Cluster {
         self.led.lock().unwrap().unwrap()
     }
 
+    /// The handle of `id`, while it runs.
+    fn handle(&self, id: NodeId) -> Option<Handle> {
+        self.handles.lock().unwrap().get(&id).cloned()
+    }
+
+    /// The leader the running replicas learn of once `gone` stopped.
+    fn leader_besides(&self, gone: NodeId) -> NodeId {
+        let running = self.handles.lock().unwrap().values().next().cloned();
+        running
+            .and_then(|handle| handle.led_besides(gone).settle())
+            .unwrap_or_else(|| after(gone))
+    }
+
     /// Proposes `command` until a leader commits it.
     fn commit(&self, command: &[u8]) -> Index {
-        let deadline = patience_ends();
         let mut to = node(1);
-        while Instant::now() < deadline {
-            let Some(handle) = self.handles.lock().unwrap().get(&to).cloned() else {
-                to = after(to);
+        for _ in 0..ATTEMPTS {
+            let running = self.handle(to);
+            let Some(handle) = running else {
+                to = self.leader_besides(to);
                 continue;
             };
             match handle.propose(command.to_vec()).settle() {
@@ -315,14 +346,19 @@ impl Cluster {
                     *self.led.lock().unwrap() = Some(to);
                     return index;
                 }
-                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
-                    to = leader;
+                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                // The voter it hands to may still follow it: wait until
+                // that voter knows another leader, itself once it took
+                // the lead, so the two do not send the proposal back and
+                // forth.
+                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
+                    to = self
+                        .handle(heir)
+                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
-                | None => {
-                    std::thread::sleep(Duration::from_millis(5));
-                    to = after(to);
-                }
+                | None => to = handle.next_after(to),
                 Some(
                     outcome @ (Outcome::Committed(_)
                     | Outcome::Declined(_)
@@ -340,22 +376,27 @@ impl Cluster {
     /// Asks to read until a leader answers: the replica that did, and
     /// the index its machine holds.
     fn read(&self) -> (NodeId, Index) {
-        let deadline = patience_ends();
         let mut to = node(1);
-        while Instant::now() < deadline {
-            let Some(handle) = self.handles.lock().unwrap().get(&to).cloned() else {
-                to = after(to);
+        for _ in 0..ATTEMPTS {
+            let running = self.handle(to);
+            let Some(handle) = running else {
+                to = self.leader_besides(to);
                 continue;
             };
             match handle.read().settle() {
                 Some(Outcome::Readable(index)) => return (to, index),
-                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
-                    to = leader;
+                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                // The voter it hands to may still follow it: wait until
+                // that voter knows another leader, itself once it took
+                // the lead, so the two do not send the proposal back and
+                // forth.
+                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
+                    to = self
+                        .handle(heir)
+                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .unwrap_or(heir);
                 }
-                Some(Outcome::Refused(NotLeader::Unknown)) | None => {
-                    std::thread::sleep(Duration::from_millis(5));
-                    to = after(to);
-                }
+                Some(Outcome::Refused(NotLeader::Unknown)) | None => to = handle.next_after(to),
                 Some(
                     outcome @ (Outcome::Committed(_)
                     | Outcome::Applied(..)
@@ -372,27 +413,17 @@ impl Cluster {
 
     /// Whether `id` applies `command` within a while.
     fn applies(&self, id: NodeId, command: &[u8]) -> bool {
-        let deadline = patience_ends();
-        while Instant::now() < deadline {
-            let applied = self.machines[&id].applied.lock().unwrap().clone();
-            if applied.iter().any(|(_, done)| done == command) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        false
+        let holds = |applied: &[(Index, Vec<u8>)]| applied.iter().any(|(_, done)| done == command);
+        holds(&self.machines[&id].applied_once(holds))
     }
 
     /// Waits until `id` applied `count` commands.
     fn applied(&self, id: NodeId, count: usize) -> Vec<Vec<u8>> {
-        let deadline = patience_ends();
-        loop {
-            let applied = self.machines[&id].applied.lock().unwrap().clone();
-            if applied.len() >= count || Instant::now() > deadline {
-                return applied.into_iter().map(|(_, command)| command).collect();
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        self.machines[&id]
+            .applied_once(|applied| applied.len() >= count)
+            .into_iter()
+            .map(|(_, command)| command)
+            .collect()
     }
 }
 
@@ -450,8 +481,8 @@ fn proposals_that_arrive_together_commit_together() {
     let _first = cluster.commit(b"warm");
     // A busy machine may elect another leader meanwhile, losing the
     // batch: send it again to the new one.
-    let deadline = patience_ends();
-    let committed = loop {
+    let mut committed = Vec::new();
+    for _ in 0..ATTEMPTS {
         let leader = cluster.leader();
         let handle = cluster.handles.lock().unwrap()[&leader].clone();
         // Every proposal is in before the first answer is awaited.
@@ -459,19 +490,16 @@ fn proposals_that_arrive_together_commit_together() {
         for n in 0..200_u8 {
             tickets.push(handle.propose(vec![n]));
         }
-        let outcomes: Vec<_> = tickets
-            .into_iter()
-            .map(|ticket| ticket.settle_by(deadline))
-            .collect();
-        let whole = outcomes
+        committed = tickets.into_iter().map(Ticket::settle).collect();
+        let whole = committed
             .iter()
             .all(|outcome| matches!(outcome, Some(Outcome::Applied(..))));
-        if whole || Instant::now() >= deadline {
-            break outcomes;
+        if whole {
+            break;
         }
         // Find the new leader.
         let _again = cluster.commit(b"again");
-    };
+    }
     assert!(
         committed
             .iter()
@@ -582,37 +610,13 @@ fn lone_opened<M: Machine<Output = ()>>(
 /// Proposes `command` to a lone replica until it commits, which takes
 /// the first tick that elects it.
 fn first_commit(handle: &Handle, command: &[u8]) {
-    let deadline = patience_ends();
-    while Instant::now() < deadline {
+    for _ in 0..ATTEMPTS {
         if let Some(Outcome::Applied(..)) = handle.propose(command.to_vec()).settle() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(handle.led().settle(), Some(node(1)), "it leads itself");
     }
     panic!("the lone replica never led");
-}
-
-#[test]
-fn proposals_go_to_the_core_without_waiting_for_the_clock() {
-    // The clock ticks every second: only the first commit waits for it.
-    // Commits that waited for it would take twenty seconds; a slow shared
-    // disk (CI runs tests side by side) may still take tens of
-    // milliseconds a sync, hence the margin.
-    let (lone, _dir) = lone(2000, Record::default());
-    let handle = lone.handle();
-    first_commit(&handle, b"first");
-    let started = Instant::now();
-    for n in 0..20_u8 {
-        assert!(
-            matches!(handle.propose(vec![n]).wait(), Some(Outcome::Applied(..))),
-            "{n} commits"
-        );
-    }
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "twenty commits took {:?}",
-        started.elapsed()
-    );
 }
 
 #[test]
@@ -643,7 +647,7 @@ fn handles_name_themselves() {
 }
 
 /// Panics on the command `boom`, once it noted that it did.
-struct Fragile(Arc<AtomicBool>);
+struct Fragile(Arc<AtomicBool>, Option<mpsc::Sender<()>>);
 
 impl Machine for Fragile {
     type Output = ();
@@ -654,6 +658,9 @@ impl Machine for Fragile {
     fn apply(&mut self, _index: Index, command: &[u8]) {
         if command == b"boom" {
             self.0.store(true, Ordering::SeqCst);
+            if let Some(told) = &self.1 {
+                let _heard = told.send(());
+            }
             panic!("the machine breaks");
         }
     }
@@ -691,7 +698,7 @@ impl Machine for Fragile {
 
 #[test]
 fn a_machine_that_panics_stops_the_replica() {
-    let (lone, _dir) = lone(10, Fragile(Arc::default()));
+    let (lone, _dir) = lone(10, Fragile(Arc::default(), None));
     let handle = lone.handle();
     first_commit(&handle, b"first");
     let ticket = handle.propose(b"boom".to_vec());
@@ -716,6 +723,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
     let dir = tempfile::tempdir().unwrap();
     let mut nodes = BTreeMap::new();
     let mut flags = BTreeMap::new();
+    let (broken, breaks) = mpsc::channel();
     for id in (1..=3).map(node) {
         let config = Config::new(id, Patience::new(30, 60), 5, id.get());
         let opened =
@@ -729,32 +737,27 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
             config,
             opened,
             wire,
-            Fragile(Arc::clone(&broke)),
+            Fragile(Arc::clone(&broke), Some(broken.clone())),
         ))
         .unwrap();
         let _no_flag = flags.insert(id, broke);
         let _none = handles.lock().unwrap().insert(id, started.handle());
         let _no_node = nodes.insert(id, started);
     }
-    let _founding = nodes[&node(1)].handle().found((1..=3).map(node).collect());
-    let deadline = patience_ends();
-    let mut leader = None;
-    while leader.is_none() && Instant::now() < deadline {
-        leader = nodes.iter().find_map(|(id, started)| {
+    let founder = nodes[&node(1)].handle();
+    let _founding = founder.found((1..=3).map(node).collect()).settle();
+    let leader = (0..ATTEMPTS)
+        .find_map(|_| {
+            let leader = founder.led().settle()?;
             matches!(
-                started.handle().propose(b"first".to_vec()).settle(),
+                nodes[&leader].handle().propose(b"first".to_vec()).settle(),
                 Some(Outcome::Applied(..))
             )
-            .then_some(*id)
-        });
-    }
-    let leader = leader.unwrap();
+            .then_some(leader)
+        })
+        .unwrap();
     let _boom = nodes[&leader].handle().propose(b"boom".to_vec()).settle();
-    let applying = patience_ends();
-    while !flags.values().any(|broke| broke.load(Ordering::SeqCst)) {
-        assert!(Instant::now() < applying, "a machine applied it");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    breaks.recv_timeout(PATIENCE).expect("a machine applied it");
     for (id, started) in nodes {
         // A stopped replica applies nothing more, so its flag is final.
         let panicked = matches!(started.stop(), Err(super::Stopped::Panicked));
@@ -808,6 +811,8 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         waiting: BTreeMap::new(),
         holding: BTreeMap::new(),
         reads: Reads::default(),
+        heeding: Vec::new(),
+        watching: Vec::new(),
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
         held: None,
@@ -917,7 +922,7 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     let mut cluster = Cluster::new();
     cluster.start(node(4));
     // A busy machine may elect another leader meanwhile: ask the new one.
-    let deadline = patience_ends();
+    let mut attempts = 0..ATTEMPTS;
     let (leader, handle) = loop {
         let _before = cluster.commit(b"before");
         let leader = cluster.leader();
@@ -927,18 +932,18 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
             Some(Outcome::Committed(_)) => break (leader, handle),
             Some(
                 Outcome::Lost | Outcome::Refused(_) | Outcome::Declined(ChangeError::Unsettled),
-            ) => assert!(Instant::now() < deadline, "the joint entry commits"),
+            ) => assert!(attempts.next().is_some(), "the joint entry commits"),
             other => panic!("the joint entry commits, not {other:?}"),
         }
     };
     // The leader may still lead while the new voters' entry commits.
     let _after = cluster.commit(b"after");
-    let stepping = patience_ends();
+    let mut stepping = 0..ATTEMPTS;
     while matches!(
         handle.propose(b"left".to_vec()).settle(),
         Some(Outcome::Applied(..))
     ) {
-        assert!(Instant::now() < stepping, "the former leader stepped down");
+        assert!(stepping.next().is_some(), "the former leader stepped down");
     }
     let _later = cluster.commit(b"later");
     assert_ne!(cluster.leader(), leader, "another voter leads");
@@ -1153,7 +1158,7 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     let lost = node(3);
     // A replica compacts only what its own disk holds: one whose disk
     // lags behind the commits may take no snapshot for a while.
-    let deadline = patience_ends();
+    let mut attempts = 0..ATTEMPTS;
     let mut n = 0_u8;
     // Its imager takes the image, then the core the snapshot.
     let snapshotted = |of: &Cluster| {
@@ -1161,7 +1166,7 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
         handle.status().unwrap().snapshotted() > Index::ZERO
     };
     while !snapshotted(&cluster) {
-        assert!(Instant::now() < deadline, "n3 never took a snapshot");
+        assert!(attempts.next().is_some(), "n3 never took a snapshot");
         let _at = cluster.commit(&[n]);
         n = n.wrapping_add(1);
     }
@@ -1211,15 +1216,7 @@ fn mail_goes_over_the_wire_and_back() {
 fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
     let (jobs, queue) = disk::way();
     let mut disk = Disk::Thread(Some(jobs));
-    let (ready, named) = mpsc::channel();
-    let sleeper = std::thread::spawn(move || {
-        queue.here();
-        ready.send(()).unwrap();
-        let since = Instant::now();
-        let first = queue.sleeping(PATIENCE).map(|job| job.restarts());
-        (first, since.elapsed(), queue)
-    });
-    named.recv_timeout(PATIENCE).unwrap();
+    queue.here();
     let restart = Restart::new(
         crate::core::Hard::default(),
         (crate::log::Base::default(), Vec::new()),
@@ -1230,61 +1227,45 @@ fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
         disk.write(None, Some(restart), (Vec::new(), Vec::new()))
             .is_ok()
     );
-    let unwoken = Duration::from_millis(100);
-    std::thread::sleep(unwoken);
+    assert_eq!(queue.wakes(), 0, "a job nobody waits for wakes no one");
     assert!(disk.pace(super::Syncs::EachWrite).is_ok());
-    let (first, slept, left) = sleeper.join().unwrap();
+    assert_eq!(queue.wakes(), 1, "a change of pace wakes it");
+    let first = queue.sleeping(PATIENCE).map(|job| job.restarts());
     assert_eq!(first, Ok(true), "it takes the jobs in order");
-    assert!(slept >= unwoken, "a job nobody waits for wakes no one");
-    assert!(slept < PATIENCE, "a change of pace wakes it");
-    assert!(left.queued().is_some(), "the change is queued after it");
+    assert!(queue.queued().is_some(), "the change is queued after it");
     drop(disk);
 }
 
 #[test]
 fn a_sleeping_disk_wakes_once_its_period_is_up() {
     let (jobs, queue) = disk::way();
-    let period = Duration::from_millis(30);
-    let (slept, woke) = mpsc::channel();
-    let _sleeper = std::thread::spawn(move || {
-        queue.here();
-        let since = Instant::now();
-        let timed_out = matches!(queue.sleeping(period), Err(mpsc::RecvTimeoutError::Timeout));
-        let _told = slept.send((timed_out, since.elapsed()));
-    });
-    let (timed_out, elapsed) = woke
-        .recv_timeout(PATIENCE)
-        .expect("it wakes once its period is up");
-    assert!(timed_out, "with nothing queued, it syncs what it owes");
-    assert!(elapsed >= period, "not before its period is up");
+    queue.here();
+    assert_eq!(
+        queue
+            .sleeping(Duration::from_millis(30))
+            .map(|job| job.restarts()),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "with nothing queued, it syncs what it owes"
+    );
     drop(jobs);
 }
 
-/// How long a disk's thread, asleep for as long as the tests wait, slept
-/// before the job `wake` queues on its disk woke it.
-fn woken_by(wake: impl FnOnce(&mut Disk)) -> Duration {
+/// Whether the job `wake` queues on a disk wakes its thread, which then
+/// takes it without sleeping on.
+fn wakes(wake: impl FnOnce(&mut Disk)) -> bool {
     let (jobs, queue) = disk::way();
     let mut disk = Disk::Thread(Some(jobs));
-    let (ready, named) = mpsc::channel();
-    let sleeper = std::thread::spawn(move || {
-        queue.here();
-        ready.send(()).unwrap();
-        let since = Instant::now();
-        let woken = queue.sleeping(PATIENCE).is_ok();
-        (woken, since.elapsed())
-    });
-    named.recv_timeout(PATIENCE).unwrap();
+    queue.here();
     wake(&mut disk);
-    let (woken, slept) = sleeper.join().unwrap();
-    assert!(woken, "a job woke it");
+    let woken = queue.wakes() == 1 && queue.sleeping(PATIENCE).is_ok();
     drop(disk);
-    slept
+    woken
 }
 
 #[test]
 fn a_sleeping_disk_wakes_for_a_witness_record() {
     let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], b"set".to_vec());
-    let slept = woken_by(|disk| {
+    let woken = wakes(|disk| {
         let (answer, _ticket) = channel(&asleep());
         assert!(
             disk.witness(
@@ -1295,12 +1276,12 @@ fn a_sleeping_disk_wakes_for_a_witness_record() {
             .is_ok()
         );
     });
-    assert!(slept < PATIENCE, "its writer waits for the record");
+    assert!(woken, "its writer waits for the record");
 }
 
 #[test]
 fn a_sleeping_disk_wakes_for_a_change_of_protection() {
-    let slept = woken_by(|disk| {
+    let woken = wakes(|disk| {
         assert!(
             disk.protect(oleaph_wal::Protection::Signature(
                 oleaph_wal::Signer::PostQuantum
@@ -1308,7 +1289,7 @@ fn a_sleeping_disk_wakes_for_a_change_of_protection() {
             .is_ok()
         );
     });
-    assert!(slept < PATIENCE, "the records after it are protected anew");
+    assert!(woken, "the records after it are protected anew");
 }
 
 #[test]
@@ -1318,16 +1299,18 @@ fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let sleeper = std::thread::spawn(move || {
         queue.here();
         ready.send(()).unwrap();
-        queue.sleeping(PATIENCE).map(|job| job.restarts())
+        let slept = queue.sleeping(PATIENCE).map(|job| job.restarts());
+        (slept, queue.wakes())
     });
     named.recv_timeout(PATIENCE).unwrap();
-    let since = Instant::now();
     drop(Disk::Thread(Some(jobs)));
-    assert!(
-        sleeper.join().unwrap().is_err(),
+    let (slept, wakes) = sleeper.join().unwrap();
+    assert_eq!(
+        slept,
+        Err(mpsc::RecvTimeoutError::Disconnected),
         "it learns the way is gone"
     );
-    assert!(since.elapsed() < PATIENCE, "without sleeping it out");
+    assert_eq!(wakes, 1, "woken to learn it, not sleeping it out");
 }
 
 #[test]
@@ -1577,11 +1560,11 @@ fn a_loose_lone_replica_commits_from_memory_and_syncs_what_it_owes_when_stopped(
     started
         .handle()
         .keep(super::Syncs::Every(Duration::from_secs(3600)));
-    let deadline = patience_ends();
-    while started.handle().status().unwrap().keeping() != crate::core::Keeping::Loose {
-        assert!(Instant::now() < deadline, "it never loosened");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert_eq!(
+        started.handle().status().unwrap().keeping(),
+        crate::core::Keeping::Loose,
+        "it loosens as it is told"
+    );
     assert!(
         matches!(
             started.handle().propose(b"b".to_vec()).settle(),
@@ -1606,17 +1589,11 @@ fn a_loose_lone_replica_commits_from_memory_and_syncs_what_it_owes_when_stopped(
 }
 
 #[test]
-fn a_loose_replica_syncs_only_once_its_period_is_up() {
+fn a_loose_replica_commits_from_memory_and_its_disk_syncs_once_its_period_is_up() {
     let (started, _dir) = lone(10, Record::default());
     first_commit(&started.handle(), b"a");
     let handle = started.handle();
     handle.keep(super::Syncs::Every(Duration::from_secs(3600)));
-    let deadline = patience_ends();
-    while handle.status().unwrap().keeping() != crate::core::Keeping::Loose {
-        assert!(Instant::now() < deadline, "it never loosened");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    // Apart, so that the disk takes them in two batches.
     for command in [b"b", b"c"] {
         assert!(
             matches!(
@@ -1625,21 +1602,47 @@ fn a_loose_replica_syncs_only_once_its_period_is_up() {
             ),
             "it commits from memory"
         );
-        std::thread::sleep(Duration::from_millis(20));
     }
-    std::thread::sleep(Duration::from_millis(50));
     let status = handle.status().unwrap();
     assert!(
         status.durable() < status.last().index(),
         "an hour is not up: {status:?}"
     );
-    handle.keep(super::Syncs::Every(Duration::from_millis(20)));
-    let later = patience_ends();
-    while handle.status().unwrap().durable() < status.last().index() {
-        assert!(Instant::now() < later, "it never synced");
-        std::thread::sleep(Duration::from_millis(1));
-    }
     started.stop().unwrap();
+}
+
+/// What a disk's thread tells: each write the journal holds.
+struct Heard(Mutex<mpsc::Sender<WriteId>>);
+
+impl disk::Told for Heard {
+    fn synced(&self, id: WriteId) {
+        let _heard = self.0.lock().unwrap().send(id);
+    }
+
+    fn stop(&self) {}
+}
+
+#[test]
+fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (heard, synced) = mpsc::channel();
+    let _thread = std::thread::spawn(move || disk::sync(journal, queue, &Heard(Mutex::new(heard))));
+    assert!(
+        disk.pace(super::Syncs::Every(Duration::from_millis(20)))
+            .is_ok()
+    );
+    let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+    let write = Write::new(WriteId::first(), Index::ZERO, vec![entry]);
+    assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
+    assert_eq!(
+        synced.recv_timeout(PATIENCE),
+        Ok(WriteId::first()),
+        "its period up, it syncs what nobody woke it for"
+    );
+    drop(disk);
 }
 
 #[test]

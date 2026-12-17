@@ -17,7 +17,9 @@ use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::batch::Batching;
+use self::batch::{Batching, Joined, Turn, yielded};
+#[cfg(feature = "bft")]
+use self::carry::{Carries, Lands};
 #[cfg(feature = "bft")]
 use self::find::{Following, Global};
 use crate::across::Mixed;
@@ -27,7 +29,7 @@ use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{Signer, moment};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled, tell, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
@@ -748,7 +750,118 @@ impl<R: Reach, T: Time> Client<R, T> {
             return self.settle(committee, shard, calls).await;
         }
         let bytes = command.encode().ok()?.payload().to_vec();
-        batch::batched(self, committee, &target, signer, bytes).await
+        self.batched(committee, &target, signer, bytes).await
+    }
+
+    /// Writes `command`, the bytes of a command, to the shard `target`
+    /// that `committee` keeps, signed by `signer` with the writes to it
+    /// that wait meanwhile, as the docs of [`batch`] tell.
+    #[cfg(feature = "bft")]
+    async fn batched(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        target: &Shard,
+        signer: &Signer,
+        command: Vec<u8>,
+    ) -> Option<Reply> {
+        let shard = target.id();
+        let mine = match self.batching.join(shard, command) {
+            Joined::Lead(mine) => mine,
+            Joined::Wait(turn) => match turn.await.ok()? {
+                Turn::Lead(mine) => mine,
+                Turn::Told(reply) => return reply,
+            },
+        };
+        // The writes ready at the same moment join it first.
+        yielded().await;
+        let (lead, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
+        let commands = std::iter::once(mine)
+            .chain(others.iter().map(|other| other.command().to_vec()))
+            .collect();
+        let calls = signer.sign_batch(target, commands, self.time.now());
+        // Signed: the writes that came meanwhile sign theirs.
+        drop(lead);
+        let Some((submit, asks)) = calls else {
+            for other in others {
+                other.tell(None);
+            }
+            return None;
+        };
+        let mut replies = self
+            .settle_each(committee, shard, submit, asks)
+            .await
+            .into_iter();
+        let reply = replies.next().flatten();
+        for (other, told) in others.into_iter().zip(replies) {
+            other.tell(told);
+        }
+        reply
+    }
+
+    /// Hands `submit`, one or a batch of signed ingresses, to the shard
+    /// `shard` that `committee` keeps, then asks with each of `asks` what
+    /// became of its ingress until one member proves, or enough agree, it
+    /// settled: the reply each stands for, in order, `None` where that is
+    /// unknown.
+    #[cfg(feature = "bft")]
+    async fn settle_each(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        submit: Call,
+        asks: Vec<Call>,
+    ) -> Vec<Option<Reply>> {
+        // Members that take longer to settle an ingress than the client
+        // waits still hand it on: the client watches for what became of
+        // it, as enough members agree once a height they apply settles it,
+        // until it settled, or until it expired on every member's clock. A
+        // watch that ends unsettled sooner than a pause is not asked again
+        // before the pause is over.
+        let mut told = match self.agree(committee, submit, shard).await {
+            Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
+                statuses.into_iter().map(settled).collect()
+            }
+            Some(Reply::Status(status)) => vec![settled(status); asks.len()],
+            Some(Reply::Statuses(_)) | None => vec![None; asks.len()],
+            Some(other) => vec![Some(other); asks.len()],
+        };
+        for _ in 0..STATUS_POLLS {
+            if told.iter().all(Option::is_some) {
+                break;
+            }
+            let unsettled = told.iter().zip(&asks).enumerate();
+            let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
+                |(slot, (_, ask))| async move {
+                    let reply = match self.agree(committee, watch(ask), shard).await {
+                        Some(Reply::Status(status)) => settled(status),
+                        other => other,
+                    };
+                    (slot, reply)
+                },
+            );
+            let watched = std::pin::pin!(futures_util::future::join_all(watched));
+            let paused = std::pin::pin!(self.time.pause(STATUS_PAUSE));
+            let unpaused = match futures_util::future::select(watched, paused).await {
+                futures_util::future::Either::Left((replies, rest)) => {
+                    tell(&mut told, replies);
+                    Some(rest)
+                }
+                futures_util::future::Either::Right(((), watched)) => {
+                    tell(&mut told, watched.await);
+                    None
+                }
+            };
+            if let Some(rest) = unpaused.filter(|_| told.iter().any(Option::is_none)) {
+                rest.await;
+            }
+        }
+        told
+    }
+
+    /// The committee of the Byzantine fault tolerant shard `shard`, if
+    /// the client knows it as one.
+    fn committee(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        self.known.lock().committees.get(&shard).cloned()
     }
 
     /// The Byzantine fault tolerant shard `shard`, as the client knows it.
@@ -759,23 +872,6 @@ impl<R: Reach, T: Time> Client<R, T> {
             .maps
             .values()
             .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())
-    }
-
-    /// Hands `submit`, a signed ingress, to the shard `shard` that
-    /// `committee` keeps, then asks with `ask` what became of it until one
-    /// member proves, or enough agree, it settled.
-    #[cfg(feature = "bft")]
-    async fn settle(
-        &self,
-        committee: &BTreeSet<NodeId>,
-        shard: ShardId,
-        [submit, ask]: [Call; 2],
-    ) -> Option<Reply> {
-        batch::settle_each(self, committee, shard, submit, vec![ask])
-            .await
-            .into_iter()
-            .next()
-            .flatten()
     }
 
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
@@ -849,7 +945,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     /// is the reply its committee agrees on, and a write to one is told
     /// once it settled or expired.
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        let committee = self.known.lock().committees.get(&shard).cloned();
+        let committee = self.committee(shard);
         let reply = match committee {
             Some(committee) if !matches!(call, Call::Propose(_) | Call::Grounded(..)) => {
                 self.time
@@ -930,6 +1026,37 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let (id, peer) = self.reached(node)?;
         self.ask_member(id, peer, &Request::Shard(shard, call))
             .await
+    }
+}
+
+#[cfg(feature = "bft")]
+impl<R: Reach, T: Time> Lands for Client<R, T> {
+    async fn settle(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        [submit, ask]: [Call; 2],
+    ) -> Option<Reply> {
+        self.settle_each(committee, shard, submit, vec![ask])
+            .await
+            .into_iter()
+            .next()
+            .flatten()
+    }
+}
+
+#[cfg(feature = "bft")]
+impl<R: Reach, T: Time> Carries for Client<R, T> {
+    fn signer(&self) -> Option<&Signer> {
+        self.signer.as_ref()
+    }
+
+    fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
+        self.known.lock().maps.get(&namespace).cloned()
+    }
+
+    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        self.committee(shard)
     }
 }
 

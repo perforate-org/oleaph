@@ -5,7 +5,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
 use hyper::{Response, StatusCode};
-use oleaph_client::{Error, Hit};
+use oleaph_client::{Answered, Error, Hit};
 use oleaph_storage::{Abort, Interpreted};
 
 use crate::MOST_BODY;
@@ -23,7 +23,7 @@ pub(crate) struct Answer {
 enum Body {
     /// What a procedure replied, in the bytes it chose.
     Reply(Vec<u8>),
-    /// What a search found, as JSON.
+    /// What a search found or a question was answered with, as JSON.
     Found(serde_json::Value),
     /// Why there is no reply, for a person to read.
     Why(String),
@@ -42,24 +42,25 @@ impl Answer {
 
     /// The answer to a search that found `found`.
     pub(crate) fn found(found: Result<Vec<Hit>, Error>) -> Self {
-        match found {
-            Ok(hits) => {
-                let hits: Vec<serde_json::Value> = hits
-                    .iter()
-                    .map(|hit| {
-                        serde_json::json!({
-                            "key": String::from_utf8_lossy(hit.key()),
-                            "passage": hit.passage(),
-                            "text": hit.text(),
-                            "score": hit.score(),
-                        })
-                    })
-                    .collect();
-                Self {
-                    status: StatusCode::OK,
-                    body: Body::Found(serde_json::json!({ "hits": hits })),
-                }
+        Self::json(found.map(|hits| serde_json::json!({ "hits": json(&hits) })))
+    }
+
+    /// The answer to a question that was `answered`: what answered it,
+    /// and its passages.
+    pub(crate) fn answered(answered: Result<Answered, Error>) -> Self {
+        Self::json(answered.map(|answered| match answered {
+            Answered::Passages(hits) => {
+                serde_json::json!({ "answer": "passages", "passages": json(&hits) })
             }
+        }))
+    }
+
+    fn json(value: Result<serde_json::Value, Error>) -> Self {
+        match value {
+            Ok(value) => Self {
+                status: StatusCode::OK,
+                body: Body::Found(value),
+            },
             Err(error) => Self::why(status(&error), error.to_string()),
         }
     }
@@ -69,11 +70,13 @@ impl Answer {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure> or /<namespace>/_search".to_owned(),
+                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search or /<namespace>/_ask"
+                    .to_owned(),
             ),
             Unasked::Malformed => Self::why(
                 StatusCode::BAD_REQUEST,
-                "the query holds a field other than key and arg, or a bad escape".to_owned(),
+                "the query holds a field other than key and arg, or a bad escape; or the question is empty"
+                    .to_owned(),
             ),
             Unasked::Method => Self::why(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -128,6 +131,20 @@ impl Answer {
     }
 }
 
+/// `hits` as JSON objects.
+fn json(hits: &[Hit]) -> Vec<serde_json::Value> {
+    hits.iter()
+        .map(|hit| {
+            serde_json::json!({
+                "key": String::from_utf8_lossy(hit.key()),
+                "passage": hit.passage(),
+                "text": hit.text(),
+                "score": hit.score(),
+            })
+        })
+        .collect()
+}
+
 /// The status of a call the database could not run, for `error`.
 const fn status(error: &Error) -> StatusCode {
     match error {
@@ -160,7 +177,7 @@ const fn refused(abort: &Abort) -> StatusCode {
 mod tests {
     use hyper::StatusCode;
     use hyper::header::CONTENT_TYPE;
-    use oleaph_client::{Error, Hit};
+    use oleaph_client::{Answered, Error, Hit};
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Interpreted};
 
@@ -176,6 +193,22 @@ mod tests {
             Answer::of(Ok(Interpreted::Failed(b"broke".to_vec()))),
             Answer::reply(StatusCode::UNPROCESSABLE_ENTITY, b"broke".to_vec())
         );
+    }
+
+    #[test]
+    fn a_question_answers_how_and_its_passages_as_json() {
+        let hit = Hit::new(b"tea".to_vec(), 1, "green tea".to_owned(), 9);
+        let answered = Answer::answered(Ok(Answered::Passages(vec![hit])));
+        assert_eq!(answered.status, StatusCode::OK);
+        assert_eq!(
+            answered.body,
+            Body::Found(serde_json::json!({
+                "answer": "passages",
+                "passages": [{ "key": "tea", "passage": 1, "text": "green tea", "score": 9 }],
+            }))
+        );
+        let failed = Answer::answered(Err(Error::Unanswered));
+        assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]

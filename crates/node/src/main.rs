@@ -40,6 +40,10 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Mcp(joining)) => oleaph_node::client::mcp(&joining)
+            .await
+            .map(|()| None)
+            .map_err(|error| error.to_string()),
         Ok(_) => Err("unsupported command".to_owned()),
         Err(usage) => Err(usage.to_string()),
     };

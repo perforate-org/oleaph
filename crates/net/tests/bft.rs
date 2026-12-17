@@ -16,7 +16,7 @@ use oleaph_bft::dag::{Config, Member};
 use oleaph_bft::{
     Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement, Epoch,
     Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress,
-    Terms, Time, Vouchers,
+    Terms, Vouchers,
 };
 use oleaph_client::{Call, Reach as _, Reply, Request, Status};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -225,22 +225,27 @@ async fn put(client: &Quic, nodes: &BTreeMap<u64, Node>, id: u64, key: &str) {
 
 /// Polls until every replica of `nodes` holds `key`.
 async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
-    for _ in 0..500 {
-        let mut held = 0_usize;
-        for node in nodes.values() {
-            let value = node
-                .replica
-                .read(|kv| kv.get(key.as_bytes()).sure().as_deref().map(<[u8]>::to_vec))
+    for node in nodes.values() {
+        until(&node.replica, async || {
+            node.replica
+                .read(|kv| kv.get(key.as_bytes()).sure().is_some())
                 .await
-                .unwrap();
-            held = held.saturating_add(usize::from(value.is_some()));
-        }
-        if held == nodes.len() {
+                .unwrap()
+        })
+        .await;
+    }
+}
+
+/// Waits until `check` holds, looking again each time the ledger of
+/// `watched` moves: what `check` looks at moves only as it does.
+async fn until(watched: &BftReplica, mut check: impl AsyncFnMut() -> bool) {
+    loop {
+        let moved = watched.moves();
+        if check().await {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        moved.await.unwrap();
     }
-    panic!("{key} never reached every replica");
 }
 
 /// How long the test may take: a broken replica hangs instead of
@@ -282,7 +287,7 @@ async fn signed() {
         .unwrap()
         .payload()
         .to_vec();
-    let expiry = Time::of(std::time::SystemTime::now()).after(LIFETIME);
+    let expiry = nodes[&2].replica.now().after(LIFETIME);
     let sender = Principal::of(&key.verifying_key());
     let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
     let status = Call::Status {
@@ -407,13 +412,8 @@ async fn joins() {
     // Started with the charter alone, 5 is shown the change, reaches the
     // new committee, and decides with it.
     drop(nodes.insert(5, start(&dir, 5, newcomer, &peers)));
-    for _ in 0..500 {
-        if nodes[&5].replica.epoch() == Epoch::new(1) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(nodes[&5].replica.epoch(), Epoch::new(1), "joined");
+    let joining = &nodes[&5].replica;
+    until(joining, async || joining.epoch() == Epoch::new(1)).await;
     everywhere(&nodes, "a").await;
     put(&client, &nodes, 5, "c").await;
     everywhere(&nodes, "c").await;
@@ -432,12 +432,9 @@ async fn splits() {
     let client = client();
     put(&client, &nodes, 1, "z").await;
     everywhere(&nodes, "z").await;
-    let listed = loop {
-        if let Some(listed) = nodes[&1].replica.listed(&[Span::FULL]) {
-            break listed;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let first = &nodes[&1].replica;
+    until(first, async || first.listed(&[Span::FULL]).is_some()).await;
+    let listed = first.listed(&[Span::FULL]).unwrap();
     let version = nodes[&1].replica.list(&listed).await.unwrap();
     assert_eq!(version, 1, "one key");
     for (id, node) in &mut nodes {

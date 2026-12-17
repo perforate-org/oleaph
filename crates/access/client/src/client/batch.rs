@@ -17,19 +17,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::task::Poll;
 
-use std::collections::BTreeSet;
-
 use futures_channel::oneshot;
-use futures_util::future::Either;
-use oleaph_bft::SignedBatch;
-use oleaph_consensus::NodeId;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 
-use super::{Client, Time};
-use crate::remote::{Call, Reach, Reply};
-
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, WATCH, settled};
+use crate::remote::Reply;
 
 /// The writes waiting to be signed, for each shard a client writes to.
 #[derive(Debug, Default)]
@@ -143,130 +135,6 @@ impl Batching {
             }
         }
         let _idle = shards.remove(&shard);
-    }
-}
-
-/// Writes `command`, the bytes of a command, to the shard `target`
-/// that `committee` keeps, signed by `signer` with the writes to it
-/// that wait meanwhile, as the module docs tell.
-pub(super) async fn batched<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    committee: &BTreeSet<NodeId>,
-    target: &Shard,
-    signer: &Signer,
-    command: Vec<u8>,
-) -> Option<Reply> {
-    let shard = target.id();
-    let mine = match client.batching.join(shard, command) {
-        Joined::Lead(mine) => mine,
-        Joined::Wait(turn) => match turn.await.ok()? {
-            Turn::Lead(mine) => mine,
-            Turn::Told(reply) => return reply,
-        },
-    };
-    // The writes ready at the same moment join it first.
-    yielded().await;
-    let (lead, others) = client.batching.lead(shard, SignedBatch::MAX - 1);
-    let commands = std::iter::once(mine)
-        .chain(others.iter().map(|other| other.command().to_vec()))
-        .collect();
-    let calls = signer.sign_batch(target, commands, client.time.now());
-    // Signed: the writes that came meanwhile sign theirs.
-    drop(lead);
-    let Some((submit, asks)) = calls else {
-        for other in others {
-            other.tell(None);
-        }
-        return None;
-    };
-    let mut replies = settle_each(client, committee, shard, submit, asks)
-        .await
-        .into_iter();
-    let reply = replies.next().flatten();
-    for (other, told) in others.into_iter().zip(replies) {
-        other.tell(told);
-    }
-    reply
-}
-
-/// Hands `submit`, one or a batch of signed ingresses, to the shard
-/// `shard` that `committee` keeps, then asks with each of `asks` what
-/// became of its ingress until one member proves, or enough agree, it
-/// settled: the reply each stands for, in order, `None` where that is
-/// unknown.
-pub(super) async fn settle_each<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    committee: &BTreeSet<NodeId>,
-    shard: ShardId,
-    submit: Call,
-    asks: Vec<Call>,
-) -> Vec<Option<Reply>> {
-    // Members that take longer to settle an ingress than the client
-    // waits still hand it on: the client watches for what became of it,
-    // as enough members agree once a height they apply settles it, until
-    // it settled, or until it expired on every member's clock. A watch
-    // that ends unsettled sooner than a pause is not asked again before
-    // the pause is over.
-    let mut told = match client.agree(committee, submit, shard).await {
-        Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
-            statuses.into_iter().map(settled).collect()
-        }
-        Some(Reply::Status(status)) => vec![settled(status); asks.len()],
-        Some(Reply::Statuses(_)) | None => vec![None; asks.len()],
-        Some(other) => vec![Some(other); asks.len()],
-    };
-    for _ in 0..STATUS_POLLS {
-        if told.iter().all(Option::is_some) {
-            break;
-        }
-        let unsettled = told.iter().zip(&asks).enumerate();
-        let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
-            |(slot, (_, ask))| async move {
-                let reply = match client.agree(committee, watch(ask), shard).await {
-                    Some(Reply::Status(status)) => settled(status),
-                    other => other,
-                };
-                (slot, reply)
-            },
-        );
-        let watched = std::pin::pin!(futures_util::future::join_all(watched));
-        let paused = std::pin::pin!(client.time.pause(STATUS_PAUSE));
-        let unpaused = match futures_util::future::select(watched, paused).await {
-            Either::Left((replies, rest)) => {
-                tell(&mut told, replies);
-                Some(rest)
-            }
-            Either::Right(((), watched)) => {
-                tell(&mut told, watched.await);
-                None
-            }
-        };
-        if let Some(rest) = unpaused.filter(|_| told.iter().any(Option::is_none)) {
-            rest.await;
-        }
-    }
-    told
-}
-
-/// Puts each of `replies` in the slot of `told` it answers.
-fn tell(told: &mut [Option<Reply>], replies: Vec<(usize, Option<Reply>)>) {
-    for (slot, reply) in replies {
-        if let Some(told) = told.get_mut(slot) {
-            *told = reply;
-        }
-    }
-}
-
-/// The call that waits for what `ask`, a [`Call::Status`], asks of.
-fn watch(ask: &Call) -> Call {
-    if let Call::Status { ingress, expiry } = *ask {
-        Call::Watch {
-            ingress,
-            expiry,
-            within: WATCH,
-        }
-    } else {
-        ask.clone()
     }
 }
 

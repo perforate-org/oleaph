@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
@@ -465,7 +465,7 @@ async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
 /// encodes what came of it. An answer too long to encode is none.
 async fn steered(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     let steered = match Steer::decode(bytes) {
-        Ok(Steer::Busy) => Steered::Leading(leading(inbox.replicas(), Instant::now())),
+        Ok(Steer::Busy) => Steered::Leading(leading(inbox.replicas())),
         Ok(Steer::Lead(shard, to)) => match inbox.replica(shard) {
             Some(replica) => match replica.hand_over(to).await {
                 Ok(()) => Steered::Led,

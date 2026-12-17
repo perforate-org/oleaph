@@ -1,6 +1,7 @@
 //! A replica: one node's copy of one shard, on `oleaph-cft`.
 
 pub(crate) mod cft;
+pub(crate) mod load;
 pub(crate) mod txn;
 
 use std::net::SocketAddr;

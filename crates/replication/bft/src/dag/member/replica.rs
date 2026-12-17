@@ -116,7 +116,17 @@ struct Inner {
     /// briefly, with a timer of the host.
     timed: Option<Wait>,
     health: Health,
+    /// Who waits for the ledger to move from where they saw it.
+    moving: Vec<(Seen, oneshot::Sender<()>)>,
 }
+
+/// Where a replica's ledger stands: the epoch it follows, what it
+/// applied, and what a committee last certified.
+type Seen = (
+    Epoch,
+    crate::vertex::Applied,
+    Option<crate::vertex::Applied>,
+);
 
 impl Inner {
     /// Why it takes no command, if it takes none.
@@ -170,6 +180,32 @@ impl Inner {
         self.health = Health::Stopped;
         self.waiting.clear();
         self.watching.clear();
+        self.moving.clear();
+    }
+
+    /// Where its ledger stands now.
+    fn seen(&self) -> Seen {
+        (
+            self.member.epoch(),
+            self.member.applied(),
+            self.attested.as_ref().map(Certificate::applied),
+        )
+    }
+
+    /// Tells whoever waits for the ledger to move, once it moved from
+    /// where they saw it.
+    fn tell_moves(&mut self) {
+        if self.moving.is_empty() {
+            return;
+        }
+        let now = self.seen();
+        let (moved, waiting) = std::mem::take(&mut self.moving)
+            .into_iter()
+            .partition(|(seen, _)| *seen != now);
+        self.moving = waiting;
+        for (_, waiter) in moved {
+            let _gone = waiter.send(());
+        }
     }
 }
 
@@ -230,6 +266,7 @@ impl<H: Host> Replica<H> {
             attested: None,
             timed: None,
             health: Health::Running,
+            moving: Vec::new(),
         };
         let replica = Self {
             host,
@@ -320,6 +357,36 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
         self.inner.lock().member.successions(epoch)
+    }
+
+    /// Waits until its ledger moves from where it stands as this is
+    /// called: the epoch it follows, what it applied, or what a committee
+    /// last certified. The wait begins at the call, so a caller that looks
+    /// at the replica after it misses no move.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] once it stopped.
+    pub fn moves(&self) -> impl Future<Output = Result<()>> + Send + 'static {
+        let (tell, told) = oneshot::channel();
+        {
+            let mut inner = self.inner.lock();
+            if inner.health == Health::Running {
+                let seen = inner.seen();
+                inner.moving.push((seen, tell));
+            }
+        }
+        async move {
+            told.await
+                .map_err(|_| Error::Failed("the replica stopped".into()))
+        }
+    }
+
+    /// The time on its node's clock, by which it dates the blocks it
+    /// makes: what an ingress given here expires after.
+    #[must_use]
+    pub fn now(&self) -> Time {
+        self.host.now()
     }
 
     /// The height its ledger is at.
@@ -763,6 +830,7 @@ impl<H: Host> Replica<H> {
             self.host.part(parted);
         }
         inner.tell(&done);
+        inner.tell_moves();
         Some(())
     }
 

@@ -1,0 +1,302 @@
+//! The server against a namespace held in memory: what each era of
+//! client sees, and what each tool does.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::sync::{Mutex, PoisonError};
+
+use oleaph_client::{Call, Hit, Reply, Shards};
+use oleaph_meta::Assurance;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{Command, Deadline, KvOp, Outcome, TxnId, Version};
+use serde_json::{Value, json};
+
+/// One shard that holds what was written, and whose search finds the
+/// values that hold the query.
+#[derive(Debug, Default)]
+struct Held {
+    values: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+}
+
+impl Held {
+    fn values(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
+        self.values.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Shards for Held {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        Some(ShardId::FIRST)
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        Some(Assurance::Cft)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        Vec::new()
+    }
+
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the server makes no other call"
+    )]
+    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
+        match call {
+            Call::Propose(Command::Kv(batch)) => {
+                self.values()
+                    .extend(batch.ops().iter().filter_map(|op| match op {
+                        KvOp::Put { key, value, .. } => Some((key.clone(), value.clone())),
+                        KvOp::Delete { .. } | _ => None,
+                    }));
+                Some(Reply::Applied(Outcome::Committed(Version::new(5))))
+            }
+            Call::Latest(keys) => {
+                let values = self.values();
+                let found = keys.iter().map(|key| values.get(key).cloned()).collect();
+                Some(Reply::Values(Version::new(5), found))
+            }
+            Call::Search(search) => {
+                let hits = self
+                    .values()
+                    .iter()
+                    .filter(|(_, value)| String::from_utf8_lossy(value).contains(search.query()))
+                    .map(|(key, value)| {
+                        Hit::new(
+                            key.clone(),
+                            0,
+                            String::from_utf8_lossy(value).into_owned(),
+                            1,
+                        )
+                    })
+                    .collect();
+                Some(Reply::Found(whole, hits))
+            }
+            _ => None,
+        }
+    }
+
+    fn now(&self) -> Deadline {
+        Deadline::new(0)
+    }
+
+    fn next_txn(&self) -> TxnId {
+        TxnId::new(1)
+    }
+}
+
+/// What the server answers `requests`, one a line.
+async fn exchange(held: &Held, requests: &[Value]) -> Result<Vec<Value>, Box<dyn Error>> {
+    let input: String = requests
+        .iter()
+        .flat_map(|request| [request.to_string(), "\n".to_owned()])
+        .collect();
+    let mut output = Vec::new();
+    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(held), NamespaceId::DEFAULT);
+    oleaph_mcp::serve(served, input.as_bytes(), &mut output).await?;
+    Ok(String::from_utf8(output)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?)
+}
+
+/// A request of revision 2026-07-28: `members` and the `_meta` it names
+/// its revision in.
+fn modern(id: u32, method: &str, members: &[(&str, Value)]) -> Value {
+    let mut params: serde_json::Map<String, Value> = members
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    let _none = params.insert(
+        "_meta".to_owned(),
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }),
+    );
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+fn call(id: u32, tool: &str, arguments: &Value) -> Value {
+    modern(
+        id,
+        "tools/call",
+        &[("name", json!(tool)), ("arguments", arguments.clone())],
+    )
+}
+
+#[tokio::test]
+async fn a_modern_client_discovers_the_server_and_its_tools() {
+    let replies = exchange(
+        &Held::default(),
+        &[
+            modern(1, "server/discover", &[]),
+            modern(2, "tools/list", &[]),
+        ],
+    )
+    .await
+    .unwrap();
+    let [discovered, listed] = replies.as_slice() else {
+        panic!("two replies: {replies:?}");
+    };
+    assert_eq!(discovered["id"], 1);
+    assert_eq!(discovered["result"]["resultType"], "complete");
+    assert_eq!(discovered["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(discovered["result"]["capabilities"], json!({ "tools": {} }));
+    assert_eq!(
+        discovered["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "oleaph"
+    );
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["ask", "get", "remember", "search"],
+        "in a fixed order"
+    );
+    assert_eq!(listed["result"]["cacheScope"], "public");
+    assert_eq!(
+        listed["result"]["tools"][2]["annotations"]["readOnlyHint"], false,
+        "remember writes"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_client_initializes_then_calls() {
+    let initialize = |id: u32, version: &str| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "initialize",
+                "params": { "protocolVersion": version, "capabilities": {},
+                            "clientInfo": { "name": "old", "version": "1" } } })
+    };
+    let replies = exchange(
+        &Held::default(),
+        &[
+            initialize(1, "2025-06-18"),
+            initialize(2, "2024-11-05"),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(replies.len(), 4, "no reply to a notification: {replies:?}");
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        replies[1]["result"]["protocolVersion"], "2025-11-25",
+        "the newest legacy revision for one it does not speak"
+    );
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "oleaph");
+    assert_eq!(replies[2]["id"], 3);
+    assert!(replies[2]["result"].is_object(), "ping answers");
+    assert_eq!(replies[3]["result"]["tools"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn what_is_remembered_is_found_and_read() {
+    let held = Held::default();
+    let remembered = exchange(
+        &held,
+        &[call(
+            1,
+            "remember",
+            &json!({ "text": "the spare key is under the blue pot", "source": "chat", "tags": ["home"] }),
+        )],
+    )
+    .await
+    .unwrap();
+    let result = &remembered[0]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let key = result["structuredContent"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(key.starts_with("note/"), "{key}");
+    assert_eq!(result["structuredContent"]["version"], 5);
+    let stored: Value = serde_json::from_slice(held.values().get(key.as_bytes()).unwrap()).unwrap();
+    assert_eq!(stored["text"], "the spare key is under the blue pot");
+    assert_eq!(stored["source"], "chat");
+    assert_eq!(stored["tags"], json!(["home"]));
+    assert!(stored["at"].as_u64().unwrap() > 0, "when: {stored}");
+
+    let replies = exchange(
+        &held,
+        &[
+            call(2, "ask", &json!({ "question": "blue pot" })),
+            call(3, "search", &json!({ "query": "spare key", "most": 3 })),
+            call(4, "get", &json!({ "key": key })),
+            call(5, "get", &json!({ "key": "nothing" })),
+        ],
+    )
+    .await
+    .unwrap();
+    let asked = &replies[0]["result"]["structuredContent"];
+    assert_eq!(asked["answer"], "passages");
+    assert_eq!(asked["passages"][0]["key"], key.as_str());
+    let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        *asked,
+        "the same as text"
+    );
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["passages"][0]["key"],
+        key.as_str()
+    );
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["value"]
+            .as_str()
+            .map(|value| value.contains("blue pot")),
+        Some(true)
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"]["value"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn bad_requests_answer_why() {
+    let replies = exchange(
+        &Held::default(),
+        &[
+            json!("not a request"),
+            modern(2, "nothing/here", &[]),
+            call(3, "forget", &json!({})),
+            call(4, "ask", &json!({})),
+            call(5, "remember", &json!({ "text": "x", "tags": [1] })),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list",
+                    "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } } }),
+        ],
+    )
+    .await
+    .unwrap();
+    let codes: Vec<i64> = replies
+        .iter()
+        .map(|reply| reply["error"]["code"].as_i64().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        codes,
+        [-32_600, -32_601, -32_602, -32_602, -32_602, -32_022]
+    );
+    assert_eq!(replies[5]["error"]["data"]["requested"], "1900-01-01");
+    assert_eq!(replies[5]["error"]["data"]["supported"][0], "2026-07-28");
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_json_answers_a_parse_error() {
+    let held = Held::default();
+    let mut output = Vec::new();
+    let served = oleaph_mcp::Served::new(oleaph_client::Direct::new(&held), NamespaceId::DEFAULT);
+    oleaph_mcp::serve(served, b"{not json\n".as_slice(), &mut output)
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(reply["error"]["code"], -32_700);
+    assert_eq!(reply["id"], Value::Null);
+}

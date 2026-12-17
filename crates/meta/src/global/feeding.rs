@@ -15,11 +15,11 @@ use std::io::{self, Write};
 
 use oleaph_bft::{Domain, Feed, Grant, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
+
+use super::whole;
 use oleaph_crypto::{DualKey, DualSignature, Principal};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Span, WriteBatch};
-
-use super::registry::whole;
 
 /// What a signature on a feeding is over, after the domain.
 const FEEDING: &[u8] = b"oleaph-registry feed";
@@ -110,6 +110,18 @@ impl FeedingCertificate {
     #[must_use]
     pub const fn feeding(&self) -> &Feeding {
         &self.feeding
+    }
+
+    /// The shard the feeding is of.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.feeding.shard()
+    }
+
+    /// The feed it records.
+    #[must_use]
+    pub const fn feed(&self) -> &Feed {
+        self.feeding.feed()
     }
 
     /// Whether a quorum of `committee`, the shard's of today, consents.

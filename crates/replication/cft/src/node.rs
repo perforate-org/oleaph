@@ -499,6 +499,32 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// The leader of its term, once this replica knows one: at once if
+    /// it knows one now, else once it learns of one or leads itself. A
+    /// replica that stops first drops the ticket unanswered.
+    pub fn led(&self) -> Ticket<NodeId> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.led(None, answer);
+        ticket
+    }
+
+    /// As [`Handle::led`], but a leader other than `gone`: one that this
+    /// replica learns of once it gave up on `gone`, say because it
+    /// stopped.
+    pub fn led_besides(&self, gone: NodeId) -> Ticket<NodeId> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.led(Some(gone), answer);
+        ticket
+    }
+
+    /// Where it stands once that differs from `seen`: at once if it does
+    /// now. A replica that stops first drops the ticket unanswered.
+    pub fn changed(&self, seen: &Status) -> Ticket<Status> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.changed(seen.clone(), answer);
+        ticket
+    }
+
     /// Hands it mail `from` another replica. A stopped replica drops it,
     /// as the network may. So does every replica a bare snapshot, which
     /// comes as its image's offer.
@@ -564,6 +590,8 @@ trait Inbox<O>: Send + Sync {
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
     fn edit(&self, edit: Edit, answer: Reply<O>);
     fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>);
+    fn led(&self, besides: Option<NodeId>, answer: Answer<NodeId>);
+    fn changed(&self, seen: Status, answer: Answer<Status>);
     fn read(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
@@ -942,6 +970,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
             waiting: BTreeMap::new(),
             holding: BTreeMap::new(),
             reads: Reads::default(),
+            heeding: Vec::new(),
+            watching: Vec::new(),
             fence: Fence::default(),
             clock,
             held: None,
@@ -996,6 +1026,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
             return;
         }
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
+        driver.tell_leader();
+        driver.tell_change();
         driver.link.flush();
         self.members
             .update(|published| driver.core.members_unlike(published));
@@ -1100,6 +1132,20 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>) {
         self.work(|driver| driver.give_lead(to, answer));
+    }
+
+    fn changed(&self, seen: Status, answer: Answer<Status>) {
+        self.work(|driver| {
+            driver.watching.push((seen, answer));
+            Ok(())
+        });
+    }
+
+    fn led(&self, besides: Option<NodeId>, answer: Answer<NodeId>) {
+        self.work(|driver| {
+            driver.heeding.push((besides, answer));
+            Ok(())
+        });
     }
 
     fn witness(&self, fast: Fast, answer: Answer<Witnessed>) {
@@ -1207,6 +1253,8 @@ impl<L: Link, M: Machine> Told for Shared<L, M> {
         driver.waiting.clear();
         driver.holding.clear();
         driver.reads = Reads::default();
+        driver.heeding.clear();
+        driver.watching.clear();
     }
 }
 
@@ -1223,6 +1271,10 @@ struct Driver<L, M: Machine> {
     holding: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The reads waiting for a lease.
     reads: Reads<M::Output>,
+    /// Who waits to learn of a leader, but the one it names.
+    heeding: Vec<(Option<NodeId>, Answer<NodeId>)>,
+    /// Who waits for it to stand otherwise than it saw.
+    watching: Vec<(Status, Answer<Status>)>,
     /// The last fence proposed here.
     fence: Fence,
     clock: Box<dyn Clock>,
@@ -1245,6 +1297,36 @@ impl<L: Link, M: Machine> Driver<L, M> {
         // An answer may have renewed the lease, or a step taken it away.
         self.reads.retry(&self.core);
         Ok(())
+    }
+
+    /// Tells whoever waits for it to stand otherwise than it saw, once it
+    /// does.
+    fn tell_change(&mut self) {
+        if self.watching.is_empty() {
+            return;
+        }
+        let now = Status::of(&self.core, self.applied);
+        let (told, waiting) = std::mem::take(&mut self.watching)
+            .into_iter()
+            .partition(|(seen, _)| *seen != now);
+        self.watching = waiting;
+        for (_, answer) in told {
+            answer.send(now.clone());
+        }
+    }
+
+    /// Tells whoever waits to learn of a leader, once the core knows one.
+    fn tell_leader(&mut self) {
+        let Some(leader) = self.core.leader() else {
+            return;
+        };
+        let (told, waiting) = std::mem::take(&mut self.heeding)
+            .into_iter()
+            .partition(|(besides, _)| *besides != Some(leader));
+        self.heeding = waiting;
+        for (_, answer) in told {
+            answer.send(leader);
+        }
     }
 
     /// Reads the clock, then answers a read, or keeps it for later.
