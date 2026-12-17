@@ -95,6 +95,9 @@ pub enum NodeError {
     /// The client that sends an app's outcalls could not be made.
     #[error(transparent)]
     Outcalls(#[from] oleaph_http::Unmade),
+    /// The model that embeds passages for search did not load.
+    #[error("the embedder: {0}")]
+    Embedder(#[from] oleaph_infer::LoadError),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -206,6 +209,17 @@ async fn keep_namespaces(store: &Store) {
     let _applied = install::install(store).await;
 }
 
+/// What embeds passages and queries for search: the model `settings`
+/// name, or none.
+fn encoder(settings: &Settings) -> Result<oleaph_index::Encoder, NodeError> {
+    Ok(match settings.embedder() {
+        Some(file) => {
+            oleaph_index::Encoder::Embedded(Arc::new(oleaph_infer::Embedder::open(file)?))
+        }
+        None => oleaph_index::Encoder::Lexical,
+    })
+}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -248,7 +262,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
-    let indexes = index::Indexes::new(oleaph_index::Encoder::Lexical);
+    let indexes = index::Indexes::new(encoder(&settings)?);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     loop {

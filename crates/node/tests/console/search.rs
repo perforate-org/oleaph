@@ -72,3 +72,48 @@ fn a_searchable_namespace_finds_what_it_holds_and_forgets_what_it_lost() {
     ));
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+/// The small model with random weights `oleaph-infer` tests with.
+const TINY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../search/infer/tests/tiny.glevemb1"
+);
+
+/// The SHA-256 digest of [`TINY`].
+const TINY_SHA256: &str = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+
+#[test]
+fn a_node_with_an_embedder_searches_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedder = format!("{TINY_SHA256}={TINY}");
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--embedder",
+            &embedder,
+            "--found",
+        ],
+        dir.path(),
+    );
+    drop(ask_until(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_until(&mut console, "searchable notes text", 1, "ok"));
+    drop(ask_until(
+        &mut console,
+        "put tea {\"title\":\"緑茶の淹れ方\"} in notes",
+        1,
+        "ok",
+    ));
+    let found = ask_until(&mut console, "search notes 緑茶", 1, "tea #0");
+    assert_eq!(found, "tea #0 緑茶の淹れ方", "{found}");
+    // Words alone would find nothing for this: the model finds the
+    // nearest passage anyway.
+    assert_eq!(
+        console.ask("search notes coffee", 1),
+        "tea #0 緑茶の淹れ方",
+        "the model's nearest"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}

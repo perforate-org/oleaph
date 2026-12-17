@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--embedder <sha256>=<path>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -57,6 +57,11 @@
 //! `--http` answers HTTP requests that call the apps namespaces
 //! installed, from inside the node: see [`oleaph_http`].
 //!
+//! `--embedder` embeds the passages of searchable namespaces, and the
+//! queries that search them, with the model at `<path>`, once its bytes
+//! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
+//! matches words alone.
+//!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
 //! it sleeps (see [`Waiting::Awake`]). It saves a lone client's write a
@@ -74,6 +79,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_infer::ModelFile;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Rate};
@@ -96,7 +102,7 @@ pub enum Invocation {
     /// it, with the operator's secret in a file.
     OperatorSign(PathBuf, Vec<u8>),
     /// Run a replica.
-    Run(Settings),
+    Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
     /// Serve a namespace of a cluster to Redis clients.
@@ -269,6 +275,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<SocketAddr>,
+    embedder: Option<ModelFile>,
     waiting: Waiting,
     start: Start,
 }
@@ -393,6 +400,12 @@ impl Settings {
         self.http
     }
 
+    /// The model that embeds passages and queries for search, if any.
+    #[must_use]
+    pub const fn embedder(&self) -> Option<&ModelFile> {
+        self.embedder.as_ref()
+    }
+
     /// How a task that awaits a CFT replica's answer waits.
     #[must_use]
     pub const fn waiting(&self) -> Waiting {
@@ -473,7 +486,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
-        Some("run") => run(args).map(Invocation::Run),
+        Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some(_) | None => Err(UsageError::Command),
@@ -492,6 +505,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut metrics = None;
     let mut redis = None;
     let mut http = None;
+    let mut embedder = None;
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut start = Start::Wait;
@@ -526,6 +540,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
             "--http" => http = Some(read("--http", &value("--http")?, addr)?),
+            "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
@@ -548,6 +563,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         metrics,
         redis,
         http,
+        embedder,
         waiting,
         start,
     })
@@ -649,6 +665,12 @@ fn busier(text: &str) -> Option<Heat> {
 
 fn bytes(text: &str) -> Option<Ceiling> {
     text.parse().ok().map(Ceiling::new)
+}
+
+/// `<sha256>=<path>`.
+fn model(text: &str) -> Option<ModelFile> {
+    let (digest, path) = text.split_once('=')?;
+    Some(ModelFile::new(path, digest.parse().ok()?))
 }
 
 /// `<id>=<addr>,<key>`.
@@ -894,6 +916,32 @@ mod tests {
             parse(args("run --id 4 --dir d --listen [::1]:1 --http here")),
             Err(UsageError::Value { .. })
         ));
+    }
+
+    #[test]
+    fn a_node_embeds_with_the_model_its_digest_names() {
+        let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
+        let Ok(Invocation::Run(settings)) = parse(args(&format!(
+            "run --id 4 --dir d --listen [::1]:1 --embedder {digest}=models/tiny.glevemb1"
+        ))) else {
+            panic!("parses");
+        };
+        let model = settings.embedder().unwrap();
+        assert_eq!(model.path(), std::path::Path::new("models/tiny.glevemb1"));
+        assert_eq!(model.digest().to_string(), digest);
+        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(without.embedder(), None, "none unless asked");
+        for wrong in ["models/tiny.glevemb1", "abc=models/tiny.glevemb1"] {
+            assert!(matches!(
+                parse(args(&format!(
+                    "run --id 4 --dir d --listen [::1]:1 --embedder {wrong}"
+                ))),
+                Err(UsageError::Value { .. })
+            ));
+        }
     }
 
     #[test]
