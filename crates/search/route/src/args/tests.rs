@@ -171,6 +171,20 @@ fn parameters_no_rule_names_take_what_the_question_gives_by_form() {
         called(&[b"bob", b"3"]),
         "a rule by name comes first"
     );
+    let topic_and_player = offer(&[
+        ("topic", Kind::Text, Need::Required),
+        ("player", Kind::Text, Need::Required),
+    ]);
+    let besides = super::fill(
+        &topic_and_player,
+        &took(&[("topic", text("tea"))], &[]),
+        "notes about tea by Alice",
+    );
+    assert_eq!(
+        besides,
+        called(&[b"tea", b"Alice"]),
+        "what a rule took by name wants no guess"
+    );
     let unclear = super::fill(
         &offer(&parameters),
         &took(&[], &["player"]),
