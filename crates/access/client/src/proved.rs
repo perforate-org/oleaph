@@ -56,6 +56,20 @@ pub(crate) fn answer(
             Reply::Value(entries.into_iter().next().map(|(_, value)| value))
         }),
         Call::Scan { at, span } => read(vouched.keys(*at, span).ok()?, Reply::Entries),
+        Call::Latest(keys) => {
+            // The newest the client may read: as fresh as a transaction
+            // begins at, and after its own writes.
+            let [key] = keys.as_slice() else {
+                return None;
+            };
+            let at = vouched.state().ok()?.version();
+            if !fresh || at < floor {
+                return None;
+            }
+            read(vouched.keys(at, &one(key)?).ok()?, |entries| {
+                Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
+            })
+        }
         Call::Status { ingress, expiry } => {
             let lookup = vouched
                 .status(IngressId::new(*ingress), Time::new(*expiry))
@@ -64,7 +78,6 @@ pub(crate) fn answer(
         }
         // The proof itself answers where a transaction stands.
         Call::Txn(_)
-        | Call::Latest(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -437,6 +450,26 @@ mod tests {
         assert_eq!(proved(&Call::Begin, after(fresh), 3), begun, "fresh enough");
         assert_eq!(proved(&Call::Begin, after(fresh + 1), 0), None, "stale");
         assert_eq!(proved(&Call::Begin, after(0), 4), None, "behind its writes");
+    }
+
+    #[test]
+    fn a_newest_value_takes_a_fresh_state_no_older_than_its_writes() {
+        let latest = |key: &str| Call::Latest(vec![key.as_bytes().to_vec()]);
+        let fresh = FRESHNESS.as_secs();
+        assert_eq!(
+            proved(&latest("a"), after(fresh), 3),
+            Some(Reply::Values(Version::new(3), vec![Some(b"3".to_vec())])),
+            "the newest, at the state's version"
+        );
+        assert_eq!(
+            proved(&latest("c"), after(0), 0),
+            Some(Reply::Values(Version::new(3), vec![None])),
+            "absent"
+        );
+        assert_eq!(proved(&latest("a"), after(fresh + 1), 0), None, "stale");
+        assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
+        let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(claim(&two), None, "two keys take no one proof");
     }
 
     #[test]

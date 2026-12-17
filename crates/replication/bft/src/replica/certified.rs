@@ -471,7 +471,9 @@ impl StateTree {
         let leaves = witness.verify(sealed.root(), range).ok()?;
         let contents = leaves
             .into_iter()
-            .map(|(label, digest)| contents(label).filter(|content| Digest::of(content) == digest))
+            .filter_map(|(label, digest)| {
+                contents(label).map(|content| (Digest::of(&content) == digest).then_some(content))
+            })
             .collect::<Option<Vec<_>>>()?;
         Some(Shown { witness, contents })
     }

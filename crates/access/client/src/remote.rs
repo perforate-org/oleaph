@@ -650,10 +650,34 @@ impl Call {
     /// Whether a member can prove its answer to the call.
     #[must_use]
     pub const fn is_provable(&self) -> bool {
-        matches!(
-            self,
-            Self::Begin | Self::Get { .. } | Self::Scan { .. } | Self::Status { .. } | Self::Txn(_)
-        )
+        match self {
+            Self::Begin
+            | Self::Get { .. }
+            | Self::Scan { .. }
+            | Self::Status { .. }
+            | Self::Txn(_) => true,
+            // One proof shows one key's newest value, not several.
+            Self::Latest(keys) => keys.len() == 1,
+            Self::LatestRange(_)
+            | Self::LatestRanking(_)
+            | Self::LatestIndexing(_)
+            | Self::Await { .. }
+            | Self::Propose(_)
+            | Self::Submit(_)
+            | Self::Watch { .. }
+            | Self::Certified(_)
+            | Self::Vouchers
+            | Self::Grounded(..)
+            | Self::Listed(_)
+            | Self::Successions(_)
+            | Self::Divided
+            | Self::Parcel { .. }
+            | Self::Search(_)
+            | Self::Route(_)
+            | Self::Digests(_)
+            | Self::Accept { .. }
+            | Self::Witness { .. } => false,
+        }
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {

@@ -17,7 +17,7 @@ use oleaph_consensus::{
 use oleaph_crypto::SigningKey;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Command as Write, KvState, NamespaceId, Span, Sure as _, Version, WriteBatch,
+    Command as Write, End, KvState, NamespaceId, Span, Sure as _, Version, WriteBatch,
 };
 use oleaph_wal::Options;
 use parking_lot::Mutex;
@@ -1266,6 +1266,16 @@ fn a_member_proves_what_the_committee_says_it_applied() {
         Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
         "as it was then: without `b`"
     );
+    for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
+        let one = Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
+        let proof = replica.certify(&Claim::Keys(one.clone())).unwrap();
+        let shown = proof.open(&vouchers()).unwrap().keys(at, &one);
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = value
+            .into_iter()
+            .map(|value| (key.to_vec(), value))
+            .collect();
+        assert_eq!(shown, Ok(Keys::Read(expected)), "{key:?} alone");
+    }
 }
 
 #[test]

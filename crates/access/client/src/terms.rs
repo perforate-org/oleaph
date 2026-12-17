@@ -16,8 +16,13 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Scan { span, at } => Claim::KeysAt(span.clone(), *at),
         Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
         Call::Txn(id) => Claim::Txn(*id),
-        Call::Latest(_)
-        | Call::LatestRange(_)
+        Call::Latest(keys) => {
+            let [key] = keys.as_slice() else {
+                return None;
+            };
+            Claim::Keys(one(key)?)
+        }
+        Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
         | Call::Search(_)
