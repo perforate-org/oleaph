@@ -92,6 +92,7 @@ const LATEST_RANKING: u8 = 20;
 const LATEST_INDEXING: u8 = 21;
 const AWAIT: u8 = 22;
 const SEARCH: u8 = 23;
+const WATCH: u8 = 24;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -243,6 +244,18 @@ pub enum Call {
         ingress: [u8; 32],
         /// Its expiry, in nanoseconds since the Unix epoch.
         expiry: u64,
+    },
+    /// [`Call::Status`], once a height the replica applies settles the
+    /// ingress, or once `within` passed: a Byzantine fault tolerant
+    /// shard's member tells a client that lost its submission what
+    /// became of it as soon as it knows.
+    Watch {
+        /// The ingress's id.
+        ingress: [u8; 32],
+        /// Its expiry, in nanoseconds since the Unix epoch.
+        expiry: u64,
+        /// How long the client waits, at most.
+        within: Duration,
     },
     /// A read or a status, as one member of a Byzantine fault tolerant
     /// shard answers it with a proof that its committee vouches for.
@@ -507,6 +520,7 @@ impl Call {
             | Self::Propose(_)
             | Self::Submit(_)
             | Self::Status { .. }
+            | Self::Watch { .. }
             | Self::Certified(_)
             | Self::Vouchers
             | Self::Txn(_)
@@ -533,8 +547,7 @@ impl Call {
             Self::Latest(keys) => put_keys(out, LATEST, keys)?,
             Self::Await { keys, within } => {
                 put_keys(out, AWAIT, keys)?;
-                let millis = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
-                out.extend_from_slice(&millis.to_le_bytes());
+                out.extend_from_slice(&millis(*within).to_le_bytes());
             }
             Self::LatestRange(span) => {
                 out.push(LATEST_RANGE);
@@ -549,11 +562,7 @@ impl Call {
                 indexing.encode(out)?;
             }
             Self::Search(search) => search.encode(out)?,
-            Self::Scan { at, span } => {
-                out.push(SCAN);
-                out.extend_from_slice(&at.get().to_le_bytes());
-                span.encode(out)?;
-            }
+            Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
             Self::Propose(command) => {
                 out.push(PROPOSE);
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
@@ -563,10 +572,14 @@ impl Call {
                 out.push(SUBMIT);
                 put_bytes(out, order)?;
             }
-            Self::Status { ingress, expiry } => {
-                out.push(STATUS);
-                out.extend_from_slice(ingress);
-                out.extend_from_slice(&expiry.to_le_bytes());
+            Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
+            Self::Watch {
+                ingress,
+                expiry,
+                within,
+            } => {
+                put_ingress(out, WATCH, ingress, *expiry);
+                out.extend_from_slice(&millis(*within).to_le_bytes());
             }
             Self::Certified(call) => {
                 out.push(CERTIFY);
@@ -594,11 +607,7 @@ impl Call {
                 out.extend_from_slice(&epoch.to_le_bytes());
             }
             Self::Divided => out.push(DIVIDE),
-            Self::Parcel { at, span } => {
-                out.push(PARCEL);
-                out.extend_from_slice(&at.get().to_le_bytes());
-                span.encode(out)?;
-            }
+            Self::Parcel { at, span } => put_span_at(out, PARCEL, *at, span)?,
             Self::Digests(span) => {
                 out.push(DIGESTS);
                 span.encode(out)?;
@@ -659,6 +668,11 @@ impl Call {
             STATUS => Ok(Self::Status {
                 ingress: reader.read()?,
                 expiry: reader.read()?,
+            }),
+            WATCH => Ok(Self::Watch {
+                ingress: reader.read()?,
+                expiry: reader.read()?,
+                within: Duration::from_millis(reader.read()?),
             }),
             // One level deep: what is certified is a read or a status.
             CERTIFY => {
@@ -941,6 +955,27 @@ impl Reply {
 }
 
 /// Appends [`Reply::Statuses`] with `statuses`.
+/// The call tagged `tag` that names `span` at the version `at`.
+fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Result<()> {
+    out.push(tag);
+    out.extend_from_slice(&at.get().to_le_bytes());
+    span.encode(out)
+}
+
+/// The call tagged `tag` that names the ingress `ingress`, which
+/// expires at `expiry`.
+fn put_ingress(out: &mut Vec<u8>, tag: u8, ingress: &[u8; 32], expiry: u64) {
+    out.push(tag);
+    out.extend_from_slice(ingress);
+    out.extend_from_slice(&expiry.to_le_bytes());
+}
+
+/// `length` in whole milliseconds, as a call carries it: the most it
+/// can, if longer.
+fn millis(length: Duration) -> u64 {
+    u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn put_statuses(out: &mut Vec<u8>, statuses: &[Status]) -> io::Result<()> {
     out.push(STATUSES);
     put_count(out, statuses.len())?;
@@ -1303,7 +1338,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         },
         // A crash fault tolerant shard takes the coordinator's word.
         Call::Grounded(command, _) => propose(replica, *command).await,
-        Call::Submit(_) | Call::Status { .. } => {
+        Call::Submit(_) | Call::Status { .. } | Call::Watch { .. } => {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
         Call::Certified(_)

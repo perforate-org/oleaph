@@ -104,6 +104,8 @@ struct Inner {
     /// The commands given here, by their bytes, with whoever waits for
     /// each to run.
     waiting: BTreeMap<Vec<u8>, Vec<oneshot::Sender<Settled>>>,
+    /// Whoever watches for an ingress given elsewhere to settle.
+    watching: Vec<Watcher>,
     /// Where it learned the members of the committees it followed
     /// are.
     peers: BTreeMap<NodeId, Peer>,
@@ -157,12 +159,50 @@ impl Inner {
         if done.leapt().is_some() || done.succeeded().is_some() {
             self.waiting.clear();
         }
+        if !done.settled().is_empty() || done.leapt().is_some() {
+            let member = &self.member;
+            self.watching.retain_mut(|watcher| watcher.waits(member));
+        }
     }
 
     /// Stops: whoever waits learns of it.
     fn halt(&mut self) {
         self.health = Health::Stopped;
         self.waiting.clear();
+        self.watching.clear();
+    }
+}
+
+/// A client that watches for what became of an ingress, which this
+/// replica may never have been given.
+#[derive(Debug)]
+struct Watcher {
+    id: IngressId,
+    expiry: Time,
+    sender: Option<oneshot::Sender<Lookup>>,
+}
+
+impl Watcher {
+    /// Whether it still waits, once `member` applied more: it is told
+    /// what became of the ingress once that settled, and is let go once
+    /// it gave up.
+    fn waits(&mut self, member: &Member) -> bool {
+        let Some(sender) = self.sender.take() else {
+            return false;
+        };
+        if sender.is_canceled() {
+            return false;
+        }
+        match member.status(self.id, self.expiry) {
+            Lookup::Pending => {
+                self.sender = Some(sender);
+                true
+            }
+            lookup @ (Lookup::Settled(_) | Lookup::Expired | Lookup::Forgotten) => {
+                let _gone = sender.send(lookup);
+                false
+            }
+        }
     }
 }
 
@@ -186,6 +226,7 @@ impl<H: Host> Replica<H> {
             member,
             peers,
             waiting: BTreeMap::new(),
+            watching: Vec::new(),
             attested: None,
             timed: None,
             health: Health::Running,
@@ -554,6 +595,28 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
         self.inner.lock().member.status(id, expiry)
+    }
+
+    /// What became of the ingress `id`, which expires at `expiry`, once
+    /// a height this replica applies settles it: [`Lookup::Pending`]
+    /// only if the replica stops or takes its state from the others
+    /// first. The caller bounds how long it waits.
+    pub async fn watch(&self, id: IngressId, expiry: Time) -> Lookup {
+        let receiver = {
+            let mut inner = self.inner.lock();
+            let lookup = inner.member.status(id, expiry);
+            if lookup != Lookup::Pending || inner.health == Health::Stopped {
+                return lookup;
+            }
+            let (sender, receiver) = oneshot::channel();
+            inner.watching.push(Watcher {
+                id,
+                expiry,
+                sender: Some(sender),
+            });
+            receiver
+        };
+        receiver.await.unwrap_or(Lookup::Pending)
     }
 
     /// Signs `command` as an ingress of this node's caller, offers it as

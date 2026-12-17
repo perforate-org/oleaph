@@ -351,6 +351,43 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
     assert_eq!(waiting, 0, "nobody waits any more");
 }
 
+/// What became of an ingress, as a watch of it polled once tells.
+fn watched(watch: &mut Pin<Box<dyn Future<Output = Lookup> + '_>>) -> Option<Lookup> {
+    let mut context = Context::from_waker(noop_waker_ref());
+    match watch.as_mut().poll(&mut context) {
+        Poll::Ready(lookup) => Some(lookup),
+        Poll::Pending => None,
+    }
+}
+
+#[test]
+fn a_client_that_watches_an_ingress_given_elsewhere_learns_once_a_height_settles_it() {
+    let cluster = Cluster::new();
+    let signed = put(1, "a", b"1");
+    let id = signed.ingress().id();
+    let expiry = Time::new(EXPIRY);
+    let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+        Box::pin(cluster.replica(3).watch(id, expiry));
+    assert_eq!(watched(&mut watch), None, "nobody gave it yet");
+    let mut gone: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+        Box::pin(cluster.replica(3).watch(id, expiry));
+    assert_eq!(watched(&mut gone), None);
+    drop(gone);
+    let mut given = cluster.put(2, signed);
+    assert_eq!(watched(&mut watch), None, "no height held it yet");
+    cluster.carry();
+    assert!(applied(&mut given));
+    assert!(matches!(watched(&mut watch), Some(Lookup::Settled(_))));
+    let watching = cluster.replica(3).inner.lock().watching.len();
+    assert_eq!(watching, 0, "the one that gave up is let go too");
+    let mut late: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+        Box::pin(cluster.replica(3).watch(id, expiry));
+    assert!(
+        matches!(watched(&mut late), Some(Lookup::Settled(_))),
+        "a settled ingress is told at once"
+    );
+}
+
 #[test]
 fn a_replica_signs_what_its_node_issues_as_its_caller() {
     let cluster = Cluster::new();

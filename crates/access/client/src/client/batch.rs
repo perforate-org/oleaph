@@ -20,6 +20,7 @@ use std::task::Poll;
 use std::collections::BTreeSet;
 
 use futures_channel::oneshot;
+use futures_util::future::Either;
 use oleaph_bft::SignedBatch;
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId};
@@ -28,7 +29,7 @@ use parking_lot::Mutex;
 use super::{Client, Time};
 use crate::remote::{Call, Reach, Reply};
 
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, settled};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, WATCH, settled};
 
 /// The writes waiting to be signed, for each shard a client writes to.
 #[derive(Debug, Default)]
@@ -201,9 +202,11 @@ pub(super) async fn settle_each<R: Reach, T: Time>(
     asks: Vec<Call>,
 ) -> Vec<Option<Reply>> {
     // Members that take longer to settle an ingress than the client
-    // waits still hand it on: the client asks what became of it, as
-    // one member proves or enough agree, until it settled, or until
-    // it expired on every member's clock.
+    // waits still hand it on: the client watches for what became of it,
+    // as enough members agree once a height they apply settles it, until
+    // it settled, or until it expired on every member's clock. A watch
+    // that ends unsettled sooner than a pause is not asked again before
+    // the pause is over.
     let mut told = match client.agree(committee, submit, shard).await {
         Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
             statuses.into_iter().map(settled).collect()
@@ -216,20 +219,55 @@ pub(super) async fn settle_each<R: Reach, T: Time>(
         if told.iter().all(Option::is_some) {
             break;
         }
-        client.time.pause(STATUS_PAUSE).await;
-        let unsettled = told
-            .iter_mut()
-            .zip(&asks)
-            .filter(|(told, _)| told.is_none());
-        let asked = unsettled.map(|(slot, ask)| async move {
-            *slot = match client.read(committee, ask.clone(), shard).await {
-                Some(Reply::Status(status)) => settled(status),
-                other => other,
-            };
-        });
-        let _all: Vec<()> = futures_util::future::join_all(asked).await;
+        let unsettled = told.iter().zip(&asks).enumerate();
+        let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
+            |(slot, (_, ask))| async move {
+                let reply = match client.agree(committee, watch(ask), shard).await {
+                    Some(Reply::Status(status)) => settled(status),
+                    other => other,
+                };
+                (slot, reply)
+            },
+        );
+        let watched = std::pin::pin!(futures_util::future::join_all(watched));
+        let paused = std::pin::pin!(client.time.pause(STATUS_PAUSE));
+        let unpaused = match futures_util::future::select(watched, paused).await {
+            Either::Left((replies, rest)) => {
+                tell(&mut told, replies);
+                Some(rest)
+            }
+            Either::Right(((), watched)) => {
+                tell(&mut told, watched.await);
+                None
+            }
+        };
+        if let Some(rest) = unpaused.filter(|_| told.iter().any(Option::is_none)) {
+            rest.await;
+        }
     }
     told
+}
+
+/// Puts each of `replies` in the slot of `told` it answers.
+fn tell(told: &mut [Option<Reply>], replies: Vec<(usize, Option<Reply>)>) {
+    for (slot, reply) in replies {
+        if let Some(told) = told.get_mut(slot) {
+            *told = reply;
+        }
+    }
+}
+
+/// The call that waits for what `ask`, a [`Call::Status`], asks of.
+fn watch(ask: &Call) -> Call {
+    if let Call::Status { ingress, expiry } = *ask {
+        Call::Watch {
+            ingress,
+            expiry,
+            within: WATCH,
+        }
+    } else {
+        ask.clone()
+    }
 }
 
 /// Lets whatever else is ready run once: a future pending once, which

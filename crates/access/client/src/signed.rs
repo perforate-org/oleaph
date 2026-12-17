@@ -24,6 +24,10 @@ use crate::terms::{claim, status, told};
 /// How long a client waits before it asks again what became of a write.
 pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
 
+/// How long a member keeps a client that watches for what became of a
+/// write waiting, at most: shorter than the client waits for an answer.
+pub(crate) const WATCH: Duration = Duration::from_millis(750);
+
 /// How far the clocks of honest members differ, at most: the time of a
 /// height lies between two of theirs.
 const DRIFT: Duration = Duration::from_secs(2);
@@ -252,6 +256,15 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         }
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
+        )),
+        // The node bounds the wait by `within`: the replica has no clock
+        // of its own to wait by.
+        Call::Watch {
+            ingress, expiry, ..
+        } => Reply::Status(status(
+            replica
+                .watch(IngressId::new(ingress), Time::new(expiry))
+                .await,
         )),
         Call::Certified(call) => certified(replica, &call),
         Call::Txn(_) => certified(replica, &call),

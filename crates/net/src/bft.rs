@@ -334,9 +334,23 @@ impl Replicas {
         let Some(replica) = self.get(shard) else {
             return Err(call);
         };
-        Ok(oleaph_client::answer_bft(&replica, call).await)
+        let Call::Watch { within, .. } = call else {
+            return Ok(oleaph_client::answer_bft(&replica, call).await);
+        };
+        let within = within.min(MOST_WATCH);
+        // A watch that runs out answers what it would have: the ingress
+        // has not settled yet.
+        Ok(
+            tokio::time::timeout(within, oleaph_client::answer_bft(&replica, call))
+                .await
+                .unwrap_or(Reply::Status(oleaph_client::Status::Pending)),
+        )
     }
 }
+
+/// The longest a node keeps a caller of [`Call::Watch`] waiting: one
+/// that waits longer asks again.
+const MOST_WATCH: Duration = Duration::from_secs(1);
 
 /// Whether [`Replicas::insert`] took a replica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

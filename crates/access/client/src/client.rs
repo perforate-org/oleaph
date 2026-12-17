@@ -729,6 +729,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Scan { .. }
             | Call::Submit(_)
             | Call::Status { .. }
+            | Call::Watch { .. }
             | Call::Certified(_)
             | Call::Vouchers
             | Call::Txn(_)
