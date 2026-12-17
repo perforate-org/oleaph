@@ -159,10 +159,10 @@ impl Inner {
         if done.leapt().is_some() || done.succeeded().is_some() {
             self.waiting.clear();
         }
-        if !done.settled().is_empty() || done.leapt().is_some() {
-            let member = &self.member;
-            self.watching.retain_mut(|watcher| watcher.waits(member));
-        }
+        // Few watch, and only a client that lost its submission: each
+        // step looks again for all of them.
+        let member = &self.member;
+        self.watching.retain_mut(|watcher| watcher.waits(member));
     }
 
     /// Stops: whoever waits learns of it.
