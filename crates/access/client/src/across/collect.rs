@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Collect, Command, Deadline, Outcome};
 
+use super::resolve::Lock;
 use crate::remote::{Call, Reply};
-use crate::resolve::Lock;
 use crate::shards::Shards;
 
 /// How often a fence is tried on one shard, resolving what holds it back

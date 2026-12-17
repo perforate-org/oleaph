@@ -23,24 +23,23 @@
 mod across;
 mod agree;
 mod client;
-mod collect;
 mod direct;
 mod flush;
 #[cfg(feature = "bft")]
 mod proved;
 mod remote;
-mod resolve;
 mod shards;
 #[cfg(feature = "bft")]
 mod signed;
 #[cfg(feature = "bft")]
 mod terms;
 
+pub use across::collect::{Collected, Collector};
+pub use across::resolve::{Lock, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Uncarried};
 pub use client::{Client, Time};
-pub use collect::{Collected, Collector};
 pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
 pub use remote::{
@@ -48,7 +47,6 @@ pub use remote::{
     MOST_RANKED, Order, Place, Ranked, Ranking, Reach, Reply, Request, Search, Sorted, Standing,
     Status, answer,
 };
-pub use resolve::{Lock, resolve_expired};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft};

@@ -51,14 +51,18 @@
 
 mod land;
 
+use std::collections::BTreeSet;
+
 use oleaph_bft::{Asking, Grounds, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_consensus::NodeId;
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Abort, Decision, End, Outline, Parcel, Primary, Span, Version};
 
+pub(crate) use self::land::Lands;
 use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
-use super::{Client, Reach, Time};
+#[cfg(doc)]
+use super::Client;
 use crate::remote::{Call, Reply, bounds};
-use crate::shards::Shards as _;
 use crate::signed::Signer;
 
 /// The most parcels a client carries in one import: four times as many
@@ -225,10 +229,24 @@ pub enum Uncarried {
     Answered(Box<Reply>),
 }
 
+/// What carries a carriage: a client that lands imports, knows where
+/// the shards are, and signs.
+pub(crate) trait Carries: Lands {
+    /// The signer it signs each step of an import as, if it signs.
+    fn signer(&self) -> Option<&Signer>;
+
+    /// The shards of `namespace`, as it knows them.
+    fn map(&self, namespace: NamespaceId) -> Option<ShardMap>;
+
+    /// The committee of the Byzantine fault tolerant shard `shard`, if
+    /// it knows the shard as one.
+    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>>;
+}
+
 /// Carries `carriage` through `client`, as [`Client::carry`]: a piece at
 /// a time, while any of the span is left.
-pub(super) async fn carry<R: Reach, T: Time>(
-    client: &Client<R, T>,
+pub(super) async fn carry(
+    client: &impl Carries,
     carriage: &Carriage,
 ) -> Result<Carried, Uncarried> {
     let mut rest = Some(carriage.span.clone());
@@ -245,7 +263,7 @@ pub(super) async fn carry<R: Reach, T: Time>(
             // A client that learns nothing new finds the piece unfit once
             // more, and stops.
             Next::Relearn => {
-                let _learnt: bool = client.learn().await;
+                let _learnt: Vec<Shard> = client.refresh().await;
                 routes = Routes::Relearnt;
                 rest = Some(span);
             }
@@ -254,6 +272,107 @@ pub(super) async fn carry<R: Reach, T: Time>(
         }
     }
     last.ok_or(Uncarried::Empty)
+}
+
+/// Carries the first piece of `carriage` through `client`: what came of
+/// it, and the span after it, if the piece is not the whole span.
+async fn carry_piece(
+    client: &impl Carries,
+    carriage: &Carriage,
+) -> Result<(Carried, Option<Span>), Uncarried> {
+    let signer = client.signer().ok_or(Uncarried::Unsigned)?;
+    let source = holder(client, carriage.from, &carriage.span)?;
+    if client.committee_of(source.id()).is_some() {
+        return Err(Uncarried::Unmovable(carriage.from));
+    }
+    let targets = targets(client, carriage)?;
+    let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
+        return Err(Uncarried::Unanswered);
+    };
+    let (lots, after) = lots(client, (source.id(), read_at), carriage, targets).await?;
+    let piece = match &after {
+        Some(after) => {
+            // Where the rest begins, so that it lands in a shard of its
+            // own: a split refused leaves the rest to land where it may.
+            let _asked = divide(client, &carriage.of(after.clone()), after.start()).await;
+            let end = End::Before(after.start().to_vec());
+            carriage.of(Span::new(carriage.span.start(), end).ok_or(Uncarried::Empty)?)
+        }
+        None => carriage.clone(),
+    };
+    let parcels = lots.iter().flat_map(|lot| &lot.parcels);
+    // Nothing to clear and one shard to land in: the import alone is
+    // all or none. Else it lands as a part of the transaction that clears
+    // the span where it comes from, or of one that holds it still while
+    // several shards land their parts.
+    let landed = if let ([lot], Leaving::Kept) = (lots.as_slice(), piece.leaving) {
+        seal(client, signer, &piece, lot.clone()).await?
+    } else {
+        let lots_parcels: Vec<Parcel> = parcels.cloned().collect();
+        // Boxed: the steps across shards hold many replies at once.
+        Box::pin(across(
+            client,
+            signer,
+            (&source, read_at),
+            (&piece, lots),
+            &lots_parcels,
+        ))
+        .await?
+    };
+    let carried = Carried {
+        import: landed.import,
+        at: landed.at,
+        read_at,
+        cleared: landed.cleared,
+        pieces: 1,
+        staged: landed.staged,
+    };
+    Ok((carried, after))
+}
+
+/// Asks, through `client`, the committee of the shard that holds
+/// `carriage`'s span on the other side to split it at `at`, as
+/// [`Client::divide`].
+pub(super) async fn divide(
+    client: &impl Carries,
+    carriage: &Carriage,
+    at: &[u8],
+) -> Result<(), Uncarried> {
+    let signer = client.signer().ok_or(Uncarried::Unsigned)?;
+    let target = holder(client, carriage.into, &carriage.span)?;
+    let committee = client.committee_of(target.id());
+    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
+    let step = ImportStep::Divide(Asking::new(carriage.span.clone(), at));
+    let calls = signer
+        .sign_import(&target, &step, client.now(), &Grounds::default())
+        .ok_or(Uncarried::Full)?;
+    let reply = client.settle(&committee, target.id(), calls).await;
+    took(&step, reply).map(|_taken| ())
+}
+
+/// The shard of `namespace` that holds the start of `span`, as `client`
+/// knows it: the shard refuses a span it does not hold all of.
+fn holder(client: &impl Carries, namespace: NamespaceId, span: &Span) -> Result<Shard, Uncarried> {
+    client
+        .map(namespace)
+        .map(|map| map.locate(span.start()).clone())
+        .ok_or(Uncarried::Unknown(namespace))
+}
+
+/// The shards of the namespace `carriage` goes into that hold some of
+/// its span, as `client` knows them, each with the part it holds.
+fn targets(client: &impl Carries, carriage: &Carriage) -> Result<Vec<(Target, Span)>, Uncarried> {
+    let into = carriage.into;
+    let (start, end) = bounds(&carriage.span);
+    let map = client.map(into).ok_or(Uncarried::Unknown(into))?;
+    map.overlapping(start, end)
+        .filter_map(|shard| Some((shard, meet(&carriage.span, shard.span())?)))
+        .map(|(shard, span)| {
+            let committee = client.committee_of(shard.id());
+            let committee = committee.ok_or(Uncarried::Unvouched(into))?;
+            Ok((Target::new(shard.clone(), committee), span))
+        })
+        .collect()
 }
 
 /// What a carriage does once a piece came to an outcome.
@@ -310,63 +429,6 @@ fn next(
     }
 }
 
-/// Carries the first piece of `carriage` through `client`: what came of
-/// it, and the span after it, if the piece is not the whole span.
-async fn carry_piece<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    carriage: &Carriage,
-) -> Result<(Carried, Option<Span>), Uncarried> {
-    let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
-    let source = holder(client, carriage.from, &carriage.span)?;
-    let vouched = client.known.lock().committees.contains_key(&source.id());
-    if vouched {
-        return Err(Uncarried::Unmovable(carriage.from));
-    }
-    let targets = targets(client, carriage)?;
-    let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
-        return Err(Uncarried::Unanswered);
-    };
-    let (lots, after) = lots(client, (source.id(), read_at), carriage, targets).await?;
-    let piece = match &after {
-        Some(after) => {
-            // Where the rest begins, so that it lands in a shard of its
-            // own: a split refused leaves the rest to land where it may.
-            let _asked = divide(client, &carriage.of(after.clone()), after.start()).await;
-            let end = End::Before(after.start().to_vec());
-            carriage.of(Span::new(carriage.span.start(), end).ok_or(Uncarried::Empty)?)
-        }
-        None => carriage.clone(),
-    };
-    let parcels = lots.iter().flat_map(|lot| &lot.parcels);
-    // Nothing to clear and one shard to land in: the import alone is
-    // all or none. Else it lands as a part of the transaction that clears
-    // the span where it comes from, or of one that holds it still while
-    // several shards land their parts.
-    let landed = if let ([lot], Leaving::Kept) = (lots.as_slice(), piece.leaving) {
-        seal(client, signer, &piece, lot.clone()).await?
-    } else {
-        let lots_parcels: Vec<Parcel> = parcels.cloned().collect();
-        // Boxed: the steps across shards hold many replies at once.
-        Box::pin(across(
-            client,
-            signer,
-            (&source, read_at),
-            (&piece, lots),
-            &lots_parcels,
-        ))
-        .await?
-    };
-    let carried = Carried {
-        import: landed.import,
-        at: landed.at,
-        read_at,
-        cleared: landed.cleared,
-        pieces: 1,
-        staged: landed.staged,
-    };
-    Ok((carried, after))
-}
-
 /// What a piece came to where it landed: the import that holds its
 /// start, the version that wrote it there, the version that deleted it
 /// where it came from, if it did, and how many parcels the client
@@ -379,8 +441,8 @@ struct Landed {
 }
 
 /// Seals `lot` of `carriage` through `client`, which signs as `signer`.
-async fn seal<R: Reach, T: Time>(
-    client: &Client<R, T>,
+async fn seal(
+    client: &impl Lands,
     signer: &Signer,
     carriage: &Carriage,
     lot: Lot,
@@ -406,8 +468,8 @@ async fn seal<R: Reach, T: Time>(
 /// client told nothing of the primary's decision leaves the rest to
 /// whoever resolves the transaction: the primary aborts what it holds
 /// ready once the deadline passes undecided.
-async fn across<'p, R: Reach, T: Time>(
-    client: &Client<R, T>,
+async fn across<'p, L: Lands>(
+    client: &L,
     signer: &Signer,
     (source, read_at): (&Shard, Version),
     (carriage, lots): (&Carriage, Vec<Lot>),
@@ -524,13 +586,13 @@ async fn across<'p, R: Reach, T: Time>(
 
 /// A part of a transaction across shards made ready: the importer that
 /// readied it, and its draft.
-type Readied<'i, 'a, R, T> = (&'i Importer<'a, R, T>, &'i Drafted);
+type Readied<'i, 'a, L> = (&'i Importer<'a, L>, &'i Drafted);
 
 /// Settles each of `others`' ready imports as the primary, `primary`
 /// decided transaction `frozen`, on the proof of how it did.
-async fn follow<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    (primary, others): (ShardId, &[Readied<'_, '_, R, T>]),
+async fn follow<L: Lands>(
+    client: &L,
+    (primary, others): (ShardId, &[Readied<'_, '_, L>]),
     frozen: &Frozen,
     decision: Decision,
 ) {
@@ -547,46 +609,10 @@ async fn follow<R: Reach, T: Time>(
 
 /// Drops each import of `drafted`, each through its importer of
 /// `importers`.
-async fn abandon<R: Reach, T: Time>(importers: &[Importer<'_, R, T>], drafted: &[Drafted]) {
+async fn abandon<L: Lands>(importers: &[Importer<'_, L>], drafted: &[Drafted]) {
     for (importer, draft) in importers.iter().zip(drafted) {
         importer.abandon(draft.import()).await;
     }
-}
-
-/// Asks, through `client`, the committee of the shard that holds
-/// `carriage`'s span on the other side to split it at `at`, as
-/// [`Client::divide`].
-pub(super) async fn divide<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    carriage: &Carriage,
-    at: &[u8],
-) -> Result<(), Uncarried> {
-    let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
-    let target = holder(client, carriage.into, &carriage.span)?;
-    let committee = client.known.lock().committees.get(&target.id()).cloned();
-    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
-    let step = ImportStep::Divide(Asking::new(carriage.span.clone(), at));
-    let calls = signer
-        .sign_import(&target, &step, client.time.now(), &Grounds::default())
-        .ok_or(Uncarried::Full)?;
-    let reply = client.settle(&committee, target.id(), calls).await;
-    took(&step, reply).map(|_taken| ())
-}
-
-/// The shard of `namespace` that holds the start of `span`, as the
-/// client knows it: the shard refuses a span it does not hold all of.
-fn holder<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    namespace: NamespaceId,
-    span: &Span,
-) -> Result<Shard, Uncarried> {
-    client
-        .known
-        .lock()
-        .maps
-        .get(&namespace)
-        .map(|map| map.locate(span.start()).clone())
-        .ok_or(Uncarried::Unknown(namespace))
 }
 
 /// What lands in one shard: the shard, the part of the span it holds,
@@ -596,29 +622,6 @@ struct Lot {
     target: Target,
     span: Span,
     parcels: Vec<Parcel>,
-}
-
-/// The shards of the namespace `carriage` goes into that hold some of
-/// its span, as the client knows them, each with the part it holds.
-fn targets<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    carriage: &Carriage,
-) -> Result<Vec<(Target, Span)>, Uncarried> {
-    let into = carriage.into;
-    let (start, end) = bounds(&carriage.span);
-    let known = client.known.lock();
-    let map = known.maps.get(&into).ok_or(Uncarried::Unknown(into))?;
-    let targets = map
-        .overlapping(start, end)
-        .filter_map(|shard| Some((shard, meet(&carriage.span, shard.span())?)))
-        .map(|(shard, span)| {
-            let committee = known.committees.get(&shard.id()).cloned();
-            let committee = committee.ok_or(Uncarried::Unvouched(into))?;
-            Ok((Target::new(shard.clone(), committee), span))
-        })
-        .collect();
-    drop(known);
-    targets
 }
 
 /// The keys `a` and `b` both hold, if any.
@@ -637,8 +640,8 @@ fn meet(a: &Span, b: &Span) -> Option<Span> {
 /// shard `source` held them at `at`, in key order, and the span after
 /// the piece, if it is not the whole span: the keys from the first
 /// parcel that did not fit on.
-async fn lots<R: Reach, T: Time>(
-    client: &Client<R, T>,
+async fn lots(
+    client: &impl Lands,
     (source, at): (ShardId, Version),
     carriage: &Carriage,
     targets: Vec<(Target, Span)>,

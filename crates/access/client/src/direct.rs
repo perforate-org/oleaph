@@ -26,12 +26,12 @@ use oleaph_storage::{
 };
 
 use self::fast::Sent;
+use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply,
     Search,
 };
-use crate::resolve::resolve_expired;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// How many times a command is tried before it gives up: a shard that

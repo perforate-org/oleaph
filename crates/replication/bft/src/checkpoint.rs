@@ -24,6 +24,7 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::ShardState;
 
 use crate::attest::Certificate;
@@ -189,6 +190,11 @@ impl Succession {
     #[must_use]
     pub const fn committee(&self) -> &Committee {
         self.change.committee()
+    }
+
+    /// Where the members of the committee it starts listen.
+    pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
+        self.change.peers()
     }
 
     /// The domain the epoch decides in.

@@ -106,6 +106,14 @@ impl Listing {
         self.version
     }
 
+    /// The splits of the shard's span it records, earliest first.
+    fn into_splits(self) -> Vec<Split> {
+        self.splits
+            .into_iter()
+            .map(|parting| parting.split)
+            .collect()
+    }
+
     /// Has `terms` follow it, once `split` made each split of the shard's
     /// span it records, earliest first, and returns the registry's
     /// version; the terms stay as they were if a split cannot be made.
@@ -163,13 +171,7 @@ pub(crate) fn splits(
     listed: &Listed,
     directory: &dyn Directory,
 ) -> Result<Vec<Split>, Unlisted> {
-    recorded(terms, here, listed, directory).map(|listing| {
-        listing
-            .splits
-            .into_iter()
-            .map(|parting| parting.split)
-            .collect()
-    })
+    recorded(terms, here, listed, directory).map(Listing::into_splits)
 }
 
 /// What `listed` proves the registry `terms` follow lists for `here`, as

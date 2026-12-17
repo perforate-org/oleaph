@@ -2,6 +2,7 @@
 //! span comes from, and the imports into the shards it goes to.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::time::Duration;
 
 use oleaph_bft::{Grounds, ImportId, ImportStep, Joining, Landing, Opening, Unimported};
@@ -13,10 +14,9 @@ use oleaph_storage::{
 };
 
 use super::{Carriage, Leaving, Uncarried};
-use crate::client::{Client, Reach, Time};
+use crate::across::resolve::gather;
 use crate::proved;
 use crate::remote::{Call, Reply, Status, bounds};
-use crate::resolve::gather;
 use crate::shards::Shards;
 use crate::signed::{Signer, moment};
 
@@ -121,21 +121,31 @@ pub(super) enum Took {
     Drafted(PartDigest),
 }
 
+/// What an import goes through: the shards a client reaches, and how
+/// it settles a signed step with the committee of one.
+pub(crate) trait Lands: Shards {
+    /// Hands `calls`, a signed step and what asks what became of it, to
+    /// the shard `shard` that `committee` keeps, until one member proves,
+    /// or enough agree, it settled: the reply it stands for.
+    fn settle(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        calls: [Call; 2],
+    ) -> impl Future<Output = Option<Reply>> + Send;
+}
+
 /// What imports into a shard: a client that signs, and the shard.
-pub(super) struct Importer<'a, R, T> {
-    client: &'a Client<R, T>,
+pub(super) struct Importer<'a, L> {
+    client: &'a L,
     signer: &'a Signer,
     target: &'a Target,
 }
 
-impl<'a, R: Reach, T: Time> Importer<'a, R, T> {
+impl<'a, L: Lands> Importer<'a, L> {
     /// What imports into `target` through `client`, which signs as
     /// `signer`.
-    pub(super) const fn new(
-        client: &'a Client<R, T>,
-        signer: &'a Signer,
-        target: &'a Target,
-    ) -> Self {
+    pub(super) const fn new(client: &'a L, signer: &'a Signer, target: &'a Target) -> Self {
         Self {
             client,
             signer,
@@ -195,7 +205,7 @@ impl<'a, R: Reach, T: Time> Importer<'a, R, T> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| Uncarried::Full)?;
         let import = ImportId::new(self.client.next_txn().get());
-        let deadline = moment(self.client.time.now()).after(IMPORT_LIFETIME);
+        let deadline = moment(self.client.now()).after(IMPORT_LIFETIME);
         let held = match landing {
             Landing::Patch => self.held(span).await,
             Landing::Fresh | Landing::Replace | _ => BTreeSet::new(),
@@ -286,7 +296,7 @@ impl<'a, R: Reach, T: Time> Importer<'a, R, T> {
         for step in steps {
             let calls = self
                 .signer
-                .sign_import(shard, &step, self.client.time.now(), grounds)
+                .sign_import(shard, &step, self.client.now(), grounds)
                 .ok_or(Uncarried::Full)?;
             let reply = self
                 .client
@@ -343,11 +353,7 @@ impl Frozen {
     /// Decides the transaction on the shard the span comes from as
     /// `decision` says, as its primary decided it: the version it
     /// committed at, if it committed and the client was told.
-    pub(super) async fn decide<R: Reach, T: Time>(
-        &self,
-        client: &Client<R, T>,
-        decision: Decision,
-    ) -> Option<Version> {
+    pub(super) async fn decide(&self, client: &impl Shards, decision: Decision) -> Option<Version> {
         let decide = Decide::new(self.id, self.primary.clone(), self.deadline, decision);
         let call = Call::Propose(Command::Decide(decide));
         match client.call(self.source, call).await {
@@ -362,8 +368,8 @@ impl Frozen {
 /// the span and deletes every key `parcels` hold, so that nothing changes
 /// there while it moves; or, for a carriage that keeps the span, one
 /// that reads and writes nothing.
-pub(super) async fn freeze<'p, R: Reach, T: Time>(
-    client: &Client<R, T>,
+pub(super) async fn freeze<'p>(
+    client: &impl Shards,
     (source, read_at): (&Shard, Version),
     (carriage, primary): (&Carriage, Primary),
     parcels: impl IntoIterator<Item = &'p Parcel>,
@@ -380,7 +386,7 @@ pub(super) async fn freeze<'p, R: Reach, T: Time>(
         Leaving::Kept => {}
     }
     let lifetime = u64::try_from(FREEZE_LIFETIME.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Deadline::new(client.time.now().millis().saturating_add(lifetime));
+    let deadline = Deadline::new(client.now().millis().saturating_add(lifetime));
     let id = client.next_txn();
     let part = draft.into_part(carriage.from);
     let prepare =
