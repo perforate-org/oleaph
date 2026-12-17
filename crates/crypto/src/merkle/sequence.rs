@@ -145,8 +145,12 @@ impl Sequence {
         // fit in memory as hashes.
         let count = u32::try_from(level.len()).unwrap_or(u32::MAX);
         let mut levels = Vec::new();
-        while level.len() > 1 {
-            let above = level
+        // Each row above halves the one below, rounding up, so the rows
+        // above the items are as many as the items' count has bits.
+        let above = level.len().checked_next_power_of_two();
+        let above = above.map_or(usize::BITS, usize::trailing_zeros);
+        for _ in 0..above {
+            let halved = level
                 .chunks(2)
                 .filter_map(|beside| match beside {
                     [left, right] => Some(keys.pair(*left, *right)),
@@ -154,7 +158,7 @@ impl Sequence {
                     _ => None,
                 })
                 .collect();
-            levels.push(core::mem::replace(&mut level, above));
+            levels.push(core::mem::replace(&mut level, halved));
         }
         let root = keys.whole(count, level.first().copied());
         if !level.is_empty() {
