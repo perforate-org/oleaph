@@ -204,6 +204,12 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
         1,
         "ok",
     ));
+    // The shard learns where it may call in a round of `keep` that
+    // begins after the meta shard recorded it: the round under way may
+    // have read the record before. A call that asks earlier is refused
+    // for good.
+    console.after("keep");
+    console.after("keep");
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
