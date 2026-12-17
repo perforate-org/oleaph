@@ -24,9 +24,8 @@ use glev_general_router::{
     GraphSchema, OperationCard, ParameterSpec, RoutingContext, extract_slots, rule_abstain,
 };
 use glev_student::{HybridError, frozen_hybrid};
+use oleaph_client::Routed;
 use oleaph_storage::{Access, AppName, Card, Kind};
-
-pub use args::Asking;
 
 /// The highest probability of the top card at which the router still
 /// abstains: Gleaph's default for a graph it has not calibrated.
@@ -81,53 +80,6 @@ const fn type_of(kind: Kind) -> &'static str {
     }
 }
 
-/// Where a question goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Route {
-    /// To this call of a procedure.
-    Call(Chosen),
-    /// To a procedure, once the asker gives what the question left out.
-    NeedsInput(Asking),
-    /// To no procedure: search answers it.
-    Abstained,
-}
-
-/// The call of a procedure a question goes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chosen {
-    app: AppName,
-    procedure: String,
-    prefixes: Vec<Vec<u8>>,
-    args: Vec<Vec<u8>>,
-}
-
-impl Chosen {
-    /// The app whose procedure it calls.
-    #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
-    }
-
-    /// The procedure it calls.
-    #[must_use]
-    pub fn procedure(&self) -> &str {
-        &self.procedure
-    }
-
-    /// The prefixes the call declares, as the procedure's card says.
-    #[must_use]
-    pub fn prefixes(&self) -> &[Vec<u8>] {
-        &self.prefixes
-    }
-
-    /// Its arguments, in order, as the question gave them.
-    #[must_use]
-    pub fn args(&self) -> &[Vec<u8>] {
-        &self.args
-    }
-}
-
 /// Why the router could not be made: its models did not load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unloaded(HybridError);
@@ -161,7 +113,7 @@ impl Router {
     /// Where `question` goes, among the procedures `offers` name: those
     /// that write are never offered.
     #[must_use]
-    pub fn route(&self, question: &str, offers: &[Offer]) -> Route {
+    pub fn route(&self, question: &str, offers: &[Offer]) -> Routed {
         let offered = readers(offers);
         let context = RoutingContext {
             schema_version: SCHEMA_VERSION,
@@ -170,7 +122,7 @@ impl Router {
             abstain_option: "none-of-these".to_owned(),
         };
         if context.validate().is_err() || rule_abstain(question) {
-            return Route::Abstained;
+            return Routed::Abstained;
         }
         let (probabilities, none_wins) = self.hybrid.route(question, &context);
         let top = probabilities
@@ -178,10 +130,10 @@ impl Router {
             .zip(&offered)
             .max_by(|(left, _), (right, _)| left.1.total_cmp(&right.1));
         let Some(((_, probability), offer)) = top else {
-            return Route::Abstained;
+            return Routed::Abstained;
         };
         if none_wins || *probability <= ABSTAIN_AT_MOST {
-            return Route::Abstained;
+            return Routed::Abstained;
         }
         let extraction = extract_slots(question, &offer.operation());
         args::fill(offer, &extraction)

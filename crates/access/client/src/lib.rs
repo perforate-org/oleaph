@@ -25,6 +25,8 @@ mod agree;
 mod client;
 mod direct;
 mod flush;
+#[cfg(feature = "json")]
+pub mod json;
 #[cfg(feature = "bft")]
 mod proved;
 mod remote;
@@ -43,9 +45,9 @@ pub use client::{Client, Time};
 pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
 pub use remote::{
-    ASKED_PASSAGES, Answered, Ask, Call, Hit, Indexed, Indexing, MOST_HITS, MOST_LATEST,
-    MOST_RANKED, Order, Place, Ranked, Ranking, Reach, Reply, Request, Search, Sorted, Standing,
-    Status, answer,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, MOST_HITS,
+    MOST_LATEST, MOST_RANKED, Order, Place, Ranked, Ranking, Reach, Reply, Request, Routed, Search,
+    Sorted, Standing, Status, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]

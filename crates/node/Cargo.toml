@@ -35,6 +35,7 @@ oleaph-http.workspace = true
 oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true
+oleaph-route.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true

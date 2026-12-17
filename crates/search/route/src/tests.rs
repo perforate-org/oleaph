@@ -1,6 +1,8 @@
 use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
 
-use crate::{Offer, Route, Router};
+use oleaph_client::Routed;
+
+use crate::{Offer, Router};
 
 fn app() -> AppName {
     "notes".parse().expect("a plain name")
@@ -45,7 +47,7 @@ fn router() -> Router {
 
 #[test]
 fn a_question_goes_to_the_card_that_answers_it_with_its_argument() {
-    let Route::Call(chosen) = router().route("find my notes about gardening", &[notes_about()])
+    let Routed::Call(chosen) = router().route("find my notes about gardening", &[notes_about()])
     else {
         panic!("the question should go to the notes");
     };
@@ -58,7 +60,7 @@ fn a_question_goes_to_the_card_that_answers_it_with_its_argument() {
 #[test]
 fn a_question_that_leaves_out_a_required_argument_asks_for_it() {
     let route = router().route("find my notes", &[notes_about()]);
-    let Route::NeedsInput(asking) = route else {
+    let Routed::NeedsInput(asking) = route else {
         panic!("the question should ask for the topic, not {route:?}");
     };
     assert_eq!(asking.procedure(), "about");
@@ -69,7 +71,7 @@ fn a_question_that_leaves_out_a_required_argument_asks_for_it() {
 fn a_question_no_card_answers_abstains() {
     assert_eq!(
         router().route("who won the world cup in 2018", &[notes_about()]),
-        Route::Abstained
+        Routed::Abstained
     );
 }
 
@@ -78,7 +80,7 @@ fn a_procedure_that_writes_is_never_offered() {
     let offer = notes_about();
     assert_eq!(
         router().route("find my notes about gardening", &[writing(&offer)]),
-        Route::Abstained
+        Routed::Abstained
     );
 }
 
@@ -86,6 +88,6 @@ fn a_procedure_that_writes_is_never_offered() {
 fn no_offers_abstain() {
     assert_eq!(
         router().route("find my notes about gardening", &[]),
-        Route::Abstained
+        Routed::Abstained
     );
 }

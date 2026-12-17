@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Mutex, PoisonError};
 
-use oleaph_client::{Call, Hit, Reply, Shards};
+use oleaph_client::{Call, Hit, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Command, Deadline, KvOp, Outcome, TxnId, Version};
@@ -73,6 +73,8 @@ impl Shards for Held {
                     .collect();
                 Some(Reply::Found(whole, hits))
             }
+            // A node that routes nothing: every question goes to search.
+            Call::Route(_) => Some(Reply::Routed(Routed::Abstained)),
             _ => None,
         }
     }

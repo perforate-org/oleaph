@@ -2116,6 +2116,7 @@ dependencies = [
  "oleaph-storage",
  "parking_lot",
  "proptest",
+ "serde_json",
  "thiserror",
 ]
 
@@ -2334,6 +2335,7 @@ dependencies = [
  "oleaph-net",
  "oleaph-raft",
  "oleaph-resp",
+ "oleaph-route",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -2408,6 +2410,7 @@ version = "0.0.1"
 dependencies = [
  "glev-general-router",
  "glev-student",
+ "oleaph-client",
  "oleaph-storage",
 ]
 

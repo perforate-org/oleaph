@@ -42,17 +42,15 @@ impl Answer {
 
     /// The answer to a search that found `found`.
     pub(crate) fn found(found: Result<Vec<Hit>, Error>) -> Self {
-        Self::json(found.map(|hits| serde_json::json!({ "hits": json(&hits) })))
+        Self::json(
+            found.map(|hits| serde_json::json!({ "hits": oleaph_client::json::hits(&hits) })),
+        )
     }
 
-    /// The answer to a question that was `answered`: what answered it,
-    /// and its passages.
+    /// The answer to a question that was `answered`: how it was
+    /// answered, and with what.
     pub(crate) fn answered(answered: Result<Answered, Error>) -> Self {
-        Self::json(answered.map(|answered| match answered {
-            Answered::Passages(hits) => {
-                serde_json::json!({ "answer": "passages", "passages": json(&hits) })
-            }
-        }))
+        Self::json(answered.map(|answered| oleaph_client::json::answered(&answered)))
     }
 
     fn json(value: Result<serde_json::Value, Error>) -> Self {
@@ -132,19 +130,6 @@ impl Answer {
 }
 
 /// `hits` as JSON objects.
-fn json(hits: &[Hit]) -> Vec<serde_json::Value> {
-    hits.iter()
-        .map(|hit| {
-            serde_json::json!({
-                "key": String::from_utf8_lossy(hit.key()),
-                "passage": hit.passage(),
-                "text": hit.text(),
-                "score": hit.score(),
-            })
-        })
-        .collect()
-}
-
 /// The status of a call the database could not run, for `error`.
 const fn status(error: &Error) -> StatusCode {
     match error {

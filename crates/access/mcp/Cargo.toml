@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-oleaph-client.workspace = true
+oleaph-client = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 serde_json.workspace = true

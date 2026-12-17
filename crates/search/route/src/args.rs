@@ -2,42 +2,15 @@
 //! card.
 
 use glev_general_router::{SlotExtraction, SlotLiteral};
-use oleaph_storage::{AppName, Kind, Need};
+use oleaph_client::{Asking, Chosen, Routed};
+use oleaph_storage::{Kind, Need};
 
-use crate::{Chosen, Offer, Route};
-
-/// A procedure a question goes to once the asker gives what it left out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asking {
-    app: AppName,
-    procedure: String,
-    missing: Vec<String>,
-}
-
-impl Asking {
-    /// The app whose procedure it would call.
-    #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
-    }
-
-    /// The procedure it would call.
-    #[must_use]
-    pub fn procedure(&self) -> &str {
-        &self.procedure
-    }
-
-    /// The arguments the question left out or left unclear, by name.
-    #[must_use]
-    pub fn missing(&self) -> &[String] {
-        &self.missing
-    }
-}
+use crate::Offer;
 
 /// The call of `offer` with what `extraction` took from the question: its
 /// arguments are those it found in order, up to the first it did not.
 /// When a required one is missing or unclear, the asker has to give it.
-pub(crate) fn fill(offer: &Offer, extraction: &SlotExtraction) -> Route {
+pub(crate) fn fill(offer: &Offer, extraction: &SlotExtraction) -> Routed {
     let mut args = Vec::new();
     let mut missing = Vec::new();
     let mut given = Given::InTurn;
@@ -64,18 +37,14 @@ pub(crate) fn fill(offer: &Offer, extraction: &SlotExtraction) -> Route {
     let app = offer.app.clone();
     let procedure = offer.card.name().to_owned();
     if missing.is_empty() {
-        Route::Call(Chosen {
+        Routed::Call(Chosen::new(
             app,
             procedure,
-            prefixes: offer.card.prefixes().to_vec(),
+            offer.card.prefixes().to_vec(),
             args,
-        })
+        ))
     } else {
-        Route::NeedsInput(Asking {
-            app,
-            procedure,
-            missing,
-        })
+        Routed::NeedsInput(Asking::new(app, procedure, missing))
     }
 }
 

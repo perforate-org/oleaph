@@ -54,6 +54,7 @@ use oleaph_storage::{
 
 mod indexing;
 mod ranking;
+mod route;
 mod search;
 mod writers;
 
@@ -64,6 +65,7 @@ static WRITERS: std::sync::LazyLock<writers::Writers> =
 
 pub use self::indexing::{Indexed, Indexing};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
+pub use self::route::{Asking, Chosen, Routed};
 pub use self::search::{ASKED_PASSAGES, Answered, Hit, MOST_HITS, Search};
 
 const MAP: u8 = 1;
@@ -93,6 +95,7 @@ const LATEST_INDEXING: u8 = 21;
 const AWAIT: u8 = 22;
 const SEARCH: u8 = 23;
 const WATCH: u8 = 24;
+const ROUTE: u8 = 25;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -121,6 +124,7 @@ const RANKED: u8 = 24;
 const INDEXED: u8 = 25;
 const STATUSES: u8 = 26;
 const FOUND: u8 = 27;
+const ROUTED: u8 = 28;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -301,6 +305,12 @@ pub enum Call {
     /// index, outside the shard's history; one that keeps none answers
     /// [`Reply::NoReplica`].
     Search(Search),
+    /// Where this node routes a question asked in words, among the
+    /// procedures the apps of the shard's namespace say they have: a
+    /// [`Reply::Routed`]. Any replica answers, outside the shard's
+    /// history; a node that routes nothing answers
+    /// [`Routed::Abstained`].
+    Route(String),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -419,6 +429,8 @@ pub enum Reply {
     /// The answer to [`Call::Search`]: the shard as the replica knows it,
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
+    /// The answer to [`Call::Route`].
+    Routed(Routed),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -531,6 +543,7 @@ impl Call {
             | Self::Parcel { .. }
             | Self::Digests { .. }
             | Self::Search(_)
+            | Self::Route(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -562,16 +575,14 @@ impl Call {
                 indexing.encode(out)?;
             }
             Self::Search(search) => search.encode(out)?,
+            Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
             Self::Propose(command) => {
                 out.push(PROPOSE);
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_bytes(out, encoded.payload())?;
             }
-            Self::Submit(order) => {
-                out.push(SUBMIT);
-                put_bytes(out, order)?;
-            }
+            Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
             Self::Watch {
                 ingress,
@@ -659,6 +670,7 @@ impl Call {
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
+            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -772,6 +784,7 @@ impl Reply {
             | Self::Status(_)
             | Self::Statuses(_)
             | Self::Found(..)
+            | Self::Routed(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
@@ -849,6 +862,7 @@ impl Reply {
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
+            Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
             Self::Vouchers(vouchers) => put_tagged(&mut out, VOUCHED, vouchers)?,
@@ -929,6 +943,7 @@ impl Reply {
                 let (shard, hits) = search::read_found(&mut reader)?;
                 Self::Found(shard, hits)
             }
+            ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
@@ -1280,6 +1295,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         // A replica keeps no index of its own: the node beside it does.
         Call::Search(_) => Reply::NoReplica,
+        // Nor routes: the node beside it does, as it reads its apps.
+        Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica

@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 glev-general-router.workspace = true
 glev-student.workspace = true
+oleaph-client.workspace = true
 oleaph-storage.workspace = true
 
 [lints]

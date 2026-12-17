@@ -20,6 +20,7 @@ pub mod metrics;
 pub mod namespace;
 pub mod proposal;
 pub mod registration;
+pub mod route;
 pub mod secret;
 
 use std::collections::BTreeMap;
@@ -98,6 +99,9 @@ pub enum NodeError {
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
+    /// The models that route questions did not load.
+    #[error(transparent)]
+    Router(#[from] oleaph_route::Unloaded),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -264,6 +268,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut flushes = namespace::Flushes::default();
     let indexes = index::Indexes::new(encoder(&settings)?);
     server.search_with(&indexes);
+    server.route_with(route::Routes::new(oleaph_route::Router::new()?));
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     // The console reads no line while it waits for a chore's round.
@@ -433,6 +438,11 @@ impl Serving {
     /// Has `indexes` answer the searches clients ask of this node.
     fn search_with(&self, indexes: &index::Indexes) {
         self.server.search_with(Arc::new(indexes.clone()));
+    }
+
+    /// Has `routes` route the questions clients ask of this node.
+    fn route_with(&self, routes: route::Routes) {
+        self.server.route_with(Arc::new(routes));
     }
 }
 
