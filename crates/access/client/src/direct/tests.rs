@@ -1137,9 +1137,9 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
             Interpreted::Replied(b"green".to_vec())
         ))
     );
-    let calls = shards.calls.lock();
+    let calls = shards.calls.lock().clone();
     assert_eq!(
-        *calls,
+        calls,
         vec![
             Call::Route("what did I note about tea?".to_owned()),
             Call::Propose(Command::Call(about_tea().call()))
