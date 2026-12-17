@@ -313,6 +313,12 @@ mod tests {
         assert_eq!(none.count(), 0);
         assert_ne!(none.root(), of(&[Vec::new()]).root(), "an empty item");
         assert_eq!(none.placed(0), None, "nothing to show");
+        // One item alone is a row too, shown with no hash beside it.
+        let one = of(&row(1));
+        assert_eq!(one.count(), 1);
+        let placed = one.placed(0).unwrap();
+        assert_eq!(placed.root(&row(1)[0]), Some(one.root()));
+        assert_eq!(one.placed(1), None, "no second");
     }
 
     #[test]
