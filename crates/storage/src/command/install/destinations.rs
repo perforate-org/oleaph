@@ -125,7 +125,7 @@ impl Destinations {
     }
 
     /// Appends `count u32 | destination*`, each as text, length prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let count = u32::try_from(self.0.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for destination in &self.0 {
@@ -136,7 +136,7 @@ impl Destinations {
 
     /// Reads what [`Destinations::encode`] wrote off the front of
     /// `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut destinations = BTreeSet::new();
         for _ in 0..reader.read::<u32>()? {
             let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;

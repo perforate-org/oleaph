@@ -42,7 +42,9 @@ use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{balance, endorse, follow, install, outcall, reap, report, split, sweep};
+use crate::chores::{
+    balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
+};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -93,6 +95,9 @@ pub enum NodeError {
     /// The client that sends an app's outcalls could not be made.
     #[error(transparent)]
     Outcalls(#[from] oleaph_http::Unmade),
+    /// The model that embeds passages for search did not load.
+    #[error("the embedder: {0}")]
+    Embedder(#[from] oleaph_infer::LoadError),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -204,6 +209,17 @@ async fn keep_namespaces(store: &Store) {
     let _applied = install::install(store).await;
 }
 
+/// What embeds passages and queries for search: the model `settings`
+/// name, or none.
+fn encoder(settings: &Settings) -> Result<oleaph_index::Encoder, NodeError> {
+    Ok(match settings.embedder() {
+        Some(file) => {
+            oleaph_index::Encoder::Embedded(Arc::new(oleaph_infer::Embedder::open(file)?))
+        }
+        None => oleaph_index::Encoder::Lexical,
+    })
+}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -246,6 +262,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
+    let indexes = index::Indexes::new(encoder(&settings)?);
+    let mut indexings = tokio::time::interval(index::EVERY);
+    let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
@@ -306,6 +325,15 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 endorse_all(&store, &replicas, &quic).await;
                 continue;
             }
+            _ = indexings.tick() => {
+                // One round at a time: embedding may take longer than a tick.
+                if indexing.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                    let indexes = indexes.clone();
+                    let held = store.replicas();
+                    indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                }
+                continue;
+            }
             _ = records.tick(), if !unrecorded.is_empty() => {
                 unrecorded = Box::pin(record(&store, &quic, unrecorded)).await?;
                 continue;
@@ -314,7 +342,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         let Some(line) = line else {
             break;
         };
-        match execute(&store, &replicas.all(), &quic, &caller, &line).await {
+        match execute((&store, &indexes), &replicas.all(), &quic, &caller, &line).await {
             Reply::Show(text) => {
                 out.write_all(text.as_bytes()).await?;
                 out.write_all(b"\n").await?;

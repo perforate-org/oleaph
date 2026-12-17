@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 mod apps;
 #[path = "console/redis.rs"]
 mod redis;
+#[path = "console/search.rs"]
+mod search;
 
 use redis::talk;
 
@@ -222,6 +224,12 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         ask("get melon in ledger", 1),
         "error: there is no namespace ledger",
         "no such namespace"
+    );
+    let me = key_of(dir.path());
+    assert_eq!(
+        console.ask(&format!("add 1 127.0.0.1:1 {me}"), 1),
+        "error on s0: Raft refused the request: the members would stay as they are",
+        "a voter is no learner"
     );
     payments_settings(&mut console, dir.path());
     operator_moves_keys(&mut console, dir.path());

@@ -9,11 +9,13 @@
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
+//! searchable/<id u32 BE>  1 when its replicas index values' text
 //! ```
 //!
 //! A namespace without a `writers` record lets anyone write it, one
-//! without a `fuel` record gives each call [`Fuel::DEFAULT`], and one
-//! without an `outcalls` record lets its apps call nowhere. Each node
+//! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
+//! without an `outcalls` record lets its apps call nowhere, and one
+//! without a `searchable` record is not indexed for search. Each node
 //! has the shards it leads install what their namespace's records say,
 //! one [`Install`] command at a time: the records are what the operator
 //! asked for, and the shards follow.
@@ -25,7 +27,9 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Destinations, Digest, Fuel, Install, KvStateOn, Medium, Writers};
+use oleaph_storage::{
+    AppName, Destinations, Digest, Fuel, Install, KvStateOn, Medium, Searchable, Writers,
+};
 
 use crate::error::{self, Unread};
 use crate::namespace::{Namespace, NamespaceName};
@@ -48,8 +52,14 @@ const FUELS_END: &[u8] = b"fuel0";
 const OUTCALLS: &[u8] = b"outcalls/";
 /// The first key after every namespace's destinations'.
 const OUTCALLS_END: &[u8] = b"outcalls0";
+/// The prefix of every namespace's searchable record's key.
+const SEARCHABLE: &[u8] = b"searchable/";
+/// The first key after every namespace's searchable record's.
+const SEARCHABLE_END: &[u8] = b"searchable0";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
+/// The record of [`Searchable::Text`].
+const TEXT: u8 = 1;
 
 /// The apps installed in each namespace, the namespaces only apps
 /// write, and the fuel of those whose calls burn other than
@@ -60,6 +70,7 @@ pub(crate) struct Apps {
     guarded: BTreeSet<NamespaceId>,
     fuels: BTreeMap<NamespaceId, Fuel>,
     destinations: BTreeMap<NamespaceId, Destinations>,
+    searchable: BTreeSet<NamespaceId>,
 }
 
 impl Apps {
@@ -99,6 +110,17 @@ impl Apps {
             .get(&namespace)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether the replicas of `namespace` index its values for search:
+    /// [`Searchable::Not`] unless the operator said so.
+    #[must_use]
+    pub(crate) fn searchable(&self, namespace: NamespaceId) -> Searchable {
+        if self.searchable.contains(&namespace) {
+            Searchable::Text
+        } else {
+            Searchable::Not
+        }
     }
 
     /// What the records in `kv` say, for the namespaces `installs` lets
@@ -147,16 +169,24 @@ impl Apps {
                 .destinations
                 .insert(installs(id_of(&key, OUTCALLS)?)?, destinations(&value)?);
         }
+        for entry in kv.range(Bound::Included(SEARCHABLE), Bound::Excluded(SEARCHABLE_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            if value.as_ref() != [TEXT] {
+                return Err(DecodeError::Invalid.into());
+            }
+            let _new = apps.searchable.insert(installs(id_of(&key, SEARCHABLE)?)?);
+        }
         Ok(apps)
     }
 
     /// Writes `count u32 | (namespace u32 | count u32 | (name |
     /// digest [20])*)* | count u32 | namespace u32* | count u32 |
     /// (namespace u32 | fuel u64)* | count u32 | (namespace u32 |
-    /// destinations)*`: the apps of each namespace that has any, then the
-    /// namespaces only apps write, then the fuel and the destinations of
-    /// each namespace that records them, all in order, the destinations
-    /// as text, length prefixed.
+    /// destinations)* | count u32 | namespace u32*`: the apps of each
+    /// namespace that has any, then the namespaces only apps write, then
+    /// the fuel and the destinations of each namespace that records them,
+    /// then the namespaces indexed for search, all in order, the
+    /// destinations as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -180,6 +210,10 @@ impl Apps {
         for (id, destinations) in &self.destinations {
             out.extend_from_slice(&id.get().to_le_bytes());
             put_bytes(out, destinations.to_string().as_bytes())?;
+        }
+        put_count(out, self.searchable.len())?;
+        for id in &self.searchable {
+            out.extend_from_slice(&id.get().to_le_bytes());
         }
         Ok(())
     }
@@ -232,6 +266,13 @@ impl Apps {
                 return Err(DecodeError::Invalid);
             }
             let _new = decoded.destinations.insert(id, named);
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            if decoded.searchable.last().is_some_and(|last| *last >= id) {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.searchable.insert(id);
         }
         Ok(decoded)
     }
@@ -321,6 +362,13 @@ pub(crate) fn record(
                 txn.put(fuel_key(namespace), fuel.get().to_le_bytes());
             }
         }
+        Install::Searchable(searchable) => {
+            if *searchable == Searchable::Text {
+                txn.put(searchable_key(namespace), [TEXT]);
+            } else {
+                txn.delete(searchable_key(namespace));
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -398,6 +446,11 @@ fn outcalls_key(namespace: NamespaceId) -> Vec<u8> {
     [OUTCALLS, &namespace.get().to_be_bytes()].concat()
 }
 
+/// The key of whether the namespace `namespace` is indexed for search.
+fn searchable_key(namespace: NamespaceId) -> Vec<u8> {
+    [SEARCHABLE, &namespace.get().to_be_bytes()].concat()
+}
+
 /// The destinations a record spells: some place, since a namespace that
 /// names none keeps no record.
 fn destinations(bytes: &[u8]) -> Result<Destinations, DecodeError> {
@@ -431,13 +484,13 @@ mod tests {
     use oleaph_consensus::Transaction;
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{
-        Command, Destinations, Digest, Fuel, Install, KeyValue, KvState, Version, WriteBatch,
-        Writers,
+        Command, Destinations, Digest, Fuel, Install, KeyValue, KvState, Searchable, Version,
+        WriteBatch, Writers,
     };
 
     use super::{
-        APPS, Apps, MODULES, ONLY_APPS, WRITERS, app_key, app_of, fuel_key, id_of, module,
-        module_key, outcalls_key, record, writers_key,
+        APPS, Apps, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key, id_of, module,
+        module_key, outcalls_key, record, searchable_key, writers_key,
     };
 
     /// A transaction that applies each write to the state at once.
@@ -535,6 +588,14 @@ mod tests {
         assert_eq!(kv.get(&outcalls_key(games)).unwrap(), None, "no record");
         let shut = Apps::read(&kv, installs).unwrap();
         assert_eq!(shut.destinations(games), Destinations::NONE, "none again");
+        assert_eq!(shut.searchable(games), Searchable::Not);
+        installing(&mut kv, Install::Searchable(Searchable::Text));
+        let indexed = Apps::read(&kv, installs).unwrap();
+        assert_eq!(indexed.searchable(games), Searchable::Text, "indexed");
+        installing(&mut kv, Install::Searchable(Searchable::Not));
+        assert_eq!(kv.get(&searchable_key(games)).unwrap(), None, "no record");
+        let plain = Apps::read(&kv, installs).unwrap();
+        assert_eq!(plain.searchable(games), Searchable::Not, "not again");
     }
 
     #[test]
@@ -599,7 +660,8 @@ mod tests {
                 .put(
                     outcalls_key(NamespaceId::new(3)),
                     b"api.example.com:443".to_vec(),
-                ),
+                )
+                .put(searchable_key(NamespaceId::new(3)), vec![TEXT]),
         )
     }
 
@@ -677,7 +739,7 @@ mod tests {
         let fuels = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 8][..], &count, &listed, &[0; 4]].concat()
+            [&[0; 8][..], &count, &listed, &[0; 8]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -697,7 +759,7 @@ mod tests {
         let places = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 12][..], &count, &listed].concat()
+            [&[0; 12][..], &count, &listed, &[0; 4]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -712,6 +774,19 @@ mod tests {
             Apps::decode(&mut Reader::new(&places(&[3, 2])), installs),
             Err(DecodeError::Invalid),
             "places out of order"
+        );
+        let indexed = |ids: &[u32]| {
+            let listed: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+            let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 16][..], &count, &listed].concat()
+        };
+        let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
+        assert!(read(&[2, 3]).is_ok(), "searchable in order");
+        assert_eq!(read(&[3, 3]), Err(DecodeError::Invalid), "searchable twice");
+        assert_eq!(
+            read(&[3, 2]),
+            Err(DecodeError::Invalid),
+            "searchable out of order"
         );
     }
 
@@ -729,6 +804,11 @@ mod tests {
         assert!(
             Apps::read(&starving, installs).is_err(),
             "not a fuel record"
+        );
+        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![2]));
+        assert!(
+            Apps::read(&vague, installs).is_err(),
+            "not a searchable record"
         );
         let lost =
             holding(WriteBatch::new().put(outcalls_key(NamespaceId::new(2)), b"a/".to_vec()));

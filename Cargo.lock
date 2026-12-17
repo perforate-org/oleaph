@@ -2272,6 +2272,8 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-http",
+ "oleaph-index",
+ "oleaph-infer",
  "oleaph-lua",
  "oleaph-meta",
  "oleaph-net",

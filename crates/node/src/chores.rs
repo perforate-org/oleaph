@@ -5,6 +5,7 @@
 pub mod balance;
 pub mod endorse;
 pub mod follow;
+pub mod index;
 pub mod install;
 pub mod outcall;
 pub mod reap;

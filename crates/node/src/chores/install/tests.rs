@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use oleaph_storage::{AppName, Destinations, Digest, Fuel, Install, Writers};
+use oleaph_storage::{AppName, Destinations, Digest, Fuel, Install, Searchable, Writers};
 
 use super::{Shape, changes};
 
@@ -67,12 +67,13 @@ fn a_version_whose_body_is_not_found_waits() {
 }
 
 #[test]
-fn other_writers_fuel_and_destinations_follow_the_apps() {
+fn other_writers_fuel_destinations_and_search_follow_the_apps() {
     let destinations: Destinations = "api.example.com:443".parse().unwrap();
     let recorded = Shape {
         writers: Writers::Apps,
         fuel: Fuel::new(7),
         destinations: destinations.clone(),
+        searchable: Searchable::Text,
         ..with(&[("shop", b"shop 1")])
     };
     assert_eq!(
@@ -85,6 +86,7 @@ fn other_writers_fuel_and_destinations_follow_the_apps() {
             Install::Writers(Writers::Apps),
             Install::Fuel(Fuel::new(7)),
             Install::Destinations(destinations),
+            Install::Searchable(Searchable::Text),
         ]
     );
 }

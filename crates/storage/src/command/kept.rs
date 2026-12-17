@@ -18,8 +18,9 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::call::{Call, Digest, Kept};
-use crate::command::install::Destinations;
-use crate::command::install::{AppName, Fuel, Install, Writers};
+use crate::command::install::{
+    AppName, Destinations, Fuel, Install, Searchable, Settings, Writers,
+};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
 use crate::version::Version;
@@ -30,9 +31,7 @@ use crate::version::Version;
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Digest>,
-    writers: Writers,
-    fuel: Fuel,
-    destinations: Destinations,
+    settings: Settings,
     outbox: BTreeMap<OutcallId, Sent>,
 }
 
@@ -42,9 +41,7 @@ impl Procedures {
     pub(crate) const EMPTY: Self = Self {
         bodies: BTreeMap::new(),
         apps: BTreeMap::new(),
-        writers: Writers::Anyone,
-        fuel: Fuel::DEFAULT,
-        destinations: Destinations::NONE,
+        settings: Settings::DEFAULT,
         outbox: BTreeMap::new(),
     };
 
@@ -62,22 +59,27 @@ impl Procedures {
         call: &'call Call,
     ) -> Result<(Cow<'call, Call>, Kept<'_>), Abort> {
         let (call, digest) = call.installed(|app| self.apps.get(app).copied())?;
-        Ok((call, Kept::new(self.get(digest), self.fuel)))
+        Ok((call, Kept::new(self.get(digest), self.fuel())))
     }
 
     /// How many instructions a call may run.
     pub(crate) const fn fuel(&self) -> Fuel {
-        self.fuel
+        self.settings.fuel()
     }
 
     /// Where the shard's apps may call out to.
     pub(crate) const fn destinations(&self) -> &Destinations {
-        &self.destinations
+        self.settings.destinations()
+    }
+
+    /// Whether the shard's replicas index its values for search.
+    pub(crate) const fn searchable(&self) -> Searchable {
+        self.settings.searchable()
     }
 
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
-        self.writers
+        self.settings.writers()
     }
 
     /// The apps installed, each with the digest of its version.
@@ -96,9 +98,10 @@ impl Procedures {
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
             }
-            Install::Writers(writers) => self.writers = writers,
-            Install::Fuel(fuel) => self.fuel = fuel,
-            Install::Destinations(destinations) => self.destinations = destinations,
+            setting @ (Install::Writers(_)
+            | Install::Fuel(_)
+            | Install::Destinations(_)
+            | Install::Searchable(_)) => self.settings.set(setting),
         }
     }
 
@@ -149,9 +152,8 @@ impl Procedures {
 
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
-    /// name order, then who may write, as [`Writers`] encodes it, the
-    /// fuel of a call, where apps may call out to, as [`Destinations`]
-    /// encodes them, and `count u32 | (id | sent)*` in id order.
+    /// name order, then the settings, as [`Settings`] encodes them, and
+    /// `count u32 | (id | sent)*` in id order.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -169,9 +171,7 @@ impl Procedures {
             app.encode(&mut buffer).map_err(io::Error::other)?;
             buffer.extend_from_slice(digest.bytes());
         }
-        self.writers.encode(&mut buffer);
-        self.fuel.encode(&mut buffer);
-        self.destinations
+        self.settings
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
         let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
@@ -213,9 +213,7 @@ impl Procedures {
             }
             let _new = apps.insert(app, digest);
         }
-        let writers = Writers::decode(reader)?;
-        let fuel = Fuel::decode(reader)?;
-        let destinations = Destinations::decode(reader)?;
+        let settings = Settings::decode(reader)?;
         let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
@@ -230,9 +228,7 @@ impl Procedures {
         Ok(Self {
             bodies,
             apps,
-            writers,
-            fuel,
-            destinations,
+            settings,
             outbox,
         })
     }

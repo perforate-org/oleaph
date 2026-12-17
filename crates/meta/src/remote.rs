@@ -1056,8 +1056,8 @@ mod tests {
             put_bytes(&mut out, &encoded).unwrap();
         }
         // No namespaces, mixes, durabilities, signers, apps, guarded
-        // namespaces, fuels or destinations.
-        out.extend_from_slice(&[0; 32]);
+        // namespaces, fuels, destinations or searchable namespaces.
+        out.extend_from_slice(&[0; 36]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);

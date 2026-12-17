@@ -8,8 +8,8 @@ use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
-use crate::command::install::Destinations;
 use crate::command::install::{AppName, Fuel, Writers};
+use crate::command::install::{Destinations, Searchable};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
 use crate::lifetime::Lifetime;
@@ -93,6 +93,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn destinations(&self) -> &Destinations {
         self.procedures.destinations()
+    }
+
+    /// Whether replicas index the values here for search.
+    #[must_use]
+    pub const fn searchable(&self) -> Searchable {
+        self.procedures.searchable()
     }
 
     /// Who may write the keys here.

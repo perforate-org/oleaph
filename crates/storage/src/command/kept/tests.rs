@@ -3,7 +3,7 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::command::call::Digest;
-use crate::command::install::{AppName, Fuel, Install};
+use crate::command::install::{AppName, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId};
 use crate::version::Version;
 
@@ -110,6 +110,21 @@ fn apps_out_of_order_do_not_decode() {
 }
 
 #[test]
+fn a_shard_is_searchable_as_installed_last() {
+    let mut procedures = Procedures::EMPTY;
+    assert_eq!(procedures.searchable(), Searchable::Not);
+    procedures.install(Install::Searchable(Searchable::Text));
+    assert_eq!(procedures.searchable(), Searchable::Text);
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let mut reader = Reader::new(&out);
+    assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
+    assert!(reader.finish().is_ok());
+    procedures.install(Install::Searchable(Searchable::Not));
+    assert_eq!(procedures.searchable(), Searchable::Not);
+}
+
+#[test]
 fn a_shard_burns_the_fuel_installed_last() {
     let mut procedures = Procedures::EMPTY;
     assert_eq!(procedures.fuel(), Fuel::DEFAULT);
@@ -175,8 +190,9 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     );
     let mut bytes = Vec::new();
     one.encode(&mut bytes).unwrap();
-    // No bodies, no apps, anyone writes, the fuel: then the outbox.
-    let (head, outbox) = bytes.split_at(4 + 4 + 1 + 8);
+    // No bodies, no apps, anyone writes, the fuel, no destinations, not
+    // searchable: then the outbox.
+    let (head, outbox) = bytes.split_at(4 + 4 + 1 + 8 + 4 + 1);
     let entry = &outbox[4..];
     let twice = [head, &2_u32.to_le_bytes(), entry, entry].concat();
     assert_eq!(
