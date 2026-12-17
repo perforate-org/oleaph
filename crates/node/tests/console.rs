@@ -8,7 +8,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[path = "console/apps.rs"]
 mod apps;
@@ -58,6 +58,16 @@ fn a_bad_command_line_fails_with_a_message() {
 /// How long the console may take to answer one line: a node that hangs
 /// fails the test instead of hanging it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Asks `line`, a write, which the console makes once its shard elected
+/// a leader: it is answered `ok at`, or the test fails with `never`.
+fn until_ok(ask: &mut impl FnMut(&str, usize) -> String, line: &str, never: &str) {
+    let answer = ask(line, 1);
+    assert!(answer.starts_with("ok at"), "{never}: {answer}");
+}
+
+/// How many rounds of a chore a test waits through for what it expects.
+const ROUNDS: usize = 50;
 
 /// A running node, driven through its console.
 struct Console {
@@ -124,22 +134,31 @@ impl Console {
         assert!(self.node.wait().unwrap().success(), "quits cleanly");
         self.lines.iter().collect()
     }
-}
 
-/// Asks `line` until it is answered `ok at`, for at most 20 seconds,
-/// failing with `never` after.
-fn until_ok(ask: &mut impl FnMut(&str, usize) -> String, line: &str, never: &str) {
-    let started = Instant::now();
-    loop {
-        let answer = ask(line, 1);
-        if answer.starts_with("ok at") {
-            return;
-        }
+    /// Waits until the node's next round of `chore` is done, or hears
+    /// that no round comes because nothing is left to do.
+    fn after(&mut self, chore: &str) {
+        let answer = self.ask(&format!("after {chore}"), 1);
         assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{never}: {answer}"
+            [
+                format!("ok: {chore} ran"),
+                format!("ok: nothing to {chore}")
+            ]
+            .contains(&answer),
+            "a round of {chore}: {answer}"
         );
-        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    /// Waits through rounds of `chore` until `done` holds, at most
+    /// [`ROUNDS`] of them, and says whether it came to hold.
+    fn rounds_until(&mut self, chore: &str, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+        for _ in 0..ROUNDS {
+            if done(self) {
+                return true;
+            }
+            self.after(chore);
+        }
+        done(self)
     }
 }
 
@@ -152,17 +171,15 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     );
     let mut ask = |line: &str, lines: usize| console.ask(line, lines);
     assert!(ask("help", 1).starts_with("commands:"), "help");
-    let started = Instant::now();
     until_ok(&mut ask, "put greeting hello", "never became the leader");
     assert_eq!(ask("get greeting", 1), "hello", "read back");
     assert_eq!(ask("get missing", 1), "(none)", "absent");
-    // The meta shard elects its own leader.
-    let mut shards = ask("shards", 1);
-    while shards.starts_with("error") && started.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(50));
-        shards = ask("shards", 1);
-    }
-    assert_eq!(shards, "s1 [, ..) at e0 in ns0 on n1", "one shard");
+    // The meta shard elects its own leader, which the console waits for.
+    assert_eq!(
+        ask("shards", 1),
+        "s1 [, ..) at e0 in ns0 on n1",
+        "one shard"
+    );
     let members = ask("members", 4);
     assert!(
         members.starts_with("s0 [, ..) at e0 in ns0\nvoter 1 127.0.0.1:"),
@@ -239,50 +256,54 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
 /// The operator sets how the namespace payments, in the cluster in
 /// `dir`, keeps its writes and protects its logs.
 fn payments_settings(console: &mut Console, dir: &Path) {
-    let mut ask = |line: &str, lines: usize| console.ask(line, lines);
     assert_eq!(
-        ask("durability payments interval 50", 1),
+        console.ask("durability payments interval 50", 1),
         "ok: ns1 cft keeps writes interval 50ms, on each node within 5s",
         "synced every so often"
     );
     assert_eq!(
-        ask("durability ledger sync", 1),
+        console.ask("durability ledger sync", 1),
         "error: there is no namespace ledger",
         "no such namespace"
     );
     assert!(
-        ask("durability payments never", 1).starts_with("commands:"),
+        console
+            .ask("durability payments never", 1)
+            .starts_with("commands:"),
         "no such durability"
     );
     assert_eq!(
-        ask("protection payments signed", 1),
+        console.ask("protection payments signed", 1),
         "ok: ns1 cft keeps its logs signed, on each node within 5s",
         "signed logs"
     );
     assert_eq!(signed_segments(dir), 0, "every log checksummed");
-    let signing = Instant::now();
-    while signed_segments(dir) == 0 {
-        assert!(
-            signing.elapsed() < Duration::from_secs(20),
-            "the namespace's replica never signed its log"
-        );
-        assert!(
-            ask("put melon red in payments", 1).starts_with("ok at"),
-            "a write"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // The node keeps the namespace as the meta shard records it on its
+    // next round, and the replica signs what it writes after.
+    console.after("keep");
+    assert!(
+        console
+            .ask("put melon red in payments", 1)
+            .starts_with("ok at"),
+        "a write"
+    );
+    assert!(
+        signed_segments(dir) > 0,
+        "the namespace's replica signs its log"
+    );
     assert_eq!(
-        ask("protection ledger signed", 1),
+        console.ask("protection ledger signed", 1),
         "error: there is no namespace ledger",
         "no such namespace"
     );
     assert!(
-        ask("protection payments sealed", 1).starts_with("commands:"),
+        console
+            .ask("protection payments sealed", 1)
+            .starts_with("commands:"),
         "no such protection"
     );
     assert_eq!(
-        ask("namespaces", 2),
+        console.ask("namespaces", 2),
         "default ns0 cft sync checksummed\npayments ns1 cft interval 50ms signed",
         "both namespaces"
     );
@@ -337,11 +358,10 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
     // The node gives the namespace's replica pages to keep the span in,
     // and it reads as it did.
     let pages = dir.join("shards").join("3").join("pages");
-    let started = Instant::now();
-    while !pages.is_dir() && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(pages.is_dir(), "the replica keeps the span in pages");
+    assert!(
+        console.rounds_until("keep", |_| pages.is_dir()),
+        "the replica keeps the span in pages"
+    );
     assert_eq!(
         console.ask("get melon in payments", 1),
         "red",
@@ -355,12 +375,8 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "the default namespace's keys"
     );
     let shards = dir.join("shards");
-    let placing = Instant::now();
-    while !shards.join("2").join("pages").is_dir() && placing.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
     assert!(
-        shards.join("2").join("pages").is_dir(),
+        console.rounds_until("keep", |_| shards.join("2").join("pages").is_dir()),
         "the default's second shard"
     );
     assert!(
@@ -474,13 +490,14 @@ fn operator_flushes_keys(console: &mut Console) {
             .lines()
             .any(|line| line.starts_with("move 3:") && line.ends_with(", flushed 2 times"))
     };
-    let started = Instant::now();
-    let mut listed = console.ask("moves", 6);
-    while !flushed_twice(&listed) && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(200));
-        listed = console.ask("moves", 6);
-    }
-    assert!(flushed_twice(&listed), "{listed}");
+    let mut listed = String::new();
+    assert!(
+        console.rounds_until("keep", |console| {
+            listed = console.ask("moves", 6);
+            flushed_twice(&listed)
+        }),
+        "{listed}"
+    );
     assert!(
         listed
             .lines()
@@ -583,20 +600,14 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
         ],
         node_dir.path(),
     );
-    let started = Instant::now();
-    while !console.ask("put a 0", 1).starts_with("ok at") {
-        assert!(started.elapsed() < Duration::from_secs(20), "no leader");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut split = console.ask("split m", 1);
-    while !split.starts_with("ok") {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "no split: {split}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        split = console.ask("split m", 1);
-    }
+    // The console waits for leaders before it writes or splits.
+    until_ok(
+        &mut |line, lines| console.ask(line, lines),
+        "put a 0",
+        "never became the leader",
+    );
+    let split = console.ask("split m", 1);
+    assert!(split.starts_with("ok"), "split: {split}");
     // The meta shard and both halves, each with its one voter.
     let members = console.ask("members", 6);
     let addr = members
@@ -607,20 +618,10 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
         .to_owned();
     let peer = format!("1={addr},{node_key}");
     let dir = client_dir.path().to_str().unwrap();
-    let mut wrote = client(&[
+    let wrote = client(&[
         "--dir", dir, "--peer", &peer, "put", "a", "1", "put", "z", "2",
     ]);
-    while !wrote.1.starts_with("committed at") {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "no commit: {wrote:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-        wrote = client(&[
-            "--dir", dir, "--peer", &peer, "put", "a", "1", "put", "z", "2",
-        ]);
-    }
-    assert!(wrote.0, "succeeds");
+    assert!(wrote.0 && wrote.1.starts_with("committed at"), "{wrote:?}");
     let (read, shown) = client(&[
         "--dir", dir, "--peer", &peer, "get", "a", "get", "z", "get", "q",
     ]);
@@ -642,7 +643,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
     // The node reaps the value that expired now and then on its own, so
     // this pass may find it gone already; the next finds nothing.
-    std::thread::sleep(Duration::from_millis(5));
+    console.after("reap");
     let reaped = console.ask("reap", 1);
     assert!(
         ["ok: reaped 0", "ok: reaped 1"].contains(&reaped.as_str()),
@@ -715,51 +716,36 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
         ],
         dir.path(),
     );
-    let started = Instant::now();
     let value = "v".repeat(100);
     for key in ["a", "b", "c", "d", "e", "f"] {
-        let mut answer = console.ask(&format!("put {key} {value}"), 1);
-        while !answer.starts_with("ok at") {
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "no leader: {answer}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-            answer = console.ask(&format!("put {key} {value}"), 1);
-        }
+        drop(ask_for(
+            &mut console,
+            &format!("put {key} {value}"),
+            1,
+            "ok at",
+        ));
     }
     // Six keys of about 120 bytes: the node splits at the middle, d, on its
     // next check, and the halves are under the ceiling.
-    loop {
-        let shards = console.ask("shards", 1);
-        if shards.starts_with("s1 [, d) at e1 in ns0") {
-            assert_eq!(console.read(1), "s2 [d, ..) at e1 in ns0 on n1", "{shards}");
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(40),
-            "never split: {shards}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let mut shards = String::new();
+    assert!(
+        console.rounds_until("check", |console| {
+            shards = console.ask("shards", 1);
+            shards.starts_with("s1 [, d) at e1 in ns0")
+        }),
+        "never split: {shards}"
+    );
+    assert_eq!(console.read(1), "s2 [d, ..) at e1 in ns0 on n1", "{shards}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Asks `line` until the answer starts with `expected`, for up to 20
-/// seconds: until a shard elects its leader, say. Returns the answer.
-fn ask_until(console: &mut Console, line: &str, lines: usize, expected: &str) -> String {
-    let started = Instant::now();
-    loop {
-        let answer = console.ask(line, lines);
-        if answer.starts_with(expected) {
-            return answer;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{line}: {answer}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// Asks `line`, which the console answers once the shards it touches
+/// elected their leaders, and checks that the answer starts with
+/// `expected`. Returns the answer.
+fn ask_for(console: &mut Console, line: &str, lines: usize, expected: &str) -> String {
+    let answer = console.ask(line, lines);
+    assert!(answer.starts_with(expected), "{line}: {answer}");
+    answer
 }
 
 #[test]
@@ -775,9 +761,9 @@ fn a_backup_restores_as_a_new_cluster() {
         &["--id", "1", "--listen", "127.0.0.1:0", "--found"],
         old.path(),
     );
-    drop(ask_until(&mut first, "put apple red", 1, "ok at"));
-    drop(ask_until(&mut first, "split m", 1, "ok"));
-    drop(ask_until(&mut first, "put melon green", 1, "ok at"));
+    drop(ask_for(&mut first, "put apple red", 1, "ok at"));
+    drop(ask_for(&mut first, "split m", 1, "ok"));
+    drop(ask_for(&mut first, "put melon green", 1, "ok at"));
     assert_eq!(
         first.ask(&format!("backup {backup_arg}"), 1),
         format!("ok: 3 shards in {backup_arg}"),
@@ -802,20 +788,20 @@ fn a_backup_restores_as_a_new_cluster() {
         ],
         new.path(),
     );
-    assert_eq!(ask_until(&mut second, "get apple", 1, "red"), "red", "left");
+    assert_eq!(ask_for(&mut second, "get apple", 1, "red"), "red", "left");
     assert_eq!(
-        ask_until(&mut second, "get melon", 1, "green"),
+        ask_for(&mut second, "get melon", 1, "green"),
         "green",
         "right"
     );
-    drop(ask_until(&mut second, "put kiwi brown", 1, "ok at"));
+    drop(ask_for(&mut second, "put kiwi brown", 1, "ok at"));
     assert_eq!(
-        ask_until(&mut second, "shards", 2, "s1 [, m) at e1 in ns0 on n2"),
+        ask_for(&mut second, "shards", 2, "s1 [, m) at e1 in ns0 on n2"),
         "s1 [, m) at e1 in ns0 on n2\ns2 [m, ..) at e1 in ns0 on n2",
         "the new node holds every shard"
     );
     assert_eq!(
-        ask_until(&mut second, "split t", 1, "ok"),
+        ask_for(&mut second, "split t", 1, "ok"),
         "ok: s2 [m, t) at e2 in ns0 | s3 [t, ..) at e2 in ns0",
         "ids go on from the backup's"
     );
@@ -832,11 +818,7 @@ fn a_backup_restores_as_a_new_cluster() {
         ],
         new.path(),
     );
-    assert_eq!(
-        ask_until(&mut again, "get kiwi", 1, "brown"),
-        "brown",
-        "kept"
-    );
+    assert_eq!(ask_for(&mut again, "get kiwi", 1, "brown"), "brown", "kept");
     assert!(again.quit().is_empty(), "nothing more");
 }
 
@@ -871,8 +853,8 @@ fn a_node_serves_its_metrics() {
         .and_then(|rest| rest.strip_suffix("/metrics"))
         .unwrap_or_else(|| panic!("an address: {announced}"))
         .to_owned();
-    drop(ask_until(&mut console, "put apple red", 1, "ok at"));
-    drop(ask_until(
+    drop(ask_for(&mut console, "put apple red", 1, "ok at"));
+    drop(ask_for(
         &mut console,
         "durability default interval 40",
         1,
@@ -880,13 +862,14 @@ fn a_node_serves_its_metrics() {
     ));
     // The node keeps its replicas as the record says on its next look.
     let kept = "oleaph_raft_flush_millis{shard=\"1\"} 40\n";
-    let started = Instant::now();
-    let mut page = http_get(&addr, "/metrics");
-    while !page.contains(kept) && started.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(200));
-        page = http_get(&addr, "/metrics");
-    }
-    assert!(page.contains(kept), "{kept:?} in {page}");
+    let mut page = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            page = http_get(&addr, "/metrics");
+            page.contains(kept)
+        }),
+        "{kept:?} in {page}"
+    );
     assert!(
         page.contains("oleaph_raft_flush_millis{shard=\"0\"} 0\n"),
         "the meta shard syncs each write: {page}"
@@ -1040,7 +1023,7 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
         "ok: s40 goes on in epoch 1",
         "made"
     );
-    let _committee = ask_until(&mut console, "committees", 2, "s40 epoch 1\nvoter 1");
+    let _committee = ask_for(&mut console, "committees", 2, "s40 epoch 1\nvoter 1");
     assert_eq!(
         console.ask(&format!("endorse {file}"), 1),
         "error: a change to epoch 1 from epoch 1",
@@ -1265,19 +1248,18 @@ fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
 }
 
 /// What `console` shows for `command`, `lines` long, once it is `done`,
-/// or after 30 seconds.
+/// or after [`ROUNDS`] rounds of `chore`.
 fn awaited(
     console: &mut Console,
-    command: &str,
-    lines: usize,
+    chore: &str,
+    (command, lines): (&str, usize),
     done: impl Fn(&str) -> bool,
 ) -> String {
-    let started = Instant::now();
-    let mut shown = console.ask(command, lines);
-    while !done(&shown) && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(200));
+    let mut shown = String::new();
+    let _done = console.rounds_until(chore, |console| {
         shown = console.ask(command, lines);
-    }
+        done(&shown)
+    });
     shown
 }
 
@@ -1305,12 +1287,7 @@ fn follow(console: &mut Console, dir: &Path) {
     // The node offers the listing on its own, now and then.
     let followed =
         "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 6\ns90 terms 0: proven";
-    let started = Instant::now();
-    let mut terms = console.ask("terms", 2);
-    while terms != followed && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(200));
-        terms = console.ask("terms", 2);
-    }
+    let terms = awaited(console, "follow", ("terms", 2), |terms| terms == followed);
     assert_eq!(terms, followed, "whom the registry lists");
     assert_eq!(
         console.ask("list 40", 1),
@@ -1398,7 +1375,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     // The node, a member of the registry's committee, records it on its
     // own, now and then.
-    let changed = awaited(&mut console, "registry 90", 2, |shown| {
+    let changed = awaited(&mut console, "endorse", ("registry 90", 2), |shown| {
         shown.starts_with("s40 epoch 1 domain ")
     });
     assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
@@ -1492,16 +1469,8 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
         "the ledger chartered, with its name"
     );
 
-    let started = Instant::now();
-    let mut wrote = in_ledger(&["put", "a", "found"]);
-    while !wrote.1.starts_with("committed at") {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "no commit: {wrote:?}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        wrote = in_ledger(&["put", "a", "found"]);
-    }
+    let wrote = in_ledger(&["put", "a", "found"]);
+    assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
     let (read, shown) = in_ledger(&["get", "a"]);
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = found"), "{shown}");
@@ -1550,7 +1519,9 @@ fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
         .join("\n");
     amend(console, dir, 0, &peer);
     amend(console, dir, 1, "follow 90");
-    let followed = awaited(console, "terms", 2, |terms| terms.contains("follow s90"));
+    let followed = awaited(console, "follow", ("terms", 2), |terms| {
+        terms.contains("follow s90")
+    });
     assert!(followed.contains("follow s90"), "{followed}");
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
     let requirements = "registry 90\nrequirements 1 0 0 0 any any 50 8 3 1B\n";
@@ -1571,7 +1542,9 @@ fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
     );
     // The node, a member of the registry's committee, records the split
     // on its own, and starts the new shard's replica once s40 follows.
-    let born = awaited(console, "divide 91", 1, |shown| shown == "none to split");
+    let born = awaited(console, "follow", ("divide 91", 1), |shown| {
+        shown == "none to split"
+    });
     assert_eq!(born, "none to split", "s91 runs here, with one key");
     let recorded = console.ask("registry 90", 3);
     assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
@@ -1605,11 +1578,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         ],
         dir.path(),
     );
-    let started = Instant::now();
-    while !console.ask("put a plain", 1).starts_with("ok at") {
-        assert!(started.elapsed() < Duration::from_secs(20), "no leader");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
     assert_eq!(
         console.ask("namespace audit bft", 1),
         "error: a bft namespace is made by its committee's charter: `namespace <id> <name>`",
@@ -1638,15 +1607,9 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         client(&[common.as_slice(), args].concat())
     };
     // The node records the namespace in the meta shard once it leads it.
-    let mut wrote = ledger(&["put", "a", "chartered"]);
-    while !wrote.1.starts_with("committed at") {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "no commit: {wrote:?}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        wrote = ledger(&["put", "a", "chartered"]);
-    }
+    console.after("record");
+    let wrote = ledger(&["put", "a", "chartered"]);
+    assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
     let (read, shown) = ledger(&["get", "a"]);
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = chartered"), "{shown}");

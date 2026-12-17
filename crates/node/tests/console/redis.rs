@@ -2,9 +2,9 @@
 //! Redis Cluster's routing, and messages published across nodes.
 
 use std::io::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::{ANSWER_TIMEOUT, Console, ask_until, key_of};
+use super::{ANSWER_TIMEOUT, Console, ask_for, key_of};
 
 /// Sends `asked` to the Redis server at `addr`, and checks that it answers
 /// `expected`.
@@ -20,6 +20,20 @@ pub(crate) fn talk(addr: &str, asked: &str, expected: &str) {
         answered.extend_from_slice(buffer.get(..length).unwrap());
     }
     assert_eq!(String::from_utf8(answered).unwrap(), expected, "answered");
+}
+
+/// Waits until the meta shard records that node 1 serves Redis clients
+/// at `addr`, as the node's beats tell it.
+fn announced(console: &mut Console, addr: &str) {
+    let expected = format!("n1 {addr}");
+    let mut gateways = String::new();
+    assert!(
+        console.rounds_until("beat", |console| {
+            gateways = console.ask("gateways", 1);
+            gateways == expected
+        }),
+        "gateways: {gateways}"
+    );
 }
 
 #[test]
@@ -44,12 +58,7 @@ fn a_node_serves_redis_clients_itself() {
         .to_owned();
     let addr = addr.as_str();
     // The meta shard records where it serves them, once it has a leader.
-    drop(ask_until(
-        &mut console,
-        "gateways",
-        1,
-        &format!("n1 {addr}"),
-    ));
+    announced(&mut console, addr);
     // It answers once the cluster has a leader and names the namespace.
     talk(
         addr,
@@ -85,7 +94,7 @@ fn a_redis_client_selects_a_namespace_by_its_number() {
     let addr = serving(&console);
     // The node serves Redis clients once the cluster names every
     // namespace they may select.
-    drop(ask_until(
+    drop(ask_for(
         &mut console,
         "namespace games cft",
         1,
@@ -122,12 +131,7 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
         .unwrap_or_else(|| panic!("serving: {serving:?}"))
         .to_owned();
     let addr = addr.as_str();
-    drop(ask_until(
-        &mut console,
-        "gateways",
-        1,
-        &format!("n1 {addr}"),
-    ));
+    announced(&mut console, addr);
     // `foo` and `bar` fall in different slots; the node owns them all.
     let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
     let nodes = format!(
@@ -210,7 +214,7 @@ fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
         Console::start(&args, dirs[i].path())
     };
     let (second, third) = (start(1, false), start(2, false));
-    let first = start(0, true);
+    let mut first = start(0, true);
     let addrs: Vec<String> = [&first, &second, &third].map(serving).into();
     // The two that joined follow the first: neither leads a shard.
     let mut listener = subscribed(&addrs[2], "news");
@@ -220,24 +224,23 @@ fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
     listener
         .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    let started = Instant::now();
     let mut heard = Vec::new();
     // A node spreads to the others once the cluster has a leader, and it
-    // learned where they serve.
-    while !String::from_utf8_lossy(&heard).contains(message) {
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "heard {heard:?}"
-        );
-        publisher.write_all(b"PUBLISH news hi\r\n").unwrap();
-        let mut replied = [0_u8; 4];
-        std::io::Read::read_exact(&mut publisher, &mut replied).unwrap();
-        assert_eq!(&replied, b":0\r\n", "none listens at the second");
-        let mut buffer = [0_u8; 256];
-        if let Ok(length) = std::io::Read::read(&mut listener, &mut buffer) {
-            heard.extend_from_slice(buffer.get(..length).unwrap());
-        }
-    }
+    // learned where they serve, as their beats tell the meta shard.
+    assert!(
+        first.rounds_until("beat", |_| {
+            publisher.write_all(b"PUBLISH news hi\r\n").unwrap();
+            let mut replied = [0_u8; 4];
+            std::io::Read::read_exact(&mut publisher, &mut replied).unwrap();
+            assert_eq!(&replied, b":0\r\n", "none listens at the second");
+            let mut buffer = [0_u8; 256];
+            if let Ok(length) = std::io::Read::read(&mut listener, &mut buffer) {
+                heard.extend_from_slice(buffer.get(..length).unwrap());
+            }
+            String::from_utf8_lossy(&heard).contains(message)
+        }),
+        "heard {heard:?}"
+    );
     for console in [first, second, third] {
         drop(console.quit());
     }
@@ -259,28 +262,28 @@ fn a_blocked_pop_wakes_as_soon_as_another_client_pushes() {
         dir.path(),
     );
     let addr = serving(&console);
-    drop(ask_until(
-        &mut console,
-        "gateways",
-        1,
-        &format!("n1 {addr}"),
-    ));
+    announced(&mut console, &addr);
     talk(&addr, "BLPOP none 0.2\r\n", "*-1\r\n");
     let mut blocked = std::net::TcpStream::connect(&addr).unwrap();
     blocked.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     blocked.write_all(b"BLPOP jobs 20\r\n").unwrap();
-    // Long enough for the pop to find the list empty and wait.
-    std::thread::sleep(Duration::from_millis(300));
-    let pushed = Instant::now();
+    // The pop finds the list empty and waits: nothing comes back yet.
+    blocked
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let mut early = [0_u8; 1];
+    let waiting = blocked.peek(&mut early).unwrap_err();
+    assert_eq!(waiting.kind(), std::io::ErrorKind::WouldBlock, "it waits");
+    // The write wakes it: it answers well before the two seconds it
+    // waits before it tries again.
+    blocked
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     talk(&addr, "RPUSH jobs one\r\n", ":1\r\n");
     let expected = "*2\r\n$4\r\njobs\r\n$3\r\none\r\n";
     let mut read = vec![0_u8; expected.len()];
     std::io::Read::read_exact(&mut blocked, &mut read).unwrap();
     assert_eq!(String::from_utf8(read).unwrap(), expected, "popped");
-    // The write woke it: it did not wait out the two seconds it waits
-    // before it tries again.
-    let woke = pushed.elapsed();
-    assert!(woke < Duration::from_secs(1), "woke after {woke:?}");
     talk(&addr, "LLEN jobs\r\n", ":0\r\n");
     assert!(console.quit().is_empty(), "nothing more");
 }
