@@ -74,7 +74,7 @@ pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
 pub use publish::{Hearing, Publisher};
 pub use route::Routing;
-pub use search::Searching;
+pub use search::{Searching, Unsearched};
 pub use steer::{Leading, Steer, Steered, leading};
 pub use wall::Wall;
 

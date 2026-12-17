@@ -2,7 +2,7 @@
 //! a search of its passages, or a question.
 
 use hyper::{Method, Uri};
-use oleaph_client::Search;
+use oleaph_client::{Quality, Search};
 use oleaph_storage::{Access, AppName, Call};
 
 /// What a request asks of the namespace it names.
@@ -28,6 +28,8 @@ pub(crate) enum Asked {
         namespace: String,
         /// The question.
         question: String,
+        /// How a search for it ranks what it finds.
+        quality: Quality,
     },
 }
 
@@ -56,9 +58,9 @@ pub(crate) enum Unasked {
     /// Its path is not `/<namespace>/<app>/<procedure>` of a well-named
     /// app.
     Unnamed,
-    /// Its query holds a field other than `key` and `arg` (`q` and
-    /// `most` for a search), or one that does not decode; or a
-    /// question's body is empty or not UTF-8.
+    /// Its query holds a field other than `key` and `arg` (`q`, `most`
+    /// and `quality` for a search, `quality` for a question), or one that
+    /// does not decode; or a question's body is empty or not UTF-8.
     Malformed,
     /// Its method is neither a query's nor an update's.
     Method,
@@ -84,6 +86,7 @@ impl Asked {
                         .ok()
                         .filter(|question| !question.trim().is_empty())
                         .ok_or(Unasked::Malformed)?,
+                    quality: ranked(uri.query().unwrap_or_default())?,
                 }),
                 Named::Search | Named::Ask => Err(Unasked::Method),
             };
@@ -126,23 +129,52 @@ fn named(path: &str) -> Option<(&str, Named)> {
     }
 }
 
-/// The search `query` asks for: its `q`, and its `most` or [`MOST`].
+/// The search `query` asks for: its `q`, its `most` or [`MOST`], and its
+/// `quality` or [`Quality::Fast`].
 fn search(query: &str) -> Result<Search, Unasked> {
     let mut asked = None;
     let mut most = MOST;
-    for field in query.split('&').filter(|field| !field.is_empty()) {
-        let (name, value) = field.split_once('=').unwrap_or((field, ""));
-        // A form writes its spaces as `+`.
-        let value = text(&value.replace('+', " ")).ok_or(Unasked::Malformed)?;
+    let mut quality = Quality::Fast;
+    for (name, value) in form(query) {
+        let value = value?;
         match name {
             "q" => asked = Some(value),
             "most" => most = value.parse().map_err(|_| Unasked::Malformed)?,
+            "quality" => quality = value.parse().map_err(|_| Unasked::Malformed)?,
             _ => return Err(Unasked::Malformed),
         }
     }
     asked
-        .map(|asked| Search::new(asked, most))
+        .map(|asked| Search::new(asked, most).ranked(quality))
         .ok_or(Unasked::Malformed)
+}
+
+/// How a question's `query` asks a search for it to rank: its `quality`
+/// or [`Quality::Fast`].
+fn ranked(query: &str) -> Result<Quality, Unasked> {
+    let mut quality = Quality::Fast;
+    for (name, value) in form(query) {
+        match name {
+            "quality" => quality = value?.parse().map_err(|_| Unasked::Malformed)?,
+            _ => return Err(Unasked::Malformed),
+        }
+    }
+    Ok(quality)
+}
+
+/// The fields of a form's `query`, each name with its value decoded.
+fn form(query: &str) -> impl Iterator<Item = (&str, Result<String, Unasked>)> {
+    query
+        .split('&')
+        .filter(|field| !field.is_empty())
+        .map(|field| {
+            let (name, value) = field.split_once('=').unwrap_or((field, ""));
+            // A form writes its spaces as `+`.
+            (
+                name,
+                text(&value.replace('+', " ")).ok_or(Unasked::Malformed),
+            )
+        })
 }
 
 /// The prefixes a query declares and the arguments it gives.
@@ -205,7 +237,7 @@ mod tests {
     use hyper::{Method, Uri};
     use oleaph_storage::{Access, Call};
 
-    use oleaph_client::Search;
+    use oleaph_client::{Quality, Search};
 
     use super::{Asked, MOST, Unasked, unescaped};
 
@@ -264,9 +296,17 @@ mod tests {
             Ok(searched("notes", "tea", MOST)),
             "ten unless asked"
         );
+        assert_eq!(
+            asked(&Method::GET, "/notes/_search?quality=judged&q=tea", b""),
+            Ok(Asked::Search {
+                namespace: "notes".to_owned(),
+                search: Search::new("tea", MOST).ranked(Quality::Judged),
+            })
+        );
         for (uri, why) in [
             ("/notes/_search", "no q"),
             ("/notes/_search?q=tea&most=many", "most is a number"),
+            ("/notes/_search?q=tea&quality=best", "fast or judged"),
             ("/notes/_search?q=tea&key=a", "another field"),
             ("/notes/_search?q=%FF", "not UTF-8"),
         ] {
@@ -295,8 +335,24 @@ mod tests {
             Ok(Asked::Ask {
                 namespace: "notes".to_owned(),
                 question: "緑茶の淹れ方は？".to_owned(),
+                quality: Quality::Fast,
             })
         );
+        assert_eq!(
+            asked(&Method::POST, "/notes/_ask?quality=judged", b"tea?"),
+            Ok(Asked::Ask {
+                namespace: "notes".to_owned(),
+                question: "tea?".to_owned(),
+                quality: Quality::Judged,
+            })
+        );
+        for uri in ["/notes/_ask?quality=best", "/notes/_ask?most=3"] {
+            assert_eq!(
+                asked(&Method::POST, uri, b"tea?"),
+                Err(Unasked::Malformed),
+                "{uri}"
+            );
+        }
         for (body, why) in [
             (b"".as_slice(), "no question"),
             (b"  ", "blank"),

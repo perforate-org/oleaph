@@ -1,5 +1,5 @@
 use futures_util::FutureExt as _;
-use oleaph_client::{ASKED_PASSAGES, Answered, Call, Hit, Reply, Routed, Shards};
+use oleaph_client::{ASKED_PASSAGES, Answered, Call, Hit, Quality, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Deadline, TxnId};
@@ -37,7 +37,8 @@ impl Shards for Found {
         let hit = Hit::new(
             b"tea".to_vec(),
             0,
-            search.query().to_owned(),
+            // What it was asked, and how to rank.
+            format!("{} {}", search.query(), search.quality().name()),
             u64::from(search.most()),
         );
         Some(Reply::Found(
@@ -58,13 +59,13 @@ impl Shards for Found {
 #[test]
 fn a_search_finds_what_the_shards_found() {
     let found = Db::new(&Found)
-        .search(NamespaceId::DEFAULT, "green tea", 3)
+        .search(NamespaceId::DEFAULT, "green tea", 3, Quality::Fast)
         .now_or_never()
         .unwrap()
         .unwrap();
     assert_eq!(
         found,
-        vec![Hit::new(b"tea".to_vec(), 0, "green tea".to_owned(), 3)],
+        vec![Hit::new(b"tea".to_vec(), 0, "green tea fast".to_owned(), 3)],
         "the query and the limit asked for"
     );
 }
@@ -72,7 +73,7 @@ fn a_search_finds_what_the_shards_found() {
 #[test]
 fn a_question_is_answered_with_what_a_search_found() {
     let answered = Db::new(&Found)
-        .ask(NamespaceId::DEFAULT, "green tea")
+        .ask(NamespaceId::DEFAULT, "green tea", Quality::Judged)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -81,7 +82,7 @@ fn a_question_is_answered_with_what_a_search_found() {
         Answered::Passages(vec![Hit::new(
             b"tea".to_vec(),
             0,
-            "green tea".to_owned(),
+            "green tea judged".to_owned(),
             u64::from(ASKED_PASSAGES)
         )]),
         "the passages a search of the question found"

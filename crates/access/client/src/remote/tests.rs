@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use super::STATUSED;
 use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
 use super::{DIGESTED, MAX_DIGESTS};
-use super::{Hit, Search};
+use super::{Hit, Quality, Search};
 
 /// A replica of the keys before `m`, or of every key, led by node 1 or
 /// not.
@@ -480,7 +480,14 @@ fn call() -> impl Strategy<Value = Call> {
             Place::Ahead(at),
             Place::Behind(at)
         ))),
-        (".{0,8}", 0..=200_u16).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
+        (
+            ".{0,8}",
+            0..=200_u16,
+            prop_oneof![Just(Quality::Fast), Just(Quality::Judged)]
+        )
+            .prop_map(|(query, most, quality)| Call::Search(
+                Search::new(query, most).ranked(quality)
+            )),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
             span: left().span().clone()

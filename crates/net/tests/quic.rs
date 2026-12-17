@@ -12,13 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Reach as _, Reply,
+    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Quality, Reach as _, Reply,
     Request as ClientRequest, Search, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
-use oleaph_net::{Endpoint, Leading, Quic, Replica, Server, Steer, Steered, Store, Wall};
+use oleaph_net::{
+    Endpoint, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
+};
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
     Request, Response, Role, Settings, Transport as _,
@@ -572,20 +574,24 @@ async fn a_node_reaches_itself_without_the_network(nodes: &BTreeMap<u64, Node>) 
     assert!(over.is_err(), "over the network: {over:?}");
 }
 
-/// Finds one passage in whatever shard it searches.
+/// Finds one passage in the first shard, and judges none.
 #[derive(Debug)]
 struct Searched;
 
 impl oleaph_net::Searching for Searched {
-    fn search(&self, shard: ShardId, search: &Search) -> Option<Vec<Hit>> {
-        (shard == ShardId::FIRST).then(|| {
-            vec![Hit::new(
-                b"k".to_vec(),
-                0,
-                search.query().to_owned(),
-                u64::from(search.most()),
-            )]
-        })
+    fn search(&self, shard: ShardId, search: &Search) -> Result<Vec<Hit>, Unsearched> {
+        if search.quality() == Quality::Judged {
+            return Err(Unsearched::Failed("no judge".to_owned()));
+        }
+        if shard != ShardId::FIRST {
+            return Err(Unsearched::Unindexed);
+        }
+        Ok(vec![Hit::new(
+            b"k".to_vec(),
+            0,
+            search.query().to_owned(),
+            u64::from(search.most()),
+        )])
     }
 }
 
@@ -614,6 +620,15 @@ async fn a_node_searches_with_what_it_was_given(client: &Quic, nodes: &BTreeMap<
     );
     let elsewhere = client.reach(first, peer, &search(ShardId::new(99))).await;
     assert_eq!(elsewhere.unwrap(), Reply::NoReplica, "no replica");
+    let judged = ClientCall::Search(Search::new("tea", 3).ranked(Quality::Judged));
+    let unjudged = client
+        .reach(first, peer, &ClientRequest::Shard(ShardId::FIRST, judged))
+        .await;
+    assert_eq!(
+        unjudged.unwrap(),
+        Reply::Failed("no judge".to_owned()),
+        "why"
+    );
 }
 
 async fn client_requests() {

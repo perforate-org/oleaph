@@ -81,8 +81,17 @@ pub struct Judged {
 }
 
 /// The order the judge at `endpoint` puts `passages` in for `question`,
-/// as [`Endpoint::judged`] says.
-async fn flat(
+/// best first, with [`Judged`] scores.
+///
+/// `passages` are as a search ranked them, best first: the judge orders
+/// the first [`CANDIDATES`] by how likely each answers
+/// it, the best [`FINAL`] of those by the final choice, and the rest as
+/// they came.
+///
+/// # Errors
+///
+/// As [`Misjudged`] says.
+pub async fn judged(
     endpoint: &Endpoint,
     question: &str,
     passages: &[Passage<'_>],

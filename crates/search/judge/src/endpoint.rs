@@ -68,25 +68,6 @@ impl Endpoint {
         }
     }
 
-    /// The order the judge puts `passages` in for `question`, best first,
-    /// with [`Judged`](crate::Judged) scores, of `passages`, which a search
-    /// ranked best first: the
-    /// first [`CANDIDATES`](crate::CANDIDATES) by how likely each answers
-    /// it, the best [`FINAL`](crate::FINAL) of those by the final choice,
-    /// and the rest as they came.
-    ///
-    /// # Errors
-    ///
-    /// As [`Misjudged`] says: the passages are then best left as the
-    /// search ranked them.
-    pub async fn judged(
-        &self,
-        question: &str,
-        passages: &[crate::Passage<'_>],
-    ) -> Result<Vec<crate::Judged>, Misjudged> {
-        crate::flat(self, question, passages).await
-    }
-
     /// The probability that each of `asked` holds of `state`, one
     /// question each, all read in one context.
     ///

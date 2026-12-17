@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Answered, Error, Hit, Search};
+use oleaph_client::{Answered, Error, Hit, Quality, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, Call, Interpreted};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -42,13 +42,23 @@ impl Apps for Echo {
         Ok(vec![Hit::new(
             b"k".to_vec(),
             0,
-            search.query().to_owned(),
+            // A judged search says so.
+            match search.quality() {
+                Quality::Judged => format!("{} (judged)", search.query()),
+                Quality::Fast | _ => search.query().to_owned(),
+            },
             u64::from(search.most()),
         )])
     }
 
-    async fn ask(&self, namespace: NamespaceId, question: String) -> Result<Answered, Error> {
-        let hits = self.search(namespace, Search::new(question, 1)).await?;
+    async fn ask(
+        &self,
+        namespace: NamespaceId,
+        question: String,
+        quality: Quality,
+    ) -> Result<Answered, Error> {
+        let search = Search::new(question, 1).ranked(quality);
+        let hits = self.search(namespace, search).await?;
         Ok(Answered::Passages(hits))
     }
 }
@@ -150,8 +160,15 @@ async fn a_post_to_ask_answers_the_question() {
         ),
         "{response}"
     );
+    let judged = exchange(
+        &apps,
+        &request("POST", "/games/_ask?quality=judged", "tea?"),
+    )
+    .await;
+    assert!(judged.ends_with(r#""text":"tea? (judged)"}]}"#), "{judged}");
     for (body, target, status) in [
         ("down", "/games/_ask", "503"),
+        ("tea?", "/games/_ask?quality=best", "400"),
         ("tea?", "/other/_ask", "404"),
         ("", "/games/_ask", "400"),
     ] {

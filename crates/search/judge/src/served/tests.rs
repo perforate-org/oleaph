@@ -1,7 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use oleaph_infer::{Digest, LoadError, ModelFile};
 
@@ -57,17 +56,6 @@ fn starts(program: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Waits, up to a while, for `ready` to hold.
-async fn until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        if ready() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("not in time");
-}
-
 #[tokio::test]
 async fn a_judge_answers_once_its_server_has_loaded() {
     let dir = tempfile::tempdir().unwrap();
@@ -75,7 +63,8 @@ async fn a_judge_answers_once_its_server_has_loaded() {
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
     let texts = ["green tea", "black tea"];
     let passages: Vec<Passage<'_>> = texts.iter().map(|text| Passage::new(None, text)).collect();
-    until(|| judge.readiness() == Readiness::Ready).await;
+    judge.ready().await;
+    assert_eq!(judge.readiness(), Readiness::Ready);
     let judged = judge.judged("tea?", &passages).await.unwrap();
     assert_eq!(judged.len(), 2);
     let started = starts(&server);
@@ -97,7 +86,8 @@ async fn a_judge_that_stops_is_started_again_and_not_ready_meanwhile() {
     let dir = tempfile::tempdir().unwrap();
     let (server, model) = program(dir.path(), STOPPING);
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
-    until(|| starts(&server).len() >= 2).await;
+    judge.started(2).await;
+    assert!(judge.starts() >= 2, "started again once it stopped");
     assert_eq!(judge.readiness(), Readiness::Loading);
     assert!(matches!(
         judge.judged("tea?", &[Passage::new(None, "tea")]).await,
@@ -122,14 +112,13 @@ async fn a_dropped_judge_stops_its_server() {
     let dir = tempfile::tempdir().unwrap();
     let (server, model) = program(dir.path(), ANSWERING);
     let judge = Judge::serve(Launch::new(&server, model)).unwrap();
-    until(|| judge.readiness() == Readiness::Ready).await;
-    let endpoint = judge.ready.borrow().clone().unwrap();
+    judge.ready().await;
+    assert_eq!(judge.starts(), 1);
+    let endpoint = judge.state.borrow().ready.clone().unwrap();
+    assert!(endpoint.healthy().await);
     drop(judge);
-    for _ in 0..200 {
-        if !endpoint.healthy().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // Killed as the task that watches it ends; asked until it is gone.
+    while endpoint.healthy().await {
+        tokio::task::yield_now().await;
     }
-    panic!("the server still answers");
 }

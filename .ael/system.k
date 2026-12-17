@@ -147,7 +147,7 @@ ael.Component("route") {
 
 ael.Component("judge") {
     title = "Judging passages"
-    statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted, and when it fails the passages stay as search ranked them."
+    statement = "A decision model the node serves beside it reads a search's best passages in one context and orders them by how likely each answers the question, then chooses among the best: what it answers is untrusted. A search asks to be judged, and fails on a node that runs no judge or when its judge does, rather than answer unjudged."
 }
 
 ael.Component("procedure") {

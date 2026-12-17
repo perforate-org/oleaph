@@ -54,6 +54,13 @@ impl Launch {
         }
     }
 
+    /// The same launch, once the model's bytes have the digest that
+    /// names it.
+    fn verified(self) -> Result<Self, LoadError> {
+        self.model.verify()?;
+        Ok(self)
+    }
+
     /// The server on a free local port, its output but errors left out:
     /// a node's own output is its console's.
     fn start(&self) -> Option<(Child, Endpoint)> {
@@ -97,8 +104,16 @@ pub enum Readiness {
 /// and stopped once this is dropped.
 #[derive(Debug)]
 pub struct Judge {
-    ready: watch::Receiver<Option<Endpoint>>,
+    state: watch::Receiver<State>,
     watching: JoinHandle<()>,
+}
+
+/// How a judge's server stands: how many times it was started, and where
+/// it answers while it does.
+#[derive(Debug, Clone, Default)]
+struct State {
+    starts: u64,
+    ready: Option<Endpoint>,
 }
 
 impl Judge {
@@ -110,34 +125,57 @@ impl Judge {
     ///
     /// As [`ModelFile::verify`].
     pub fn serve(launch: Launch) -> Result<Self, LoadError> {
-        launch.model.verify()?;
-        let (tell, ready) = watch::channel(None);
+        let launch = launch.verified()?;
+        let (tell, state) = watch::channel(State::default());
         let watching = tokio::spawn(watch_over(launch, tell));
-        Ok(Self { ready, watching })
+        Ok(Self { state, watching })
     }
 
     /// Whether it answers now.
     #[must_use]
     pub fn readiness(&self) -> Readiness {
-        if self.ready.borrow().is_some() {
+        if self.state.borrow().ready.is_some() {
             Readiness::Ready
         } else {
             Readiness::Loading
         }
     }
 
-    /// As [`Endpoint::judged`], once the server is ready.
+    /// How many times it started its server.
+    #[must_use]
+    pub fn starts(&self) -> u64 {
+        self.state.borrow().starts
+    }
+
+    /// Waits until its server answers.
+    pub async fn ready(&self) {
+        let mut state = self.state.clone();
+        let _ready = state.wait_for(|state| state.ready.is_some()).await;
+    }
+
+    /// Waits until it has started its server `times` times.
+    pub async fn started(&self, times: u64) {
+        let mut state = self.state.clone();
+        let _started = state.wait_for(|state| state.starts >= times).await;
+    }
+
+    /// As [`judged`](crate::judged), once the server is ready.
     ///
     /// # Errors
     ///
-    /// [`Misjudged::Loading`] until then, and as [`Endpoint::judged`].
+    /// [`Misjudged::Loading`] until then, and as [`judged`](crate::judged).
     pub async fn judged(
         &self,
         question: &str,
         passages: &[Passage<'_>],
     ) -> Result<Vec<Judged>, Misjudged> {
-        let endpoint = self.ready.borrow().clone().ok_or(Misjudged::Loading)?;
-        endpoint.judged(question, passages).await
+        let endpoint = self
+            .state
+            .borrow()
+            .ready
+            .clone()
+            .ok_or(Misjudged::Loading)?;
+        crate::judged(&endpoint, question, passages).await
     }
 }
 
@@ -150,16 +188,18 @@ impl Drop for Judge {
 
 /// Runs the server `launch` says, telling `tell` where it answers while
 /// it does, and starts it again whenever it stops.
-async fn watch_over(launch: Launch, tell: watch::Sender<Option<Endpoint>>) {
+async fn watch_over(launch: Launch, tell: watch::Sender<State>) {
     let mut pause = FIRST_PAUSE;
     loop {
-        if let Some((mut child, endpoint)) = launch.start()
+        let started = launch.start();
+        tell.send_modify(|state| state.starts = state.starts.saturating_add(1));
+        if let Some((mut child, endpoint)) = started
             && loaded(&endpoint, &mut child).await == Readiness::Ready
         {
-            let _loading = tell.send_replace(Some(endpoint));
+            tell.send_modify(|state| state.ready = Some(endpoint));
             pause = FIRST_PAUSE;
             let _exited = child.wait().await;
-            let _ready = tell.send_replace(None);
+            tell.send_modify(|state| state.ready = None);
         }
         tokio::time::sleep(pause).await;
         pause = pause.saturating_mul(2).min(MOST_PAUSE);

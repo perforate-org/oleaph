@@ -2,7 +2,7 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_client::{Answered, Direct, Hit, Next, Search, Shards};
+use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{End, Span};
 
@@ -62,10 +62,11 @@ impl<'shards, S: Shards> Db<'shards, S> {
 
     /// The passages of `namespace` that best match `query`, in words or
     /// in meaning, best first, at most `most` of them (and at most
-    /// [`oleaph_client::MOST_HITS`]): one round trip to each of its
-    /// shards. The namespace must be searchable, and each shard's leader
-    /// answers from the index its node keeps, which follows the shard a
-    /// moment behind.
+    /// [`oleaph_client::MOST_HITS`]), ranked as `quality` says: one round
+    /// trip to each of its shards. The namespace must be searchable, and
+    /// each shard's leader answers from the index its node keeps, which
+    /// follows the shard a moment behind; for [`Quality::Judged`] its
+    /// node must run a judge.
     ///
     /// # Errors
     ///
@@ -75,22 +76,27 @@ impl<'shards, S: Shards> Db<'shards, S> {
         namespace: NamespaceId,
         query: &str,
         most: u16,
+        quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
-        Ok(self
-            .direct
-            .search(namespace, &Search::new(query, most))
-            .await?)
+        let search = Search::new(query, most).ranked(quality);
+        Ok(self.direct.search(namespace, &search).await?)
     }
 
-    /// The answer to `question`, in words, from what `namespace` holds:
-    /// for now the passages a search finds for it, for the caller to
-    /// read the answer from.
+    /// The answer to `question`, in words, from what `namespace` holds,
+    /// as [`Direct::ask`] gives it: the reply of a procedure that answers
+    /// it, or the passages a search ranked as `quality` says finds for
+    /// it, for the caller to read the answer from.
     ///
     /// # Errors
     ///
     /// As [`Db::search`].
-    pub async fn ask(self, namespace: NamespaceId, question: &str) -> Result<Answered, Error> {
-        Ok(self.direct.ask(namespace, question).await?)
+    pub async fn ask(
+        self,
+        namespace: NamespaceId,
+        question: &str,
+        quality: Quality,
+    ) -> Result<Answered, Error> {
+        Ok(self.direct.ask(namespace, question, quality).await?)
     }
 
     /// The values `keys` of `map` hold, in their order: one round trip to

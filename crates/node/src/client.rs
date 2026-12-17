@@ -285,8 +285,11 @@ impl oleaph_http::Apps for Apps {
         &self,
         namespace: NamespaceId,
         question: String,
+        quality: oleaph_client::Quality,
     ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
-        Direct::new(&self.0).ask(namespace, &question).await
+        Direct::new(&self.0)
+            .ask(namespace, &question, quality)
+            .await
     }
 }
 

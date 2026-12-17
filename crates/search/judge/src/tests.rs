@@ -11,6 +11,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::judged as judge_flat;
 use crate::{
     CANDIDATES, Endpoint, FINAL, Judged, Misjudged, PER_REQUEST, Passage, READ_CHARS, state,
 };
@@ -132,7 +133,7 @@ fn passages(texts: &[String]) -> Vec<Passage<'_>> {
 async fn the_judge_orders_by_likelihood_then_by_its_final_choice() {
     let (judge, sent) = fake(reading("#0.3")).await;
     let texts = texts(&[0.2, 0.9, 0.3, 0.5]);
-    let order = places(&judge.judged("tea?", &passages(&texts)).await.unwrap());
+    let order = places(&judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap());
     // By likelihood 1, 3, 2, 0; the final choice then puts 2 first.
     assert_eq!(order, [2, 1, 3, 0]);
     let sent = sent.lock().unwrap().clone();
@@ -163,7 +164,7 @@ async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
     let (judge, sent) = fake(reading("none")).await;
     let scores: Vec<f64> = (0..60).map(|n| f64::from(n) / 100.0).collect();
     let texts = texts(&scores);
-    let order = places(&judge.judged("tea?", &passages(&texts)).await.unwrap());
+    let order = places(&judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap());
     // The first 50 by likelihood, highest first; the rest as they came.
     let judged: Vec<usize> = (0..CANDIDATES).rev().collect();
     let rest: Vec<usize> = (CANDIDATES..60).collect();
@@ -202,10 +203,10 @@ async fn one_passage_needs_no_choice_and_none_no_request() {
     let (judge, sent) = fake(reading("none")).await;
     let one = texts(&[0.4]);
     assert_eq!(
-        places(&judge.judged("tea?", &passages(&one)).await.unwrap()),
+        places(&judge_flat(&judge, "tea?", &passages(&one)).await.unwrap()),
         [0]
     );
-    assert_eq!(judge.judged("tea?", &[]).await.unwrap(), []);
+    assert_eq!(judge_flat(&judge, "tea?", &[]).await.unwrap(), []);
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
@@ -244,7 +245,7 @@ async fn an_answer_that_is_not_one_fails() {
     ];
     for (status, answer) in cases {
         let (judge, _) = fake(Arc::new(move |_: &Value| (status, answer.to_owned()))).await;
-        let judged = judge.judged("tea?", &passages(&texts)).await;
+        let judged = judge_flat(&judge, "tea?", &passages(&texts)).await;
         assert!(judged.is_err(), "{status} {answer}: {judged:?}");
     }
     let (judge, _) = fake(Arc::new(|body: &Value| {
@@ -257,7 +258,7 @@ async fn an_answer_that_is_not_one_fails() {
     }))
     .await;
     assert!(matches!(
-        judge.judged("tea?", &passages(&texts)).await,
+        judge_flat(&judge, "tea?", &passages(&texts)).await,
         Err(Misjudged::Malformed(_))
     ));
 }
@@ -270,7 +271,7 @@ async fn a_judge_that_is_not_there_or_too_slow_fails() {
     let texts = texts(&[0.2, 0.9]);
     let gone = Endpoint::new(addr, "clef".to_owned(), Duration::from_secs(5));
     assert!(matches!(
-        gone.judged("tea?", &passages(&texts)).await,
+        judge_flat(&gone, "tea?", &passages(&texts)).await,
         Err(Misjudged::Unreached(_))
     ));
     // A listener that never answers.
@@ -281,7 +282,7 @@ async fn a_judge_that_is_not_there_or_too_slow_fails() {
         Duration::from_millis(100),
     );
     assert!(matches!(
-        slow.judged("tea?", &passages(&texts)).await,
+        judge_flat(&slow, "tea?", &passages(&texts)).await,
         Err(Misjudged::TimedOut)
     ));
 }
@@ -290,7 +291,7 @@ async fn a_judge_that_is_not_there_or_too_slow_fails() {
 async fn scores_order_as_the_judge_did() {
     let (judge, _) = fake(reading("#0.3")).await;
     let texts = texts(&[0.2, 0.9, 0.3]);
-    let judged = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    let judged = judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap();
     let scores: Vec<u32> = judged.iter().map(|judged| judged.score).collect();
     // The choice's favourite at 1 + 0.9, the others at 1 + 0.005.
     assert_eq!(scores, [31_876_710, 16_861_102, 16_861_102]);
@@ -301,7 +302,7 @@ async fn past_the_choice_passages_score_how_likely_they_answer() {
     let (judge, _) = fake(reading("#0.3")).await;
     let halves: Vec<f64> = (0..55).map(|_| 0.5).collect();
     let texts = texts(&halves);
-    let judged = judge.judged("tea?", &passages(&texts)).await.unwrap();
+    let judged = judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap();
     assert_eq!(
         judged[FINAL].score,
         1 << 23,

@@ -13,12 +13,13 @@
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
-//! GET /<namespace>/_search?q=<query>&most=<hits>
+//! GET /<namespace>/_search?q=<query>&most=<hits>&quality=<fast|judged>
 //! ```
 //!
 //! It answers `200 OK` with a JSON object, `{"hits": [{"key", "passage",
 //! "text", "score"}, …]}`, best first, at most `most` of them (10 unless
-//! given, and at most [`oleaph_client::MOST_HITS`]). A key that is not
+//! given, and at most [`oleaph_client::MOST_HITS`]), ranked as `quality`
+//! says ([`oleaph_client::Quality`], fast unless given). A key that is not
 //! UTF-8 is shown with its bad bytes replaced. The namespace must be
 //! searchable; `503` says that a shard's leader keeps no index of it.
 //!
@@ -26,7 +27,7 @@
 //! UTF-8:
 //!
 //! ```text
-//! POST /<namespace>/_ask
+//! POST /<namespace>/_ask?quality=<fast|judged>
 //! ```
 //!
 //! It answers `200 OK` with `{"answer": "passages", "passages": […]}`, the
@@ -70,7 +71,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
-use oleaph_client::{Answered, Hit, Search};
+use oleaph_client::{Answered, Hit, Quality, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Call, Interpreted};
 use tokio::net::TcpListener;
@@ -107,11 +108,13 @@ pub trait Apps: Send + Sync + 'static {
         search: Search,
     ) -> impl Future<Output = Result<Vec<Hit>, Error>> + Send;
 
-    /// The answer to `question` from what `namespace` holds.
+    /// The answer to `question` from what `namespace` holds, a search
+    /// for it ranked as `quality` says.
     fn ask(
         &self,
         namespace: NamespaceId,
         question: String,
+        quality: Quality,
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 }
 
@@ -165,8 +168,9 @@ async fn called(apps: &impl Apps, asked: Asked) -> Answer {
         Asked::Ask {
             namespace,
             question,
+            quality,
         } => match apps.namespace(&namespace).await {
-            Some(id) => Answer::answered(apps.ask(id, question).await),
+            Some(id) => Answer::answered(apps.ask(id, question, quality).await),
             None => Answer::unnamed(&namespace),
         },
     }

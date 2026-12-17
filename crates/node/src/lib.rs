@@ -98,6 +98,9 @@ pub enum NodeError {
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
+    /// The judge's model is not the one its digest names.
+    #[error("the judge: {0}")]
+    Judge(#[source] oleaph_infer::LoadError),
     /// The models that route questions did not load.
     #[error(transparent)]
     Router(#[from] oleaph_route::Unloaded),
@@ -230,6 +233,19 @@ fn encoder_and_router(
     })
 }
 
+/// The judge `settings` has the node run, if any, started once its model
+/// is verified, which reads the whole file.
+async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, NodeError> {
+    let Some(launch) = settings.judge().cloned() else {
+        return Ok(None);
+    };
+    let judge = tokio::task::spawn_blocking(move || oleaph_judge::Judge::serve(launch))
+        .await
+        .map_err(|error| NodeError::Judge(oleaph_infer::LoadError::Malformed(error.to_string())))?
+        .map_err(NodeError::Judge)?;
+    Ok(Some(Arc::new(judge)))
+}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -273,7 +289,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder);
+    let indexes = index::Indexes::new(encoder, judge(&settings).await?);
     server.search_with(&indexes);
     server.route_with(router);
     let mut indexings = tokio::time::interval(index::EVERY);

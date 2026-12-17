@@ -5,7 +5,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Direct, MOST_HITS, Search, Shards};
+use oleaph_client::{Direct, MOST_HITS, Quality, Search, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, WriteBatch};
 use serde_json::{Map, Value, json};
@@ -99,7 +99,10 @@ impl Tool {
                  them to call.",
                 json!({
                     "type": "object",
-                    "properties": { "question": { "type": "string", "description": "The question." } },
+                    "properties": {
+                        "question": { "type": "string", "description": "The question." },
+                        "quality": quality(),
+                    },
                     "required": ["question"],
                 }),
             ),
@@ -159,6 +162,7 @@ impl Tool {
                     "properties": {
                         "query": { "type": "string" },
                         "most": { "type": "integer", "minimum": 1, "maximum": MOST_HITS },
+                        "quality": quality(),
                     },
                     "required": ["query"],
                 }),
@@ -173,6 +177,21 @@ impl Tool {
             "annotations": { "readOnlyHint": read_only, "openWorldHint": false },
         })
     }
+}
+
+/// The schema of the argument that says how a search ranks.
+fn quality() -> Value {
+    let names: Vec<&str> = [Quality::Fast, Quality::Judged]
+        .into_iter()
+        .map(Quality::name)
+        .collect();
+    json!({
+        "type": "string",
+        "enum": names,
+        "description": "fast (the default) ranks by words and meaning; judged also has a judge \
+                        model read the best passages and order them by how likely each answers, \
+                        which takes seconds and a node that runs one.",
+    })
 }
 
 /// What a call of a tool came to.
@@ -215,13 +234,16 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let text = |name: &str| args.get(name).and_then(Value::as_str);
+    let Ok(quality) = text("quality").map_or(Ok(Quality::Fast), str::parse::<Quality>) else {
+        return Called::Unknown("quality is fast or judged".to_owned());
+    };
     let ran = match tool {
         Tool::Ask => {
             let Some(question) = text("question") else {
                 return Called::Unknown("ask takes a question".to_owned());
             };
             direct
-                .ask(namespace, question)
+                .ask(namespace, question, quality)
                 .await
                 .map(|answered| oleaph_client::json::answered(&answered))
         }
@@ -234,7 +256,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 .and_then(Value::as_u64)
                 .and_then(|most| u16::try_from(most).ok())
                 .unwrap_or(SEARCHED);
-            let search = Search::new(query, most);
+            let search = Search::new(query, most).ranked(quality);
             direct
                 .search(namespace, &search)
                 .await

@@ -14,12 +14,72 @@ use super::{Asking, Chosen, FOUND, SEARCH, put_count};
 /// The most hits a [`Search`] asks one shard for.
 pub const MOST_HITS: u16 = 100;
 
+/// How a [`Search`] ranks the passages it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Quality {
+    /// By how well each matches the query in words and in meaning, as the
+    /// index fuses them: fast, but no passage is read.
+    #[default]
+    Fast,
+    /// As above, and then by a judge that reads the best passages together
+    /// and orders them by how likely each answers the query: seconds, on a
+    /// node that runs a judge (a decision model on a GPU).
+    Judged,
+}
+
+impl Quality {
+    /// Its name, as a person or a model asks for it: `fast` or `judged`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Judged => "judged",
+        }
+    }
+
+    /// Its tag on the wire.
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Fast => 0,
+            Self::Judged => 1,
+        }
+    }
+
+    /// The quality tagged `tag`.
+    const fn of_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Fast),
+            1 => Some(Self::Judged),
+            _ => None,
+        }
+    }
+}
+
+/// A name that is no [`Quality`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a search is ranked fast or judged")]
+#[non_exhaustive]
+pub struct UnknownQuality;
+
+impl std::str::FromStr for Quality {
+    type Err = UnknownQuality;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        [Self::Fast, Self::Judged]
+            .into_iter()
+            .find(|quality| quality.name() == name)
+            .ok_or(UnknownQuality)
+    }
+}
+
 /// A search of the passages one shard's replica indexed, for those that
 /// best match a query in words or in meaning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Search {
     query: String,
     most: u16,
+    quality: Quality,
 }
 
 impl Search {
@@ -30,7 +90,21 @@ impl Search {
         Self {
             query: query.into(),
             most: most.min(MOST_HITS),
+            quality: Quality::Fast,
         }
+    }
+
+    /// The same search, ranked as `quality` says.
+    #[must_use]
+    pub const fn ranked(mut self, quality: Quality) -> Self {
+        self.quality = quality;
+        self
+    }
+
+    /// How it ranks what it found.
+    #[must_use]
+    pub const fn quality(&self) -> Quality {
+        self.quality
     }
 
     /// What it searches for.
@@ -45,11 +119,12 @@ impl Search {
         self.most
     }
 
-    /// Writes its tag, then `bytes(query) u16(most)`.
+    /// Writes its tag, then `bytes(query) u16(most) u8(quality)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(SEARCH);
         put_bytes(out, self.query.as_bytes())?;
         out.extend_from_slice(&self.most.to_le_bytes());
+        out.push(self.quality.tag());
         Ok(())
     }
 
@@ -60,7 +135,12 @@ impl Search {
         if most > MOST_HITS {
             return Err(DecodeError::Invalid);
         }
-        Ok(Self { query, most })
+        let quality = Quality::of_tag(reader.read::<u8>()?).ok_or(DecodeError::Invalid)?;
+        Ok(Self {
+            query,
+            most,
+            quality,
+        })
     }
 }
 
@@ -130,7 +210,8 @@ impl Hit {
     }
 
     /// How well it matched: the higher, the better. Scores of one search
-    /// compare across shards, as every index fuses its rankings alike.
+    /// compare across shards, as every index fuses its rankings alike, and
+    /// every judge scores how likely a passage answers alike.
     #[must_use]
     pub const fn score(&self) -> u64 {
         self.score
@@ -182,7 +263,7 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_shard::Shard;
 
-    use super::{FOUND, Hit, MOST_HITS, Search, put_found, read_found};
+    use super::{FOUND, Hit, MOST_HITS, Quality, Search, put_found, read_found};
 
     /// What follows the tag `out` starts with.
     fn after_tag(out: &[u8]) -> &[u8] {
@@ -202,7 +283,34 @@ mod tests {
         let mut over = vec![3, 0, 0, 0];
         over.extend_from_slice(b"tea");
         over.extend_from_slice(&(MOST_HITS + 1).to_le_bytes());
+        over.push(0);
         assert!(Search::decode(&mut Reader::new(&over)).is_err());
+    }
+
+    #[test]
+    fn a_search_says_how_it_ranks() {
+        assert_eq!(
+            Search::new("tea", 3).quality(),
+            Quality::Fast,
+            "fast unless asked"
+        );
+        let judged = Search::new("tea", 3).ranked(Quality::Judged);
+        assert_eq!(judged.quality(), Quality::Judged);
+        let mut out = Vec::new();
+        judged.encode(&mut out).unwrap();
+        assert_eq!(out.last(), Some(&1));
+        assert_eq!(
+            Search::decode(&mut Reader::new(after_tag(&out))),
+            Ok(judged)
+        );
+        // A quality this build does not know.
+        if let Some(last) = out.last_mut() {
+            *last = 2;
+        }
+        assert!(Search::decode(&mut Reader::new(after_tag(&out))).is_err());
+        assert_eq!("judged".parse(), Ok(Quality::Judged));
+        assert_eq!("fast".parse(), Ok(Quality::Fast));
+        assert!("best".parse::<Quality>().is_err());
     }
 
     #[test]

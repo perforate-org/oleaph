@@ -43,7 +43,8 @@ impl ModelFile {
     ///
     /// # Errors
     ///
-    /// As [`ModelFile::read`].
+    /// [`LoadError::Read`] when the file cannot be read,
+    /// [`LoadError::Mismatch`] when its bytes hash to another digest.
     pub fn verify(&self) -> Result<(), LoadError> {
         let found = fs::File::open(&self.path)
             .and_then(Digest::of_read)
