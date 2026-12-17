@@ -12,7 +12,7 @@
 //! that could name them go.
 
 use std::cmp::Ordering;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Bound;
 
 use crate::merkle::bits::{Position, Side, side, split};
@@ -186,10 +186,10 @@ impl Tree {
     /// Changes to make together: the hashes they touch are brought up to
     /// date once, as the [`Batch`] drops, so that a branch many of them
     /// pass is hashed once rather than once for each.
-    pub fn batch(&mut self) -> Batch<'_> {
+    pub const fn batch(&mut self) -> Batch<'_> {
         Batch {
             tree: self,
-            stale: HashSet::new(),
+            stale: Vec::new(),
         }
     }
 
@@ -402,8 +402,9 @@ impl Tree {
 
     /// Brings the `stale` branches up to date, each after those below it.
     /// Every branch above a stale one is stale too, so a walk from the
-    /// root that goes only into stale branches meets them all.
-    fn settle(&mut self, stale: &HashSet<Index>) {
+    /// root that goes only into stale branches meets them all. `stale`
+    /// is sorted.
+    fn settle(&mut self, stale: &[Index]) {
         let mut walk: Vec<(Index, Visit)> = self
             .root
             .map(|root| (root, Visit::Enter))
@@ -412,7 +413,7 @@ impl Tree {
         while let Some((index, visit)) = walk.pop() {
             match visit {
                 Visit::Leave => self.refresh(index),
-                Visit::Enter if stale.contains(&index) => {
+                Visit::Enter if stale.binary_search(&index).is_ok() => {
                     walk.push((index, Visit::Leave));
                     let below = self
                         .child(index, Side::Left)
@@ -495,8 +496,8 @@ impl Tree {
 pub struct Batch<'tree> {
     tree: &'tree mut Tree,
     /// The branches whose hashes the changes made out of date: with each,
-    /// every branch above it.
-    stale: HashSet<Index>,
+    /// every branch above it, each as often as a change met it.
+    stale: Vec<Index>,
 }
 
 impl Batch<'_> {
@@ -558,7 +559,7 @@ impl Batch<'_> {
             first: left,
             last: right,
         });
-        let _new = self.stale.insert(branch);
+        self.stale.push(branch);
         self.tree.link(path.last().copied(), branch);
         self.mark(&path);
         self.tree.len = self.tree.len.saturating_add(1);
@@ -597,6 +598,8 @@ impl Batch<'_> {
 
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
+        self.stale.sort_unstable();
+        self.stale.dedup();
         self.tree.settle(&self.stale);
     }
 }
