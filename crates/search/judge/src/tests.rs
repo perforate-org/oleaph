@@ -21,7 +21,7 @@ type Answering = Arc<dyn Fn(&Value) -> (StatusCode, String) + Send + Sync>;
 
 /// A judge at a local address that answers as `answering` says, and the
 /// bodies it was sent.
-async fn fake(answering: Answering) -> (Endpoint, Arc<Mutex<Vec<Value>>>) {
+async fn fake(answering: Answering) -> (Endpoint, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -49,14 +49,14 @@ async fn fake(answering: Answering) -> (Endpoint, Arc<Mutex<Vec<Value>>>) {
 async fn answer(
     request: Request<Incoming>,
     answering: Answering,
-    kept: Arc<Mutex<Vec<Value>>>,
+    kept: Arc<Mutex<Vec<String>>>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let body = request.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    let (status, answer) = answering(&body);
+    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+    let raw = String::from_utf8(bytes.to_vec()).unwrap();
+    let (status, answer) = answering(&serde_json::from_str(&raw).unwrap());
     kept.lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push(body);
+        .push(raw);
     let mut response = Response::new(Full::new(Bytes::from(answer)));
     *response.status_mut() = status;
     Ok(response)
@@ -120,6 +120,19 @@ fn texts(scores: &[f64]) -> Vec<String> {
         .collect()
 }
 
+/// The bodies a fake judge was sent, as JSON.
+fn parsed(raw: &[String]) -> Vec<Value> {
+    raw.iter()
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
+/// Whether `body` holds each of `parts`, in their order.
+fn written_in_order(body: &str, parts: &[String]) -> bool {
+    let places: Vec<Option<usize>> = parts.iter().map(|part| body.find(part.as_str())).collect();
+    places.iter().all(Option::is_some) && places.windows(2).all(|pair| pair[0] < pair[1])
+}
+
 /// Which passages `judged` puts in which order.
 fn places(judged: &[Judged]) -> Vec<usize> {
     judged.iter().map(|judged| judged.place).collect()
@@ -136,7 +149,7 @@ async fn the_judge_orders_by_likelihood_then_by_its_final_choice() {
     let order = places(&judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap());
     // By likelihood 1, 3, 2, 0; the final choice then puts 2 first.
     assert_eq!(order, [2, 1, 3, 0]);
-    let sent = sent.lock().unwrap().clone();
+    let sent = parsed(&sent.lock().unwrap());
     assert_eq!(sent.len(), 2, "one request to judge, one to choose");
     assert_eq!(sent[0]["model"], "clef");
     assert_eq!(
@@ -161,7 +174,7 @@ async fn the_judge_orders_by_likelihood_then_by_its_final_choice() {
 
 #[tokio::test]
 async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
-    let (judge, sent) = fake(reading("none")).await;
+    let (judge, kept) = fake(reading("none")).await;
     let scores: Vec<f64> = (0..60).map(|n| f64::from(n) / 100.0).collect();
     let texts = texts(&scores);
     let order = places(&judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap());
@@ -179,7 +192,8 @@ async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
     );
     assert_eq!(&order[FINAL..CANDIDATES], &judged[FINAL..]);
     assert_eq!(&order[CANDIDATES..], rest);
-    let sent = sent.lock().unwrap().clone();
+    let raw = kept.lock().unwrap().clone();
+    let sent = parsed(&raw);
     let sizes: Vec<usize> = sent
         .iter()
         .map(|body| body["questions"].as_object().unwrap().len())
@@ -189,6 +203,11 @@ async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
         [PER_REQUEST, PER_REQUEST, 1],
         "two of 25, then the choice"
     );
+    // Written in the order glev writes them, not sorted.
+    let ids: Vec<String> = (1..=PER_REQUEST).map(|n| format!(r#""c{n}":"#)).collect();
+    let options: Vec<String> = (1..=FINAL).map(|n| format!(r#""{n}":null"#)).collect();
+    assert!(written_in_order(&raw[0], &ids), "{}", raw[0]);
+    assert!(written_in_order(&raw[2], &options), "{}", raw[2]);
     assert_eq!(sent[0]["questions"].as_object().unwrap().len(), PER_REQUEST);
     assert!(
         sent[1]["state"]

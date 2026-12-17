@@ -20,7 +20,7 @@ use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
 /// The most bytes of an answer read: the answers to a request's questions
@@ -75,17 +75,13 @@ impl Endpoint {
     ///
     /// As [`Misjudged`] says.
     pub(crate) async fn noul(&self, state: &str, asked: &[String]) -> Result<Vec<f64>, Misjudged> {
-        let questions: Map<String, Value> = asked
-            .iter()
-            .enumerate()
-            .map(|(place, instructions)| {
-                (
-                    id(place),
-                    json!({ "type": "noul", "instructions": instructions }),
-                )
-            })
-            .collect();
-        let answers = self.ask(state, questions).await?;
+        let questions = ordered(asked.iter().enumerate().map(|(place, instructions)| {
+            (
+                id(place),
+                json!({ "type": "noul", "instructions": instructions }).to_string(),
+            )
+        }));
+        let answers = self.ask(state, &questions).await?;
         (0..asked.len())
             .map(|place| {
                 answers
@@ -109,14 +105,14 @@ impl Endpoint {
         instructions: &str,
         count: usize,
     ) -> Result<Vec<f64>, Misjudged> {
-        let criteria: Map<String, Value> = (1..=count)
-            .map(|key| (key.to_string(), Value::Null))
-            .collect();
-        let questions = Map::from_iter([(
-            "best".to_owned(),
-            json!({ "type": "choice", "instructions": instructions, "criteria": criteria }),
-        )]);
-        let answers = self.ask(state, questions).await?;
+        let criteria = ordered((1..=count).map(|key| (key.to_string(), "null".to_owned())));
+        let question = format!(
+            r#"{{"type":"choice","instructions":{},"criteria":{criteria}}}"#,
+            Value::from(instructions)
+        );
+        let answers = self
+            .ask(state, &ordered([("best".to_owned(), question)]))
+            .await?;
         let probabilities = answers
             .get("best")
             .and_then(|best| best.get("probabilities"))
@@ -131,10 +127,14 @@ impl Endpoint {
             .collect()
     }
 
-    /// The answers to `questions` about `state`.
-    async fn ask(&self, state: &str, questions: Map<String, Value>) -> Result<Value, Misjudged> {
-        let body = json!({ "model": self.model, "state": state, "questions": questions });
-        let answered = tokio::time::timeout(self.patience, self.post(body.to_string()))
+    /// The answers to `questions`, a JSON object, about `state`.
+    async fn ask(&self, state: &str, questions: &str) -> Result<Value, Misjudged> {
+        let body = format!(
+            r#"{{"model":{},"state":{},"questions":{questions}}}"#,
+            Value::from(self.model.as_str()),
+            Value::from(state)
+        );
+        let answered = tokio::time::timeout(self.patience, self.post(body))
             .await
             .map_err(|_| Misjudged::TimedOut)??;
         let mut answered: Value = serde_json::from_slice(&answered)
@@ -195,6 +195,19 @@ impl Endpoint {
             .map(http_body_util::Collected::to_bytes)
             .map_err(|_| Misjudged::Malformed("the answer is too long or cut off"))
     }
+}
+
+/// A JSON object of `members`, each a name and its value as JSON, in
+/// their order. The model reads a request's questions, and a choice's
+/// options, in the order written, and its probabilities move with that
+/// order, so they go as glev writes them (`c1`, `c2`, …, `c10`), not
+/// sorted as `serde_json`'s map would (`c1`, `c10`, `c11`, …, `c2`).
+fn ordered(members: impl IntoIterator<Item = (String, String)>) -> String {
+    let members: Vec<String> = members
+        .into_iter()
+        .map(|(name, value)| format!("{}:{value}", Value::from(name)))
+        .collect();
+    format!("{{{}}}", members.join(","))
 }
 
 /// The id of the question at `place`: `c1` for the first.
