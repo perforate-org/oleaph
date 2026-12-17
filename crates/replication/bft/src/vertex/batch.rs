@@ -10,12 +10,9 @@
 use std::collections::VecDeque;
 
 use oleaph_codec::DecodeError;
-use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::merkle::{Placed, Sequence};
 
 use super::payload::{Carried, Payload};
-
-/// Derives the hash of a batch from its bytes.
-const BATCH_CONTEXT: &str = "oleaph 2026-12 bft dag batch";
 
 /// How many bytes the length before each command is.
 const PREFIX: usize = 4;
@@ -100,18 +97,40 @@ impl Batch {
         &self.commands
     }
 
-    /// What a header says of this batch: its length and its hash, or that
-    /// there is none.
+    /// What a header says of this batch: its length and the hash that
+    /// names its commands in their order, or that there is none.
+    ///
+    /// The hash is the root of the tree over the commands
+    /// ([`Sequence`]), so that one of them is shown to be among a
+    /// block's without the others ([`Batch::placed`]).
     #[must_use]
     pub fn payload(&self) -> Payload {
         if self.commands.is_empty() {
             return Payload::Empty;
         }
-        let bytes = self.encode();
-        let digest = Digest::new(blake3::derive_key(BATCH_CONTEXT, &bytes));
         // A batch is no longer than `LIMIT`, which a `u32` holds.
-        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        Payload::Inline(Carried::new(len, digest))
+        let len = u32::try_from(self.encoded()).unwrap_or(u32::MAX);
+        Payload::Inline(Carried::new(len, self.tree().root()))
+    }
+
+    /// What shows that the command at `at`, counted from 0, is one of
+    /// this batch's, to one that holds the header's word of the batch
+    /// ([`Payload::holds`]): `None` when it has no such command.
+    #[must_use]
+    pub fn placed(&self, at: u32) -> Option<Placed> {
+        self.tree().placed(at)
+    }
+
+    /// The tree over the commands.
+    fn tree(&self) -> Sequence {
+        Sequence::of(self.commands.iter().map(Command::as_bytes))
+    }
+
+    /// How many bytes [`Batch::encode`] writes.
+    fn encoded(&self) -> usize {
+        self.commands
+            .iter()
+            .fold(0, |sum, command| sum.saturating_add(command.framed()))
     }
 
     /// The commands one after another, the length of each, `u32`, before
@@ -219,6 +238,33 @@ mod tests {
         // An empty command is a command.
         let mut empty: VecDeque<Command> = [command(0, 0)].into();
         assert_ne!(Batch::fill(&mut empty).payload(), Payload::Empty);
+    }
+
+    #[test]
+    fn a_header_s_word_of_a_batch_shows_each_of_its_commands_alone() {
+        let batch = Batch {
+            commands: vec![command(3, 1), command(0, 2), command(9, 3)],
+        };
+        let said = batch.payload();
+        let Payload::Inline(carried) = said else {
+            panic!("{said:?}");
+        };
+        assert_eq!(usize::try_from(carried.size()), Ok(batch.encode().len()));
+        for (at, held) in (0_u32..).zip(batch.commands()) {
+            let placed = batch.placed(at).unwrap();
+            assert!(said.holds(&placed, held.as_bytes()), "{at}");
+            assert!(!said.holds(&placed, b"another"), "{at}");
+            // Commands that travel apart are named by all their bytes.
+            assert!(!Payload::External(carried).holds(&placed, held.as_bytes()));
+            assert!(!Payload::Empty.holds(&placed, held.as_bytes()));
+        }
+        assert_eq!(batch.placed(3), None, "no fourth command");
+        let first = batch.placed(0).unwrap();
+        assert!(!said.holds(&first, command(0, 2).as_bytes()), "the second");
+        let other = Batch {
+            commands: vec![command(3, 1)],
+        };
+        assert!(!other.payload().holds(&first, command(3, 1).as_bytes()));
     }
 
     #[test]

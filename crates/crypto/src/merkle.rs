@@ -33,11 +33,13 @@
 //! ```
 
 mod bits;
+mod sequence;
 mod tree;
 mod witness;
 
 use std::fmt;
 
+pub use sequence::{Placed, Sequence};
 pub use tree::{Batch, Tree};
 pub use witness::{Invalid, Witness};
 
