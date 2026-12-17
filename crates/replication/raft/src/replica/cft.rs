@@ -26,11 +26,11 @@ use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_metrics::{Exposition, Histogram, Label};
-use oleaph_shard::{
-    Admission, Applied, Busy, Halves, Load, Shard, ShardId, ShardState, ShardStateOn, Split,
-};
+use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
+
+use super::load::{Busy, Load};
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 

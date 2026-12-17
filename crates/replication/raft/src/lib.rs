@@ -77,6 +77,7 @@ pub use proposal::Proposal;
 pub use replica::cft::Replica;
 pub use replica::cft::machine::Followed;
 pub use replica::cft::store::{Inbox, Memberships, Store};
+pub use replica::load::{Busy, Rate};
 pub use replica::txn::{Holder, Txn};
 pub use replica::{Member, Status};
 pub use snapshot::SnapshotBytes;

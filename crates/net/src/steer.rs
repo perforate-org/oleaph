@@ -9,7 +9,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_raft::NodeId;
-use oleaph_shard::{Rate, ShardId};
+use oleaph_raft::Rate;
+use oleaph_shard::ShardId;
 
 use crate::Replica;
 
@@ -236,7 +237,8 @@ impl Steered {
 mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_raft::NodeId;
-    use oleaph_shard::{Rate, ShardId};
+    use oleaph_raft::Rate;
+    use oleaph_shard::ShardId;
 
     use super::{Leading, Steer, Steered};
 

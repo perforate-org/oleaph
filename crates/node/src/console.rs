@@ -106,8 +106,9 @@ use oleaph_meta::{
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_raft::Backup;
+use oleaph_raft::Busy;
 use oleaph_shard::Applied;
-use oleaph_shard::{Busy, NamespaceId, ShardId};
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     AppName, Destinations, Fuel, Install, KvState, Outcome, Searchable, WriteBatch, Writers,

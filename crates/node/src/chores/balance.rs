@@ -25,7 +25,8 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::Meta;
 use oleaph_net::{Leading, Quic, Steer, Steered, Store, leading};
 use oleaph_raft::NodeId;
-use oleaph_shard::{Rate, ShardId};
+use oleaph_raft::Rate;
+use oleaph_shard::ShardId;
 
 use crate::args::{Heat, Settings};
 use crate::chores::split;

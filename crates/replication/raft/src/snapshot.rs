@@ -23,7 +23,7 @@ use oleaph_shard::{ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
-use crate::codec::{Meta, put_state, state, state_chunks};
+use crate::codec::{Meta, cut, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
 
 pub(crate) mod staging;
@@ -35,7 +35,7 @@ const FORMAT: Format = Format::new(*b"OLRS", 1);
 pub(crate) const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
 
-/// A snapshot's state by its chunks, as [`ShardState::chunks`] cuts it,
+/// A snapshot's state by its chunks, as [`ShardState::chunks_after`] cuts it,
 /// each taken when it is asked for.
 #[derive(Debug)]
 pub(crate) enum Pieces {
@@ -184,10 +184,10 @@ impl SnapshotBytes {
         meta: &T,
         state: &ShardStateOn<M>,
     ) -> io::Result<Self> {
-        Self::of_chunks(meta, &state.chunks()?)
+        Self::of_chunks(meta, &cut(state)?)
     }
 
-    /// Encodes the state in `chunks`, as [`ShardState::chunks`] cuts it,
+    /// Encodes the state in `chunks`, as [`ShardState::chunks_after`] cuts it,
     /// with `meta`.
     pub(crate) fn of_chunks<T: Meta>(meta: &T, chunks: &[Vec<u8>]) -> io::Result<Self> {
         frame(Vec::new(), meta, chunks).map(Self::from_vec)
@@ -198,7 +198,7 @@ impl SnapshotBytes {
         decode(&self.0).map_err(SnapshotDamage::Format)
     }
 
-    /// The metadata and the state's chunks, as [`ShardState::chunks`] cut
+    /// The metadata and the state's chunks, as [`ShardState::chunks_after`] cut
     /// them, without putting the state together.
     pub(crate) fn chunks<T: Meta>(&self) -> Result<(T, Vec<&[u8]>), DecodeError> {
         let mut reader = FORMAT.read(&self.0)?;
@@ -277,7 +277,7 @@ impl SnapshotDir {
         meta: &T,
         state: &ShardStateOn<M>,
     ) -> Result<()> {
-        let chunks = state.chunks()?;
+        let chunks = cut(state)?;
         disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
             frame(BufWriter::new(file), meta, &chunks)?
                 .into_inner()

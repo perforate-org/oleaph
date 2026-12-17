@@ -86,8 +86,9 @@ use std::time::Duration;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_meta::NamespaceName;
+use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::{Ceiling, Rate};
+use oleaph_shard::Ceiling;
 use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
 /// What the process was asked to do.
@@ -720,7 +721,7 @@ pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
 }
 
 /// How busy a shard may be before it splits: writes or reads a second,
-/// over the ten seconds its [`Load`](oleaph_shard::Load) averages.
+/// over the ten seconds a [`Rate`] averages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Heat {
     writes: NonZeroU64,
@@ -839,7 +840,8 @@ mod tests {
 
     use std::num::NonZeroU64;
 
-    use oleaph_shard::{Ceiling, Rate};
+    use oleaph_raft::Rate;
+    use oleaph_shard::Ceiling;
 
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};

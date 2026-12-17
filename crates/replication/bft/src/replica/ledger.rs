@@ -27,7 +27,7 @@ use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
-use crate::checkpoint::{Framed, Height, Interval, Milestone};
+use crate::checkpoint::{Framed, Height, Interval, Milestone, cut};
 use crate::committee::Vouchers;
 use crate::order::Order;
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
@@ -1001,7 +1001,7 @@ impl Parted {
     }
 
     /// Writes it framed: its terms as the first chunk, then the state in
-    /// its chunks, as [`ShardState::chunks`] cuts it.
+    /// its chunks, as [`ShardState::chunks_after`] cuts it.
     ///
     /// # Errors
     ///
@@ -1010,7 +1010,9 @@ impl Parted {
         let mut terms = Vec::new();
         self.terms.encode(&mut terms)?;
         let mut chunks = vec![terms];
-        chunks.extend(self.state.chunks()?);
+        for chunk in cut(&self.state) {
+            chunks.push(chunk?);
+        }
         out.write_all(&Framed::frame(&chunks)?)
     }
 
