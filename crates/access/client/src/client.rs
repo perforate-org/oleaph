@@ -101,6 +101,11 @@ pub struct Client<R, T> {
     /// it signs its writes.
     #[cfg(feature = "bft")]
     signer: Option<Signer>,
+    /// How many writes it handed to Byzantine fault tolerant committees:
+    /// each goes to the members from the next one on, so that every
+    /// member carries writes in its blocks, not the first ones alone.
+    #[cfg(feature = "bft")]
+    turns: AtomicU64,
     /// Its writes to each Byzantine fault tolerant shard that wait to be
     /// signed.
     #[cfg(feature = "bft")]
@@ -189,6 +194,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             given_up: Mutex::new(BTreeSet::new()),
             #[cfg(feature = "bft")]
             signer: None,
+            #[cfg(feature = "bft")]
+            turns: AtomicU64::new(0),
             #[cfg(feature = "bft")]
             batching: Batching::default(),
             #[cfg(feature = "bft")]
@@ -591,10 +598,27 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
+        self.agree_from(committee, call, shard, 0).await
+    }
+
+    /// [`Client::agree`], asking the members of `committee` from the one
+    /// at position `first` on, and the ones before it last.
+    async fn agree_from(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        call: Call,
+        shard: ShardId,
+        first: usize,
+    ) -> Option<Reply> {
         let mut tally = Tally::new(committee.len())?;
         let wanted = tally.wanted(&call);
         let request = Request::Shard(shard, call);
-        let mut members = committee.iter().filter_map(|id| self.reached(*id));
+        let mut members = committee
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(committee.len())
+            .filter_map(|id| self.reached(*id));
         let mut asked = FuturesUnordered::new();
         for (id, peer) in members.by_ref().take(wanted) {
             asked.push(self.ask_member(id, peer, &request));
@@ -819,7 +843,13 @@ impl<R: Reach, T: Time> Client<R, T> {
         // until it settled, or until it expired on every member's clock. A
         // watch that ends unsettled sooner than a pause is not asked again
         // before the pause is over.
-        let mut told = match self.agree(committee, submit, shard).await {
+        // The members asked first take the write into their blocks.
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+        let first = usize::try_from(turn)
+            .unwrap_or_default()
+            .checked_rem(committee.len())
+            .unwrap_or_default();
+        let mut told = match self.agree_from(committee, submit, shard, first).await {
             Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
                 statuses.into_iter().map(settled).collect()
             }
@@ -834,7 +864,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             let unsettled = told.iter().zip(&asks).enumerate();
             let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
                 |(slot, (_, ask))| async move {
-                    let reply = match self.agree(committee, watch(ask), shard).await {
+                    let reply = match self.agree_from(committee, watch(ask), shard, first).await {
                         Some(Reply::Status(status)) => settled(status),
                         other => other,
                     };
