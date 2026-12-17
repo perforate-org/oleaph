@@ -76,3 +76,60 @@ fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, 
         .map(|text| Ok(Some(Dense::of(&embedder.embed(text)?))))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::fs;
+    use std::sync::Arc;
+
+    use oleaph_infer::{Digest, Embedder, ModelFile};
+
+    use super::Encoder;
+
+    /// The tiny random model `oleaph-infer`'s tests use.
+    const TINY: &[u8] = include_bytes!("../../../infer/tests/tiny.glevemb1");
+
+    fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tiny.glevemb1");
+        fs::write(&path, TINY)?;
+        Ok(Arc::new(Embedder::open(&ModelFile::new(
+            path,
+            Digest::of(TINY),
+        ))?))
+    }
+
+    #[test]
+    fn an_embedded_index_embeds_queries_and_passages_with_its_model() {
+        let model = tiny().unwrap();
+        let encoder = Encoder::Embedded(Arc::clone(&model));
+        let text = "the ship opened the harbour";
+        let expected = model.embed(text).unwrap().as_slice().to_vec();
+        assert_eq!(encoder.query(text).unwrap(), Some(expected.clone()));
+        let texts = ["which nerve signal", text, "is in the brain"];
+        let rows: Vec<Option<Vec<u8>>> = encoder
+            .encode(&texts)
+            .unwrap()
+            .iter()
+            .map(|dense| dense.as_ref().map(|d| d.row().to_vec()))
+            .collect();
+        let bytes: Vec<u8> = expected
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.get(1), Some(&Some(bytes)));
+        assert!(rows.iter().all(Option::is_some), "every passage embedded");
+    }
+
+    #[test]
+    fn a_lexical_index_embeds_nothing() {
+        assert_eq!(Encoder::Lexical.query("words").unwrap(), None);
+        let rows = Encoder::Lexical.encode(&["a", "b"]).unwrap();
+        assert!(
+            rows.len() == 2 && rows.iter().all(Option::is_none),
+            "no embeddings"
+        );
+    }
+}

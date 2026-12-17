@@ -87,9 +87,6 @@ impl Lexical {
         terms: &[String],
         wanted: usize,
     ) -> Result<Vec<Vec<u8>>, CorruptSegment> {
-        if self.segments.is_empty() || terms.is_empty() {
-            return Ok(Vec::new());
-        }
         let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
         Ok(
             search(&self.views(), TEXT, &terms, Bm25Params::default(), wanted)?

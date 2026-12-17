@@ -15,6 +15,9 @@ exclude_re = [
     # A digest's high nibble is shifted past the low one's four bits, so
     # or-ing and xor-ing the two are the same.
     "replace \\| with \\^ in <impl FromStr for Digest>::from_str",
+    # When the index merges its segments changes what it costs, not what
+    # it finds: merging at the limit or one past it finds the same.
+    "replace > with (==|>=) in Lexical::push",
     # The fraction's bits stop twelve short of the exponent's, so or-ing
     # them in and xor-ing them in are the same.
     "replace \\| with \\^ in fraction",

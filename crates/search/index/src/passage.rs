@@ -35,7 +35,8 @@ fn pieces(line: &str) -> Vec<Vec<char>> {
     let mut rest: Vec<char> = line.chars().collect();
     let mut pieces = Vec::new();
     while rest.len() > MAX_PASSAGE_CHARS {
-        let cut = cut_at(&rest);
+        // Each piece takes at least one character, so the cutting ends.
+        let cut = cut_at(&rest).max(1);
         let tail = rest.split_off(cut);
         let piece: Vec<char> = rest
             .into_iter()
@@ -86,6 +87,22 @@ mod tests {
             passages("Tea\n\n  green  \nSteep it."),
             ["Tea\ngreen\nSteep it."]
         );
+    }
+
+    #[test]
+    fn lines_fill_a_passage_up_to_the_limit_exactly() {
+        let first = "a".repeat(100);
+        let second = "b".repeat(MAX_PASSAGE_CHARS - 101);
+        let text = format!("{first}\n{second}");
+        assert_eq!(passages(&text), std::slice::from_ref(&text));
+        let over = format!("{text}b");
+        assert_eq!(passages(&over).len(), 2);
+    }
+
+    #[test]
+    fn a_line_of_the_limit_is_left_whole() {
+        let line = "a".repeat(200) + "." + &"b".repeat(MAX_PASSAGE_CHARS - 201);
+        assert_eq!(passages(&line), std::slice::from_ref(&line));
     }
 
     #[test]

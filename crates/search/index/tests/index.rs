@@ -43,6 +43,7 @@ fn found(index: &Index, query: &str) -> Result<Vec<String>, IndexError> {
 #[test]
 fn a_document_is_found_by_its_words_until_it_changes() {
     let mut index = Index::new(Encoder::Lexical);
+    assert!(index.is_empty(), "a new index holds nothing");
     let applied = index
         .apply(
             Version::new(1),
@@ -57,6 +58,7 @@ fn a_document_is_found_by_its_words_until_it_changes() {
         .unwrap();
     assert_eq!(applied, Applied::Indexed);
     assert_eq!(index.watermark(), Version::new(1));
+    assert_eq!(index.len(), 2, "one passage each");
     assert_eq!(found(&index, "緑茶").unwrap(), ["tea"]);
     assert_eq!(found(&index, "harbour ship").unwrap(), ["ship"]);
 
@@ -78,6 +80,13 @@ fn a_document_is_found_by_its_words_until_it_changes() {
     );
     assert_eq!(found(&index, "harbour").unwrap(), Vec::<String>::new());
     assert_eq!(index.len(), 1);
+    assert!(!index.is_empty(), "a passage of tea is left");
+
+    assert_eq!(
+        index.apply(Version::new(4), [delete("tea")]).unwrap(),
+        Applied::Indexed
+    );
+    assert!(index.is_empty(), "nothing is left");
 }
 
 #[test]
@@ -115,6 +124,8 @@ fn a_hit_names_its_passage() {
     let hit = hits.first().unwrap();
     assert_eq!((hit.key(), hit.passage()), (b"doc".as_slice(), 1));
     assert!(hit.text().contains("purple"), "{}", hit.text());
+    let first = index.search("filler", 1).unwrap();
+    assert_eq!(first.first().map(oleaph_index::Hit::passage), Some(0));
 }
 
 #[test]
@@ -146,6 +157,85 @@ fn embeddings_find_what_words_find_and_follow_changes() {
         ["nerve"],
         "the embedding still ranks what is left"
     );
+}
+
+#[test]
+fn embeddings_find_passages_that_share_no_word_with_the_query() {
+    let mut index = Index::new(tiny().unwrap());
+    assert_eq!(
+        index
+            .apply(
+                Version::new(1),
+                [
+                    put("ship", "the ship opened the harbour"),
+                    put("nerve", "which nerve signal is in the brain")
+                ]
+            )
+            .unwrap(),
+        Applied::Indexed
+    );
+    let mut keys = found(&index, "opened signal").unwrap();
+    keys.sort();
+    assert_eq!(keys, ["nerve", "ship"], "words find each through one word");
+    assert_eq!(
+        found(&index, "harbour").unwrap().len(),
+        2,
+        "the embedding ranks the other too"
+    );
+    let mut lexical = Index::new(Encoder::Lexical);
+    assert_eq!(
+        lexical
+            .apply(
+                Version::new(1),
+                [
+                    put("ship", "the ship opened the harbour"),
+                    put("nerve", "which nerve signal is in the brain")
+                ]
+            )
+            .unwrap(),
+        Applied::Indexed
+    );
+    assert_eq!(
+        found(&lexical, "harbour").unwrap(),
+        ["ship"],
+        "words alone find one"
+    );
+}
+
+#[test]
+fn nothing_is_found_in_nothing_or_by_nothing() {
+    let mut index = Index::new(Encoder::Lexical);
+    assert_eq!(found(&index, "apple").unwrap(), Vec::<String>::new());
+    assert_eq!(
+        index.apply(Version::new(1), [put("a", "apple")]).unwrap(),
+        Applied::Indexed
+    );
+    assert_eq!(found(&index, "!?").unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn scores_fall_with_rank() {
+    let mut index = Index::new(Encoder::Lexical);
+    assert_eq!(
+        index
+            .apply(
+                Version::new(1),
+                [
+                    put("a", "apple apple apple"),
+                    put("b", "apple and other words")
+                ]
+            )
+            .unwrap(),
+        Applied::Indexed
+    );
+    let scores: Vec<u32> = index
+        .search("apple", 2)
+        .unwrap()
+        .iter()
+        .map(oleaph_index::Hit::score)
+        .collect();
+    // 2^24 / (60 + rank), rounded down: words alone rank once.
+    assert_eq!(scores, [275_036, 270_600]);
 }
 
 /// A change to one of a few documents, each a few words of a small
