@@ -127,6 +127,35 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_goes_by_the_last_delays_kept() {
+        let mut spread = Spread::default();
+        let mut note = |round: u64, late: u64| {
+            let begun = round * 100;
+            let _wait = spread.wait(Round::new(round), at(begun), LEAST);
+            spread.came(Round::new(round), at(begun + late));
+        };
+        // Seven long delays, then small ones up to as many as are kept:
+        // the long ones are the slowest tenth.
+        for round in 1..=7 {
+            note(round, 40);
+        }
+        for round in 8..=64 {
+            note(round, 2);
+        }
+        assert_eq!(
+            spread.wait(Round::new(65), at(6_500), LEAST),
+            Spread::MOST,
+            "all the delays kept count"
+        );
+        spread.came(Round::new(65), at(6_502));
+        assert_eq!(
+            spread.wait(Round::new(66), at(6_600), LEAST),
+            LEAST,
+            "past what is kept, the oldest delay goes"
+        );
+    }
+
+    #[test]
     fn a_wait_goes_by_the_ninth_tenth_of_the_delays() {
         let mut spread = Spread::default();
         for round in 1..=10 {
