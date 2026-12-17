@@ -1236,6 +1236,18 @@ mod tests {
         assert!(proved(newest).is_some(), "the newest height");
         assert!(proved(2).is_some(), "the oldest of the last {RECENT}");
         assert!(proved(1).is_none(), "one older than those");
+        let then = summary.version();
+        let at =
+            |version| tree.prove_keys_back(Height::new(newest), kv, &Span::FULL, Some(version));
+        assert!(
+            at(Version::new(1)).is_some(),
+            "a version before the height's"
+        );
+        assert!(at(then).is_some(), "the height's own version");
+        assert!(
+            at(Version::new(then.get() + 1)).is_none(),
+            "a version past the height's"
+        );
     }
 
     #[test]
