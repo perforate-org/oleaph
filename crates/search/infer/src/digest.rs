@@ -100,7 +100,51 @@ fn nibble(digit: u8) -> Result<u8, MalformedDigest> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Read};
+
     use super::{Digest, MalformedDigest};
+
+    /// What a scripted reader does on a read.
+    #[derive(Clone, Copy)]
+    enum Step {
+        Interrupted,
+        Gives(&'static [u8]),
+        Fails,
+    }
+
+    /// Does its steps in order, then reads the end.
+    struct Scripted<I>(I);
+
+    impl<I: Iterator<Item = Step>> Read for Scripted<I> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.next() {
+                None => Ok(0),
+                Some(Step::Interrupted) => Err(io::ErrorKind::Interrupted.into()),
+                Some(Step::Fails) => Err(io::ErrorKind::BrokenPipe.into()),
+                Some(Step::Gives(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_digest_goes_on_past_interruptions_and_not_past_failures() {
+        let reading = |steps: &[Step]| Digest::of_read(Scripted(steps.iter().copied()));
+        let interrupted = [
+            Step::Interrupted,
+            Step::Gives(b"wei"),
+            Step::Interrupted,
+            Step::Gives(b"ghts"),
+        ];
+        assert_eq!(reading(&interrupted).unwrap(), Digest::of(b"weights"));
+        let failing = [Step::Gives(b"wei"), Step::Fails, Step::Gives(b"ghts")];
+        assert_eq!(
+            reading(&failing).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
 
     #[test]
     fn the_digest_of_nothing_is_the_known_one() {
