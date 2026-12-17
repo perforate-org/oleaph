@@ -54,6 +54,7 @@ use oleaph_storage::{
 
 mod indexing;
 mod ranking;
+mod search;
 mod writers;
 
 /// The scripts whose calls wrote when this process's leaders last tried
@@ -63,6 +64,7 @@ static WRITERS: std::sync::LazyLock<writers::Writers> =
 
 pub use self::indexing::{Indexed, Indexing};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
+pub use self::search::{Hit, MOST_HITS, Search};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -89,6 +91,7 @@ const LATEST_RANGE: u8 = 19;
 const LATEST_RANKING: u8 = 20;
 const LATEST_INDEXING: u8 = 21;
 const AWAIT: u8 = 22;
+const SEARCH: u8 = 23;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -116,6 +119,7 @@ const WITNESSED: u8 = 23;
 const RANKED: u8 = 24;
 const INDEXED: u8 = 25;
 const STATUSES: u8 = 26;
+const FOUND: u8 = 27;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -279,6 +283,11 @@ pub enum Call {
         /// The keys to carry.
         span: Span,
     },
+    /// The passages this node's replica indexed that best match a
+    /// [`Search`]: a [`Reply::Found`]. Any replica answers from its own
+    /// index, outside the shard's history; one that keeps none answers
+    /// [`Reply::NoReplica`].
+    Search(Search),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -394,6 +403,9 @@ pub enum Reply {
     /// The answer to [`Call::Submit`] of a batch of ingresses: what became
     /// of each, in order.
     Statuses(Vec<Status>),
+    /// The answer to [`Call::Search`]: the shard as the replica knows it,
+    /// where the next shard's keys start, and the hits, best first.
+    Found(Shard, Vec<Hit>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -504,6 +516,7 @@ impl Call {
             | Self::Divided { .. }
             | Self::Parcel { .. }
             | Self::Digests { .. }
+            | Self::Search(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -535,6 +548,7 @@ impl Call {
                 out.push(LATEST_INDEXING);
                 indexing.encode(out)?;
             }
+            Self::Search(search) => search.encode(out)?,
             Self::Scan { at, span } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -635,6 +649,7 @@ impl Call {
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
+            SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -742,6 +757,7 @@ impl Reply {
             | Self::Failed(_)
             | Self::Status(_)
             | Self::Statuses(_)
+            | Self::Found(..)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
@@ -812,36 +828,19 @@ impl Reply {
                 abort.encode(&mut out).map_err(io::Error::other)?;
             }
             Self::NoReplica => out.push(NO_REPLICA),
-            Self::Failed(reason) => {
-                out.push(FAILED);
-                put_bytes(&mut out, reason.as_bytes())?;
-            }
+            Self::Failed(reason) => put_tagged(&mut out, FAILED, reason.as_bytes())?,
             Self::Status(status) => {
                 out.push(STATUSED);
                 status.encode(&mut out)?;
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
-            Self::Certified(certified) => {
-                out.push(CERTIFIED);
-                put_bytes(&mut out, certified)?;
-            }
+            Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
+            Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
-            Self::Vouchers(vouchers) => {
-                out.push(VOUCHED);
-                put_bytes(&mut out, vouchers)?;
-            }
-            Self::Listed(listed) => {
-                out.push(LISTED);
-                put_bytes(&mut out, listed)?;
-            }
-            Self::Successions(successions) => {
-                out.push(SUCCEEDED);
-                put_bytes(&mut out, successions)?;
-            }
-            Self::Divided(divided) => {
-                out.push(DIVIDED);
-                put_bytes(&mut out, divided)?;
-            }
+            Self::Vouchers(vouchers) => put_tagged(&mut out, VOUCHED, vouchers)?,
+            Self::Listed(listed) => put_tagged(&mut out, LISTED, listed)?,
+            Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
+            Self::Divided(divided) => put_tagged(&mut out, DIVIDED, divided)?,
             Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
             Self::Digests(digests) => {
                 out.push(DIGESTED);
@@ -911,6 +910,10 @@ impl Reply {
                     statuses.push(Status::decode(&mut reader)?);
                 }
                 Self::Statuses(statuses)
+            }
+            FOUND => {
+                let (shard, hits) = search::read_found(&mut reader)?;
+                Self::Found(shard, hits)
             }
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
@@ -1130,6 +1133,12 @@ pub(crate) fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes `tag` and then `bytes`, length prefixed.
+fn put_tagged(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) -> io::Result<()> {
+    out.push(tag);
+    put_bytes(out, bytes)
+}
+
 /// Writes a value that may be absent.
 fn put_value(out: &mut Vec<u8>, value: Option<&[u8]>) -> io::Result<()> {
     match value {
@@ -1234,6 +1243,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
+        // A replica keeps no index of its own: the node beside it does.
+        Call::Search(_) => Reply::NoReplica,
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica

@@ -263,6 +263,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let indexes = index::Indexes::new(encoder(&settings)?);
+    server.search_with(&indexes);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     loop {
@@ -358,7 +359,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
 /// clients if it serves them. Dropping it stops both.
 #[derive(Debug)]
 struct Serving {
-    _server: Server,
+    server: Server,
     redis: Option<client::Inside>,
     http: Option<client::Web>,
 }
@@ -367,6 +368,11 @@ impl Serving {
     /// Where it serves Redis clients, if it does.
     fn redis(&self) -> Option<std::net::SocketAddr> {
         self.redis.as_ref().map(client::Inside::addr)
+    }
+
+    /// Has `indexes` answer the searches clients ask of this node.
+    fn search_with(&self, indexes: &index::Indexes) {
+        self.server.search_with(Arc::new(indexes.clone()));
     }
 }
 
@@ -584,7 +590,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         store,
         quic,
         server: Serving {
-            _server: server,
+            server,
             redis,
             http,
         },

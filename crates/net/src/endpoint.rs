@@ -20,6 +20,7 @@ use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
+use crate::search::Searching;
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -158,6 +159,7 @@ impl Endpoint {
             inbox,
             quic,
             hearing: Arc::default(),
+            searching: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
         };
@@ -185,6 +187,12 @@ impl Server {
     /// published on a channel reaches those who listen then, if any.
     pub fn hear_with(&self, hearing: Arc<dyn Hearing>) {
         let _taken = self.serving.hearing.set(hearing);
+    }
+
+    /// Has `searching` answer the searches clients ask of this node.
+    /// Until it does, and after the first, a search finds no index here.
+    pub fn search_with(&self, searching: Arc<dyn Searching>) {
+        let _taken = self.serving.searching.set(searching);
     }
 
     /// A way to reach the nodes that answers what is asked of `me`, the
@@ -233,6 +241,8 @@ struct Serving {
     quic: Quic,
     /// What takes the messages other nodes publish here, once set.
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
+    /// What answers searches, once set.
+    searching: Arc<OnceLock<Arc<dyn Searching>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
 }
@@ -486,6 +496,9 @@ async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
 async fn answered(request: Request, serving: &Serving) -> Reply {
     match request {
         Request::Map => map(serving).await,
+        Request::Shard(shard, oleaph_client::Call::Search(search)) => {
+            searched(shard, search, serving).await
+        }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {
                 if let Some(reach) = call.reads() {
@@ -507,6 +520,24 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
             None => Reply::NoReplica,
         },
         _ => Reply::Failed("a request this node does not know".to_owned()),
+    }
+}
+
+/// The answer to [`oleaph_client::Call::Search`] on `shard`: the hits
+/// of the index this node keeps of it, searched off the runtime's
+/// threads, as embedding the query takes a while.
+async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Serving) -> Reply {
+    let (Some(replica), Some(searching)) = (
+        serving.inbox.replica(shard),
+        serving.searching.get().cloned(),
+    ) else {
+        return Reply::NoReplica;
+    };
+    let held = oleaph_consensus::Replicated::shard(replica.as_ref());
+    match tokio::task::spawn_blocking(move || searching.search(shard, &search)).await {
+        Ok(Some(hits)) => Reply::Found(held, hits),
+        Ok(None) => Reply::NoReplica,
+        Err(error) => Reply::Failed(format!("the search failed: {error}")),
     }
 }
 

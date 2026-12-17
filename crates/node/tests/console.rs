@@ -616,6 +616,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
+    search::clients_search_across_shards(&mut console, dir, &peer);
     // The node reaps the value that expired now and then on its own, so
     // this pass may find it gone already; the next finds nothing.
     std::thread::sleep(Duration::from_millis(5));

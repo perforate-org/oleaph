@@ -1,0 +1,203 @@
+//! Searches of the passages a replica indexed: a node keeps an index of
+//! each searchable shard it holds a replica of, outside the shard's
+//! history, and answers from it alone.
+
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use oleaph_shard::Shard;
+
+use super::{FOUND, SEARCH, put_count};
+
+/// The most hits a [`Search`] asks one shard for.
+pub const MOST_HITS: u16 = 100;
+
+/// A search of the passages one shard's replica indexed, for those that
+/// best match a query in words or in meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Search {
+    query: String,
+    most: u16,
+}
+
+impl Search {
+    /// The `most` passages that best match `query`, at most
+    /// [`MOST_HITS`].
+    #[must_use]
+    pub fn new(query: impl Into<String>, most: u16) -> Self {
+        Self {
+            query: query.into(),
+            most: most.min(MOST_HITS),
+        }
+    }
+
+    /// What it searches for.
+    #[must_use]
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// How many hits it asks for, at most.
+    #[must_use]
+    pub const fn most(&self) -> u16 {
+        self.most
+    }
+
+    /// Writes its tag, then `bytes(query) u16(most)`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(SEARCH);
+        put_bytes(out, self.query.as_bytes())?;
+        out.extend_from_slice(&self.most.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads what [`Search::encode`] wrote after its tag.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let query = utf8(reader)?;
+        let most = reader.read::<u16>()?;
+        if most > MOST_HITS {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self { query, most })
+    }
+}
+
+/// A passage a [`Search`] found: of which document, which of its
+/// passages, the passage's text and how well it matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    key: Vec<u8>,
+    passage: u16,
+    text: String,
+    score: u64,
+}
+
+impl Hit {
+    /// Passage number `passage` of the value at `key`, which reads `text`
+    /// and scored `score`.
+    #[must_use]
+    pub const fn new(key: Vec<u8>, passage: u16, text: String, score: u64) -> Self {
+        Self {
+            key,
+            passage,
+            text,
+            score,
+        }
+    }
+
+    /// The key of the document it is a passage of.
+    #[must_use]
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Which of the document's passages it is, from 0.
+    #[must_use]
+    pub const fn passage(&self) -> u16 {
+        self.passage
+    }
+
+    /// Its text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// How well it matched: the higher, the better. Scores of one search
+    /// compare across shards, as every index fuses its rankings alike.
+    #[must_use]
+    pub const fn score(&self) -> u64 {
+        self.score
+    }
+}
+
+/// Writes [`Reply::Found`](super::Reply::Found): its tag, the shard, and `count u32
+/// (bytes(key) u16(passage) bytes(text) u64(score))*`.
+pub(super) fn put_found(out: &mut Vec<u8>, shard: &Shard, hits: &[Hit]) -> io::Result<()> {
+    out.push(FOUND);
+    shard.encode(out)?;
+    put_count(out, hits.len())?;
+    for hit in hits {
+        put_bytes(out, &hit.key)?;
+        out.extend_from_slice(&hit.passage.to_le_bytes());
+        put_bytes(out, hit.text.as_bytes())?;
+        out.extend_from_slice(&hit.score.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Reads what [`put_found`] wrote after its tag: the shard and the hits.
+pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<(Shard, Vec<Hit>), DecodeError> {
+    let shard = Shard::decode(reader)?;
+    let count = reader.read::<u32>()?;
+    if count > u32::from(MOST_HITS) {
+        return Err(DecodeError::Invalid);
+    }
+    let hits = (0..count)
+        .map(|_| {
+            Ok(Hit {
+                key: reader.bytes()?.to_vec(),
+                passage: reader.read()?,
+                text: utf8(reader)?,
+                score: reader.read()?,
+            })
+        })
+        .collect::<Result<_, DecodeError>>()?;
+    Ok((shard, hits))
+}
+
+/// Length-prefixed bytes that are UTF-8.
+fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
+    String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::Reader;
+    use oleaph_shard::Shard;
+
+    use super::{FOUND, Hit, MOST_HITS, Search, put_found, read_found};
+
+    /// What follows the tag `out` starts with.
+    fn after_tag(out: &[u8]) -> &[u8] {
+        out.split_first().map_or(&[], |(_, rest)| rest)
+    }
+
+    #[test]
+    fn a_search_asks_for_at_most_its_limit_and_reads_back() {
+        let search = Search::new("tea", 500);
+        assert_eq!((search.query(), search.most()), ("tea", MOST_HITS));
+        assert_eq!(Search::new("tea", 3).most(), 3);
+        let mut out = Vec::new();
+        search.encode(&mut out).unwrap();
+        let mut reader = Reader::new(after_tag(&out));
+        assert_eq!(Search::decode(&mut reader), Ok(search));
+        // One past the limit, as a peer could write it.
+        let mut over = vec![3, 0, 0, 0];
+        over.extend_from_slice(b"tea");
+        over.extend_from_slice(&(MOST_HITS + 1).to_le_bytes());
+        assert!(Search::decode(&mut Reader::new(&over)).is_err());
+    }
+
+    #[test]
+    fn hits_read_back_up_to_the_limit() {
+        let hit = Hit::new(b"k".to_vec(), 2, "text".to_owned(), 7);
+        assert_eq!(
+            (hit.key(), hit.passage(), hit.text(), hit.score()),
+            (b"k".as_slice(), 2, "text", 7)
+        );
+        let shard = Shard::first();
+        let most = vec![hit; usize::from(MOST_HITS)];
+        let mut out = Vec::new();
+        put_found(&mut out, &shard, &most).unwrap();
+        assert_eq!(out.first(), Some(&FOUND));
+        let read = read_found(&mut Reader::new(after_tag(&out)));
+        assert_eq!(read, Ok((shard.clone(), most.clone())));
+        let mut more = most;
+        more.push(Hit::new(Vec::new(), 0, String::new(), 0));
+        let mut too_many = Vec::new();
+        put_found(&mut too_many, &shard, &more).unwrap();
+        assert!(read_found(&mut Reader::new(after_tag(&too_many))).is_err());
+    }
+}

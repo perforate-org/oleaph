@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use oleaph_client::Hit;
 use oleaph_consensus::Replicated as _;
-use oleaph_index::{Encoder, Hit, Index, IndexError};
+use oleaph_index::{Encoder, Index, IndexError};
 use oleaph_net::Replica;
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -87,7 +88,7 @@ impl Indexes {
     /// # Errors
     ///
     /// When an index fails on the query.
-    pub fn search(
+    pub fn search_here(
         &self,
         namespace: NamespaceId,
         query: &str,
@@ -105,12 +106,19 @@ impl Indexes {
                 index
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .search(query, k)?,
+                    .search(query, k)?
+                    .iter()
+                    .map(found),
             );
         }
         hits.sort_by(|a, b| b.score().cmp(&a.score()).then_with(|| a.key().cmp(b.key())));
         hits.truncate(k);
         Ok(hits)
+    }
+
+    /// The index this node keeps of `shard`, if any.
+    fn of(&self, shard: ShardId) -> Option<Arc<Mutex<Index>>> {
+        self.lock().get(&shard).map(|held| Arc::clone(&held.index))
     }
 
     /// Indexes what `replica` changed since the last round.
@@ -193,4 +201,43 @@ fn value(
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, <AnyMedium as Keys>::Error> {
     Ok(kv.get(key)?.map(std::borrow::Cow::into_owned))
+}
+
+/// A client's search of one shard, from the index this node keeps of it.
+/// An index that fails on the query answers as none would: the client
+/// hears that this node cannot search the shard.
+impl oleaph_net::Searching for Indexes {
+    fn search(&self, shard: ShardId, search: &oleaph_client::Search) -> Option<Vec<Hit>> {
+        let index = self.of(shard)?;
+        let hits = index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .search(search.query(), usize::from(search.most()))
+            .ok()?;
+        Some(hits.iter().map(found).collect())
+    }
+}
+
+/// `hit` as a client hears of it.
+fn found(hit: &oleaph_index::Hit) -> Hit {
+    Hit::new(
+        hit.key().to_vec(),
+        hit.passage(),
+        hit.text().to_owned(),
+        u64::from(hit.score()),
+    )
+}
+
+/// `hit` on one line, as the console and a client show it: the
+/// document's key, the passage's number and its text, its whitespace
+/// folded.
+#[must_use]
+pub fn line(hit: &Hit) -> String {
+    let text: Vec<&str> = hit.text().split_whitespace().collect();
+    format!(
+        "{} #{} {}",
+        String::from_utf8_lossy(hit.key()),
+        hit.passage(),
+        text.join(" ")
+    )
 }

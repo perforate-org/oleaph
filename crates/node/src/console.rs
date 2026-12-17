@@ -116,7 +116,7 @@ use oleaph_storage::{
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
-use crate::chores::index::Indexes;
+use crate::chores::index::{self, Indexes};
 use crate::chores::{follow, report};
 use crate::namespace::{self, Region};
 use crate::proposal::Proposal;
@@ -1108,19 +1108,11 @@ async fn search(
         Ok(namespace) => namespace,
         Err(error) => return format!("error: {error}"),
     };
-    match indexes.search(namespace, query, SEARCHED) {
+    match indexes.search_here(namespace, query, SEARCHED) {
         Ok(hits) if hits.is_empty() => format!("no passage of {name} matches"),
         Ok(hits) => hits
             .iter()
-            .map(|hit| {
-                let text: Vec<&str> = hit.text().split_whitespace().collect();
-                format!(
-                    "{} #{} {}",
-                    String::from_utf8_lossy(hit.key()),
-                    hit.passage(),
-                    text.join(" ")
-                )
-            })
+            .map(index::line)
             .collect::<Vec<String>>()
             .join("\n"),
         Err(error) => format!("error: {error}"),

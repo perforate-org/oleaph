@@ -65,7 +65,10 @@ impl Tally {
             | Reply::Divided(_)
             | Reply::Uncertified
             | Reply::Appended { .. }
-            | Reply::Witnessed(_) => None,
+            | Reply::Witnessed(_)
+            // Each member searches its own index, outside the shard's
+            // history: there is nothing to agree on.
+            | Reply::Found(..) => None,
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)
             | Reply::Value(_)

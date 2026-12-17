@@ -229,6 +229,7 @@ impl Error {
             | Reply::Entries(_)
             | Reply::Ranked(_)
             | Reply::Indexed(_)
+            | Reply::Found(..)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

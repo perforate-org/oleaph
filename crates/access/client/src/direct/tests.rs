@@ -16,7 +16,9 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use super::{Direct, MOST_PAUSE, Next, TRIES};
-use crate::remote::{Ask, Call, Indexed, Indexing, Order, Place, Ranked, Ranking, Reply};
+use crate::remote::{
+    Ask, Call, Hit, Indexed, Indexing, Order, Place, Ranked, Ranking, Reply, Search,
+};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
@@ -1011,4 +1013,71 @@ fn a_range_moves_on_from_a_split_and_stops_at_other_failures() {
         matches!(range(&splitting), Err(Error::Misrouted(_))),
         "gives up"
     );
+}
+
+/// Shard `id` of the default namespace, from `start` to `end`.
+fn stretch(id: u64, start: &[u8], end: oleaph_storage::End) -> Shard {
+    Shard::new(
+        NamespaceId::DEFAULT,
+        ShardId::new(id),
+        oleaph_storage::Span::new(start, end).unwrap(),
+        oleaph_shard::Epoch::ZERO,
+    )
+}
+
+fn hit(key: &str, score: u64) -> Hit {
+    Hit::new(key.as_bytes().to_vec(), 0, key.to_owned(), score)
+}
+
+#[test]
+fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
+    let mut shards = Scripted::new([
+        Reply::Found(
+            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
+            vec![hit("apple", 3), hit("kiwi", 1)],
+        ),
+        Reply::Found(
+            stretch(2, b"m", oleaph_storage::End::Unbounded),
+            vec![hit("tea", 2)],
+        ),
+    ]);
+    shards.second = Some(b"m");
+    let search = Search::new("tea", 2);
+    let found = Direct::new(&shards)
+        .search(NamespaceId::DEFAULT, &search)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(found, Ok(vec![hit("apple", 3), hit("tea", 2)]));
+    assert_eq!(
+        *shards.calls.lock(),
+        vec![Call::Search(search.clone()), Call::Search(search)],
+        "one call a shard"
+    );
+}
+
+#[test]
+fn a_search_a_shard_cannot_answer_fails() {
+    let shards = Scripted::new([Reply::NoReplica]);
+    let found = Direct::new(&shards)
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 2))
+        .now_or_never()
+        .unwrap();
+    assert!(found.is_err(), "{found:?}");
+    // A shard whose span ends where the search went on from would loop.
+    let mut stuck = Scripted::new([
+        Reply::Found(
+            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
+            Vec::new(),
+        ),
+        Reply::Found(
+            stretch(1, b"a", oleaph_storage::End::Before(b"m".to_vec())),
+            Vec::new(),
+        ),
+    ]);
+    stuck.second = Some(b"m");
+    let looped = Direct::new(&stuck)
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 2))
+        .now_or_never()
+        .unwrap();
+    assert!(matches!(looped, Err(Error::Misrouted(_))), "{looped:?}");
 }

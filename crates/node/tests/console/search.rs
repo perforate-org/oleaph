@@ -1,5 +1,7 @@
 //! Namespaces the operator declares searchable, searched from the console.
 
+use std::time::{Duration, Instant};
+
 use super::{Console, ask_until};
 
 #[test]
@@ -116,4 +118,29 @@ fn a_node_with_an_embedder_searches_with_it() {
         "the model's nearest"
     );
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Has the default namespace, split at `m`, indexed, and searches it
+/// through `oleaph client` with the key in `dir`: the client asks the
+/// leader of each half, and merges what they found.
+pub(super) fn clients_search_across_shards(console: &mut Console, dir: &str, peer: &str) {
+    drop(ask_until(console, "searchable default text", 1, "ok"));
+    drop(ask_until(console, "put apple 緑茶とりんご", 1, "ok"));
+    drop(ask_until(console, "put tea 緑茶の淹れ方", 1, "ok"));
+    let started = Instant::now();
+    loop {
+        let (searched, shown) = super::client(&["--dir", dir, "--peer", peer, "search", "緑茶"]);
+        let mut found: Vec<&str> = shown.lines().filter(|line| line.contains('#')).collect();
+        found.sort_unstable();
+        if found == ["apple #0 緑茶とりんご", "tea #0 緑茶の淹れ方"] {
+            assert!(searched, "{shown}");
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "never found both: {shown}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    drop(ask_until(console, "searchable default none", 1, "ok"));
 }
