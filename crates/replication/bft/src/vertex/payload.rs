@@ -2,7 +2,7 @@
 //! and their hash, so that the header is as long whatever it carries.
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::merkle::{Digest, Placed};
+use oleaph_crypto::merkle::Digest;
 
 /// How long a hash is.
 const HASH_LEN: usize = 32;
@@ -64,17 +64,6 @@ impl Payload {
         match self {
             Self::External(named) => Some(named),
             Self::Empty | Self::Inline(_) => None,
-        }
-    }
-
-    /// Whether `placed` shows `command` to be one of the commands that
-    /// travel with the block: never for commands that travel apart,
-    /// whose hash is of all their bytes.
-    #[must_use]
-    pub fn holds(self, placed: &Placed, command: &[u8]) -> bool {
-        match self {
-            Self::Inline(carried) => placed.root(command) == Some(carried.digest),
-            Self::Empty | Self::External(_) => false,
         }
     }
 
