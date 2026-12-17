@@ -1429,6 +1429,18 @@ mod tests {
             ))
         );
         assert_eq!(Command::parse("searchable games yes"), None);
+        assert_eq!(
+            Command::parse("search games green  tea"),
+            Some(Command::Search(
+                "games".parse().unwrap(),
+                "green tea".to_owned()
+            ))
+        );
+        assert_eq!(
+            Command::parse("search games"),
+            None,
+            "nothing to search for"
+        );
         assert_eq!(Command::parse("outcalls games"), None);
         assert_eq!(Command::parse("outcalls games Bad_Host"), None);
         assert_eq!(Command::parse("apps"), Some(Command::Apps));
