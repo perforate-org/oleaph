@@ -102,6 +102,11 @@ fn what_no_list_writes_does_not_read() {
     many.extend_from_slice(b"game");
     many.extend_from_slice(&[0; 12]);
     many.extend_from_slice(&(MOST_PROCEDURES + 1).to_le_bytes());
+    for _ in 0..=MOST_PROCEDURES {
+        // A parameter of no name nor description, text and required.
+        many.extend_from_slice(&[0; 10]);
+    }
+    many.extend_from_slice(&0u32.to_le_bytes());
     assert!(
         read_procedures(&mut Reader::new(&many)).is_err(),
         "too many parameters"
