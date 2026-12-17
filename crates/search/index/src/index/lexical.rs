@@ -7,6 +7,7 @@ use concorde_segment::{
 };
 
 use super::IndexError;
+use super::fuse::Scored;
 use crate::analyze::ANALYZER;
 
 /// The one field a passage has: its words.
@@ -80,18 +81,18 @@ impl Lexical {
         Ok(())
     }
 
-    /// The keys of the `wanted` live passages BM25 ranks highest for
-    /// `terms`, best first.
+    /// The `wanted` live passages BM25 ranks highest for `terms`, best
+    /// first, with their scores.
     pub(super) fn search(
         &self,
         terms: &[String],
         wanted: usize,
-    ) -> Result<Vec<Vec<u8>>, CorruptSegment> {
+    ) -> Result<Vec<Scored>, CorruptSegment> {
         let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
         Ok(
             search(&self.views(), TEXT, &terms, Bm25Params::default(), wanted)?
                 .into_iter()
-                .map(|found| found.key().to_vec())
+                .map(|found| (found.key().to_vec(), f64::from(found.score())))
                 .collect(),
         )
     }
