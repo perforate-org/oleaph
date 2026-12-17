@@ -65,7 +65,7 @@ fn a_model_routes_a_question_to_the_card_that_says_it() {
         panic!("the question should go to the card that says it");
     };
     assert_eq!(chosen.procedure(), "ship");
-    assert!(format!("{router:?}").contains("Embedded"), "{router:?}");
+    assert!(format!("{router:?}").contains("dims"), "{router:?}");
 }
 
 #[test]
