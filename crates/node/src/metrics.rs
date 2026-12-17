@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use oleaph_net::Store;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 /// How long a scraper may take to send its request and read the page.
@@ -94,7 +94,7 @@ async fn respond(store: &Store, mut stream: TcpStream) -> io::Result<()> {
 
 /// Reads up to the blank line that ends a request's head, or [`HEAD`]
 /// bytes, whichever comes first.
-async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 1024];
     while head.len() < HEAD && !head.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -109,29 +109,18 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::io::AsyncWriteExt as _;
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::io::{AsyncRead, AsyncReadExt as _};
 
     use super::{HEAD, read_head};
 
-    /// What `read_head` takes from a client that sends `parts`, a pause
-    /// between each.
+    /// What `read_head` takes from a client that sends `parts`, each read
+    /// apart from the next.
     async fn head_of(parts: Vec<Vec<u8>>) -> Vec<u8> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client = tokio::spawn(async move {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            for part in parts {
-                stream.write_all(&part).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let head = read_head(&mut stream).await.unwrap();
-        client.await.unwrap();
-        head
+        let mut stream: Box<dyn AsyncRead + Send + Unpin> = Box::new(tokio::io::empty());
+        for part in parts.into_iter().rev() {
+            stream = Box::new(std::io::Cursor::new(part).chain(stream));
+        }
+        read_head(&mut stream).await.unwrap()
     }
 
     #[tokio::test]

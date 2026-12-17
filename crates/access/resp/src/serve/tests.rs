@@ -176,10 +176,9 @@ fn listeners_hear_what_is_published_as_it_is() {
                 "heard unasked"
             );
             drop(hearer);
-            // The server forgets the listener once it sees it gone.
-            while published(&mut publisher).await != ":0\r\n" {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            // The server forgets the listener once it sees it gone: each
+            // round trip lets it look, and the timeout bounds the rounds.
+            while published(&mut publisher).await != ":0\r\n" {}
             server.abort();
         })
         .await

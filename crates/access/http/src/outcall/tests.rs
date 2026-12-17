@@ -23,7 +23,8 @@ async fn server(answer: Option<&'static str>) -> (SocketAddr, JoinHandle<String>
         }
         match answer {
             Some(answer) => stream.write_all(answer.as_bytes()).await.unwrap(),
-            None => tokio::time::sleep(Duration::from_secs(60)).await,
+            // Holds the request unanswered until the test ends.
+            None => std::future::pending::<()>().await,
         }
         String::from_utf8(asked).unwrap()
     });
