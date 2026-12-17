@@ -365,7 +365,7 @@ async fn an_ai_lists_the_procedures_and_calls_one_with_what_was_missing() {
                 3,
                 "call",
                 &json!({ "app": "notes", "procedure": "about",
-                                     "arguments": { "topic": true } }),
+                                     "arguments": { "topic": true, "year": -5 } }),
             ),
             call(4, "call", &json!({ "app": "notes", "procedure": "about" })),
             call(
@@ -394,8 +394,8 @@ async fn an_ai_lists_the_procedures_and_calls_one_with_what_was_missing() {
     assert_eq!(answer["answer"], "called", "{answer}");
     assert_eq!(answer["reply"], "tea+2026");
     assert_eq!(
-        truth["result"]["structuredContent"]["reply"], "true",
-        "a boolean spelled as text"
+        truth["result"]["structuredContent"]["reply"], "true+-5",
+        "a boolean and a negative number spelled as text"
     );
     assert_eq!(
         asked["result"]["structuredContent"],
