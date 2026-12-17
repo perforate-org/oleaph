@@ -31,10 +31,13 @@ use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
+use self::feed::Feed;
+pub use self::feed::Followed;
 use self::gates::Gates;
 pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Order;
 
+mod feed;
 mod gates;
 mod nursery;
 
@@ -142,6 +145,8 @@ struct Inner {
     /// Its encoded image, when it keeps its keys in memory. An image is
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
+    /// The keys it changed, while something follows them.
+    feed: Feed,
 }
 
 /// The image a replica stores, and where its state ends.
@@ -208,6 +213,7 @@ impl ShardMachine {
             home,
             nursery,
             snapshots,
+            feed: Feed::default(),
         }))))
     }
 
@@ -219,6 +225,24 @@ impl ShardMachine {
     /// Runs `read` against the state as this replica has applied it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
         read(&self.0.read().state)
+    }
+
+    /// Runs `follow` against the state as this replica has applied it,
+    /// with the keys it changed since `follow` last ran (see [`Followed`]).
+    /// The state does not change while `follow` runs.
+    pub(crate) fn follow<R>(
+        &self,
+        follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
+    ) -> R {
+        let mut inner = self.0.write();
+        let followed = inner.feed.take();
+        follow(&inner.state, followed)
+    }
+
+    /// Stops keeping the keys it changes, until something follows them
+    /// again.
+    pub(crate) fn unfollow(&self) {
+        self.0.write().feed.stop();
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -276,15 +300,17 @@ impl Inner {
         let order = Order::decode(command).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
             Order::Command(proposal) => match proposal.into_body() {
-                Body::Command(moment, encoded) => self
-                    .state
-                    .apply_noting(
-                        Version::new(index.get()),
-                        moment,
-                        encoded.into_command(),
-                        |_| {},
-                    )
-                    .map_err(Error::Medium)?,
+                Body::Command(moment, encoded) => {
+                    let feed = &mut self.feed;
+                    self.state
+                        .apply_noting(
+                            Version::new(index.get()),
+                            moment,
+                            encoded.into_command(),
+                            |noted| feed.noted(noted),
+                        )
+                        .map_err(Error::Medium)?
+                }
                 Body::Split(..) => return Err(misordered()),
             },
             Order::Split(proposal, members) => match proposal.into_body() {
@@ -304,6 +330,8 @@ impl Inner {
     /// this shard's peers. A right half in memory waits in the nursery
     /// too, for its replica to take as it is.
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
+        // The follower's index holds keys the left half no longer does.
+        self.feed.lose();
         let seed = Held::founding(index, members, self.held.peers.clone());
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
@@ -340,6 +368,7 @@ impl Inner {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
         let shard = self.state.shard().id();
+        self.feed.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         let (opened, state, _) = ShardStateOn::open(
@@ -361,6 +390,7 @@ impl Inner {
     /// Takes `state` in place of the applied one, on the medium the
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
+        self.feed.lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,

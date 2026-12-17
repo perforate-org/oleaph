@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 mod apps;
 #[path = "console/redis.rs"]
 mod redis;
+#[path = "console/search.rs"]
+mod search;
 
 use redis::talk;
 

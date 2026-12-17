@@ -43,7 +43,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Ground, ShardMachine};
+use self::machine::{Followed, Ground, ShardMachine};
 use self::order::Order;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
@@ -520,6 +520,27 @@ impl<C: Config> Replica<C> {
     /// may lag the shard.
     pub fn read_local<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
         self.machine.read(read)
+    }
+
+    /// Runs `follow` against the state as this replica applied it, with
+    /// the keys it changed since `follow` last ran: [`Followed::Everything`]
+    /// the first time, and whenever the state was replaced by an image or
+    /// split since, so that the follower starts over from the state it
+    /// gets. Keys are kept from the first call until
+    /// [`Replica::unfollow_changes`]. The state does not change while
+    /// `follow` runs, so it should only read.
+    ///
+    /// The search index of a replica follows its changes this way.
+    pub fn follow_changes<R>(
+        &self,
+        follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
+    ) -> R {
+        self.machine.follow(follow)
+    }
+
+    /// Stops keeping the keys this replica changes for a follower.
+    pub fn unfollow_changes(&self) {
+        self.machine.unfollow();
     }
 
     /// Adds `id`, reached as `peer`, as a learner: once every replica can

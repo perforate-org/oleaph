@@ -39,6 +39,7 @@
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! searchable <name> text|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
+//! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
 //! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions
 //! protection <name> checksummed
@@ -115,6 +116,7 @@ use oleaph_storage::{
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
+use crate::chores::index::Indexes;
 use crate::chores::{follow, report};
 use crate::namespace::{self, Region};
 use crate::proposal::Proposal;
@@ -188,6 +190,8 @@ pub enum Command {
     Install(NamespaceName, Installation),
     /// Lists the apps of each namespace, and who may write it.
     Apps,
+    /// Searches the passages this node indexed in a namespace.
+    Search(NamespaceName, String),
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -273,7 +277,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|none | apps \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -333,6 +337,9 @@ impl Command {
                 Installation::Searchable(searchable.parse().ok()?),
             ),
             ["apps"] => Self::Apps,
+            ["search", name, query @ ..] if !query.is_empty() => {
+                Self::Search(name.parse().ok()?, query.join(" "))
+            }
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
             }
@@ -372,7 +379,7 @@ impl Command {
 /// Runs one line against `store` and `committees`, asking other nodes
 /// through `ask`.
 pub async fn execute(
-    store: &Store,
+    (store, indexes): (&Store, &Indexes),
     committees: &Committees,
     ask: &Quic,
     caller: &SigningKey,
@@ -410,6 +417,7 @@ pub async fn execute(
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
         Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Apps => apps(store, ask).await,
+        Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Region(region) => match meta(store) {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
@@ -417,16 +425,7 @@ pub async fn execute(
         Command::Load => by_shard(store, |replica| busy(&replica.busy(Instant::now()))),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
-        Command::Add(id, peer) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((
-                    replica.shard_id(),
-                    replica.add_learner(id, peer.clone()).await,
-                ));
-            }
-            everywhere(outcomes)
-        }
+        Command::Add(id, peer) => add(store, id, &peer).await,
         Command::Promote(id) => {
             let mut outcomes = Vec::new();
             for replica in held(store) {
@@ -476,6 +475,19 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Adds `id`, reached as `peer`, as a learner of every shard this node
+/// holds.
+async fn add(store: &Store, id: NodeId, peer: &Peer) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((
+            replica.shard_id(),
+            replica.add_learner(id, peer.clone()).await,
+        ));
+    }
+    everywhere(outcomes)
 }
 
 /// Writes every shard the node holds to `dir`.
@@ -1080,6 +1092,44 @@ async fn install(
 /// Every namespace's apps, each with the digest of its version, who may
 /// write the namespace, the fuel a call in it may burn, and where its
 /// apps may call out to.
+/// The passages of the namespace `name` this node indexed that best match
+/// `query`, one a line: the document's key, the passage's number and its
+/// text on one line.
+async fn search(
+    store: &Store,
+    ask: &Quic,
+    indexes: &Indexes,
+    name: &NamespaceName,
+    query: &str,
+) -> String {
+    // Boxed: the meta shard's calls nest deeper than the console's
+    // future can lay out.
+    let namespace = match Box::pin(namespace::resolve(store, ask, name)).await {
+        Ok(namespace) => namespace,
+        Err(error) => return format!("error: {error}"),
+    };
+    match indexes.search(namespace, query, SEARCHED) {
+        Ok(hits) if hits.is_empty() => format!("no passage of {name} matches"),
+        Ok(hits) => hits
+            .iter()
+            .map(|hit| {
+                let text: Vec<&str> = hit.text().split_whitespace().collect();
+                format!(
+                    "{} #{} {}",
+                    String::from_utf8_lossy(hit.key()),
+                    hit.passage(),
+                    text.join(" ")
+                )
+            })
+            .collect::<Vec<String>>()
+            .join("\n"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// How many passages `search` shows.
+const SEARCHED: usize = 10;
+
 async fn apps(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store) else {
         return no_meta();
