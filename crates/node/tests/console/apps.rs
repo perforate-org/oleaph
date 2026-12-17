@@ -13,7 +13,7 @@ const GUEST: &str = concat!(
 );
 
 /// Sends `method` to `target` at `addr`, with `body`: the whole response.
-fn http(addr: &str, method: &str, target: &str, body: &str) -> String {
+pub(super) fn http(addr: &str, method: &str, target: &str, body: &str) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
@@ -29,7 +29,7 @@ fn http(addr: &str, method: &str, target: &str, body: &str) -> String {
 
 /// Sends what [`http`] does until the response starts with `status`,
 /// for at most 20 seconds: the response.
-fn http_until(addr: &str, method: &str, target: &str, status: &str) -> String {
+pub(super) fn http_until(addr: &str, method: &str, target: &str, status: &str) -> String {
     let started = Instant::now();
     loop {
         let response = http(addr, method, target, "");

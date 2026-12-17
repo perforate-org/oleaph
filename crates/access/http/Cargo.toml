@@ -17,6 +17,7 @@ hyper-util.workspace = true
 oleaph-client.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 tokio-rustls.workspace = true

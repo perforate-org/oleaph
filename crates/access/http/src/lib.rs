@@ -10,6 +10,18 @@
 //! POST /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
 //! ```
 //!
+//! A `GET` of a namespace's `_search` searches its passages instead:
+//!
+//! ```text
+//! GET /<namespace>/_search?q=<query>&most=<hits>
+//! ```
+//!
+//! It answers `200 OK` with a JSON object, `{"hits": [{"key", "passage",
+//! "text", "score"}, …]}`, best first, at most `most` of them (10 unless
+//! given, and at most [`oleaph_client::MOST_HITS`]). A key that is not
+//! UTF-8 is shown with its bad bytes replaced. The namespace must be
+//! searchable; `503` says that a shard's leader keeps no index of it.
+//!
 //! Each `key` and `arg` may repeat, and is percent-decoded into bytes
 //! (`+` stays `+`). A body that is not empty is the last argument. `GET`
 //! is a query: the call may only read, so a node that leads the shard
@@ -47,6 +59,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
+use oleaph_client::{Hit, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Call, Interpreted};
 use tokio::net::TcpListener;
@@ -75,6 +88,13 @@ pub trait Apps: Send + Sync + 'static {
         namespace: NamespaceId,
         call: Call,
     ) -> impl Future<Output = Result<Interpreted, Error>> + Send;
+
+    /// The passages of `namespace` that best match `search`, best first.
+    fn search(
+        &self,
+        namespace: NamespaceId,
+        search: Search,
+    ) -> impl Future<Output = Result<Vec<Hit>, Error>> + Send;
 }
 
 /// Answers the HTTP/1.1 requests of every connection to `listener` with
@@ -115,11 +135,16 @@ async fn answer<A: Apps>(
 
 /// The answer to `asked` that `apps` gives.
 async fn called(apps: &impl Apps, asked: Asked) -> Answer {
-    let (name, call) = asked.into_parts();
-    let Some(namespace) = apps.namespace(&name).await else {
-        return Answer::unnamed(&name);
-    };
-    Answer::of(apps.call(namespace, call).await)
+    match asked {
+        Asked::Call { namespace, call } => match apps.namespace(&namespace).await {
+            Some(id) => Answer::of(apps.call(id, call).await),
+            None => Answer::unnamed(&namespace),
+        },
+        Asked::Search { namespace, search } => match apps.namespace(&namespace).await {
+            Some(id) => Answer::found(apps.search(id, search).await),
+            None => Answer::unnamed(&namespace),
+        },
+    }
 }
 
 #[cfg(test)]

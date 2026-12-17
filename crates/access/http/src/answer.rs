@@ -5,7 +5,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
 use hyper::{Response, StatusCode};
-use oleaph_client::Error;
+use oleaph_client::{Error, Hit};
 use oleaph_storage::{Abort, Interpreted};
 
 use crate::MOST_BODY;
@@ -23,6 +23,8 @@ pub(crate) struct Answer {
 enum Body {
     /// What a procedure replied, in the bytes it chose.
     Reply(Vec<u8>),
+    /// What a search found, as JSON.
+    Found(serde_json::Value),
     /// Why there is no reply, for a person to read.
     Why(String),
 }
@@ -38,12 +40,36 @@ impl Answer {
         }
     }
 
+    /// The answer to a search that found `found`.
+    pub(crate) fn found(found: Result<Vec<Hit>, Error>) -> Self {
+        match found {
+            Ok(hits) => {
+                let hits: Vec<serde_json::Value> = hits
+                    .iter()
+                    .map(|hit| {
+                        serde_json::json!({
+                            "key": String::from_utf8_lossy(hit.key()),
+                            "passage": hit.passage(),
+                            "text": hit.text(),
+                            "score": hit.score(),
+                        })
+                    })
+                    .collect();
+                Self {
+                    status: StatusCode::OK,
+                    body: Body::Found(serde_json::json!({ "hits": hits })),
+                }
+            }
+            Err(error) => Self::why(status(&error), error.to_string()),
+        }
+    }
+
     /// The answer to a request that asks for no call, as `unasked` says.
     pub(crate) fn unasked(unasked: Unasked) -> Self {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure>".to_owned(),
+                "the path is not /<namespace>/<app>/<procedure> or /<namespace>/_search".to_owned(),
             ),
             Unasked::Malformed => Self::why(
                 StatusCode::BAD_REQUEST,
@@ -76,6 +102,7 @@ impl Answer {
     pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
         let (kind, body) = match self.body {
             Body::Reply(reply) => ("application/octet-stream", reply),
+            Body::Found(found) => ("application/json", found.to_string().into_bytes()),
             Body::Why(why) => ("text/plain; charset=utf-8", why.into_bytes()),
         };
         let mut response = Response::new(Full::new(Bytes::from(body)));
@@ -132,7 +159,8 @@ const fn refused(abort: &Abort) -> StatusCode {
 #[cfg(test)]
 mod tests {
     use hyper::StatusCode;
-    use oleaph_client::Error;
+    use hyper::header::CONTENT_TYPE;
+    use oleaph_client::{Error, Hit};
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Interpreted};
 
@@ -148,6 +176,28 @@ mod tests {
             Answer::of(Ok(Interpreted::Failed(b"broke".to_vec()))),
             Answer::reply(StatusCode::UNPROCESSABLE_ENTITY, b"broke".to_vec())
         );
+    }
+
+    #[test]
+    fn a_search_answers_its_hits_as_json() {
+        let found = Answer::found(Ok(vec![Hit::new(
+            b"tea".to_vec(),
+            1,
+            "green \"tea\"".to_owned(),
+            9,
+        )]));
+        assert_eq!(found.status, StatusCode::OK);
+        let response = found.into_response();
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            Answer::found(Ok(Vec::new())).body,
+            Body::Found(serde_json::json!({ "hits": [] }))
+        );
+        let failed = Answer::found(Err(Error::Unanswered));
+        assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]

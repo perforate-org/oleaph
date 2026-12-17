@@ -2154,6 +2154,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-shard",
  "oleaph-storage",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",

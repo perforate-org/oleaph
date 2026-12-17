@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::Error;
+use oleaph_client::{Error, Hit, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, Call, Interpreted};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -33,6 +33,18 @@ impl Apps for Echo {
         } else {
             Ok(Interpreted::Replied(args))
         }
+    }
+
+    async fn search(&self, _namespace: NamespaceId, search: Search) -> Result<Vec<Hit>, Error> {
+        if search.query() == "down" {
+            return Err(Error::Unanswered);
+        }
+        Ok(vec![Hit::new(
+            b"k".to_vec(),
+            0,
+            search.query().to_owned(),
+            u64::from(search.most()),
+        )])
     }
 }
 
@@ -95,6 +107,31 @@ async fn a_post_calls_an_update_with_its_body() {
         calls.first().map(|(_, call)| call.access()),
         Some(Access::Write)
     );
+}
+
+#[tokio::test]
+async fn a_get_of_search_answers_what_it_found() {
+    let apps = Arc::new(Echo::default());
+    let response = exchange(&apps, &request("GET", "/games/_search?q=tea&most=3", "")).await;
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(
+        response.contains("content-type: application/json"),
+        "{response}"
+    );
+    assert!(
+        response.ends_with(r#"{"hits":[{"key":"k","passage":0,"score":3,"text":"tea"}]}"#),
+        "{response}"
+    );
+    for (target, status) in [
+        ("/games/_search?q=down", "503"),
+        ("/other/_search?q=tea", "404"),
+    ] {
+        let failed = exchange(&apps, &request("GET", target, "")).await;
+        assert!(
+            failed.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{status}: {failed}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -144,3 +144,51 @@ pub(super) fn clients_search_across_shards(console: &mut Console, dir: &str, pee
     }
     drop(ask_until(console, "searchable default none", 1, "ok"));
 }
+
+#[test]
+fn a_node_answers_searches_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_until(&mut console, "namespace notes cft", 1, "ok"));
+    drop(ask_until(&mut console, "searchable notes text", 1, "ok"));
+    drop(ask_until(
+        &mut console,
+        "put tea {\"title\":\"green\"} in notes",
+        1,
+        "ok",
+    ));
+    let target = "/notes/_search?q=green";
+    let started = Instant::now();
+    let found = loop {
+        let response = super::apps::http(&addr, "GET", target, "");
+        if response.contains(r#""key":"tea""#) {
+            break response;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "never found: {response}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(found.starts_with("HTTP/1.1 200 "), "{found}");
+    assert!(found.contains(r#""text":"green""#), "{found}");
+    let missing = super::apps::http_until(&addr, "GET", "/diary/_search?q=green", "HTTP/1.1 404 ");
+    assert!(missing.contains("no namespace diary"), "{missing}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
