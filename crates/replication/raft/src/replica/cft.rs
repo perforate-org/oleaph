@@ -321,12 +321,6 @@ impl<C: Config> Replica<C> {
         self.handle.led().await
     }
 
-    /// As [`Replica::led`], a leader other than `gone`, once this replica
-    /// gave up on it.
-    pub async fn led_besides(&self, gone: NodeId) -> Option<NodeId> {
-        self.handle.led_besides(gone).await
-    }
-
     /// Waits until where its core stands changes from where it stands
     /// as this is called: its part or term, its log, what it committed or
     /// applied, or its members. The wait begins at the call, so a caller
