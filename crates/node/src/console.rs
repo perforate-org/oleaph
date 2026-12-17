@@ -37,8 +37,10 @@
 //!                          (a hundred million by default); a call that runs out fails and writes nothing
 //! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
+//! searchable <name> text|none
+//!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
-//!                          and its apps with the digests of their versions
+//!                          what its replicas index, and its apps with the digests of their versions
 //! protection <name> checksummed
 //!                          have a cft namespace's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -106,7 +108,9 @@ use oleaph_raft::Backup;
 use oleaph_shard::Applied;
 use oleaph_shard::{Busy, NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, Destinations, Fuel, Install, KvState, Outcome, WriteBatch, Writers};
+use oleaph_storage::{
+    AppName, Destinations, Fuel, Install, KvState, Outcome, Searchable, WriteBatch, Writers,
+};
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
@@ -269,7 +273,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | apps \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|none | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -323,6 +327,10 @@ impl Command {
             ["outcalls", name, places @ ..] => Self::Install(
                 name.parse().ok()?,
                 Installation::Destinations(places.join(" ").parse().ok()?),
+            ),
+            ["searchable", name, searchable] => Self::Install(
+                name.parse().ok()?,
+                Installation::Searchable(searchable.parse().ok()?),
             ),
             ["apps"] => Self::Apps,
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
@@ -1030,6 +1038,8 @@ pub enum Installation {
     Fuel(Fuel),
     /// Where the namespace's apps may call out to.
     Destinations(Destinations),
+    /// Whether the namespace's replicas index its values for search.
+    Searchable(Searchable),
 }
 
 /// Has the shards of the namespace `name` install `installation`.
@@ -1051,6 +1061,7 @@ async fn install(
         Installation::Writers(writers) => Install::Writers(writers),
         Installation::Fuel(fuel) => Install::Fuel(fuel),
         Installation::Destinations(destinations) => Install::Destinations(destinations),
+        Installation::Searchable(searchable) => Install::Searchable(searchable),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
         Ok(Installing::Installed(_)) => format!(
@@ -1083,10 +1094,11 @@ async fn apps(store: &Store, ask: &Quic) -> String {
                     .map(|(app, digest)| format!("{app} {}", digest.hex()))
                     .collect();
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel calls {}",
+                    "{name} {} writes {} fuel calls {} searches {}",
                     registry.writers(id),
                     registry.fuel(id),
-                    registry.destinations(id)
+                    registry.destinations(id),
+                    registry.searchable(id)
                 ))
                 .chain(installed)
                 .collect::<Vec<String>>()
@@ -1359,6 +1371,14 @@ mod tests {
                 super::Installation::Destinations(oleaph_storage::Destinations::NONE)
             ))
         );
+        assert_eq!(
+            Command::parse("searchable games text"),
+            Some(Command::Install(
+                "games".parse().unwrap(),
+                super::Installation::Searchable(oleaph_storage::Searchable::Text)
+            ))
+        );
+        assert_eq!(Command::parse("searchable games yes"), None);
         assert_eq!(Command::parse("outcalls games"), None);
         assert_eq!(Command::parse("outcalls games Bad_Host"), None);
         assert_eq!(Command::parse("apps"), Some(Command::Apps));

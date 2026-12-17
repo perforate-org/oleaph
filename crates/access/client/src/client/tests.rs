@@ -124,8 +124,8 @@ fn laid(
     // No namespace signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No namespace has apps, lets only them write, gives a call other
-    // fuel, or lets an app call out.
-    out.extend_from_slice(&[0; 16]);
+    // fuel, lets an app call out, or is indexed for search.
+    out.extend_from_slice(&[0; 20]);
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());

@@ -18,8 +18,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::call::{Call, Digest, Kept};
-use crate::command::install::Destinations;
 use crate::command::install::{AppName, Fuel, Install, Writers};
+use crate::command::install::{Destinations, Searchable};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
 use crate::version::Version;
@@ -33,6 +33,7 @@ pub(crate) struct Procedures {
     writers: Writers,
     fuel: Fuel,
     destinations: Destinations,
+    searchable: Searchable,
     outbox: BTreeMap<OutcallId, Sent>,
 }
 
@@ -45,6 +46,7 @@ impl Procedures {
         writers: Writers::Anyone,
         fuel: Fuel::DEFAULT,
         destinations: Destinations::NONE,
+        searchable: Searchable::Not,
         outbox: BTreeMap::new(),
     };
 
@@ -75,6 +77,11 @@ impl Procedures {
         &self.destinations
     }
 
+    /// Whether the shard's replicas index its values for search.
+    pub(crate) const fn searchable(&self) -> Searchable {
+        self.searchable
+    }
+
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.writers
@@ -99,6 +106,7 @@ impl Procedures {
             Install::Writers(writers) => self.writers = writers,
             Install::Fuel(fuel) => self.fuel = fuel,
             Install::Destinations(destinations) => self.destinations = destinations,
+            Install::Searchable(searchable) => self.searchable = searchable,
         }
     }
 
@@ -151,7 +159,8 @@ impl Procedures {
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
     /// name order, then who may write, as [`Writers`] encodes it, the
     /// fuel of a call, where apps may call out to, as [`Destinations`]
-    /// encodes them, and `count u32 | (id | sent)*` in id order.
+    /// encodes them, whether replicas index values, as [`Searchable`]
+    /// encodes it, and `count u32 | (id | sent)*` in id order.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -174,6 +183,7 @@ impl Procedures {
         self.destinations
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
+        self.searchable.encode(&mut buffer);
         let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&outbox.to_le_bytes());
         for (id, sent) in &self.outbox {
@@ -216,6 +226,7 @@ impl Procedures {
         let writers = Writers::decode(reader)?;
         let fuel = Fuel::decode(reader)?;
         let destinations = Destinations::decode(reader)?;
+        let searchable = Searchable::decode(reader)?;
         let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
@@ -233,6 +244,7 @@ impl Procedures {
             writers,
             fuel,
             destinations,
+            searchable,
             outbox,
         })
     }

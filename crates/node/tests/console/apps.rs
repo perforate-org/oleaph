@@ -91,16 +91,24 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
     let apps = console.ask("apps", 1);
     assert!(
-        apps.starts_with("default anyone writes 100000000 fuel calls none shop "),
+        apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
         "{apps}"
     );
+    // The operator has the namespace indexed for search, and then not.
+    drop(ask_until(&mut console, "searchable default text", 1, "ok"));
+    let indexed = console.ask("apps", 1);
+    assert!(
+        indexed.starts_with("default anyone writes 100000000 fuel calls none searches text shop "),
+        "{indexed}"
+    );
+    drop(ask_until(&mut console, "searchable default none", 1, "ok"));
     // Only apps write the default namespace's shards, but not the meta
     // shard, which holds the default namespace's first keys: once the
     // shards had a round to switch, the meta shard still takes writes.
     drop(ask_until(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes 100000000 fuel calls none shop "),
+        guarding.starts_with("default apps writes 100000000 fuel calls none searches none shop "),
         "{guarding}"
     );
     std::thread::sleep(Duration::from_secs(6));
@@ -114,7 +122,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_until(&mut console, "fuel default 100", 1, "ok"));
     let starving = console.ask("apps", 1);
     assert!(
-        starving.starts_with("default apps writes 100 fuel calls none shop "),
+        starving.starts_with("default apps writes 100 fuel calls none searches none shop "),
         "{starving}"
     );
     let starved = http_until(addr, "GET", "/default/shop/echo?arg=a", "HTTP/1.1 422 ");
@@ -195,7 +203,7 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} shop "
+            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} searches none shop "
         )),
         "{apps}"
     );

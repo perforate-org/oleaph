@@ -15,8 +15,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::error::{Error, Result};
 
 mod destinations;
+mod searchable;
 
 pub use destinations::{BadDestination, Destination, Destinations};
+pub use searchable::{BadSearchable, Searchable};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -245,6 +247,9 @@ pub enum Install {
     Fuel(Fuel),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
+    /// Whether the shard's replicas index its values for search from now
+    /// on.
+    Searchable(Searchable),
 }
 
 /// The tag of [`Install::App`].
@@ -257,12 +262,15 @@ const WRITERS: u8 = 2;
 const FUEL: u8 = 3;
 /// The tag of [`Install::Destinations`].
 const DESTINATIONS: u8 = 4;
+/// The tag of [`Install::Searchable`].
+const SEARCHABLE: u8 = 5;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
-    /// may run, or `4 | destinations` for where apps may call out to, the
-    /// name and the body length prefixed.
+    /// may run, `4 | destinations` for where apps may call out to, or
+    /// `5 | searchable` for whether replicas index values, the name and
+    /// the body length prefixed.
     ///
     /// # Errors
     ///
@@ -290,6 +298,10 @@ impl Install {
                 out.push(DESTINATIONS);
                 destinations.encode(out)?;
             }
+            Self::Searchable(searchable) => {
+                out.push(SEARCHABLE);
+                searchable.encode(out);
+            }
         }
         Ok(())
     }
@@ -309,6 +321,7 @@ impl Install {
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
+            SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

@@ -1,7 +1,9 @@
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Writers, is_label};
+use super::{
+    AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Searchable, Writers, is_label,
+};
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
@@ -14,6 +16,7 @@ fn installs() -> impl Strategy<Value = Install> {
         names().prop_map(Install::Removal),
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
         any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
+        prop_oneof![Just(Searchable::Not), Just(Searchable::Text)].prop_map(Install::Searchable),
     ]
 }
 

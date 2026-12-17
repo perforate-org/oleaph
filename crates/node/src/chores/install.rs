@@ -1,8 +1,8 @@
 //! Installing on each shard the apps its namespace's records say.
 //!
 //! The operator records the apps of a namespace, who may write it, the
-//! fuel a call in it may burn and where its apps may call out to, in the
-//! meta shard. The leader of each shard compares what its shard has
+//! fuel a call in it may burn, where its apps may call out to and whether
+//! its replicas index its values for search, in the meta shard. The leader of each shard compares what its shard has
 //! installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
@@ -15,7 +15,9 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
-use oleaph_storage::{AppName, Command, Destinations, Digest, Fuel, Install, Outcome, Writers};
+use oleaph_storage::{
+    AppName, Command, Destinations, Digest, Fuel, Install, Outcome, Searchable, Writers,
+};
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
 /// this node leads those its namespace's records say.
@@ -62,6 +64,7 @@ async fn install_on(
             writers: kv.writers(),
             fuel: kv.fuel(),
             destinations: kv.destinations().clone(),
+            searchable: kv.searchable(),
         };
         (state.shard().namespace(), installed)
     });
@@ -73,6 +76,7 @@ async fn install_on(
         writers: registry.writers(namespace),
         fuel: registry.fuel(namespace),
         destinations: registry.destinations(namespace),
+        searchable: registry.searchable(namespace),
     };
     let mut applied = 0_usize;
     for change in changes(recorded, &installed, body) {
@@ -95,6 +99,8 @@ struct Shape {
     fuel: Fuel,
     /// Where its apps may call out to.
     destinations: Destinations,
+    /// Whether its replicas index its values for search.
+    searchable: Searchable,
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
@@ -131,6 +137,9 @@ fn changes(
     }
     if recorded.destinations != installed.destinations {
         changes.push(Install::Destinations(recorded.destinations));
+    }
+    if recorded.searchable != installed.searchable {
+        changes.push(Install::Searchable(recorded.searchable));
     }
     changes
 }

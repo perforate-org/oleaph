@@ -57,8 +57,8 @@ pub use command::call::{
     Unregistered, interpret_with, register,
 };
 pub use command::install::{
-    AppName, BadAppName, BadDestination, BadFuel, BadWriters, Destination, Destinations, Fuel,
-    Install, Writers, is_label,
+    AppName, BadAppName, BadDestination, BadFuel, BadSearchable, BadWriters, Destination,
+    Destinations, Fuel, Install, Searchable, Writers, is_label,
 };
 pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::{
