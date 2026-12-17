@@ -234,8 +234,8 @@ fn scores_fall_with_rank() {
         .iter()
         .map(oleaph_index::Hit::score)
         .collect();
-    // 2^24 / (60 + rank), rounded down: words alone rank once.
-    assert_eq!(scores, [275_036, 270_600]);
+    // BM25 min-max scaled to [0, 1], 1 being 2^24: words alone rank once.
+    assert_eq!(scores, [1 << 24, 0]);
 }
 
 /// A change to one of a few documents, each a few words of a small

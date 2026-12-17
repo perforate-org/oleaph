@@ -215,23 +215,40 @@ impl Index {
 
     /// The `k` passages that best match `query`, best first: the passages
     /// BM25 ranks highest for its words and, when the index embeds, those
-    /// nearest its embedding, fused by reciprocal rank.
+    /// nearest its embedding, fused by their normalized scores; then, when
+    /// the model has a late-interaction head, the best of them reranked by
+    /// it.
     ///
     /// # Errors
     ///
-    /// The model failed on the query, or a lexical segment reads back
-    /// damaged.
+    /// The model failed on the query or a passage's late-interaction
+    /// vectors, or a lexical segment reads back damaged.
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<Hit>, IndexError> {
         let wanted = CANDIDATES.max(k);
         let lexical = self.lexical.search(&terms(query), wanted)?;
-        let nearest = self.encoder.query(query)?.map_or_else(Vec::new, |query| {
+        let probe = self.encoder.query(query)?;
+        let nearest = probe.as_ref().map(|probe| {
             let embedded = self
                 .passages
                 .iter()
                 .filter_map(|(key, passage)| Some((key, passage.dense.as_ref()?)));
-            fuse::nearest(embedded, &query, wanted)
+            fuse::nearest(embedded, probe.embedding(), wanted)
         });
-        let ranked = fuse::reciprocal_rank([lexical.as_slice(), nearest.as_slice()], k);
+        let fused = fuse::hybrid(&lexical, nearest.as_deref(), wanted);
+        let mut ranked = match &probe {
+            Some(probe) => {
+                let late = fused
+                    .iter()
+                    .map(|(key, _)| {
+                        let dense = self.passages.get(key).and_then(|p| p.dense.as_ref());
+                        self.encoder.rerank(probe, dense)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                fuse::rerank(fused, &late)
+            }
+            None => fused,
+        };
+        ranked.truncate(k);
         Ok(ranked
             .into_iter()
             .filter_map(|(key, score)| {
@@ -241,7 +258,7 @@ impl Index {
                     key: document.to_vec(),
                     passage: number,
                     text: passage.text.clone(),
-                    score,
+                    score: fuse::fixed(score),
                 })
             })
             .collect())

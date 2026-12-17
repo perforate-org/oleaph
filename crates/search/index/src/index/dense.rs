@@ -4,7 +4,7 @@ use std::num::NonZero;
 use std::sync::Arc;
 use std::thread;
 
-use oleaph_infer::{EmbedError, Embedder, Embedding};
+use oleaph_infer::{EmbedError, Embedder, Embedding, LateVectors, Query};
 
 /// How an index embeds its passages.
 #[derive(Debug, Clone)]
@@ -12,27 +12,52 @@ use oleaph_infer::{EmbedError, Embedder, Embedding};
 pub enum Encoder {
     /// Not at all: the index searches words alone.
     Lexical,
-    /// With this model: the index also searches by embedding.
+    /// With this model: the index also searches by embedding and, when the
+    /// model has a late-interaction head, reranks by it.
     Embedded(Arc<Embedder>),
 }
 
-/// A passage's embedding, as little-endian `f32`s.
+/// A passage's embedding, as little-endian `f32`s, and its
+/// late-interaction vectors when the model makes them.
 #[derive(Debug)]
-pub(super) struct Dense(Vec<u8>);
+pub(super) struct Dense {
+    row: Vec<u8>,
+    late: Option<LateVectors>,
+}
 
 impl Dense {
-    fn of(embedding: &Embedding) -> Self {
-        Self(
-            embedding
+    fn of(embedding: &Embedding, late: Option<LateVectors>) -> Self {
+        Self {
+            row: embedding
                 .as_slice()
                 .iter()
                 .flat_map(|value| value.to_le_bytes())
                 .collect(),
-        )
+            late,
+        }
     }
 
     pub(super) fn row(&self) -> &[u8] {
-        &self.0
+        &self.row
+    }
+}
+
+/// A query as an embedded index searches with it.
+#[derive(Debug)]
+pub(super) enum Probe {
+    /// Its embedding, from a model without a late-interaction head.
+    Plain(Vec<f32>),
+    /// Its embedding and late-interaction vectors.
+    Late(Query),
+}
+
+impl Probe {
+    /// The query's embedding.
+    pub(super) fn embedding(&self) -> &[f32] {
+        match self {
+            Self::Plain(embedding) => embedding,
+            Self::Late(query) => query.embedding().as_slice(),
+        }
     }
 }
 
@@ -61,19 +86,48 @@ impl Encoder {
         })
     }
 
-    /// The embedding of a query, when the index embeds.
-    pub(super) fn query(&self, text: &str) -> Result<Option<Vec<f32>>, EmbedError> {
+    /// The query as the index searches with it, when the index embeds.
+    pub(super) fn query(&self, text: &str) -> Result<Option<Probe>, EmbedError> {
         match self {
             Self::Lexical => Ok(None),
-            Self::Embedded(embedder) => Ok(Some(embedder.embed(text)?.as_slice().to_vec())),
+            Self::Embedded(embedder) if embedder.reranks() => {
+                Ok(Some(Probe::Late(embedder.query(text)?)))
+            }
+            Self::Embedded(embedder) => Ok(Some(Probe::Plain(
+                embedder.embed(text)?.as_slice().to_vec(),
+            ))),
         }
+    }
+
+    /// How well `passage` answers `probe` by late interaction, when both
+    /// carry late-interaction vectors.
+    pub(super) fn rerank(
+        &self,
+        probe: &Probe,
+        passage: Option<&Dense>,
+    ) -> Result<Option<f32>, EmbedError> {
+        let (Self::Embedded(embedder), Probe::Late(query)) = (self, probe) else {
+            return Ok(None);
+        };
+        passage
+            .and_then(|dense| dense.late.as_ref())
+            .map(|late| embedder.rerank(query, late))
+            .transpose()
     }
 }
 
 fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, EmbedError> {
     texts
         .iter()
-        .map(|text| Ok(Some(Dense::of(&embedder.embed(text)?))))
+        .map(|text| {
+            let dense = if embedder.reranks() {
+                let (embedding, late) = embedder.passage(text)?;
+                Dense::of(&embedding, Some(late))
+            } else {
+                Dense::of(&embedder.embed(text)?, None)
+            };
+            Ok(Some(dense))
+        })
         .collect()
 }
 
@@ -106,7 +160,12 @@ mod tests {
         let encoder = Encoder::Embedded(Arc::clone(&model));
         let text = "the ship opened the harbour";
         let expected = model.embed(text).unwrap().as_slice().to_vec();
-        assert_eq!(encoder.query(text).unwrap(), Some(expected.clone()));
+        let probe = encoder.query(text).unwrap().unwrap();
+        assert_eq!(
+            probe.embedding(),
+            expected.as_slice(),
+            "the query's embedding"
+        );
         let texts = ["which nerve signal", text, "is in the brain"];
         let rows: Vec<Option<Vec<u8>>> = encoder
             .encode(&texts)
@@ -121,11 +180,27 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows.get(1), Some(&Some(bytes)));
         assert!(rows.iter().all(Option::is_some), "every passage embedded");
+        let passages = encoder.encode(&[text, "which nerve signal"]).unwrap();
+        let scores: Vec<Option<f32>> = passages
+            .iter()
+            .map(|dense| encoder.rerank(&probe, dense.as_ref()).unwrap())
+            .collect();
+        let late = model.passage(text).unwrap().1;
+        let query = model.query(text).unwrap();
+        assert_eq!(
+            scores.first(),
+            Some(&Some(model.rerank(&query, &late).unwrap())),
+            "a passage reranks as the model scores it"
+        );
+        assert!(scores.iter().all(Option::is_some), "every passage reranks");
     }
 
     #[test]
     fn a_lexical_index_embeds_nothing() {
-        assert_eq!(Encoder::Lexical.query("words").unwrap(), None);
+        assert!(
+            Encoder::Lexical.query("words").unwrap().is_none(),
+            "no query embedding"
+        );
         let rows = Encoder::Lexical.encode(&["a", "b"]).unwrap();
         assert!(
             rows.len() == 2 && rows.iter().all(Option::is_none),

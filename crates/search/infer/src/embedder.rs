@@ -93,6 +93,13 @@ impl Embedder {
             .map_err(EmbedError)
     }
 
+    /// Whether the model carries a late-interaction head, so that
+    /// [`Self::query`], [`Self::passage`] and [`Self::rerank`] work.
+    #[must_use]
+    pub fn reranks(&self) -> bool {
+        self.late().is_some()
+    }
+
     fn late(&self) -> Option<&LateInteraction> {
         self.text.model().late()
     }

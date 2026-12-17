@@ -40,6 +40,10 @@ fn the_model_has_the_shape_its_image_gives() {
     let debug = format!("{model:?}");
     assert!(debug.contains("dims: 16"), "{debug}");
     assert!(debug.contains("late: Some(8)"), "{debug}");
+    assert!(
+        model.reranks(),
+        "the tiny model has a late-interaction head"
+    );
 }
 
 #[test]
