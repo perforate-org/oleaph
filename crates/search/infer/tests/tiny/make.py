@@ -10,7 +10,13 @@ embedder does with any model, not what this one means.
         --example export_embedding_pack -- OUT_DIR OUT_DIR/tiny.pack \\
         --late OUT_DIR/late --image tiny.glevemb1
 
-The second step runs in a glev checkout at the rev Oleaph pins.
+The second step runs in a glev checkout at the rev Oleaph pins. The same
+model without its late-interaction head, plain.glevemb1, is the second step
+without `--late`:
+
+    cargo run --release -p glev-infer --features tokenizer \\
+        --example export_embedding_pack -- OUT_DIR OUT_DIR/tiny.pack \\
+        --image plain.glevemb1
 """
 
 import json

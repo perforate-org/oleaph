@@ -13,7 +13,7 @@
 //! sentence ends where it can), and each passage is indexed twice: its
 //! words for BM25 in concorde segments, and, when the index has an
 //! [`Embedder`], its embedding and late-interaction vectors. [`Index::search`]
-//! ranks passages by both and fuses the two rankings.
+//! ranks by both, fuses the scores and reranks by late interaction.
 //!
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
