@@ -2211,6 +2211,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-mcp"
+version = "0.0.1"
+dependencies = [
+ "oleaph-client",
+ "oleaph-meta",
+ "oleaph-shard",
+ "oleaph-storage",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-meta"
 version = "0.0.1"
 dependencies = [
@@ -2276,6 +2288,7 @@ dependencies = [
  "oleaph-index",
  "oleaph-infer",
  "oleaph-lua",
+ "oleaph-mcp",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",

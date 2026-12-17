@@ -94,6 +94,22 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
     Ok((endpoint, client))
 }
 
+/// Serves `joining`'s namespace to an AI as an MCP server, over standard
+/// input and output, until standard input ends.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such namespace,
+/// or standard input or output fails.
+pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
+    let (_endpoint, client) = join(joining).await?;
+    let namespace = id(&client, joining, joining.namespace()).await?;
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
+    oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
+    Ok(())
+}
+
 /// Serves `gateway`'s namespace to Redis clients until the process ends.
 ///
 /// # Errors

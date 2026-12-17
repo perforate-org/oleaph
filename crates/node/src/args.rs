@@ -112,6 +112,9 @@ pub enum Invocation {
     Client(Session),
     /// Serve a namespace of a cluster to Redis clients.
     Redis(Gateway),
+    /// Serve a namespace of a cluster to an AI as an MCP server, over
+    /// standard input and output.
+    Mcp(Joining),
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
@@ -496,6 +499,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("redis") => redis(args).map(Invocation::Redis),
+        Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -630,6 +634,16 @@ fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> 
         joining: joins.joining()?,
         listen,
     })
+}
+
+fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
+    let mut joins = Joins::default();
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? != Taken::Taken {
+            return Err(UsageError::Option(arg));
+        }
+    }
+    joins.joining()
 }
 
 /// A namespace's name, the value of `option`.
@@ -1192,6 +1206,25 @@ mod tests {
         ] {
             assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_mcp_line_parses() {
+        let Ok(Invocation::Mcp(joining)) =
+            parse(args("mcp --dir c --registry r --namespace memory"))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(joining.namespace().as_str(), "memory", "namespace");
+        assert_eq!(
+            parse(args("mcp --dir c --registry r --listen x")),
+            Err(UsageError::Option("--listen".to_owned())),
+            "nothing but how to join"
+        );
+        assert_eq!(
+            parse(args("mcp --registry r")),
+            Err(UsageError::Missing("--dir"))
+        );
     }
 
     #[test]

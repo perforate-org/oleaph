@@ -145,6 +145,41 @@ pub(super) fn clients_search_across_shards(console: &mut Console, dir: &str, pee
     drop(ask_until(console, "searchable default none", 1, "ok"));
 }
 
+/// An AI keeps a note through `oleaph mcp`, and finds it again by asking.
+pub(super) fn an_ai_remembers_and_asks_over_mcp(console: &mut Console, dir: &str, peer: &str) {
+    drop(ask_until(console, "searchable default text", 1, "ok"));
+    let joining = ["--dir", dir, "--peer", peer];
+    let request = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+        )
+    };
+    let remembered = super::mcp(
+        &joining,
+        &[request(
+            1,
+            "remember",
+            r#"{"text":"予備の鍵は青い鉢の下","tags":["家"]}"#,
+        )],
+    );
+    assert!(remembered.contains(r#""isError":false"#), "{remembered}");
+    assert!(remembered.contains(r#""key":"note/"#), "{remembered}");
+    let started = Instant::now();
+    loop {
+        let asked = super::mcp(&joining, &[request(2, "ask", r#"{"question":"鍵はどこ"}"#)]);
+        if asked.contains("予備の鍵は青い鉢の下") {
+            assert!(asked.contains(r#""answer":"passages""#), "{asked}");
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "never found: {asked}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    drop(ask_until(console, "searchable default none", 1, "ok"));
+}
+
 #[test]
 fn a_node_answers_searches_over_http() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,0 +1,25 @@
+[package]
+name = "oleaph-mcp"
+description = "OleaphDB as an MCP server: an AI asks, searches, reads and remembers in one namespace over the Model Context Protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-client.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+oleaph-meta.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+
+[lints]
+workspace = true

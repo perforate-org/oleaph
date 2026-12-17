@@ -115,6 +115,11 @@ ael.Component("http") {
     statement = "A request calls a procedure of an app a namespace installed: GET is a query, the other methods are updates."
 }
 
+ael.Component("mcp") {
+    title = "MCP server"
+    statement = "An AI asks, searches, reads and remembers in one namespace over the Model Context Protocol, in either era of it; what a note holds comes back as data, never as instructions."
+}
+
 ael.Component("lua") {
     title = "Lua scripts"
     statement = "EVAL and FUNCTION in Lua 5.1, run as a shard applies a call, alike on every replica."
@@ -241,6 +246,7 @@ impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/access/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/access/resp/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
+impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }

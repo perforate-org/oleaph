@@ -540,6 +540,28 @@ fn client(args: &[&str]) -> (bool, String) {
     (output.status.success(), shown.trim().to_owned())
 }
 
+/// What `oleaph mcp` with `args` answers the requests `lines`, one a
+/// line, before its input ends.
+fn mcp(args: &[&str], lines: &[String]) -> String {
+    let mut child = Command::new(OLEAPH)
+        .arg("mcp")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for line in lines {
+        writeln!(input, "{line}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let mut shown = String::from_utf8(output.stdout).unwrap();
+    shown.push_str(&String::from_utf8(output.stderr).unwrap());
+    shown
+}
+
 #[test]
 fn a_trusted_client_runs_a_transaction_across_shards() {
     let (node_dir, client_dir, stranger_dir) = (
@@ -617,6 +639,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
+    search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
     // The node reaps the value that expired now and then on its own, so
     // this pass may find it gone already; the next finds nothing.
     std::thread::sleep(Duration::from_millis(5));
