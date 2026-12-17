@@ -53,6 +53,8 @@ use oleaph_storage::{
 };
 
 mod indexing;
+#[cfg(feature = "json")]
+pub mod json;
 mod ranking;
 mod route;
 mod search;

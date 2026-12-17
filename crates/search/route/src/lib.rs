@@ -16,6 +16,7 @@
 //! can make it abstain.
 
 mod args;
+mod cards;
 
 use std::collections::BTreeSet;
 
@@ -25,7 +26,9 @@ use glev_general_router::{
 };
 use glev_student::{HybridError, frozen_hybrid};
 use oleaph_client::Routed;
-use oleaph_storage::{Access, AppName, Card, Kind};
+use oleaph_storage::{Access, AppName, Card, Digest, Kind};
+
+pub use cards::Installed;
 
 /// The highest probability of the top card at which the router still
 /// abstains: Gleaph's default for a graph it has not calibrated.
@@ -92,10 +95,12 @@ impl std::fmt::Display for Unloaded {
 
 impl std::error::Error for Unloaded {}
 
-/// Routes questions with the hybrid that ships with glev.
-#[derive(Debug, Clone, Copy)]
+/// Routes questions with the hybrid that ships with glev, among the
+/// cards of the apps installed where they are asked.
+#[derive(Debug)]
 pub struct Router {
     hybrid: glev_student::Hybrid<'static>,
+    cards: cards::Cards,
 }
 
 impl Router {
@@ -106,8 +111,35 @@ impl Router {
     /// When a model that ships with glev does not check out.
     pub fn new() -> Result<Self, Unloaded> {
         frozen_hybrid()
-            .map(|hybrid| Self { hybrid })
+            .map(|hybrid| Self {
+                hybrid,
+                cards: cards::Cards::default(),
+            })
             .map_err(Unloaded)
+    }
+
+    /// Whether it has read the cards of the version `digest` of an app:
+    /// if not, the next question it routes among them needs its body.
+    #[must_use]
+    pub fn knows(&self, digest: Digest) -> bool {
+        self.cards.knows(digest)
+    }
+
+    /// Where `question` goes, among the procedures of the apps
+    /// `installed` where it is asked: those that write are never offered.
+    #[must_use]
+    pub fn route_installed(&self, question: &str, installed: Vec<Installed>) -> Routed {
+        let offers: Vec<Offer> = installed
+            .into_iter()
+            .flat_map(|installed| {
+                let (app, cards) = self.cards.of(installed);
+                cards
+                    .iter()
+                    .map(|card| Offer::new(app.clone(), card.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.route(question, &offers)
     }
 
     /// Where `question` goes, among the procedures `offers` name: those

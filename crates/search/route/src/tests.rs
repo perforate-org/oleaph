@@ -1,8 +1,14 @@
-use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use oleaph_storage::{
+    Access, AppName, Body, Call, Calling, Card, Digest, Fuel, Interpret, Interpreted, Kind,
+    Language, Library, Need, Parameter, interpret_with,
+};
 
 use oleaph_client::Routed;
 
-use crate::{Offer, Router};
+use crate::{Installed, Offer, Router};
 
 fn app() -> AppName {
     "notes".parse().expect("a plain name")
@@ -90,4 +96,82 @@ fn no_offers_abstain() {
         router().route("find my notes about gardening", &[]),
         Routed::Abstained
     );
+}
+
+/// How many times the interpreter read the cards of each version.
+static READ: Mutex<BTreeMap<Digest, usize>> = Mutex::new(BTreeMap::new());
+
+fn reads_of(digest: Digest) -> usize {
+    READ.lock()
+        .unwrap()
+        .get(&digest)
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Says the notes app's card for the body `notes`, and cannot say any
+/// for another.
+struct Saying;
+
+impl Interpret for Saying {
+    fn interpret(
+        &self,
+        _body: Body<'_>,
+        _call: &Call,
+        _session: &mut Calling<'_, '_>,
+    ) -> Interpreted {
+        Interpreted::Failed(Vec::new())
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("no libraries".to_owned())
+    }
+
+    fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
+        if let Ok(mut read) = READ.lock() {
+            let count = read.entry(body.digest()).or_default();
+            *count = count.saturating_add(1);
+        }
+        if body.bytes() == b"notes" {
+            Ok(vec![notes_about().card])
+        } else {
+            Err("no cards".to_owned())
+        }
+    }
+}
+
+/// The notes app, installed at the version `digest`, with `body` if the
+/// router does not know its cards.
+fn installed(router: &Router, digest: Digest, body: &[u8]) -> Vec<Installed> {
+    let _given = interpret_with(Language::Wasm, Arc::new(Saying));
+    let body = (!router.knows(digest)).then(|| (body.to_vec(), Fuel::DEFAULT));
+    vec![Installed::new(app(), digest, body)]
+}
+
+#[test]
+fn the_cards_of_a_version_are_read_once() {
+    let router = router();
+    let digest = Digest::of(b"notes, once");
+    assert!(!router.knows(digest));
+    let question = "find my notes about gardening";
+    let first = router.route_installed(question, installed(&router, digest, b"notes"));
+    assert!(router.knows(digest), "read");
+    let again = router.route_installed(question, installed(&router, digest, b"notes"));
+    assert!(matches!(first, Routed::Call(_)), "{first:?}");
+    assert_eq!(first, again);
+    assert_eq!(reads_of(digest), 1);
+}
+
+#[test]
+fn cards_that_could_not_be_read_are_read_again() {
+    let router = router();
+    let digest = Digest::of(b"notes, at last");
+    let question = "find my notes about gardening";
+    let unsaid = router.route_installed(question, installed(&router, digest, b"nothing"));
+    assert_eq!(unsaid, Routed::Abstained, "no cards");
+    assert!(!router.knows(digest), "not kept");
+    assert_eq!(reads_of(digest), 1);
+    let said = router.route_installed(question, installed(&router, digest, b"notes"));
+    assert!(matches!(said, Routed::Call(_)), "{said:?}");
+    assert_eq!(reads_of(digest), 2, "read again");
 }
