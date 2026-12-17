@@ -16,9 +16,11 @@ use crate::error::{Error, Result};
 
 mod destinations;
 mod searchable;
+mod settings;
 
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use searchable::{BadSearchable, Searchable};
+pub(crate) use settings::Settings;
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -145,7 +147,7 @@ const APPS: u8 = 1;
 
 impl Writers {
     /// Appends its tag.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Anyone => ANYONE,
             Self::Apps => APPS,
@@ -153,7 +155,7 @@ impl Writers {
     }
 
     /// Reads what [`Writers::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ANYONE => Ok(Self::Anyone),
             APPS => Ok(Self::Apps),
@@ -189,12 +191,12 @@ impl Fuel {
     }
 
     /// Appends it, 8 bytes little-endian.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.0.to_le_bytes());
     }
 
     /// Reads what [`Fuel::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self(reader.read()?))
     }
 }

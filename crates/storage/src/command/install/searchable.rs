@@ -57,7 +57,7 @@ const TEXT: u8 = 1;
 
 impl Searchable {
     /// Appends its tag.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    pub(super) fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Not => NOT,
             Self::Text => TEXT,
@@ -65,7 +65,7 @@ impl Searchable {
     }
 
     /// Reads what [`Searchable::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             NOT => Ok(Self::Not),
             TEXT => Ok(Self::Text),
