@@ -28,6 +28,7 @@ use oleaph_crypto::{Signature, SigningKey};
 
 use self::freight::Freight;
 use self::rest::Drain;
+use self::spread::Spread;
 use self::witnesses::Witnesses;
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
@@ -46,6 +47,7 @@ mod handover;
 mod journal;
 mod propose;
 mod rest;
+mod spread;
 mod witnesses;
 
 pub use self::handover::Handover;
@@ -551,6 +553,8 @@ pub struct Core {
     brief: BTreeSet<Round>,
     /// The rounds up to this one it has waited briefly after.
     hurried: Round,
+    /// How long it waits for a round's last leaders.
+    spread: Spread,
     /// The last time it held a command that did not commit.
     busy: Time,
     /// The first round with a slot it has not given the decision of,
@@ -610,6 +614,7 @@ impl Core {
             lapsed: BTreeSet::new(),
             brief: BTreeSet::new(),
             hurried: Round::FIRST,
+            spread: Spread::default(),
             busy: Time::ZERO,
             open: (Round::new(1), 0),
             ledger,
@@ -1055,10 +1060,11 @@ impl Core {
 
     /// Notes the block `id`, which the DAG took in.
     fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
-        let _first = self
-            .first
-            .entry((header.round(), header.author()))
-            .or_insert(id);
+        let slot = (header.round(), header.author());
+        if !self.first.contains_key(&slot) {
+            self.spread.came(header.round(), self.now);
+        }
+        let _first = self.first.entry(slot).or_insert(id);
         // Its own block, which it kept or which a member sent it back:
         // it makes no other of that round.
         if header.author() == self.config.node && header.round() > self.round() {
@@ -1075,8 +1081,8 @@ impl Core {
     }
 
     /// Whether it need wait no more for the leaders of `round`: it holds
-    /// a block of each, or has waited long enough; or how briefly it
-    /// waits yet, holding one's.
+    /// a block of each, or has waited long enough, or holds one's and
+    /// waits only briefly; or how briefly it waits yet.
     fn led(&self, round: Round) -> Led {
         let rota = &self.config.rota;
         let leaders = rota
@@ -1084,6 +1090,7 @@ impl Core {
             .filter_map(|rank| rota.leader(Slot::new(round, rank)));
         let (held, lacked): (Vec<NodeId>, Vec<NodeId>) =
             leaders.partition(|leader| self.first.contains_key(&(round, *leader)));
+
         if round == Round::FIRST
             || self.expired >= round
             || self.hurried >= round
@@ -1092,9 +1099,28 @@ impl Core {
             return Led::Yes;
         }
         match self.config.cadence.grace {
+            // A leader with no block of the rounds just before is not
+            // waited for briefly: it is down, or too far behind.
+            Some(_)
+                if !held.is_empty()
+                    && !lacked.iter().any(|leader| self.made_before(round, *leader)) =>
+            {
+                Led::Yes
+            }
             Some(grace) if !held.is_empty() => Led::After(grace),
             _ => Led::No,
         }
+    }
+
+    /// Whether it holds a block of `leader` of one of the two rounds
+    /// before `round`.
+    fn made_before(&self, round: Round, leader: NodeId) -> bool {
+        let before = round.before();
+        let earlier = before.and_then(Round::before);
+        [before, earlier]
+            .into_iter()
+            .flatten()
+            .any(|of| self.first.contains_key(&(of, leader)))
     }
 
     /// Whether it holds no command, and no block it holds waits to
@@ -1192,7 +1218,8 @@ impl Core {
             };
             match self.led(before) {
                 Led::Yes => {}
-                Led::After(grace) => {
+                Led::After(least) => {
+                    let grace = self.spread.wait(before, self.now, least);
                     self.wait_briefly(before, grace, step);
                     return;
                 }

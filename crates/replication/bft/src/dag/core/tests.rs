@@ -1732,6 +1732,49 @@ fn a_member_waits_for_the_last_leaders_briefly_once_one_came() {
     assert_eq!(unled.timer().unwrap().patience(), Patience::Leaders);
 }
 
+/// A member led by all that waits 3 ns at least for the last leaders,
+/// and holds no block back.
+fn quick(node: u64) -> Config {
+    let brief = Duration::from_nanos(3);
+    let cadence = Cadence::new(brief, Duration::ZERO, Duration::ZERO);
+    config(node).led_by_all().paced(cadence)
+}
+
+#[test]
+fn a_wait_for_the_last_leaders_stretches_as_they_come_late() {
+    // Each step on the network takes a nanosecond: leaders' blocks come
+    // tens of steps apart.
+    let mut network = Network::of(CALM, &[], quick);
+    network.run(20);
+    let briefs: Vec<Duration> = network.seats[0]
+        .waits
+        .iter()
+        .filter_map(|one| match one.patience() {
+            Patience::Brief(brief) => Some(brief),
+            Patience::Leaders => None,
+        })
+        .collect();
+    assert_eq!(briefs.first(), Some(&Duration::from_nanos(3)), "at first");
+    assert!(
+        briefs.iter().any(|brief| *brief > Duration::from_nanos(3)),
+        "{briefs:?}"
+    );
+}
+
+#[test]
+fn a_member_waits_briefly_for_no_leader_that_made_no_block_of_late() {
+    // Member 1 is silent, and leads every round with the others.
+    let mut network = Network::of(CALM, &[1], quick);
+    network.run(10);
+    let waits = &network.seats[0].waits;
+    let rounds: BTreeSet<u64> = waits.iter().map(|one| one.round().get()).collect();
+    assert!(
+        rounds.iter().all(|round| *round <= 2),
+        "it waits for it in the first rounds alone: {rounds:?}"
+    );
+    assert!(network.seats[0].core.round() > Round::new(5), "it goes on");
+}
+
 #[test]
 fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
     let held = |member: &mut Core| {
