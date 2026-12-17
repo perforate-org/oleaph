@@ -12,7 +12,7 @@
 //! that could name them go.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Bound;
 
 use crate::merkle::bits::{Position, Side, side, split};
@@ -68,7 +68,7 @@ pub struct Tree {
     kept: Generation,
     /// Nodes a seal names that writes replaced since, with the
     /// generation that replaced each: the seals before it name them.
-    retired: Vec<(Generation, Index)>,
+    retired: VecDeque<(Generation, Index)>,
 }
 
 /// What a tree held when it was sealed: read it with [`Tree::witness_at`]
@@ -99,7 +99,7 @@ impl Tree {
             len: 0,
             generation: 0,
             kept: 0,
-            retired: Vec::new(),
+            retired: VecDeque::new(),
         }
     }
 
@@ -119,13 +119,11 @@ impl Tree {
     /// made again.
     pub fn release(&mut self, sealed: &Sealed) {
         self.kept = self.kept.max(sealed.generation);
-        let kept = self.kept;
-        let (free, retired) = std::mem::take(&mut self.retired)
-            .into_iter()
-            .partition(|(replaced, _)| *replaced <= kept);
-        self.retired = retired;
-        let free: Vec<(Generation, Index)> = free;
-        for (_, index) in free {
+        // Nodes retire in the order of the generations that replace them.
+        while let Some(&(replaced, index)) = self.retired.front()
+            && replaced <= self.kept
+        {
+            let _freed = self.retired.pop_front();
             self.vacate(index);
         }
     }
@@ -329,7 +327,7 @@ impl Tree {
             return Some(index);
         }
         let copy = node.clone();
-        self.retired.push((self.generation, index));
+        self.retired.push_back((self.generation, index));
         Some(self.put(copy))
     }
 
@@ -476,7 +474,7 @@ impl Tree {
             .and_then(Option::as_ref)
             .is_some_and(|(made, _)| *made != self.generation);
         if sealed {
-            self.retired.push((self.generation, index));
+            self.retired.push_back((self.generation, index));
         } else {
             self.vacate(index);
         }
