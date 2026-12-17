@@ -75,6 +75,24 @@ fn moment_label(version: Version) -> Vec<u8> {
     [&[MOMENT][..], &version.get().to_be_bytes()].concat()
 }
 
+/// The moments a proof of version `at` shows: from the last one made at
+/// or before `at` (or the first version, if none was) to `at`, with the
+/// labels of both ends.
+fn clock_span(kv: &KvState, at: Version) -> (Version, Vec<u8>, Vec<u8>) {
+    let from = kv
+        .moments()
+        .take_while(|&(version, _)| version <= at)
+        .last()
+        .map_or(Version::ZERO, |(version, _)| version);
+    (from, moment_label(from), moment_label(at))
+}
+
+/// What the leaf of the moment labelled `label` holds in `kv`.
+fn marked(kv: &KvState, label: &[u8]) -> Option<Vec<u8>> {
+    let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
+    Some(moment_content(kv.moment_of(version)?))
+}
+
 /// The label of the receipt of ingress `id` in the tree.
 fn receipt_label(id: IngressId) -> Vec<u8> {
     [&[RECEIPT][..], id.as_bytes()].concat()
@@ -436,21 +454,12 @@ impl StateTree {
             Some(versions_content(versions.as_of(then)?.as_ref()))
         };
         let shown = self.show_back(sealed, range, content)?;
-        let from = kv
-            .moments()
-            .take_while(|&(version, _)| version <= at)
-            .last()
-            .map_or(Version::ZERO, |(version, _)| version);
-        let (first, last) = (moment_label(from), moment_label(at));
-        let marked = |label: &[u8]| {
-            let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
-            Some(moment_content(kv.moment_of(version)?))
-        };
+        let (from, first, last) = clock_span(kv, at);
         let moments = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        let clock = self.show_back(sealed, moments, marked)?;
+        let clock = self.show_back(sealed, moments, |label| marked(kv, label))?;
         Some(Proof {
             summary: summary.clone(),
             tree: sealed.root(),
@@ -591,21 +600,12 @@ impl StateTree {
             ),
             content,
         );
-        let from = kv
-            .moments()
-            .take_while(|&(version, _)| version <= at)
-            .last()
-            .map_or(Version::ZERO, |(version, _)| version);
-        let (first, last) = (moment_label(from), moment_label(at));
-        let marked = |label: &[u8]| {
-            let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
-            Some(moment_content(kv.moment_of(version)?))
-        };
+        let (from, first, last) = clock_span(kv, at);
         let range = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        proof.clock = Some((from, self.show(range, marked)));
+        proof.clock = Some((from, self.show(range, |label| marked(kv, label))));
         proof
     }
 
