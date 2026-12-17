@@ -231,3 +231,6 @@ impl<'shards, S: Shards> Db<'shards, S> {
         Ok(decided?)
     }
 }
+
+#[cfg(test)]
+mod tests;

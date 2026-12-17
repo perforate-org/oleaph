@@ -1,0 +1,63 @@
+use futures_util::FutureExt as _;
+use oleaph_client::{Call, Hit, Reply, Shards};
+use oleaph_meta::Assurance;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{Deadline, TxnId};
+
+use super::Db;
+
+/// One shard of the default namespace, whose leader finds one passage of
+/// what it is asked, scored by how many hits it was asked for.
+struct Found;
+
+impl Shards for Found {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        Some(ShardId::FIRST)
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        Some(Assurance::Cft)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        Vec::new()
+    }
+
+    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        let Call::Search(search) = call else {
+            return None;
+        };
+        let hit = Hit::new(
+            b"tea".to_vec(),
+            0,
+            search.query().to_owned(),
+            u64::from(search.most()),
+        );
+        Some(Reply::Found(
+            Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST),
+            vec![hit],
+        ))
+    }
+
+    fn now(&self) -> Deadline {
+        Deadline::new(0)
+    }
+
+    fn next_txn(&self) -> TxnId {
+        TxnId::new(1)
+    }
+}
+
+#[test]
+fn a_search_finds_what_the_shards_found() {
+    let found = Db::new(&Found)
+        .search(NamespaceId::DEFAULT, "green tea", 3)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        found,
+        vec![Hit::new(b"tea".to_vec(), 0, "green tea".to_owned(), 3)],
+        "the query and the limit asked for"
+    );
+}
