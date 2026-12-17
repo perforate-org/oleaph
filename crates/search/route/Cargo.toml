@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-route"
+description = "Routes a question asked in words to the procedure of a namespace whose card answers it, with its arguments taken from the question"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+glev-general-router.workspace = true
+glev-student.workspace = true
+oleaph-client.workspace = true
+oleaph-storage.workspace = true
+
+[lints]
+workspace = true

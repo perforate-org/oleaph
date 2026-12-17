@@ -230,6 +230,7 @@ impl Error {
             | Reply::Ranked(_)
             | Reply::Indexed(_)
             | Reply::Found(..)
+            | Reply::Routed(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

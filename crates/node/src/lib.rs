@@ -98,6 +98,9 @@ pub enum NodeError {
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
+    /// The models that route questions did not load.
+    #[error(transparent)]
+    Router(#[from] oleaph_route::Unloaded),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -264,6 +267,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut flushes = namespace::Flushes::default();
     let indexes = index::Indexes::new(encoder(&settings)?);
     server.search_with(&indexes);
+    server.route_with(oleaph_route::Router::new()?);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     // The console reads no line while it waits for a chore's round.
@@ -433,6 +437,33 @@ impl Serving {
     /// Has `indexes` answer the searches clients ask of this node.
     fn search_with(&self, indexes: &index::Indexes) {
         self.server.search_with(Arc::new(indexes.clone()));
+    }
+
+    /// Has `router` route the questions clients ask of this node.
+    fn route_with(&self, router: oleaph_route::Router) {
+        self.server.route_with(Arc::new(Routes(router)));
+    }
+}
+
+/// Routes the questions clients ask of this node among the procedures
+/// of the apps installed on the replica's shard.
+#[derive(Debug)]
+struct Routes(oleaph_route::Router);
+
+impl oleaph_net::Routing for Routes {
+    fn route(&self, replica: &oleaph_net::Replica, question: &str) -> oleaph_client::Routed {
+        let installed = replica.read_local(|state| {
+            let kv = state.kv();
+            kv.apps()
+                .map(|(app, digest)| {
+                    let body = (!self.0.knows(digest))
+                        .then(|| kv.procedure(digest).map(|body| (body.to_vec(), kv.fuel())))
+                        .flatten();
+                    oleaph_route::Installed::new(app.clone(), digest, body)
+                })
+                .collect()
+        });
+        self.0.route_installed(question, installed)
     }
 }
 

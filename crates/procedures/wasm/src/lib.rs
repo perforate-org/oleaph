@@ -17,6 +17,7 @@
 //! stops at each host call; the caller serves the call on the session and
 //! resumes it.
 
+mod cards;
 mod components;
 mod host;
 mod limits;
@@ -30,7 +31,7 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use oleaph_storage::{Body, Call, Calling, Interpret, Interpreted, Library};
+use oleaph_storage::{Body, Call, Calling, Card, Deadline, Interpret, Interpreted, Library};
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
@@ -75,6 +76,34 @@ impl Wasm {
             engine,
             limits,
         })
+    }
+
+    /// The cards `body` gives of its procedures, read within its fuel.
+    fn cards(&self, body: Body<'_>) -> Result<Vec<Card>, Refused> {
+        let procedures = self
+            .components
+            .get(body.digest(), body.bytes())
+            .map_err(|_| Refused::NotAComponent)?;
+        let _slot = self.slots.take();
+        // Its cards depend on no moment and no key: a body that asks the
+        // host for one while it says them stalls.
+        let mut store = Store::new(
+            &self.engine,
+            Host::new(Mailbox::default(), Deadline::new(0), &self.limits),
+        );
+        store.limiter(Host::limits);
+        store
+            .set_fuel(body.fuel().get())
+            .map_err(|_| Refused::Unmetered)?;
+        let saying = async {
+            let instance = procedures.instantiate_async(&mut store).await?;
+            instance.call_catalog(&mut store).await
+        };
+        match pin!(saying).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(cards)) => Ok(cards.into_iter().map(cards::card).collect()),
+            Poll::Ready(Err(_)) => Err(Refused::Unsaid),
+            Poll::Pending => Err(Refused::Stalled),
+        }
     }
 
     /// Runs the procedure `name` of `body`, as `call` asks, on `session`.
@@ -130,6 +159,11 @@ impl Interpret for Wasm {
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("ERR Wasm components hold procedures, not Lua libraries".to_owned())
     }
+
+    fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
+        self.cards(body)
+            .map_err(|refused| refused.says().to_owned())
+    }
 }
 
 /// What a call came to.
@@ -159,6 +193,8 @@ enum Refused {
     Stalled,
     /// The shard could not read a key: the call fails as a whole.
     Unread,
+    /// The component trapped, or ran out of fuel, as it said its cards.
+    Unsaid,
 }
 
 impl Refused {
@@ -171,6 +207,7 @@ impl Refused {
             Self::Unmetered => "ERR the call could not be given its fuel",
             Self::Stalled => "ERR the procedure waited on nothing",
             Self::Unread => "ERR the shard could not read a key",
+            Self::Unsaid => "ERR the component could not say its procedures' cards",
         }
     }
 }

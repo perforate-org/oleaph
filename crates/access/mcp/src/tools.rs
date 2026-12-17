@@ -4,7 +4,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Answered, Direct, Hit, MOST_HITS, Search, Shards};
+use oleaph_client::{Direct, MOST_HITS, Search, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::WriteBatch;
 use serde_json::{Map, Value, json};
@@ -183,7 +183,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
             direct
                 .ask(namespace, question)
                 .await
-                .map(|answered| answer(&answered))
+                .map(|answered| oleaph_client::json::answered(&answered))
         }
         Tool::Search => {
             let Some(query) = text("query") else {
@@ -198,7 +198,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
             direct
                 .search(namespace, &search)
                 .await
-                .map(|hits| json!({ "passages": passages(&hits) }))
+                .map(|hits| json!({ "passages": oleaph_client::json::hits(&hits) }))
         }
         Tool::Get => {
             let Some(key) = text("key") else {
@@ -240,26 +240,6 @@ fn result(found: &Value, is_error: IsError) -> Map<String, Value> {
         "structuredContent": found,
         "isError": is_error == IsError::Yes,
     }))
-}
-
-/// What `ask` answers: how the question was answered, and with what.
-fn answer(answered: &Answered) -> Value {
-    match answered {
-        Answered::Passages(hits) => json!({ "answer": "passages", "passages": passages(hits) }),
-    }
-}
-
-fn passages(hits: &[Hit]) -> Vec<Value> {
-    hits.iter()
-        .map(|hit| {
-            json!({
-                "key": String::from_utf8_lossy(hit.key()),
-                "passage": hit.passage(),
-                "text": hit.text(),
-                "score": hit.score(),
-            })
-        })
-        .collect()
 }
 
 /// A note to remember.

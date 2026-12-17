@@ -53,9 +53,10 @@ mod version;
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Access, Body, Call, Callee, Calling, Digest, Interpret, Kept, Language, Target, Unread,
-    Unregistered, interpret_with, register,
+    Body, Call, Callee, Calling, Digest, Interpret, Kept, Language, Target, Uncatalogued, Unread,
+    Unregistered, catalog, interpret_with, register,
 };
+pub use command::card::{Access, Card, Kind, Need, Parameter};
 pub use command::install::{
     AppName, BadAppName, BadDestination, BadFuel, BadSearchable, BadWriters, Destination,
     Destinations, Fuel, Install, Searchable, Writers, is_label,

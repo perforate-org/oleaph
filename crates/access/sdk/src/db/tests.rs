@@ -1,13 +1,14 @@
 use futures_util::FutureExt as _;
-use oleaph_client::{ASKED_PASSAGES, Answered, Call, Hit, Reply, Shards};
+use oleaph_client::{ASKED_PASSAGES, Answered, Call, Hit, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Deadline, TxnId};
 
 use super::Db;
 
-/// One shard of the default namespace, whose leader finds one passage of
-/// what it is asked, scored by how many hits it was asked for.
+/// One shard of the default namespace, whose leader routes no question
+/// and finds one passage of what it is asked, scored by how many hits it
+/// was asked for.
 struct Found;
 
 impl Shards for Found {
@@ -23,9 +24,15 @@ impl Shards for Found {
         Vec::new()
     }
 
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the database makes no other call of it"
+    )]
     async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
-        let Call::Search(search) = call else {
-            return None;
+        let search = match call {
+            Call::Search(search) => search,
+            Call::Route(_) => return Some(Reply::Routed(Routed::Abstained)),
+            _ => return None,
         };
         let hit = Hit::new(
             b"tea".to_vec(),

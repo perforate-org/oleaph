@@ -30,7 +30,7 @@ use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply,
-    Search,
+    Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -329,14 +329,34 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(hits)
     }
 
-    /// The answer to `question` from what `namespace` holds. For now a
-    /// search answers every question: [`Answered::Passages`], the
+    /// The answer to `question` from what `namespace` holds. On a crash
+    /// fault tolerant namespace the leader of its first shard routes it
+    /// first, among the procedures its apps say they have: to one that
+    /// only reads, whose reply answers it ([`Answered::Called`]), or that
+    /// needs more from the asker ([`Answered::NeedsInput`]). The call runs
+    /// as any call of the app, checked as one. Otherwise, or when no
+    /// procedure answers it, a search does: [`Answered::Passages`], the
     /// [`ASKED_PASSAGES`] best.
     ///
     /// # Errors
     ///
-    /// As [`Direct::search`].
+    /// As [`Direct::search`] and [`Direct::run_call`].
     pub async fn ask(self, namespace: NamespaceId, question: &str) -> Result<Answered, Error> {
+        if self.shards.assurance(namespace) == Some(Assurance::Cft) {
+            let first = self.locate(namespace, &[])?;
+            let reply = self.call(first, Call::Route(question.to_owned())).await?;
+            let Reply::Routed(routed) = reply else {
+                return Err(Error::of(reply));
+            };
+            match routed {
+                Routed::Call(chosen) => {
+                    let called = self.run_call(namespace, &chosen.call()).await?;
+                    return Ok(Answered::Called(chosen, called));
+                }
+                Routed::NeedsInput(asking) => return Ok(Answered::NeedsInput(asking)),
+                Routed::Abstained => {}
+            }
+        }
         let search = Search::new(question, ASKED_PASSAGES);
         Ok(Answered::Passages(self.search(namespace, &search).await?))
     }

@@ -2,8 +2,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Access, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, KvState, Language,
-    Outcome, Version, interpret_with,
+    Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
+    Language, Need, Outcome, Parameter, Uncatalogued, Version, catalog, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -420,4 +420,74 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         "a query may not call out"
     );
     assert_eq!(state.outbox().count(), 0);
+}
+
+#[test]
+fn a_component_says_its_procedures_cards() {
+    interpreting();
+    let body = Body::new(Digest::of(GUEST), GUEST, Fuel::DEFAULT);
+    let cards = catalog(Language::Wasm, body).unwrap();
+    let summary: Vec<_> = cards
+        .iter()
+        .map(|card| {
+            let parameters: Vec<_> = card
+                .parameters()
+                .iter()
+                .map(|parameter| (parameter.name(), parameter.kind(), parameter.need()))
+                .collect();
+            (card.name(), card.access(), parameters, card.results())
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "left",
+                Access::Read,
+                vec![("player", Kind::Text, Need::Required)],
+                ["stamina".to_owned()].as_slice()
+            ),
+            (
+                "stamina",
+                Access::Write,
+                vec![
+                    ("player", Kind::Text, Need::Required),
+                    ("cost", Kind::Integer, Need::Optional),
+                    ("note", Kind::Text, Need::Optional),
+                ],
+                ["stamina".to_owned()].as_slice()
+            ),
+        ]
+    );
+    let left = cards.first().unwrap();
+    assert_eq!(left.description(), "How much stamina a player has left.");
+    assert_eq!(
+        left.parameters().first().map(Parameter::description),
+        Some("the player's name")
+    );
+    let stamina: oleaph_data::Map<String, i64> = oleaph_data::Map::named("stamina");
+    assert_eq!(
+        left.prefixes(),
+        [stamina.prefix().to_vec()],
+        "the typed map's prefix"
+    );
+}
+
+#[test]
+fn what_is_no_component_or_stalls_says_no_cards() {
+    interpreting();
+    let nothing = Body::new(Digest::of(b"nothing"), b"nothing", Fuel::DEFAULT);
+    assert_eq!(
+        catalog(Language::Wasm, nothing),
+        Err(Uncatalogued::Unread(
+            "ERR the body is not a component of oleaph:db procedures".to_owned()
+        ))
+    );
+    let starved = Body::new(Digest::of(GUEST), GUEST, Fuel::new(10));
+    assert_eq!(
+        catalog(Language::Wasm, starved),
+        Err(Uncatalogued::Unread(
+            "ERR the component could not say its procedures' cards".to_owned()
+        ))
+    );
 }

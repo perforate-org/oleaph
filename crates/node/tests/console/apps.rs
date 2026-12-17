@@ -47,6 +47,25 @@ pub(super) fn http_until(
     response
 }
 
+/// A question asked over HTTP goes to the procedure of the shop whose
+/// card answers it, which needs the player the question did not name in
+/// a form the router reads.
+fn a_question_goes_to_the_procedure_that_answers_it(addr: &str) {
+    let asked = http(
+        addr,
+        "POST",
+        "/default/_ask",
+        "how much stamina does a player have left?",
+    );
+    assert!(asked.starts_with("HTTP/1.1 200 "), "{asked}");
+    assert!(
+        asked.ends_with(
+            r#"{"answer":"needs_input","app":"shop","missing":["player"],"procedure":"left"}"#
+        ),
+        "{asked}"
+    );
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -91,6 +110,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(!query.ends_with("\r\n\r\nw"), "but writes nothing: {query}");
     let missing = http(addr, "GET", "/default/cart/echo", "");
     assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
+    a_question_goes_to_the_procedure_that_answers_it(addr);
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),

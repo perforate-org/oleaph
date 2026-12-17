@@ -140,6 +140,11 @@ ael.Component("index") {
     statement = "Derived data outside consensus: each replica indexes the values it applied, in version order up to a watermark, as passages searched by BM25 and by embedding together."
 }
 
+ael.Component("route") {
+    title = "Routing a question"
+    statement = "A question in words goes to the procedure that only reads whose card glev's routing hybrid ranks first, with arguments taken from the question, or to none, when search answers it. A route grants nothing: the call is checked as any call of the app."
+}
+
 ael.Component("procedure") {
     title = "Procedures in Rust"
     statement = "Write Wasm procedures with the typed maps clients use: queries read, updates also write, and the component exports one entry."
@@ -251,6 +256,7 @@ impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")]
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
+impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }

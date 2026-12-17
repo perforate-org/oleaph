@@ -82,6 +82,57 @@ interface outcalls {
   send: func(request: request) -> result<_, refusal>;
 }
 
+/// What a component says of its procedures, so that a reader who asks a
+/// question in words can be answered by calling one: the database picks
+/// a procedure by what its card says and fills its arguments from the
+/// question.
+interface cards {
+  /// What an argument holds, as its bytes spell it.
+  enum kind {
+    /// UTF-8 text.
+    text,
+    /// A signed 64-bit integer in decimal.
+    integer,
+    /// `true` or `false`.
+    boolean,
+    /// Bytes as they are.
+    bytes,
+  }
+
+  /// One argument of a procedure, in the order the procedure takes them.
+  record parameter {
+    name: string,
+    /// What it means, in words a reader would use.
+    description: string,
+    kind: kind,
+    /// Whether a call must give it: an argument after one that is not
+    /// required is not required either.
+    required: bool,
+  }
+
+  /// Whether a procedure only reads.
+  enum access {
+    /// It only reads: a question may call it.
+    query,
+    /// It writes: only a call that means to may.
+    update,
+  }
+
+  /// One procedure, as a reader picks it.
+  record card {
+    /// The procedure's name, as a call names it.
+    name: string,
+    /// What it does, in words a reader would use.
+    description: string,
+    access: access,
+    /// The prefixes of the keys it reaches, which a call of it declares.
+    prefixes: list<list<u8>>,
+    parameters: list<parameter>,
+    /// The names of what its reply holds.
+    results: list<string>,
+  }
+}
+
 /// A component of procedures: each call runs one in a new instance, on
 /// every replica of the shard alike, so it keeps nothing between calls
 /// but what it writes.
@@ -89,9 +140,13 @@ world procedures {
   import keys;
   import clock;
   import outcalls;
+  use cards.{card};
 
   /// Runs the procedure `name` with the prefixes it declares and its
   /// arguments: its reply, or why it failed, and then none of its
   /// writes apply.
   export call: func(name: string, prefixes: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
+  /// The cards of the procedures a reader may pick: none if it names
+  /// none.
+  export catalog: func() -> list<card>;
 }

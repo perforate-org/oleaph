@@ -20,6 +20,9 @@ bft = [
     "dep:oleaph-crypto",
     "oleaph-meta/bft",
 ]
+# Answers to questions as JSON, one form for every entry point that
+# speaks it (HTTP, MCP).
+json = ["dep:serde_json"]
 
 [dependencies]
 futures-channel = { workspace = true, optional = true }
@@ -32,6 +35,7 @@ oleaph-meta.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]

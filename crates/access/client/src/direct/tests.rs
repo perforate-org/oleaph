@@ -17,8 +17,8 @@ use parking_lot::Mutex;
 
 use super::{Direct, MOST_PAUSE, Next, TRIES};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Call, Hit, Indexed, Indexing, Order, Place, Ranked, Ranking,
-    Reply, Search,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
+    Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1084,11 +1084,107 @@ fn a_search_a_shard_cannot_answer_fails() {
 }
 
 #[test]
-fn a_question_is_answered_with_the_passages_a_search_finds() {
-    let shards = Scripted::new([Reply::Found(
+fn a_question_no_procedure_answers_is_answered_with_the_passages_a_search_finds() {
+    let shards = Scripted::new([
+        Reply::Routed(Routed::Abstained),
+        Reply::Found(
+            stretch(1, b"", oleaph_storage::End::Unbounded),
+            vec![hit("tea", 2)],
+        ),
+    ]);
+    let answered = Direct::new(&shards)
+        .ask(NamespaceId::DEFAULT, "how is tea made?")
+        .now_or_never()
+        .unwrap();
+    assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
+    assert_eq!(
+        *shards.calls.lock(),
+        vec![
+            Call::Route("how is tea made?".to_owned()),
+            Call::Search(Search::new("how is tea made?", ASKED_PASSAGES))
+        ],
+        "a route, then a search of the question"
+    );
+}
+
+/// The call of the notes app's `about` a question was routed to.
+fn about_tea() -> Chosen {
+    Chosen::new(
+        "notes".parse().unwrap(),
+        "about".to_owned(),
+        vec![b"note/".to_vec()],
+        vec![b"tea".to_vec()],
+    )
+}
+
+#[test]
+fn a_question_a_procedure_answers_is_answered_with_its_reply() {
+    let shards = Scripted::new([
+        Reply::Routed(Routed::Call(about_tea())),
+        Reply::Applied(Outcome::Called {
+            at: Version::new(5),
+            reply: Interpreted::Replied(b"green".to_vec()),
+        }),
+    ]);
+    let answered = Direct::new(&shards)
+        .ask(NamespaceId::DEFAULT, "what did I note about tea?")
+        .now_or_never()
+        .unwrap();
+    assert_eq!(
+        answered,
+        Ok(Answered::Called(
+            about_tea(),
+            Interpreted::Replied(b"green".to_vec())
+        ))
+    );
+    let calls = shards.calls.lock().clone();
+    assert_eq!(
+        calls,
+        vec![
+            Call::Route("what did I note about tea?".to_owned()),
+            Call::Propose(Command::Call(about_tea().call()))
+        ],
+        "a route, then the call as any call of the app"
+    );
+    let Some(Call::Propose(Command::Call(call))) = calls.get(1) else {
+        panic!("a call");
+    };
+    assert_eq!(call.access(), oleaph_storage::Access::Read, "it only reads");
+}
+
+#[test]
+fn a_question_that_leaves_out_an_argument_asks_for_it() {
+    let asking = Asking::new(
+        "notes".parse().unwrap(),
+        "about".to_owned(),
+        vec!["topic".to_owned()],
+    );
+    let shards = Scripted::new([Reply::Routed(Routed::NeedsInput(asking.clone()))]);
+    let answered = Direct::new(&shards)
+        .ask(NamespaceId::DEFAULT, "what did I note?")
+        .now_or_never()
+        .unwrap();
+    assert_eq!(answered, Ok(Answered::NeedsInput(asking)));
+    assert_eq!(shards.calls.lock().len(), 1, "no call, no search");
+}
+
+#[test]
+fn a_question_a_node_cannot_route_fails() {
+    let shards = Scripted::new([Reply::NoReplica]);
+    let answered = Direct::new(&shards)
+        .ask(NamespaceId::DEFAULT, "how is tea made?")
+        .now_or_never()
+        .unwrap();
+    assert!(answered.is_err(), "{answered:?}");
+}
+
+#[test]
+fn a_byzantine_fault_tolerant_namespace_answers_a_question_with_a_search() {
+    let mut shards = Scripted::new([Reply::Found(
         stretch(1, b"", oleaph_storage::End::Unbounded),
         vec![hit("tea", 2)],
     )]);
+    shards.assurance = Some(Assurance::Bft);
     let answered = Direct::new(&shards)
         .ask(NamespaceId::DEFAULT, "how is tea made?")
         .now_or_never()
@@ -1100,6 +1196,6 @@ fn a_question_is_answered_with_the_passages_a_search_finds() {
             "how is tea made?",
             ASKED_PASSAGES
         ))],
-        "a search of the question"
+        "no route: its shards run no procedures"
     );
 }
