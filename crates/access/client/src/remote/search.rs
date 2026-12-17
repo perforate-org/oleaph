@@ -7,8 +7,9 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use oleaph_shard::Shard;
+use oleaph_storage::Interpreted;
 
-use super::{FOUND, SEARCH, put_count};
+use super::{Asking, Chosen, FOUND, SEARCH, put_count};
 
 /// The most hits a [`Search`] asks one shard for.
 pub const MOST_HITS: u16 = 100;
@@ -78,6 +79,13 @@ pub enum Answered {
     /// from: the caller (a person or their model) writes the answer, and
     /// each passage says where it came from.
     Passages(Vec<Hit>),
+    /// What the procedure that answers it replied, when a call that only
+    /// reads did: which call it was, and the reply in its interpreter's
+    /// form.
+    Called(Chosen, Interpreted),
+    /// The procedure that answers it, which needs arguments the question
+    /// left out: the caller asks the person for them.
+    NeedsInput(Asking),
 }
 
 /// A passage a [`Search`] found: of which document, which of its

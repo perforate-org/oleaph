@@ -69,6 +69,7 @@ pub(crate) fn answer(
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
         | Call::Search(_)
+        | Call::Route(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)

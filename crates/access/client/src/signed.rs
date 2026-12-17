@@ -288,6 +288,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
         | Call::Search(_)
+        | Call::Route(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }

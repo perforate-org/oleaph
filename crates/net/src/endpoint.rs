@@ -20,6 +20,7 @@ use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
+use crate::route::Routing;
 use crate::search::Searching;
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
@@ -160,6 +161,7 @@ impl Endpoint {
             quic,
             hearing: Arc::default(),
             searching: Arc::default(),
+            routing: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
         };
@@ -193,6 +195,12 @@ impl Server {
     /// Until it does, and after the first, a search finds no index here.
     pub fn search_with(&self, searching: Arc<dyn Searching>) {
         let _taken = self.serving.searching.set(searching);
+    }
+
+    /// Has `routing` route the questions clients ask of this node. Until
+    /// it does, and after the first, every question goes to search.
+    pub fn route_with(&self, routing: Arc<dyn Routing>) {
+        let _taken = self.serving.routing.set(routing);
     }
 
     /// A way to reach the nodes that answers what is asked of `me`, the
@@ -243,6 +251,8 @@ struct Serving {
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     /// What answers searches, once set.
     searching: Arc<OnceLock<Arc<dyn Searching>>>,
+    /// What routes questions, once set.
+    routing: Arc<OnceLock<Arc<dyn Routing>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
 }
@@ -499,6 +509,9 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
+        Request::Shard(shard, oleaph_client::Call::Route(question)) => {
+            routed(shard, question, serving).await
+        }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {
                 if let Some(reach) = call.reads() {
@@ -538,6 +551,23 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
         Ok(Some(hits)) => Reply::Found(held, hits),
         Ok(None) => Reply::NoReplica,
         Err(error) => Reply::Failed(format!("the search failed: {error}")),
+    }
+}
+
+/// The answer to [`oleaph_client::Call::Route`] on `shard`: where the
+/// question goes among the procedures of the apps installed on this
+/// node's replica of it, routed off the runtime's threads, as reading
+/// the question takes a while. A node that routes nothing abstains.
+async fn routed(shard: ShardId, question: String, serving: &Serving) -> Reply {
+    let Some(replica) = serving.inbox.replica(shard) else {
+        return Reply::NoReplica;
+    };
+    let Some(routing) = serving.routing.get().cloned() else {
+        return Reply::Routed(oleaph_client::Routed::Abstained);
+    };
+    match tokio::task::spawn_blocking(move || routing.route(&replica, &question)).await {
+        Ok(routed) => Reply::Routed(routed),
+        Err(error) => Reply::Failed(format!("the routing failed: {error}")),
     }
 }
 
