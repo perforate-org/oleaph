@@ -207,6 +207,13 @@ async fn a_modern_client_discovers_the_server_and_its_tools() {
         listed["result"]["tools"][4]["annotations"]["readOnlyHint"], false,
         "remember writes"
     );
+    for tool in [0, 5] {
+        assert_eq!(
+            listed["result"]["tools"][tool]["inputSchema"]["properties"]["quality"]["enum"],
+            json!(["fast", "judged"]),
+            "ask and search take how to rank"
+        );
+    }
 }
 
 #[tokio::test]
