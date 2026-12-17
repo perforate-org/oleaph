@@ -17,10 +17,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use oleaph_bft::dag::{
-    Base, Block, BlockId, Command, Config, Decision, Depth, Event, Message, Parcel, Quota, Round,
-    Scores, Slot, Subdag,
+    Base, Block, BlockId, Cadence, Command, Config, Decision, Depth, Event, Message, Parcel, Quota,
+    Round, Scores, Slot, Subdag,
 };
 use oleaph_bft::{
     Change, ChangeCertificate, Committee, Domain, Endorsement, Epoch, Height, Vouchers,
@@ -174,6 +175,22 @@ impl Assembly {
     ) -> Result<Self, Discord> {
         Self::of(seed, members, weather, |config| {
             config.restless().led_after(scores)
+        })
+    }
+
+    /// The committee of [`Assembly::resting`], whose members all lead
+    /// every round and pace themselves as a node's do: a tick for the
+    /// other leaders once one's block came, a tick an empty block held
+    /// back, and at rest thirty ticks after their last command.
+    ///
+    /// # Errors
+    ///
+    /// When no committee has that many members.
+    pub fn brisk(seed: u64, members: u64, weather: Weather) -> Result<Self, Discord> {
+        let tick = Duration::from_nanos(1);
+        let cadence = Cadence::new(tick, tick, tick.saturating_mul(30));
+        Self::of(seed, members, weather, |config| {
+            config.led_by_all().paced(cadence)
         })
     }
 

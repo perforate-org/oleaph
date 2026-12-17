@@ -632,11 +632,10 @@ fn a_sub_dag_with_commands_is_a_height_at_the_middle_time_of_its_leaders_referen
 
 /// The leaders of the epoch after one with `scores`.
 fn best(scores: &Scores, member: &Member) -> Rota {
-    Rota::of_the_best(
+    Rota::new([], Rank::TOP).of_the_best(
         (1..=4).map(NodeId::new),
         |node| scores.of(node),
         member.tolerance,
-        Rank::TOP,
     )
 }
 

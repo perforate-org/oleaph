@@ -39,7 +39,9 @@ use std::ops::Bound;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-pub use self::core::{Config, Core, Event, Handover, Journal, Kept, Proposer, Step, Unfit, Wait};
+pub use self::core::{
+    Cadence, Config, Core, Event, Handover, Journal, Kept, Patience, Proposer, Step, Unfit, Wait,
+};
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Told, Track, Txn};

@@ -11,6 +11,16 @@ use crate::view::Rank;
 pub struct Rota {
     members: Vec<NodeId>,
     ranks: Rank,
+    width: Width,
+}
+
+/// How many leaders a round has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// One for each rank up to this one.
+    Ranks(Rank),
+    /// Every member of the rota, as many as a round has ranks.
+    All,
 }
 
 impl Rota {
@@ -21,12 +31,28 @@ impl Rota {
         Self {
             members: members.into_iter().collect(),
             ranks: last,
+            width: Width::Ranks(last),
+        }
+    }
+
+    /// The rota of `members`, in their order, all of whom lead every
+    /// round, as many as a round has ranks ([`Rank::COUNT`]): in turn, a
+    /// different one at the top each round.
+    #[must_use]
+    pub fn of_all(members: impl IntoIterator<Item = NodeId>) -> Self {
+        let members: Vec<NodeId> = members.into_iter().collect();
+        Self {
+            ranks: Rank::below(members.len()),
+            members,
+            width: Width::All,
         }
     }
 
     /// The rota of an epoch that leaves out the members that did worst
     /// in the epoch before: the `n - f` of `members` with the highest
     /// `score`, in their order, the earlier of two with one score kept.
+    /// Its rounds have as many leaders as this rota's: as many ranks, or
+    /// all its members.
     ///
     /// The scores are of what the epoch before committed, the same at
     /// every member, so that all hold one rota: whether a block is sound
@@ -34,10 +60,10 @@ impl Rota {
     /// change within an epoch.
     #[must_use]
     pub fn of_the_best(
+        &self,
         members: impl IntoIterator<Item = NodeId>,
         score: impl Fn(NodeId) -> u64,
         tolerance: Tolerance,
-        last: Rank,
     ) -> Self {
         let members: Vec<NodeId> = members.into_iter().collect();
         let seats = members.len().saturating_sub(tolerance.faults());
@@ -45,7 +71,11 @@ impl Rota {
         order.sort_by_key(|(place, member)| (core::cmp::Reverse(score(*member)), *place));
         order.truncate(seats);
         order.sort_by_key(|(place, _)| *place);
-        Self::new(order.into_iter().map(|(_, member)| member), last)
+        let best = order.into_iter().map(|(_, member)| member);
+        match self.width {
+            Width::Ranks(last) => Self::new(best, last),
+            Width::All => Self::of_all(best),
+        }
     }
 
     /// The members that lead, in their order.
@@ -109,7 +139,8 @@ mod tests {
         };
         Tolerance::of(scores.len())
             .map(|tolerance| {
-                Rota::of_the_best(members.map(NodeId::new), score, tolerance, Rank::TOP)
+                Rota::new([], Rank::TOP)
+                    .of_the_best(members.map(NodeId::new), score, tolerance)
                     .members()
                     .map(NodeId::get)
                     .collect()
@@ -121,6 +152,26 @@ mod tests {
     fn the_worst_f_members_do_not_lead() {
         assert_eq!(best(&[5, 0, 5, 5]), [1, 3, 4]);
         assert_eq!(best(&[1, 9, 3, 2, 8, 0, 7]), [2, 3, 4, 5, 7]);
+    }
+
+    #[test]
+    fn a_rota_of_all_has_every_member_lead_each_round_and_keeps_to_that() {
+        let members = |count: u64| (1..=count).map(NodeId::new);
+        let four = Rota::of_all(members(4));
+        let round = crate::dag::Round::new(3);
+        let leaders: Vec<u64> = four
+            .ranks()
+            .filter_map(|rank| four.leader(crate::dag::Slot::new(round, rank)))
+            .map(NodeId::get)
+            .collect();
+        assert_eq!(leaders, [3, 4, 1, 2], "round 3 from member 3 on");
+        let seven = Rota::of_all(members(7));
+        assert_eq!(seven.ranks().count(), 6, "as many as a round has ranks");
+        let tolerance = Tolerance::of(7).unwrap();
+        let next = seven.of_the_best(members(7), |_| 0, tolerance);
+        assert_eq!(next.ranks().count(), 5, "every one of the n - f");
+        let one = Rota::new([], Rank::TOP).of_the_best(members(7), |_| 0, tolerance);
+        assert_eq!(one.ranks().count(), 1, "one a round stays one");
     }
 
     #[test]

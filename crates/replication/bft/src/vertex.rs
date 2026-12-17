@@ -235,6 +235,12 @@ impl Attested {
     pub const fn new(latest: Applied, pinned: Applied) -> Self {
         Self { latest, pinned }
     }
+
+    /// The last ledger applied.
+    #[must_use]
+    pub const fn latest(self) -> Applied {
+        self.latest
+    }
 }
 
 /// What a block's author signs: always [`HEADER_LEN`] bytes.

@@ -687,6 +687,54 @@ mod dag {
     }
 
     #[test]
+    fn brisk_members_run_every_command_under_every_fault_at_once() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = *rng.pick(&[4, 7]).unwrap();
+            let mut assembly = Assembly::brisk(seed, members, weather(&mut rng)).unwrap();
+            let liar = NodeId::new(rng.between(1, members));
+            assembly.two_faced(liar).unwrap();
+            for phase in 0..PHASES {
+                fault(&mut assembly, &mut rng, members);
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(phase)).unwrap();
+                assembly.run(rng.between(1, PHASE)).unwrap();
+            }
+            assembly.heal();
+            let honest = (1..=members)
+                .map(NodeId::new)
+                .find(|member| *member != liar);
+            assembly.submit(honest.unwrap(), command(PHASES)).unwrap();
+            assembly.run(CALM).unwrap();
+            let run = ledger(&assembly, seed);
+            assert!(run.contains(&command(PHASES)), "seed {seed}");
+            let top = assembly.committed().iter().filter_map(Subdag::height).max();
+            assert_eq!(assembly.certified(), top, "seed {seed}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn brisk_members_wait_for_a_silent_leader_only_briefly() {
+        let rounds = |assembly: &mut Assembly| {
+            assembly.isolate(NodeId::new(3));
+            for count in 0..20 {
+                assembly.submit(NodeId::new(1), command(count)).unwrap();
+                assembly.run(10).unwrap();
+            }
+            assembly.round(NodeId::new(1)).unwrap().get()
+        };
+        // One leader a round waits the four ticks of its timer for the
+        // silent one's rounds, one in four. Every member leads every
+        // round when brisk, the silent one too: each round waits a
+        // tick for it past its blocks, and no timer runs out.
+        let strict = rounds(&mut Assembly::new(0, 4, Weather::default()).unwrap());
+        let brisk = rounds(&mut Assembly::brisk(0, 4, Weather::default()).unwrap());
+        assert!(brisk >= strict, "{brisk} rounds against {strict}");
+        assert!(brisk >= 95, "{brisk} rounds in 200 ticks");
+    }
+
+    #[test]
     fn power_loss_takes_the_blocks_that_came_after_a_members_last() {
         let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
         let (one, other) = (NodeId::new(1), NodeId::new(4));
