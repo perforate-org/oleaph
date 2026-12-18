@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_channel::oneshot;
 use oleaph_consensus::{
@@ -51,6 +51,11 @@ pub trait Host: Send + Sync {
     /// Sends `message` to `to`. Delivery may fail: the member asks again
     /// for what it needs.
     fn send(&self, to: NodeId, message: &Message);
+
+    /// DIAG: a sender the member may call while it still works.
+    fn early(&self) -> Option<super::Early> {
+        None
+    }
 
     /// Learns that `node`, a member of the committee the replica
     /// follows, is at `peer`, in place of wherever it was:
@@ -299,6 +304,8 @@ impl<H: Host> Replica<H> {
     /// signatures they carry are checked before the hold.
     pub fn receive_all(&self, messages: impl IntoIterator<Item = (NodeId, Message)>) {
         let messages: Vec<(NodeId, Message)> = messages.into_iter().collect();
+        let diag_t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros());
+        for (_, m) in &messages { if let Message::Blocks(bs) = m { for b in bs { eprintln!("DIAG net t={diag_t} r={} a={} n={}", b.header().round().get(), b.header().author(), messages.len()); } } }
         if messages
             .iter()
             .any(|(_, message)| Foresight::signed(message))
@@ -310,6 +317,7 @@ impl<H: Host> Replica<H> {
             }
         }
         let inner = &mut self.inner.lock();
+        eprintln!("DIAG locked t={} after={diag_t}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros()));
         for (from, message) in messages {
             self.handle(inner, Told::Heard(from, message));
         }
@@ -771,8 +779,13 @@ impl<H: Host> Replica<H> {
     /// Submits `command`, an order as it encodes, and waits until a
     /// height ran it.
     async fn submit_bytes(&self, command: Vec<u8>) -> Result<Settled> {
+        let diag_t = std::time::Instant::now();
+        let diag_len = command.len();
         let receiver = self.enqueue(command)?;
-        receiver.await.map_err(|_closed| {
+        let diag_q = diag_t.elapsed().as_micros();
+        let got = receiver.await;
+        eprintln!("DIAG offer len={diag_len} enq_us={diag_q} us={}", diag_t.elapsed().as_micros());
+        got.map_err(|_closed| {
             self.inner.lock().check().err().unwrap_or_else(|| {
                 Error::Failed(
                     "the outcome is unknown: the replica went on without the blocks that tell"
@@ -804,6 +817,9 @@ impl<H: Host> Replica<H> {
     fn handle(&self, inner: &mut Inner, told: Told) {
         if inner.health == Health::Stopped {
             return;
+        }
+        if std::env::var_os("DIAG_EARLY").is_some() {
+            inner.member.diag_early = self.host.early();
         }
         let done = inner.member.handle(self.host.now(), told);
         let _stopped = self.act(inner, done);

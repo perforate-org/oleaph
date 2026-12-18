@@ -76,7 +76,7 @@ impl Spread {
         let ninth = late.len().saturating_sub(1).saturating_sub(tenth);
         let delay = late.get(ninth).copied().unwrap_or_default();
         let spared = delay.saturating_add(delay.checked_div(2).unwrap_or_default());
-        Duration::from_nanos(spared).clamp(least, Self::MOST.max(least))
+        { let most = std::env::var("DIAG_MOST").ok().and_then(|v| v.parse().ok()).map_or(Self::MOST, Duration::from_millis); Duration::from_nanos(spared).clamp(least, most.max(least)) }
     }
 }
 

@@ -85,6 +85,11 @@ impl Endpoint {
     ) -> Result<Self, NetError> {
         let identity = Identity::new(secret)?;
         let mut transport = quinn::TransportConfig::default();
+        if let Some(window) = std::env::var("DIAG_CWND").ok().and_then(|v| v.parse::<u64>().ok()) {
+            let mut cubic = quinn::congestion::CubicConfig::default();
+            let _w = cubic.initial_window(window);
+            let _c = transport.congestion_controller_factory(Arc::new(cubic));
+        }
         let _tuned = transport
             .keep_alive_interval(Some(KEEP_ALIVE))
             .max_idle_timeout(Some(

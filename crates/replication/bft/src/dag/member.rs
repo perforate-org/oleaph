@@ -165,8 +165,16 @@ impl Done {
 }
 
 /// A member of a committee: its consensus, its journal and its ledger.
+/// DIAG: sends at once.
+#[derive(Clone)]
+pub struct Early(pub std::sync::Arc<dyn Fn(NodeId, &Message) + Send + Sync>);
+impl std::fmt::Debug for Early { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Early") } }
+
 #[derive(Debug)]
+/// A member.
 pub struct Member {
+    /// DIAG
+    pub diag_early: Option<Early>,
     /// Who it is, in the committee of the epoch it sits in.
     config: Config,
     core: Core,
@@ -268,6 +276,7 @@ impl Member {
             reach.heard(&core, block.header().author(), block);
         }
         Ok(Self {
+            diag_early: None,
             others,
             core,
             journal,
@@ -782,6 +791,11 @@ impl Member {
         for block in step.made() {
             self.show(block, done);
         }
+        if let Some(early) = &self.diag_early {
+            for (to, message) in done.sends.drain(..) {
+                (early.0)(to, &message);
+            }
+        }
         done.timer = step.timer().or(done.timer);
         done.certified = step.certified().cloned().or_else(|| done.certified.take());
         if let Some(certificate) = step.certified() {
@@ -802,7 +816,9 @@ impl Member {
             if height <= self.ledger.height() {
                 continue;
             }
+            let diag_t = std::time::Instant::now();
             let (settled, ended) = self.run(subdag, time)?;
+            eprintln!("DIAG ran n={} us={}", settled.len(), diag_t.elapsed().as_micros());
             done.settled.push((height, settled));
             // The heights the committee commits after the one that ends
             // its epoch are no heights: the next committee goes on.
