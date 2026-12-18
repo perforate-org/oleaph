@@ -61,11 +61,14 @@ oleaph-judge = { path = "crates/search/judge" }
 oleaph-index = { path = "crates/search/index" }
 oleaph-route = { path = "crates/search/route" }
 # glev's model runtime: the embedding model and its late-interaction head.
-glev-infer = { git = "https://github.com/perforate-org/glev", rev = "43ec1922aaf31fa70132e8ff5bc4dcab05f3785c", features = ["tokenizer"] }
+glev-infer = { git = "https://github.com/perforate-org/glev", rev = "e8c222d29c2317cca86c8c3d699126224c1ce930", features = ["tokenizer"] }
 # glev's router: the operation cards a question is routed among, and the
 # hybrid (feature reranker, n-gram student, static embedding) that picks one.
-glev-general-router = { git = "https://github.com/perforate-org/glev", rev = "43ec1922aaf31fa70132e8ff5bc4dcab05f3785c" }
-glev-student = { git = "https://github.com/perforate-org/glev", rev = "43ec1922aaf31fa70132e8ff5bc4dcab05f3785c" }
+glev-general-router = { git = "https://github.com/perforate-org/glev", rev = "e8c222d29c2317cca86c8c3d699126224c1ce930" }
+glev-student = { git = "https://github.com/perforate-org/glev", rev = "e8c222d29c2317cca86c8c3d699126224c1ce930" }
+# glev's judge-flat (DecisionRAG) and the decision contract it asks in.
+glev-decide = { git = "https://github.com/perforate-org/glev", rev = "e8c222d29c2317cca86c8c3d699126224c1ce930" }
+glev-judge = { git = "https://github.com/perforate-org/glev", rev = "e8c222d29c2317cca86c8c3d699126224c1ce930" }
 # concorde's immutable inverted-index segments, searched with BM25.
 concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
