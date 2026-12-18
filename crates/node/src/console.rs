@@ -1019,7 +1019,8 @@ async fn shards(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
-    if let Err(error) = report::heartbeat(store, ask, &mut None).await {
+    if let Err(error) = report::heartbeat(store, ask, &mut std::collections::VecDeque::new()).await
+    {
         return format!("error: {error}");
     }
     match Meta::new(&meta, ask).registry().await {

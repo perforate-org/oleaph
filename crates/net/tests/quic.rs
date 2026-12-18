@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Quality, Reach as _, Reply,
+    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Reach as _, Reply,
     Request as ClientRequest, Search, Transacted,
 };
 use oleaph_consensus::Replicated as _;
@@ -124,10 +124,17 @@ fn watched(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
     nodes.values().find_map(Node::first).unwrap()
 }
 
-/// The leader of the first shard, once one leads.
+/// The leader of the first shard, once one leads: the leader seen, since
+/// a replica may step down between two looks.
 async fn elected(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
-    until(&watched(nodes), || leader(nodes).is_some()).await;
-    leader(nodes).unwrap()
+    let watched = watched(nodes);
+    loop {
+        let change = watched.changes();
+        if let Some(leader) = leader(nodes) {
+            return leader;
+        }
+        change.await.unwrap();
+    }
 }
 
 fn leader(nodes: &BTreeMap<u64, Node>) -> Option<Arc<Replica>> {
@@ -574,15 +581,12 @@ async fn a_node_reaches_itself_without_the_network(nodes: &BTreeMap<u64, Node>) 
     assert!(over.is_err(), "over the network: {over:?}");
 }
 
-/// Finds one passage in the first shard, and judges none.
+/// Finds one passage in the first shard.
 #[derive(Debug)]
 struct Searched;
 
 impl oleaph_net::Searching for Searched {
     fn search(&self, shard: ShardId, search: &Search) -> Result<Vec<Hit>, Unsearched> {
-        if search.quality() == Quality::Judged {
-            return Err(Unsearched::Failed("no judge".to_owned()));
-        }
         if shard != ShardId::FIRST {
             return Err(Unsearched::Unindexed);
         }
@@ -595,9 +599,34 @@ impl oleaph_net::Searching for Searched {
     }
 }
 
+/// Places the passages it is asked to last first, or fails on a question
+/// of nothing.
+#[derive(Debug)]
+struct Reversed;
+
+impl oleaph_net::Judges for Reversed {
+    fn judge<'a>(
+        &'a self,
+        judging: &'a oleaph_client::Judging,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<Vec<oleaph_client::Placed>, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if judging.question().is_empty() {
+                return Err("no question".to_owned());
+            }
+            Ok((0..judging.passages().len())
+                .rev()
+                .map(|place| oleaph_client::Placed::new(u16::try_from(place).unwrap(), 1))
+                .collect())
+        })
+    }
+}
+
 /// A node answers a client's search with what searches its shards once
 /// one is given: none before, and none for a shard it holds no replica
-/// of or keeps no index of.
+/// of or keeps no index of. It orders a judged search's passages with
+/// its judge once it is given one.
 async fn a_node_searches_with_what_it_was_given(client: &Quic, nodes: &BTreeMap<u64, Node>) {
     let first = NodeId::new(1);
     let peer = &nodes[&1].peer;
@@ -620,13 +649,32 @@ async fn a_node_searches_with_what_it_was_given(client: &Quic, nodes: &BTreeMap<
     );
     let elsewhere = client.reach(first, peer, &search(ShardId::new(99))).await;
     assert_eq!(elsewhere.unwrap(), Reply::NoReplica, "no replica");
-    let judged = ClientCall::Search(Search::new("tea", 3).ranked(Quality::Judged));
-    let unjudged = client
-        .reach(first, peer, &ClientRequest::Shard(ShardId::FIRST, judged))
-        .await;
+    let judging = |question: &str| {
+        ClientRequest::Judge(oleaph_client::Judging::new(
+            question,
+            vec!["green".to_owned(), "black".to_owned()],
+        ))
+    };
+    let unjudged = client.reach(first, peer, &judging("tea?")).await;
     assert_eq!(
         unjudged.unwrap(),
-        Reply::Failed("no judge".to_owned()),
+        Reply::Failed("this node runs no judge".to_owned()),
+        "no judge yet"
+    );
+    nodes[&1].server.judge_with(Arc::new(Reversed));
+    let judged = client.reach(first, peer, &judging("tea?")).await;
+    assert_eq!(
+        judged.unwrap(),
+        Reply::Judged(vec![
+            oleaph_client::Placed::new(1, 1),
+            oleaph_client::Placed::new(0, 1)
+        ]),
+        "as its judge placed them"
+    );
+    let failed = client.reach(first, peer, &judging("")).await;
+    assert_eq!(
+        failed.unwrap(),
+        Reply::Failed("no question".to_owned()),
         "why"
     );
 }

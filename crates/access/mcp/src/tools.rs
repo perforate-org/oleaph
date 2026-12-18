@@ -257,9 +257,9 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
                 .and_then(Value::as_u64)
                 .and_then(|most| u16::try_from(most).ok())
                 .unwrap_or(SEARCHED);
-            let search = Search::new(query, most).ranked(quality);
+            let search = Search::new(query, most);
             direct
-                .search(namespace, &search)
+                .search(namespace, &search, quality)
                 .await
                 .map(|hits| json!({ "passages": oleaph_client::json::hits(&hits) }))
         }

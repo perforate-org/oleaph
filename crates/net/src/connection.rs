@@ -368,9 +368,14 @@ impl Reach for Quic {
     /// one if none is: a client that sends many requests, as a gateway
     /// does, shakes hands once.
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
+        // A judge takes longer than a shard to answer.
+        let patience = match request {
+            Request::Judge(_) => oleaph_client::JUDGE_PATIENCE,
+            Request::Map | Request::Shard(..) | _ => ASK_TIMEOUT,
+        };
         let request = request.encode()?;
         let mut link = self.reaching(node, peer);
-        let reply = tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Client, &request))
+        let reply = tokio::time::timeout(patience, link.exchange(Channel::Client, &request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
             .and_then(|reply| reply);

@@ -130,6 +130,8 @@ fn laid(
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
+    // No node runs a judge.
+    out.extend_from_slice(&0_u32.to_le_bytes());
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -885,7 +887,7 @@ fn writes_that_come_together_are_signed_together() {
         .iter()
         .filter_map(|(_, request)| match request {
             Request::Shard(_, Call::Submit(order)) => oleaph_bft::Order::decode(order).ok(),
-            Request::Map | Request::Shard(..) => None,
+            Request::Map | Request::Shard(..) | Request::Judge(_) => None,
         })
         .collect();
     assert_eq!(orders.len(), 2, "f + 1 hand in one batch");
@@ -1125,4 +1127,72 @@ fn transaction_ids_carry_the_origin() {
     assert_eq!(client.next_txn(), TxnId::new(origin | 1), "first");
     assert_eq!(client.next_txn(), TxnId::new(origin | 2), "second");
     assert_eq!(client.now(), Deadline::new(10), "the runtime's clock");
+}
+
+/// `registry`, in which `judges` run a judge.
+fn judging(registry: &Registry, judges: &[u8]) -> Registry {
+    let mut out = Vec::new();
+    registry.encode(&mut out).unwrap();
+    let at = out.len().saturating_sub(4);
+    out.truncate(at);
+    out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
+    for judge in judges {
+        out.extend_from_slice(&u64::from(*judge).to_le_bytes());
+        out.extend_from_slice(&[*judge; 32]);
+    }
+    Registry::decode(&mut Reader::new(&out)).unwrap()
+}
+
+#[test]
+fn a_client_asks_the_judges_in_turn_until_one_answers() {
+    let placed = vec![crate::Placed::new(0, 9)];
+    let nodes = Nodes::new(
+        &[
+            (1, Node::Down),
+            (2, Node::Says(Reply::Failed("loading".to_owned()))),
+            (3, Node::Says(Reply::Judged(placed.clone()))),
+        ],
+        judging(&registry(&halves()), &[1, 2, 3]),
+    );
+    let client = client(nodes, &[1, 2, 3]);
+    let judging = crate::Judging::new("tea?", vec!["green".to_owned()]);
+    assert_eq!(
+        client.judge(&judging).now_or_never().unwrap(),
+        None,
+        "no judge known before the client learns them"
+    );
+    assert!(client.learn().now_or_never().unwrap());
+    assert_eq!(
+        client.judge(&judging).now_or_never().unwrap(),
+        Some(placed.clone())
+    );
+    assert_eq!(
+        client.judge(&judging).now_or_never().unwrap(),
+        Some(placed),
+        "the next starts one judge on"
+    );
+    let judges: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Judge(_)))
+        .map(|(id, _)| id.get())
+        .collect();
+    // The search before the client knew the judges took the first turn,
+    // so the next start at node 2, and the last at node 3.
+    assert_eq!(judges, [2, 3, 3], "each in turn, from one on");
+}
+
+#[test]
+fn a_client_knows_how_each_namespace_is_searchable() {
+    let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
+    let client = client(nodes, &[1]);
+    assert!(client.learn().now_or_never().unwrap());
+    assert_eq!(
+        client.searchable(NamespaceId::DEFAULT),
+        Some(oleaph_storage::Searchable::Not),
+        "known, and not declared"
+    );
+    assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
 }

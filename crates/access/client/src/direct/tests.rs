@@ -39,6 +39,12 @@ struct Scripted {
     finished: Mutex<Vec<Ended>>,
     /// The writes on the fast path each next one names as given up on.
     given_up: GivenUp,
+    /// How the namespace is searchable, if this client knows.
+    searchable: Option<oleaph_storage::Searchable>,
+    /// How a judge places the passages it is asked to, if one runs.
+    judge: Option<Vec<crate::Placed>>,
+    /// What judges were asked to order.
+    judged: Mutex<Vec<crate::Judging>>,
 }
 
 impl Scripted {
@@ -94,6 +100,15 @@ impl Shards for Scripted {
 
     fn finished(&self, _write: &Witnesses, end: Ended) {
         self.finished.lock().push(end);
+    }
+
+    fn searchable(&self, _namespace: NamespaceId) -> Option<oleaph_storage::Searchable> {
+        self.searchable
+    }
+
+    async fn judge(&self, judging: &crate::Judging) -> Option<Vec<crate::Placed>> {
+        self.judged.lock().push(judging.clone());
+        self.judge.clone()
     }
 }
 
@@ -1089,7 +1104,7 @@ fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
     shards.second = Some(b"m");
     let search = Search::new("tea", 2);
     let found = Direct::new(&shards)
-        .search(NamespaceId::DEFAULT, &search)
+        .search(NamespaceId::DEFAULT, &search, Quality::Fast)
         .now_or_never()
         .unwrap();
     assert_eq!(found, Ok(vec![hit("apple", 3), hit("tea", 2)]));
@@ -1104,7 +1119,7 @@ fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
 fn a_search_a_shard_cannot_answer_fails() {
     let shards = Scripted::new([Reply::NoReplica]);
     let found = Direct::new(&shards)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 2))
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
         .now_or_never()
         .unwrap();
     assert!(found.is_err(), "{found:?}");
@@ -1121,7 +1136,7 @@ fn a_search_a_shard_cannot_answer_fails() {
     ]);
     stuck.second = Some(b"m");
     let looped = Direct::new(&stuck)
-        .search(NamespaceId::DEFAULT, &Search::new("tea", 2))
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 2), Quality::Fast)
         .now_or_never()
         .unwrap();
     assert!(matches!(looped, Err(Error::Misrouted(_))), "{looped:?}");
@@ -1234,17 +1249,139 @@ fn a_byzantine_fault_tolerant_namespace_answers_a_question_with_a_search() {
     )]);
     shards.assurance = Some(Assurance::Bft);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Judged)
+        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Fast)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
     assert_eq!(
         *shards.calls.lock(),
-        vec![Call::Search(
-            Search::new("how is tea made?", ASKED_PASSAGES).ranked(Quality::Judged)
-        )],
+        vec![Call::Search(Search::new(
+            "how is tea made?",
+            ASKED_PASSAGES
+        ))],
         "no route: its shards run no procedures"
     );
+}
+
+/// What a search found for "tea" across two shards: three passages.
+fn found_on_two() -> Scripted {
+    let mut shards = Scripted::new([
+        Reply::Found(
+            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
+            vec![hit("apple", 3), hit("kiwi", 1)],
+        ),
+        Reply::Found(
+            stretch(2, b"m", oleaph_storage::End::Unbounded),
+            vec![hit("tea", 2)],
+        ),
+    ]);
+    shards.second = Some(b"m");
+    shards
+}
+
+#[test]
+fn a_judged_search_has_a_judge_order_the_best_of_every_shard_together() {
+    let mut shards = found_on_two();
+    // The judge likes the kiwi best, then the tea.
+    shards.judge = Some(vec![
+        crate::Placed::new(2, 30),
+        crate::Placed::new(1, 20),
+        crate::Placed::new(0, 10),
+    ]);
+    let found = Direct::new(&shards)
+        .search(
+            NamespaceId::DEFAULT,
+            &Search::new("tea", 2),
+            Quality::Judged,
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let keys: Vec<&[u8]> = found.iter().map(Hit::key).collect();
+    assert_eq!(
+        keys,
+        [&b"kiwi"[..], b"tea"],
+        "as the judge placed them, the most asked for"
+    );
+    assert_eq!(found[0].score(), 30, "the judge's score");
+    let candidates = Search::new("tea", crate::MOST_JUDGED);
+    assert_eq!(
+        *shards.calls.lock(),
+        vec![Call::Search(candidates.clone()), Call::Search(candidates)],
+        "each shard for the candidates a judge reads"
+    );
+    let judged = shards.judged.lock().clone();
+    assert_eq!(judged.len(), 1, "one judging for every shard");
+    assert_eq!(judged[0].question(), "tea");
+    assert_eq!(judged[0].passages(), ["apple", "tea", "kiwi"], "best first");
+}
+
+#[test]
+fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
+    let placed = vec![crate::Placed::new(2, 30)];
+    let mut judged = found_on_two();
+    judged.searchable = Some(oleaph_storage::Searchable::Judged);
+    judged.judge = Some(placed.clone());
+    // Shared, as a client is: the declared ranking passes through.
+    let judged = std::sync::Arc::new(judged);
+    let as_declared = Direct::new(&judged)
+        .search(
+            NamespaceId::DEFAULT,
+            &Search::new("tea", 1),
+            Quality::Declared,
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(as_declared.unwrap()[0].key(), b"kiwi", "judged as declared");
+    let mut fast = found_on_two();
+    fast.searchable = Some(oleaph_storage::Searchable::Judged);
+    fast.judge = Some(placed);
+    let asked = Direct::new(&fast)
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 1), Quality::Fast)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(asked.unwrap()[0].key(), b"apple", "fast when asked");
+    assert!(fast.judged.lock().is_empty());
+    let mut text = found_on_two();
+    text.searchable = Some(oleaph_storage::Searchable::Text);
+    let as_text = Direct::new(&text)
+        .search(
+            NamespaceId::DEFAULT,
+            &Search::new("tea", 1),
+            Quality::Declared,
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(as_text.unwrap()[0].key(), b"apple", "fast as declared");
+}
+
+#[test]
+fn a_judged_search_with_no_judge_fails_and_with_nothing_found_asks_none() {
+    let shards = found_on_two();
+    let unjudged = Direct::new(&shards)
+        .search(
+            NamespaceId::DEFAULT,
+            &Search::new("tea", 2),
+            Quality::Judged,
+        )
+        .now_or_never()
+        .unwrap();
+    assert!(matches!(unjudged, Err(Error::Unjudged)), "{unjudged:?}");
+    let mut empty = Scripted::new([Reply::Found(
+        stretch(1, b"", oleaph_storage::End::Unbounded),
+        Vec::new(),
+    )]);
+    empty.judge = Some(Vec::new());
+    let nothing = Direct::new(&empty)
+        .search(
+            NamespaceId::DEFAULT,
+            &Search::new("tea", 2),
+            Quality::Judged,
+        )
+        .now_or_never()
+        .unwrap();
+    assert!(matches!(nothing.as_deref(), Ok([])), "{nothing:?}");
+    assert!(empty.judged.lock().is_empty(), "nothing to judge");
 }
 
 /// The notes app's `about`, which reads the notes about a topic in a

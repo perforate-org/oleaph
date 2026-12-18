@@ -65,8 +65,8 @@ impl<'shards, S: Shards> Db<'shards, S> {
     /// [`oleaph_client::MOST_HITS`]), ranked as `quality` says: one round
     /// trip to each of its shards. The namespace must be searchable, and
     /// each shard's leader answers from the index its node keeps, which
-    /// follows the shard a moment behind; for [`Quality::Judged`] its
-    /// node must run a judge.
+    /// follows the shard a moment behind; a judged search needs a node
+    /// that runs a judge, which need hold none of the namespace's shards.
     ///
     /// # Errors
     ///
@@ -78,8 +78,8 @@ impl<'shards, S: Shards> Db<'shards, S> {
         most: u16,
         quality: Quality,
     ) -> Result<Vec<Hit>, Error> {
-        let search = Search::new(query, most).ranked(quality);
-        Ok(self.direct.search(namespace, &search).await?)
+        let search = Search::new(query, most);
+        Ok(self.direct.search(namespace, &search, quality).await?)
     }
 
     /// The answer to `question`, in words, from what `namespace` holds,

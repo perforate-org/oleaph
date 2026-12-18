@@ -22,15 +22,15 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
-    Parcel, Script, Span, Version, WriteBatch,
+    Parcel, Script, Searchable, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, MOST_LATEST, Procedure, Quality,
-    Ranked, Ranking, Reply, Routed, Search,
+    ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
+    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -315,16 +315,64 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The passages of `namespace` that best match `search`, best first:
-    /// each shard's leader answers from the index its node keeps, in one
-    /// round a shard, and the hits of all are merged by score.
+    /// The passages of `namespace` that best match `search`, best first,
+    /// ranked as `quality` says. Each shard's leader answers from the index
+    /// its node keeps, in one round a shard, and the hits of all are merged
+    /// by score. A judged search ([`Quality::Judged`], or
+    /// [`Quality::Declared`] in a namespace searchable as judged) then has
+    /// a node that runs a judge order the best [`MOST_JUDGED`] of every
+    /// shard's together, in one more round.
     ///
     /// # Errors
     ///
-    /// As [`Direct::get`], and [`Error::Unanswered`] when a shard's
-    /// leader keeps no index of it: the namespace is not searchable, or
-    /// the leader has not indexed it yet.
-    pub async fn search(self, namespace: NamespaceId, search: &Search) -> Result<Vec<Hit>, Error> {
+    /// As [`Direct::get`], [`Error::Unanswered`] when a shard's leader
+    /// keeps no index of it (the namespace is not searchable, or the
+    /// leader has not indexed it yet), and [`Error::Unjudged`] when a
+    /// judged search finds no judge.
+    pub async fn search(
+        self,
+        namespace: NamespaceId,
+        search: &Search,
+        quality: Quality,
+    ) -> Result<Vec<Hit>, Error> {
+        let judged = match quality {
+            Quality::Judged => true,
+            Quality::Declared => self.shards.searchable(namespace) == Some(Searchable::Judged),
+            Quality::Fast => false,
+        };
+        if !judged {
+            return self.found(namespace, search).await;
+        }
+        let candidates = self
+            .found(namespace, &Search::new(search.query(), MOST_JUDGED))
+            .await?;
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let texts = candidates.iter().map(|hit| hit.text().to_owned()).collect();
+        let placed = self
+            .shards
+            .judge(&Judging::new(search.query(), texts))
+            .await
+            .ok_or(Error::Unjudged)?;
+        Ok(placed
+            .iter()
+            .take(usize::from(search.most()))
+            .filter_map(|placed| {
+                let hit = candidates.get(usize::from(placed.place()))?;
+                Some(Hit::new(
+                    hit.key().to_vec(),
+                    hit.passage(),
+                    hit.text().to_owned(),
+                    u64::from(placed.score()),
+                ))
+            })
+            .collect())
+    }
+
+    /// The passages of `namespace` that best match `search` in words and
+    /// in meaning, best first: each shard's best, merged by score.
+    async fn found(self, namespace: NamespaceId, search: &Search) -> Result<Vec<Hit>, Error> {
         let mut hits = Vec::new();
         let mut start = Vec::new();
         loop {
@@ -378,8 +426,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Routed::Abstained => {}
             }
         }
-        let search = Search::new(question, ASKED_PASSAGES).ranked(quality);
-        Ok(Answered::Passages(self.search(namespace, &search).await?))
+        let search = Search::new(question, ASKED_PASSAGES);
+        Ok(Answered::Passages(
+            self.search(namespace, &search, quality).await?,
+        ))
     }
 
     /// The procedures of `namespace`'s apps that only read, as their

@@ -69,6 +69,7 @@ impl Tally {
             // Each member searches its own index, outside the shard's
             // history: there is nothing to agree on.
             | Reply::Found(..)
+            | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_) => None,
             other @ (Reply::Map { .. }

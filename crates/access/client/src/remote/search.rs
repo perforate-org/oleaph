@@ -1,6 +1,8 @@
 //! Searches of the passages a replica indexed: a node keeps an index of
 //! each searchable shard it holds a replica of, outside the shard's
-//! history, and answers from it alone.
+//! history, and answers from it alone. A judged search then has a node
+//! that runs a judge order the best passages of every shard together
+//! ([`Judging`]).
 
 use std::io;
 
@@ -9,7 +11,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::Shard;
 use oleaph_storage::Interpreted;
 
-use super::{Asking, Chosen, FOUND, SEARCH, put_count};
+use super::{Asking, Chosen, FOUND, JUDGED, SEARCH, put_count};
 
 /// The most hits a [`Search`] asks one shard for.
 pub const MOST_HITS: u16 = 100;
@@ -26,8 +28,9 @@ pub enum Quality {
     /// index fuses them: fast, but no passage is read.
     Fast,
     /// As above, and then by a judge that reads the best passages together
-    /// and orders them by how likely each answers the query: seconds, on a
-    /// node that runs a judge (a decision model on a GPU).
+    /// and orders them by how likely each answers the query: seconds, on
+    /// any node that runs a judge (a decision model on a GPU), which need
+    /// hold none of the namespace's shards.
     Judged,
 }
 
@@ -40,25 +43,6 @@ impl Quality {
             Self::Declared => "declared",
             Self::Fast => "fast",
             Self::Judged => "judged",
-        }
-    }
-
-    /// Its tag on the wire.
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Fast => 0,
-            Self::Judged => 1,
-            Self::Declared => 2,
-        }
-    }
-
-    /// The quality tagged `tag`.
-    const fn of_tag(tag: u8) -> Option<Self> {
-        match tag {
-            0 => Some(Self::Fast),
-            1 => Some(Self::Judged),
-            2 => Some(Self::Declared),
-            _ => None,
         }
     }
 }
@@ -86,7 +70,6 @@ impl std::str::FromStr for Quality {
 pub struct Search {
     query: String,
     most: u16,
-    quality: Quality,
 }
 
 impl Search {
@@ -97,21 +80,7 @@ impl Search {
         Self {
             query: query.into(),
             most: most.min(MOST_HITS),
-            quality: Quality::Declared,
         }
-    }
-
-    /// The same search, ranked as `quality` says.
-    #[must_use]
-    pub const fn ranked(mut self, quality: Quality) -> Self {
-        self.quality = quality;
-        self
-    }
-
-    /// How it ranks what it found.
-    #[must_use]
-    pub const fn quality(&self) -> Quality {
-        self.quality
     }
 
     /// What it searches for.
@@ -126,12 +95,11 @@ impl Search {
         self.most
     }
 
-    /// Writes its tag, then `bytes(query) u16(most) u8(quality)`.
+    /// Writes its tag, then `bytes(query) u16(most)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(SEARCH);
         put_bytes(out, self.query.as_bytes())?;
         out.extend_from_slice(&self.most.to_le_bytes());
-        out.push(self.quality.tag());
         Ok(())
     }
 
@@ -142,13 +110,132 @@ impl Search {
         if most > MOST_HITS {
             return Err(DecodeError::Invalid);
         }
-        let quality = Quality::of_tag(reader.read::<u8>()?).ok_or(DecodeError::Invalid)?;
-        Ok(Self {
-            query,
-            most,
-            quality,
-        })
+        Ok(Self { query, most })
     }
+}
+
+/// The most passages one [`Judging`] asks a judge to order: those a judge
+/// reads.
+pub const MOST_JUDGED: u16 = 50;
+
+/// How long a judge may take to order a [`Judging`]'s passages: it reads
+/// them in seconds, and more while its model loads.
+pub const JUDGE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A question and the best passages a search found for it, best first,
+/// for a node that runs a judge to order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judging {
+    question: String,
+    passages: Vec<String>,
+}
+
+impl Judging {
+    /// `passages` to order for `question`: the first [`MOST_JUDGED`].
+    #[must_use]
+    pub fn new(question: impl Into<String>, mut passages: Vec<String>) -> Self {
+        passages.truncate(usize::from(MOST_JUDGED));
+        Self {
+            question: question.into(),
+            passages,
+        }
+    }
+
+    /// The question.
+    #[must_use]
+    pub fn question(&self) -> &str {
+        &self.question
+    }
+
+    /// The passages' texts, best first as the search found them.
+    #[must_use]
+    pub fn passages(&self) -> &[String] {
+        &self.passages
+    }
+
+    /// Writes `bytes(question) count u32 bytes(passage)*`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_bytes(out, self.question.as_bytes())?;
+        put_count(out, self.passages.len())?;
+        for passage in &self.passages {
+            put_bytes(out, passage.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Judging::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let question = utf8(reader)?;
+        let count = reader.read::<u32>()?;
+        if count > u32::from(MOST_JUDGED) {
+            return Err(DecodeError::Invalid);
+        }
+        let passages = (0..count)
+            .map(|_| utf8(reader))
+            .collect::<Result<_, DecodeError>>()?;
+        Ok(Self { question, passages })
+    }
+}
+
+/// A passage as a judge placed it: which of a [`Judging`]'s passages it
+/// is, and its score.
+///
+/// The place counts from 0. The score is higher better, a fixed-point
+/// number whose 1 is 2^24: the passages the judge chose among score 1 plus
+/// how likely each is the best, the others it read how likely each
+/// answers, and those it did not read 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    place: u16,
+    score: u32,
+}
+
+impl Placed {
+    /// Passage `place`, scored `score`.
+    #[must_use]
+    pub const fn new(place: u16, score: u32) -> Self {
+        Self { place, score }
+    }
+
+    /// Which passage it is, from 0.
+    #[must_use]
+    pub const fn place(&self) -> u16 {
+        self.place
+    }
+
+    /// Its score.
+    #[must_use]
+    pub const fn score(&self) -> u32 {
+        self.score
+    }
+}
+
+/// Writes [`Reply::Judged`](super::Reply::Judged): its tag and `count u32
+/// (u16(place) u32(score))*`, best first.
+pub(super) fn put_judged(out: &mut Vec<u8>, placed: &[Placed]) -> io::Result<()> {
+    out.push(JUDGED);
+    put_count(out, placed.len())?;
+    for each in placed {
+        out.extend_from_slice(&each.place.to_le_bytes());
+        out.extend_from_slice(&each.score.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Reads what [`put_judged`] wrote after its tag.
+pub(super) fn read_judged(reader: &mut Reader<'_>) -> Result<Vec<Placed>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if count > u32::from(MOST_JUDGED) {
+        return Err(DecodeError::Invalid);
+    }
+    (0..count)
+        .map(|_| {
+            Ok(Placed {
+                place: reader.read()?,
+                score: reader.read()?,
+            })
+        })
+        .collect()
 }
 
 /// How many passages a question is answered with when a search answers
@@ -270,7 +357,10 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_shard::Shard;
 
-    use super::{FOUND, Hit, MOST_HITS, Quality, Search, put_found, read_found};
+    use super::{
+        FOUND, Hit, JUDGED, Judging, MOST_HITS, MOST_JUDGED, Placed, Quality, Search, put_found,
+        put_judged, read_found, read_judged,
+    };
 
     /// What follows the tag `out` starts with.
     fn after_tag(out: &[u8]) -> &[u8] {
@@ -290,35 +380,56 @@ mod tests {
         let mut over = vec![3, 0, 0, 0];
         over.extend_from_slice(b"tea");
         over.extend_from_slice(&(MOST_HITS + 1).to_le_bytes());
-        over.push(0);
         assert!(Search::decode(&mut Reader::new(&over)).is_err());
     }
 
     #[test]
-    fn a_search_says_how_it_ranks() {
+    fn a_quality_is_named() {
         assert_eq!(
-            Search::new("tea", 3).quality(),
+            Quality::default(),
             Quality::Declared,
             "as the namespace declares unless asked"
         );
-        let judged = Search::new("tea", 3).ranked(Quality::Judged);
-        assert_eq!(judged.quality(), Quality::Judged);
-        let mut out = Vec::new();
-        judged.encode(&mut out).unwrap();
-        assert_eq!(out.last(), Some(&1));
-        assert_eq!(
-            Search::decode(&mut Reader::new(after_tag(&out))),
-            Ok(judged)
-        );
-        // A quality this build does not know.
-        if let Some(last) = out.last_mut() {
-            *last = 3;
-        }
-        assert!(Search::decode(&mut Reader::new(after_tag(&out))).is_err());
         assert_eq!("judged".parse(), Ok(Quality::Judged));
         assert_eq!("fast".parse(), Ok(Quality::Fast));
         assert_eq!("declared".parse(), Ok(Quality::Declared));
         assert!("best".parse::<Quality>().is_err());
+    }
+
+    #[test]
+    fn a_judging_reads_back_and_asks_for_at_most_its_limit() {
+        let texts: Vec<String> = (0..60).map(|n| format!("tea {n}")).collect();
+        let judging = Judging::new("tea?", texts);
+        assert_eq!(judging.question(), "tea?");
+        assert_eq!(judging.passages().len(), usize::from(MOST_JUDGED));
+        let mut out = Vec::new();
+        judging.encode(&mut out).unwrap();
+        assert_eq!(Judging::decode(&mut Reader::new(&out)), Ok(judging));
+        // One past the limit, as a peer could write it.
+        let mut over = vec![0, 0, 0, 0];
+        over.extend_from_slice(&(u32::from(MOST_JUDGED) + 1).to_le_bytes());
+        assert!(Judging::decode(&mut Reader::new(&over)).is_err());
+        let placed = [Placed::new(1, 7), Placed::new(0, 3)];
+        let mut written = Vec::new();
+        put_judged(&mut written, &placed).unwrap();
+        assert_eq!(written.first(), Some(&JUDGED));
+        assert_eq!(
+            read_judged(&mut Reader::new(after_tag(&written))),
+            Ok(placed.to_vec())
+        );
+        assert_eq!((placed[0].place(), placed[0].score()), (1, 7));
+        let most = vec![Placed::new(0, 1); usize::from(MOST_JUDGED)];
+        let mut full = Vec::new();
+        put_judged(&mut full, &most).unwrap();
+        assert_eq!(
+            read_judged(&mut Reader::new(after_tag(&full))),
+            Ok(most.clone())
+        );
+        let mut more = most;
+        more.push(Placed::new(0, 1));
+        let mut too_many = Vec::new();
+        put_judged(&mut too_many, &more).unwrap();
+        assert!(read_judged(&mut Reader::new(after_tag(&too_many))).is_err());
     }
 
     #[test]

@@ -277,8 +277,11 @@ impl oleaph_http::Apps for Apps {
         &self,
         namespace: NamespaceId,
         search: oleaph_client::Search,
+        quality: oleaph_client::Quality,
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
-        Direct::new(&self.0).search(namespace, &search).await
+        Direct::new(&self.0)
+            .search(namespace, &search, quality)
+            .await
     }
 
     async fn ask(
@@ -486,7 +489,11 @@ async fn apply(
             Op::Delete(key) => txn.delete_in(namespace, key).await?,
             Op::Search(query) => {
                 let search = oleaph_client::Search::new(query.as_str(), SEARCHED);
-                for hit in Direct::new(client).search(namespace, &search).await? {
+                let declared = oleaph_client::Quality::Declared;
+                for hit in Direct::new(client)
+                    .search(namespace, &search, declared)
+                    .await?
+                {
                     let _infallible = writeln!(shown, "{}", crate::index::line(&hit));
                 }
             }

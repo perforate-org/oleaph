@@ -21,6 +21,8 @@ pub(crate) enum Asked {
         namespace: String,
         /// The search.
         search: Search,
+        /// How it ranks what it finds.
+        quality: Quality,
     },
     /// A question in words about what the namespace holds.
     Ask {
@@ -76,10 +78,14 @@ impl Asked {
         if let Some((namespace, named)) = named(uri.path()) {
             let namespace = text(namespace).ok_or(Unasked::Unnamed)?;
             return match named {
-                Named::Search if method == Method::GET => Ok(Self::Search {
-                    namespace,
-                    search: search(uri.query().unwrap_or_default())?,
-                }),
+                Named::Search if method == Method::GET => {
+                    let (search, quality) = search(uri.query().unwrap_or_default())?;
+                    Ok(Self::Search {
+                        namespace,
+                        search,
+                        quality,
+                    })
+                }
                 Named::Ask if method == Method::POST => Ok(Self::Ask {
                     namespace,
                     question: String::from_utf8(body)
@@ -131,7 +137,7 @@ fn named(path: &str) -> Option<(&str, Named)> {
 
 /// The search `query` asks for: its `q`, its `most` or [`MOST`], and its
 /// `quality` or [`Quality::Declared`].
-fn search(query: &str) -> Result<Search, Unasked> {
+fn search(query: &str) -> Result<(Search, Quality), Unasked> {
     let mut asked = None;
     let mut most = MOST;
     let mut quality = Quality::Declared;
@@ -145,7 +151,7 @@ fn search(query: &str) -> Result<Search, Unasked> {
         }
     }
     asked
-        .map(|asked| Search::new(asked, most).ranked(quality))
+        .map(|asked| (Search::new(asked, most), quality))
         .ok_or(Unasked::Malformed)
 }
 
@@ -286,6 +292,7 @@ mod tests {
         let searched = |namespace: &str, query: &str, most| Asked::Search {
             namespace: namespace.to_owned(),
             search: Search::new(query, most),
+            quality: Quality::Declared,
         };
         assert_eq!(
             asked(&Method::GET, "/notes/_search?q=green+tea%21&most=3", b""),
@@ -300,7 +307,8 @@ mod tests {
             asked(&Method::GET, "/notes/_search?quality=judged&q=tea", b""),
             Ok(Asked::Search {
                 namespace: "notes".to_owned(),
-                search: Search::new("tea", MOST).ranked(Quality::Judged),
+                search: Search::new("tea", MOST),
+                quality: Quality::Judged,
             })
         );
         for (uri, why) in [
