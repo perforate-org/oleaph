@@ -7,8 +7,13 @@
 //!
 //! ```text
 //! cargo run --release -p oleaph-judge --example searched -- \
-//!     <corpus.jsonl> <questions.jsonl> <sha256>=<embedder.glevemb1> [<host:port> <model>]
+//!     <corpus.jsonl> <questions.jsonl> <sha256>=<embedder.glevemb1> \
+//!     [<host:port> <model> | --found <found.jsonl>]
 //! ```
+//!
+//! With `--found` it writes what it found for each question in the form
+//! `parity` reads, so that the judging can run later, elsewhere, on a
+//! machine with the judge, without indexing there again.
 //!
 //! The corpus is BEIR's layout, one passage a line:
 //! `{"_id": "..", "title": "..", "text": ".."}`; each is stored under its
@@ -105,24 +110,57 @@ fn documents(hits: &[&Hit]) -> Vec<String> {
         .collect()
 }
 
+/// Writes `question` with the passages `hits` found, as `parity` reads
+/// them: each passage under its document's id, without a title, as a node
+/// hands a judge its passages.
+fn write_found(
+    out: &mut impl std::io::Write,
+    question: &measuring::Asked,
+    hits: &[Hit],
+) -> std::io::Result<()> {
+    let passages: Vec<Value> = hits
+        .iter()
+        .map(|hit| {
+            serde_json::json!({
+                "id": String::from_utf8_lossy(hit.key()),
+                "title": null,
+                "text": hit.text(),
+            })
+        })
+        .collect();
+    let line = serde_json::json!({
+        "question": question.text,
+        "passages": passages,
+        "grades": question.grades,
+    });
+    writeln!(out, "{line}")
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(corpus), Some(questions), Some(model)) = (args.first(), args.get(1), args.get(2))
     else {
-        return Err("usage: searched <corpus.jsonl> <questions.jsonl> <sha256>=<embedder> [<host:port> <model>]".into());
+        return Err("usage: searched <corpus.jsonl> <questions.jsonl> <sha256>=<embedder> [<host:port> <model> | --found <found.jsonl>]".into());
     };
     let (digest, path) = model
         .split_once('=')
         .ok_or("the embedder is <sha256>=<path>")?;
     let embedder = Embedder::open(&ModelFile::new(path, digest.parse::<Digest>()?))?;
-    let endpoint = match (args.get(3), args.get(4)) {
-        (Some(addr), Some(name)) => Some(Endpoint::new(
-            addr.parse::<SocketAddr>()?,
-            name.clone(),
-            PATIENCE,
-        )),
-        _ => None,
+    let (endpoint, mut found_out) = match (args.get(3).map(String::as_str), args.get(4)) {
+        (Some("--found"), Some(found)) => (
+            None,
+            Some(std::io::BufWriter::new(std::fs::File::create(found)?)),
+        ),
+        (Some(addr), Some(name)) => (
+            Some(Endpoint::new(
+                addr.parse::<SocketAddr>()?,
+                name.clone(),
+                PATIENCE,
+            )),
+            None,
+        ),
+        _ => (None, None),
     };
     let index = indexed(corpus, Encoder::Embedded(Arc::new(embedder)))?;
     let reader = std::io::BufReader::new(std::fs::File::open(questions)?);
@@ -136,6 +174,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         searching = searching.saturating_add(searched_at.elapsed());
         let found: Vec<&Hit> = hits.iter().collect();
         asked = asked.saturating_add(1);
+        if let Some(out) = &mut found_out {
+            write_found(out, &question, &hits)?;
+        }
         let searched = documents(&found);
         let searched: Vec<&str> = searched.iter().map(String::as_str).collect();
         fast += ndcg(&searched, &question.grades);
@@ -163,6 +204,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ranked = documents(&placed);
         let ranked: Vec<&str> = ranked.iter().map(String::as_str).collect();
         judged_sum += ndcg(&ranked, &question.grades);
+    }
+    if let Some(out) = &mut found_out {
+        std::io::Write::flush(out)?;
     }
     let count = f64::from(asked.max(1));
     print!(
