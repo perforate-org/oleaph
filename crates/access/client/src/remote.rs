@@ -272,7 +272,7 @@ pub enum Call {
     /// applies settle them all, or once `within` passed: a Byzantine fault
     /// tolerant shard's member tells a client what became of a write it
     /// handed to another member as soon as it knows. At most
-    /// [`MOST_WATCHED`].
+    /// 64, as many as one signed batch carries.
     Watch {
         /// Each ingress's id, with its expiry in nanoseconds since the
         /// Unix epoch.
