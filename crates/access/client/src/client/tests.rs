@@ -1231,15 +1231,9 @@ fn a_client_knows_how_each_namespace_is_searchable() {
 }
 
 #[test]
-fn a_member_settling_a_write_is_given_longer_than_one_asked_an_answer() {
+fn a_member_late_with_a_write_is_not_replaced_but_one_late_with_an_answer_is() {
     let submit = Request::Shard(ShardId::new(1), Call::Submit(Vec::new()));
     let read = Request::Shard(ShardId::new(1), Call::Begin);
-    let settling = super::Patience::of(&submit);
-    let asking = super::Patience::of(&read);
-    assert_eq!(settling.limit(), super::SUBMIT_TIMEOUT);
-    assert_eq!(asking.limit(), super::ASK_TIMEOUT);
-    assert!(
-        super::SUBMIT_TIMEOUT > super::ASK_TIMEOUT,
-        "a write takes longer"
-    );
+    assert_eq!(super::Patience::of(&submit), super::Patience::Settling);
+    assert_eq!(super::Patience::of(&read), super::Patience::Asking);
 }

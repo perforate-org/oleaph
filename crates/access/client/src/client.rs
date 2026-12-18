@@ -63,12 +63,6 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long a client waits for a member to settle a write it handed it
-/// before it watches for the write instead. A member that is alive but
-/// busy answers late, not never: one that died breaks its connection
-/// sooner.
-const SUBMIT_TIMEOUT: Duration = Duration::from_secs(3);
-
 /// A clock and a timer: the runtime a client runs on.
 pub trait Time: Sync {
     /// Now, on the clock that coordinators share.
@@ -645,7 +639,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let patience = Patience::of(&request);
         let mut asked = FuturesUnordered::new();
         for (id, peer) in members.by_ref().take(wanted) {
-            asked.push(self.ask_within(patience, id, peer, &request));
+            asked.push(self.ask_once(id, peer, &request));
         }
         while let Some(answer) = asked.next().await {
             // A member slow to settle a write still carries it: handing
@@ -663,7 +657,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .then(|| members.next())
                 .flatten();
             if let Some((id, peer)) = next {
-                asked.push(self.ask_within(patience, id, peer, &request));
+                asked.push(self.ask_once(id, peer, &request));
             }
         }
         None
@@ -943,23 +937,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or `None` when it did not answer in time.
     async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
-        self.ask_within(Patience::Asking, id, peer, request)
-            .await
-            .ok()
+        self.ask_once(id, peer, request).await.ok()
     }
 
-    /// Makes `request` on the member `id`, reached at `peer`, waiting as
-    /// long as `patience` allows: its reply, or why there is none.
-    async fn ask_within(
-        &self,
-        patience: Patience,
-        id: NodeId,
-        peer: Peer,
-        request: &Request,
-    ) -> Result<Reply, Missed> {
+    /// Makes `request` on the member `id`, reached at `peer`: its reply,
+    /// or why there is none.
+    async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
         match self
             .time
-            .within(patience.limit(), self.reach.reach(id, &peer, request))
+            .within(ASK_TIMEOUT, self.reach.reach(id, &peer, request))
             .await
         {
             Some(Ok(reply)) => Ok(reply),
@@ -1176,14 +1162,16 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
     }
 }
 
-/// How long a client waits for one member's answer.
+/// What a client does about a member that answers late.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Patience {
-    /// For an answer the member has at hand: one that takes longer is
-    /// asked of another member.
+    /// It asks another member: the answer was one the member has at hand.
     Asking,
-    /// For a write the member was handed to settle, which takes as long as
-    /// its committee is busy.
+    /// It asks no one else: the member was handed a write to settle, and
+    /// answers late, not never, when its committee is busy. Handing the
+    /// write to one more member would add to the load that slowed it; the
+    /// client watches for the write instead. A member that died breaks
+    /// its connection, and is replaced.
     Settling,
 }
 
@@ -1194,14 +1182,6 @@ impl Patience {
             Self::Settling
         } else {
             Self::Asking
-        }
-    }
-
-    /// How long it waits.
-    const fn limit(self) -> Duration {
-        match self {
-            Self::Asking => ASK_TIMEOUT,
-            Self::Settling => SUBMIT_TIMEOUT,
         }
     }
 }
