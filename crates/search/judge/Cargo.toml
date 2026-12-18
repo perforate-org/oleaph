@@ -11,15 +11,19 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+glev-decide.workspace = true
+glev-judge.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 oleaph-infer.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
+oleaph-index.workspace = true
+oleaph-storage.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 

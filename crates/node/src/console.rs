@@ -37,7 +37,7 @@
 //!                          (a hundred million by default); a call that runs out fails and writes nothing
 //! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
-//! searchable <name> text|none
+//! searchable <name> text|judged|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
 //! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
@@ -284,7 +284,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|none | search <name> <query…> | apps \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -1019,7 +1019,8 @@ async fn shards(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
-    if let Err(error) = report::heartbeat(store, ask, &mut None).await {
+    if let Err(error) = report::heartbeat(store, ask, &mut std::collections::VecDeque::new()).await
+    {
         return format!("error: {error}");
     }
     match Meta::new(&meta, ask).registry().await {
@@ -1454,6 +1455,13 @@ mod tests {
             Some(Command::Install(
                 "games".parse().unwrap(),
                 super::Installation::Searchable(oleaph_storage::Searchable::Text)
+            ))
+        );
+        assert_eq!(
+            Command::parse("searchable games judged"),
+            Some(Command::Install(
+                "games".parse().unwrap(),
+                super::Installation::Searchable(oleaph_storage::Searchable::Judged)
             ))
         );
         assert_eq!(Command::parse("searchable games yes"), None);

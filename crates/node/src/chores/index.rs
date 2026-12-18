@@ -13,10 +13,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Hit, Quality};
+use oleaph_client::Hit;
 use oleaph_consensus::Replicated as _;
 use oleaph_index::{Encoder, Index, IndexError};
-use oleaph_judge::{CANDIDATES, Judge, Passage};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -29,7 +28,6 @@ pub const EVERY: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone)]
 pub struct Indexes {
     encoder: Encoder,
-    judge: Option<Arc<Judge>>,
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
 }
 
@@ -46,13 +44,11 @@ struct Held {
 type Taken = (Version, Vec<(Vec<u8>, Option<Vec<u8>>)>, Followed);
 
 impl Indexes {
-    /// No index yet; each embeds with `encoder`, and `judge`, if any,
-    /// judges the searches that ask for it.
+    /// No index yet; each embeds with `encoder`.
     #[must_use]
-    pub fn new(encoder: Encoder, judge: Option<Arc<Judge>>) -> Self {
+    pub fn new(encoder: Encoder) -> Self {
         Self {
             encoder,
-            judge,
             held: Arc::default(),
         }
     }
@@ -209,10 +205,7 @@ fn value(
 
 /// A client's search of one shard, from the index this node keeps of it.
 /// An index that fails on the query answers as none would: the client
-/// hears that this node cannot search the shard. A judged search has
-/// this node's judge order the index's best [`CANDIDATES`]; it fails on a
-/// node that runs none, or when the judge does, as the client asked for
-/// what the index alone does not give.
+/// hears that this node cannot search the shard.
 impl oleaph_net::Searching for Indexes {
     fn search(
         &self,
@@ -220,47 +213,12 @@ impl oleaph_net::Searching for Indexes {
         search: &oleaph_client::Search,
     ) -> Result<Vec<Hit>, Unsearched> {
         let index = self.of(shard).ok_or(Unsearched::Unindexed)?;
-        let most = usize::from(search.most());
-        let judge = match search.quality() {
-            Quality::Judged => Some(
-                self.judge
-                    .as_ref()
-                    .ok_or_else(|| Unsearched::Failed("this node runs no judge".to_owned()))?,
-            ),
-            Quality::Fast | _ => None,
-        };
-        let read = judge.map_or(most, |_| most.max(CANDIDATES));
-        let hits: Vec<Hit> = index
+        let hits = index
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .search(search.query(), read)
-            .map_err(|_| Unsearched::Unindexed)?
-            .iter()
-            .map(found)
-            .collect();
-        let Some(judge) = judge else {
-            return Ok(hits);
-        };
-        let passages: Vec<Passage<'_>> = hits
-            .iter()
-            .map(|hit| Passage::new(None, hit.text()))
-            .collect();
-        let judged = tokio::runtime::Handle::current()
-            .block_on(judge.judged(search.query(), &passages))
-            .map_err(|error| Unsearched::Failed(format!("the judge: {error}")))?;
-        Ok(judged
-            .iter()
-            .take(most)
-            .filter_map(|judged| {
-                let hit = hits.get(judged.place)?;
-                Some(Hit::new(
-                    hit.key().to_vec(),
-                    hit.passage(),
-                    hit.text().to_owned(),
-                    u64::from(judged.score),
-                ))
-            })
-            .collect())
+            .search(search.query(), usize::from(search.most()))
+            .map_err(|_| Unsearched::Unindexed)?;
+        Ok(hits.iter().map(found).collect())
     }
 }
 

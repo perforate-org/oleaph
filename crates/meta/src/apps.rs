@@ -9,7 +9,8 @@
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
-//! searchable/<id u32 BE>  1 when its replicas index values' text
+//! searchable/<id u32 BE>  1 when its replicas index values' text, 2
+//!                         when they also judge searches unless asked
 //! ```
 //!
 //! A namespace without a `writers` record lets anyone write it, one
@@ -60,6 +61,8 @@ const SEARCHABLE_END: &[u8] = b"searchable0";
 const ONLY_APPS: u8 = 1;
 /// The record of [`Searchable::Text`].
 const TEXT: u8 = 1;
+/// The record of [`Searchable::Judged`].
+const JUDGED: u8 = 2;
 
 /// The apps installed in each namespace, the namespaces only apps
 /// write, and the fuel of those whose calls burn other than
@@ -70,7 +73,7 @@ pub(crate) struct Apps {
     guarded: BTreeSet<NamespaceId>,
     fuels: BTreeMap<NamespaceId, Fuel>,
     destinations: BTreeMap<NamespaceId, Destinations>,
-    searchable: BTreeSet<NamespaceId>,
+    searchable: BTreeMap<NamespaceId, Searchable>,
 }
 
 impl Apps {
@@ -116,11 +119,7 @@ impl Apps {
     /// [`Searchable::Not`] unless the operator said so.
     #[must_use]
     pub(crate) fn searchable(&self, namespace: NamespaceId) -> Searchable {
-        if self.searchable.contains(&namespace) {
-            Searchable::Text
-        } else {
-            Searchable::Not
-        }
+        self.searchable.get(&namespace).copied().unwrap_or_default()
     }
 
     /// What the records in `kv` say, for the namespaces `installs` lets
@@ -171,10 +170,12 @@ impl Apps {
         }
         for entry in kv.range(Bound::Included(SEARCHABLE), Bound::Excluded(SEARCHABLE_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
-            if value.as_ref() != [TEXT] {
+            let [record] = value.as_ref() else {
                 return Err(DecodeError::Invalid.into());
-            }
-            let _new = apps.searchable.insert(installs(id_of(&key, SEARCHABLE)?)?);
+            };
+            let _new = apps
+                .searchable
+                .insert(installs(id_of(&key, SEARCHABLE)?)?, searchable_of(*record)?);
         }
         Ok(apps)
     }
@@ -212,8 +213,9 @@ impl Apps {
             put_bytes(out, destinations.to_string().as_bytes())?;
         }
         put_count(out, self.searchable.len())?;
-        for id in &self.searchable {
+        for (id, searchable) in &self.searchable {
             out.extend_from_slice(&id.get().to_le_bytes());
+            out.push(record_of(*searchable));
         }
         Ok(())
     }
@@ -269,10 +271,16 @@ impl Apps {
         }
         for _ in 0..reader.read::<u32>()? {
             let id = installs(NamespaceId::new(reader.read()?))?;
-            if decoded.searchable.last().is_some_and(|last| *last >= id) {
+            if decoded
+                .searchable
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= id)
+            {
                 return Err(DecodeError::Invalid);
             }
-            let _new = decoded.searchable.insert(id);
+            let _new = decoded
+                .searchable
+                .insert(id, searchable_of(reader.read()?)?);
         }
         Ok(decoded)
     }
@@ -363,10 +371,10 @@ pub(crate) fn record(
             }
         }
         Install::Searchable(searchable) => {
-            if *searchable == Searchable::Text {
-                txn.put(searchable_key(namespace), [TEXT]);
-            } else {
+            if *searchable == Searchable::Not {
                 txn.delete(searchable_key(namespace));
+            } else {
+                txn.put(searchable_key(namespace), [record_of(*searchable)]);
             }
         }
         _ => {}
@@ -447,6 +455,24 @@ fn outcalls_key(namespace: NamespaceId) -> Vec<u8> {
 }
 
 /// The key of whether the namespace `namespace` is indexed for search.
+/// How the namespace whose searchable record holds `record` is searched.
+const fn searchable_of(record: u8) -> Result<Searchable, DecodeError> {
+    match record {
+        TEXT => Ok(Searchable::Text),
+        JUDGED => Ok(Searchable::Judged),
+        _ => Err(DecodeError::Invalid),
+    }
+}
+
+/// The searchable record of a namespace searched as `searchable` says;
+/// [`Searchable::Not`] has none, so is never recorded.
+const fn record_of(searchable: Searchable) -> u8 {
+    match searchable {
+        Searchable::Judged => JUDGED,
+        Searchable::Text | Searchable::Not | _ => TEXT,
+    }
+}
+
 fn searchable_key(namespace: NamespaceId) -> Vec<u8> {
     [SEARCHABLE, &namespace.get().to_be_bytes()].concat()
 }
@@ -489,8 +515,8 @@ mod tests {
     };
 
     use super::{
-        APPS, Apps, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key, id_of, module,
-        module_key, outcalls_key, record, searchable_key, writers_key,
+        APPS, Apps, JUDGED, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key, id_of,
+        module, module_key, outcalls_key, record, searchable_key, writers_key,
     };
 
     /// A transaction that applies each write to the state at once.
@@ -592,6 +618,9 @@ mod tests {
         installing(&mut kv, Install::Searchable(Searchable::Text));
         let indexed = Apps::read(&kv, installs).unwrap();
         assert_eq!(indexed.searchable(games), Searchable::Text, "indexed");
+        installing(&mut kv, Install::Searchable(Searchable::Judged));
+        let judged = Apps::read(&kv, installs).unwrap();
+        assert_eq!(judged.searchable(games), Searchable::Judged, "judged");
         installing(&mut kv, Install::Searchable(Searchable::Not));
         assert_eq!(kv.get(&searchable_key(games)).unwrap(), None, "no record");
         let plain = Apps::read(&kv, installs).unwrap();
@@ -661,7 +690,8 @@ mod tests {
                     outcalls_key(NamespaceId::new(3)),
                     b"api.example.com:443".to_vec(),
                 )
-                .put(searchable_key(NamespaceId::new(3)), vec![TEXT]),
+                .put(searchable_key(NamespaceId::new(3)), vec![TEXT])
+                .put(searchable_key(NamespaceId::new(2)), vec![JUDGED]),
         )
     }
 
@@ -690,6 +720,9 @@ mod tests {
             apps.destinations(NamespaceId::new(3)).to_string(),
             "api.example.com:443"
         );
+        assert_eq!(apps.searchable(NamespaceId::new(2)), Searchable::Judged);
+        assert_eq!(apps.searchable(NamespaceId::new(3)), Searchable::Text);
+        assert_eq!(apps.searchable(NamespaceId::new(4)), Searchable::Not);
         assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
         assert_eq!(module(&kv, Digest::of(b"other")).unwrap(), None);
     }
@@ -776,7 +809,10 @@ mod tests {
             "places out of order"
         );
         let indexed = |ids: &[u32]| {
-            let listed: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+            let listed: Vec<u8> = ids
+                .iter()
+                .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
+                .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
             [&[0; 16][..], &count, &listed].concat()
         };
@@ -805,7 +841,7 @@ mod tests {
             Apps::read(&starving, installs).is_err(),
             "not a fuel record"
         );
-        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![2]));
+        let vague = holding(WriteBatch::new().put(searchable_key(NamespaceId::new(2)), vec![3]));
         assert!(
             Apps::read(&vague, installs).is_err(),
             "not a searchable record"

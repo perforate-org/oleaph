@@ -65,13 +65,13 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::Install;
 use oleaph_wal::Protection;
 
+use crate::announcement::Announcement;
 use crate::apps::Installing;
 use crate::client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
     registry, report,
 };
 use crate::durability::Durability;
-use crate::gateway::Gateway;
 use crate::mix::Mix;
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -176,8 +176,8 @@ pub enum Call {
     Note(Note),
     /// [`protect`] the logs of the namespace so called as this says.
     Protect(NamespaceName, Protection),
-    /// [`announce`] where a node serves Redis clients.
-    Announce(Gateway),
+    /// [`announce`] what a node serves.
+    Announce(Announcement),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -437,9 +437,9 @@ impl Call {
                 out.push(NOTE);
                 note.encode(&mut out)?;
             }
-            Self::Announce(gateway) => {
+            Self::Announce(announcement) => {
                 out.push(ANNOUNCE);
-                gateway.encode(&mut out);
+                announcement.encode(&mut out);
             }
         }
         Ok(out)
@@ -479,7 +479,7 @@ impl Call {
             MOVES => Self::Moves,
             ADVANCE => Self::Advance(Advance::decode(&mut reader)?),
             NOTE => Self::Note(Note::decode(&mut reader)?),
-            ANNOUNCE => Self::Announce(Gateway::decode(&mut reader)?),
+            ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -690,7 +690,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Protect(name, protection) => protect(meta, name, *protection)
             .await
             .map(Answer::Protecting),
-        Call::Announce(gateway) => announce(meta, gateway).await.map(Answer::Reported),
+        Call::Announce(announcement) => announce(meta, announcement).await.map(Answer::Reported),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -760,8 +760,8 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// # Errors
     ///
     /// As [`announce`], and as [`Meta::call`].
-    pub async fn announce(&self, gateway: Gateway) -> Result<Reported> {
-        let answer = self.call(Call::Announce(gateway)).await?;
+    pub async fn announce(&self, announcement: Announcement) -> Result<Reported> {
+        let answer = self.call(Call::Announce(announcement)).await?;
         let Answer::Reported(reported) = answer else {
             return Err(unanswered(answer));
         };
@@ -1014,10 +1014,11 @@ mod tests {
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
     use oleaph_storage::{AppName, Install, ParcelDigest, Span, Writers};
 
+    use crate::announcement::tests::announcements;
+    use crate::announcement::tests::gateways;
     use crate::apps::Installing;
     use crate::client::{Created, Keeping, Mixing, Protecting};
     use crate::durability::tests::durabilities;
-    use crate::gateway::tests::gateways;
     use crate::mix::tests::mixes;
     use crate::moving::operator::tests::{operator, signer};
     use crate::moving::operator::{Handover, Operating, Unhanded};
@@ -1062,6 +1063,8 @@ mod tests {
         for gateway in by_node.values() {
             gateway.encode(&mut out);
         }
+        // No judges.
+        out.extend_from_slice(&[0; 4]);
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -1122,7 +1125,7 @@ mod tests {
             }),
             orders().prop_map(Call::Order),
             Just(Call::Moves),
-            gateways().prop_map(Call::Announce),
+            announcements().prop_map(Call::Announce),
             (any::<u64>(), stages())
                 .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
             (

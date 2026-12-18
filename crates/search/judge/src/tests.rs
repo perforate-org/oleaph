@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::judged as judge_flat;
-use crate::{
-    CANDIDATES, Endpoint, FINAL, Judged, Misjudged, PER_REQUEST, Passage, READ_CHARS, state,
-};
+use crate::{Endpoint, Judged, Misjudged, Passage};
 
 /// How a fake judge answers a request's body.
 type Answering = Arc<dyn Fn(&Value) -> (StatusCode, String) + Send + Sync>;
@@ -86,9 +84,13 @@ fn reading(favourite: &'static str) -> Answering {
         let lines = lines(body);
         let questions = body["questions"].as_object().unwrap();
         let answers = if questions.contains_key("best") {
+            let others = lines
+                .iter()
+                .filter(|line| !line.ends_with(favourite))
+                .count();
             let probabilities: serde_json::Map<String, Value> = (1_usize..)
                 .zip(&lines)
-                .map(|(key, line)| (key.to_string(), json!(liked(line, favourite))))
+                .map(|(key, line)| (key.to_string(), json!(liked(line, favourite, others))))
                 .collect();
             json!({ "best": { "probabilities": probabilities } })
         } else {
@@ -102,13 +104,19 @@ fn reading(favourite: &'static str) -> Answering {
     })
 }
 
-/// How likely the fake judge finds `line` the best: most if it ends in
-/// `favourite`.
-fn liked(line: &str, favourite: &str) -> f64 {
+/// How likely the fake judge finds `line` the best: 0.9 if it ends in
+/// `favourite`, and the `others` share the rest.
+#[expect(
+    clippy::float_arithmetic,
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a test's fake probabilities"
+)]
+fn liked(line: &str, favourite: &str, others: usize) -> f64 {
     if line.ends_with(favourite) {
         0.9
     } else {
-        0.005
+        0.1 / others as f64
     }
 }
 
@@ -125,12 +133,6 @@ fn parsed(raw: &[String]) -> Vec<Value> {
     raw.iter()
         .map(|body| serde_json::from_str(body).unwrap())
         .collect()
-}
-
-/// Whether `body` holds each of `parts`, in their order.
-fn written_in_order(body: &str, parts: &[String]) -> bool {
-    let places: Vec<Option<usize>> = parts.iter().map(|part| body.find(part.as_str())).collect();
-    places.iter().all(Option::is_some) && places.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 /// Which passages `judged` puts in which order.
@@ -173,51 +175,6 @@ async fn the_judge_orders_by_likelihood_then_by_its_final_choice() {
 }
 
 #[tokio::test]
-async fn the_judge_reads_the_best_candidates_in_requests_of_a_few() {
-    let (judge, kept) = fake(reading("none")).await;
-    let scores: Vec<f64> = (0..60).map(|n| f64::from(n) / 100.0).collect();
-    let texts = texts(&scores);
-    let order = places(&judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap());
-    // The first 50 by likelihood, highest first; the rest as they came.
-    let judged: Vec<usize> = (0..CANDIDATES).rev().collect();
-    let rest: Vec<usize> = (CANDIDATES..60).collect();
-    let head = &order[..FINAL];
-    let mut head_sorted = head.to_vec();
-    head_sorted.sort_unstable();
-    let mut expected_head: Vec<usize> = judged[..FINAL].to_vec();
-    expected_head.sort_unstable();
-    assert_eq!(
-        head_sorted, expected_head,
-        "the final choice orders the best"
-    );
-    assert_eq!(&order[FINAL..CANDIDATES], &judged[FINAL..]);
-    assert_eq!(&order[CANDIDATES..], rest);
-    let raw = kept.lock().unwrap().clone();
-    let sent = parsed(&raw);
-    let sizes: Vec<usize> = sent
-        .iter()
-        .map(|body| body["questions"].as_object().unwrap().len())
-        .collect();
-    assert_eq!(
-        sizes,
-        [PER_REQUEST, PER_REQUEST, 1],
-        "two of 25, then the choice"
-    );
-    // Written in the order glev writes them, not sorted.
-    let ids: Vec<String> = (1..=PER_REQUEST).map(|n| format!(r#""c{n}":"#)).collect();
-    let options: Vec<String> = (1..=FINAL).map(|n| format!(r#""{n}":null"#)).collect();
-    assert!(written_in_order(&raw[0], &ids), "{}", raw[0]);
-    assert!(written_in_order(&raw[2], &options), "{}", raw[2]);
-    assert_eq!(sent[0]["questions"].as_object().unwrap().len(), PER_REQUEST);
-    assert!(
-        sent[1]["state"]
-            .as_str()
-            .unwrap()
-            .contains("[1] text #0.25")
-    );
-}
-
-#[tokio::test]
 async fn one_passage_needs_no_choice_and_none_no_request() {
     let (judge, sent) = fake(reading("none")).await;
     let one = texts(&[0.4]);
@@ -227,22 +184,6 @@ async fn one_passage_needs_no_choice_and_none_no_request() {
     );
     assert_eq!(judge_flat(&judge, "tea?", &[]).await.unwrap(), []);
     assert_eq!(sent.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn a_passage_is_read_cut_after_its_title() {
-    let long = "x".repeat(READ_CHARS + 5);
-    let passages = [
-        Passage::new(Some("Tea"), "green"),
-        Passage::new(None, &long),
-    ];
-    assert_eq!(
-        state("how?", &passages),
-        format!(
-            "User question: how?\n\nPassages:\n[1] (Tea) green\n[2] {}",
-            "x".repeat(READ_CHARS)
-        )
-    );
 }
 
 #[tokio::test]
@@ -304,28 +245,4 @@ async fn a_judge_that_is_not_there_or_too_slow_fails() {
         judge_flat(&slow, "tea?", &passages(&texts)).await,
         Err(Misjudged::TimedOut)
     ));
-}
-
-#[tokio::test]
-async fn scores_order_as_the_judge_did() {
-    let (judge, _) = fake(reading("#0.3")).await;
-    let texts = texts(&[0.2, 0.9, 0.3]);
-    let judged = judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap();
-    let scores: Vec<u32> = judged.iter().map(|judged| judged.score).collect();
-    // The choice's favourite at 1 + 0.9, the others at 1 + 0.005.
-    assert_eq!(scores, [31_876_710, 16_861_102, 16_861_102]);
-}
-
-#[tokio::test]
-async fn past_the_choice_passages_score_how_likely_they_answer() {
-    let (judge, _) = fake(reading("#0.3")).await;
-    let halves: Vec<f64> = (0..55).map(|_| 0.5).collect();
-    let texts = texts(&halves);
-    let judged = judge_flat(&judge, "tea?", &passages(&texts)).await.unwrap();
-    assert_eq!(
-        judged[FINAL].score,
-        1 << 23,
-        "read but not chosen: its likelihood"
-    );
-    assert_eq!(judged[CANDIDATES].score, 0, "not read");
 }

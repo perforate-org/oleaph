@@ -21,7 +21,7 @@ use crate::frame::{self, MAX_MESSAGE};
 use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
 use crate::route::Routing;
-use crate::search::{Searching, Unsearched};
+use crate::search::{Judges, Searching, Unsearched};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -173,6 +173,7 @@ impl Endpoint {
             quic,
             hearing: Arc::default(),
             searching: Arc::default(),
+            judges: Arc::default(),
             routing: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
@@ -207,6 +208,13 @@ impl Server {
     /// Until it does, and after the first, a search finds no index here.
     pub fn search_with(&self, searching: Arc<dyn Searching>) {
         let _taken = self.serving.searching.set(searching);
+    }
+
+    /// Has `judges` order the passages of the judged searches clients ask
+    /// this node to. Until it does, and after the first, this node
+    /// answers that it runs no judge.
+    pub fn judge_with(&self, judges: Arc<dyn Judges>) {
+        let _taken = self.serving.judges.set(judges);
     }
 
     /// Has `routing` route the questions clients ask of this node. Until
@@ -263,6 +271,8 @@ struct Serving {
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     /// What answers searches, once set.
     searching: Arc<OnceLock<Arc<dyn Searching>>>,
+    /// What orders the passages of judged searches, once set.
+    judges: Arc<OnceLock<Arc<dyn Judges>>>,
     /// What routes questions, once set.
     routing: Arc<OnceLock<Arc<dyn Routing>>>,
     #[cfg(feature = "bft")]
@@ -518,6 +528,13 @@ async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
 async fn answered(request: Request, serving: &Serving) -> Reply {
     match request {
         Request::Map => map(serving).await,
+        Request::Judge(judging) => match serving.judges.get() {
+            Some(judges) => match judges.judge(&judging).await {
+                Ok(placed) => Reply::Judged(placed),
+                Err(why) => Reply::Failed(why),
+            },
+            None => Reply::Failed("this node runs no judge".to_owned()),
+        },
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }

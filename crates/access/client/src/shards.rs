@@ -9,9 +9,9 @@ use std::time::Duration;
 use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Deadline, TxnId};
+use oleaph_storage::{Abort, Deadline, Searchable, TxnId};
 
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, Judging, Placed, Reply};
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
 /// reaches them over the network; a simulation reaches its replicas
@@ -69,6 +69,19 @@ pub trait Shards: Sync {
     /// once it applied, and the write itself is given up on if its writer
     /// did not learn whether it applies.
     fn finished(&self, _write: &Witnesses, _end: Ended) {}
+
+    /// How `namespace` is searchable, as far as this client knows: `None`
+    /// when it does not know.
+    fn searchable(&self, _namespace: NamespaceId) -> Option<Searchable> {
+        None
+    }
+
+    /// Has a node that runs a judge order `judging`'s passages: as the
+    /// first judge that answered placed them, best first, or `None` when
+    /// no judge did.
+    fn judge(&self, _judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
+        async { None }
+    }
 }
 
 /// Shards shared, as when several namespaces are reached through one
@@ -117,6 +130,14 @@ impl<S: Shards + Send> Shards for Arc<S> {
 
     fn finished(&self, write: &Witnesses, end: Ended) {
         S::finished(self, write, end);
+    }
+
+    fn searchable(&self, namespace: NamespaceId) -> Option<Searchable> {
+        S::searchable(self, namespace)
+    }
+
+    fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
+        S::judge(self, judging)
     }
 }
 
@@ -183,6 +204,10 @@ pub enum Error {
     /// No leader of the shard answered in time.
     #[error("no leader answered")]
     Unanswered,
+    /// A judged search found passages, and no node that runs a judge
+    /// ordered them: none runs one, or none answered.
+    #[error("no judge answered")]
+    Unjudged,
     /// The client knows no shards of the namespace: there is no such
     /// namespace, or not yet.
     #[error("no shards of {0} are known")]
@@ -230,6 +255,7 @@ impl Error {
             | Reply::Ranked(_)
             | Reply::Indexed(_)
             | Reply::Found(..)
+            | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Parcel(_)

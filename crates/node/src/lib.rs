@@ -22,7 +22,8 @@ pub mod proposal;
 pub mod registration;
 pub mod secret;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use std::sync::Arc;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Chartered, Gateway};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
 use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
 
 use crate::client::Publishing;
@@ -273,9 +274,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     announce(&mut out, &scrapes, &server).await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
-    let mut unannounced = server
-        .redis()
-        .map(|redis| Gateway::serving(settings.id(), redis, settings.listen()));
+    let mut unannounced = announcements(&settings, &server);
     let mut sweeps = tokio::time::interval(sweep::EVERY);
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
@@ -289,8 +288,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder, judge(&settings).await?);
+    let indexes = index::Indexes::new(encoder);
     server.search_with(&indexes);
+    server.judge_with(judge(&settings).await?);
     server.route_with(router);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
@@ -466,6 +466,66 @@ impl Serving {
     /// Has `router` route the questions clients ask of this node.
     fn route_with(&self, router: oleaph_route::Router) {
         self.server.route_with(Arc::new(Routes(router)));
+    }
+
+    /// Has `judge`, if any, order the passages of the judged searches
+    /// clients ask this node to.
+    fn judge_with(&self, judge: Option<Arc<oleaph_judge::Judge>>) {
+        if let Some(judge) = judge {
+            self.server.judge_with(Arc::new(Judges(judge)));
+        }
+    }
+}
+
+/// What a node announces of itself to the meta shard once it runs: where
+/// it serves Redis clients, if it does, and whether it runs a judge.
+fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
+    let gateway = server.redis().map(|redis| {
+        Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
+    });
+    let judge = settings.judge().map_or_else(
+        || Announcement::NoJudge(settings.id()),
+        |launch| {
+            Announcement::Judge(JudgeNode::new(
+                settings.id(),
+                Model::new(launch.model().to_bytes()),
+            ))
+        },
+    );
+    gateway.into_iter().chain([judge]).collect()
+}
+
+/// Orders the passages of the judged searches clients ask this node to,
+/// with its judge.
+#[derive(Debug)]
+struct Judges(Arc<oleaph_judge::Judge>);
+
+impl oleaph_net::Judges for Judges {
+    fn judge<'a>(
+        &'a self,
+        judging: &'a oleaph_client::Judging,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<Vec<oleaph_client::Placed>, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let passages: Vec<oleaph_judge::Passage<'_>> = judging
+                .passages()
+                .iter()
+                .map(|text| oleaph_judge::Passage::new(None, text))
+                .collect();
+            let judged = self
+                .0
+                .judged(judging.question(), &passages)
+                .await
+                .map_err(|error| format!("the judge: {error}"))?;
+            Ok(judged
+                .iter()
+                .filter_map(|judged| {
+                    let place = u16::try_from(judged.place).ok()?;
+                    Some(oleaph_client::Placed::new(place, judged.score))
+                })
+                .collect())
+        })
     }
 }
 

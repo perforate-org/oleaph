@@ -19,6 +19,8 @@
 //!                   not Sync: 1 millis u64 for Interval
 //! gateway/<node u64 BE>
 //!                   where the node serves Redis clients: an address
+//! judge/<node u64 BE>
+//!                   that the node runs a judge: its model's SHA-256
 //! signed/<namespace u32 BE>
 //!                   that the namespace's replicas sign their logs, with no
 //!                   value; the others checksum them
@@ -55,10 +57,10 @@
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
+mod announcement;
 mod apps;
 mod client;
 mod durability;
-mod gateway;
 #[cfg(feature = "bft")]
 pub mod global;
 mod mix;
@@ -69,13 +71,14 @@ mod registry;
 mod remote;
 mod signing;
 
+pub use announcement::Announcement;
+pub use announcement::{Gateway, JudgeNode, Model};
 pub use apps::{Installing, module};
 pub use client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
     protect, registry, report,
 };
 pub use durability::{BadDurability, Durability, Period};
-pub use gateway::Gateway;
 pub use mix::Mix;
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{

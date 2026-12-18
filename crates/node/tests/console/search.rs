@@ -225,7 +225,7 @@ fn a_node_answers_searches_over_http() {
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
     assert!(missing.contains("no namespace diary"), "{missing}");
     let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
-    assert!(unjudged.contains("this node runs no judge"), "{unjudged}");
+    assert!(unjudged.contains("no judge answered"), "{unjudged}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -333,5 +333,28 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
         judged.contains(r#"{"hits":[{"key":"scone","passage":0,"score":31876710"#),
         "{judged}"
     );
+    // Once the namespace is searchable as judged, a search that does not
+    // say how to rank is judged, and one that asks for fast is not.
+    drop(ask_for(&mut console, "searchable notes judged", 1, "ok"));
+    let mut declared = String::new();
+    assert!(
+        console.rounds_until("index", |_| {
+            declared = super::apps::http(
+                &addr,
+                "GET",
+                "/notes/_search?q=%E7%B7%91%E8%8C%B6+%E6%8A%B9%E8%8C%B6",
+                "",
+            );
+            declared.contains(r#"{"hits":[{"key":"scone""#)
+        }),
+        "never judged as declared: {declared}"
+    );
+    let asked = super::apps::http(
+        &addr,
+        "GET",
+        "/notes/_search?q=%E7%B7%91%E8%8C%B6+%E6%8A%B9%E8%8C%B6&quality=fast",
+        "",
+    );
+    assert!(asked.contains(r#"{"hits":[{"key":"tea""#), "{asked}");
     assert!(console.quit().is_empty(), "nothing more");
 }

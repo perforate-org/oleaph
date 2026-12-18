@@ -21,76 +21,18 @@
     reason = "a measuring tool: nDCG is a ratio of sums of fractions, and it prints what it measured"
 )]
 
-use std::collections::BTreeMap;
 use std::io::BufRead as _;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use measuring::{CUT, ndcg, read_asked};
 use oleaph_judge::{Endpoint, Passage, judged};
-use serde_json::Value;
+
+#[path = "shared/measuring.rs"]
+mod measuring;
 
 /// How long one question may take.
 const PATIENCE: Duration = Duration::from_secs(300);
-
-/// How many of an order nDCG counts.
-const CUT: usize = 10;
-
-/// One question as the file gives it.
-struct Asked {
-    text: String,
-    passages: Vec<(String, Option<String>, String)>,
-    grades: BTreeMap<String, f64>,
-}
-
-fn read_asked(line: &str) -> Option<Asked> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    let passages = value
-        .get("passages")?
-        .as_array()?
-        .iter()
-        .map(|passage| {
-            Some((
-                passage.get("id")?.as_str()?.to_owned(),
-                passage
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                passage.get("text")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let grades = value
-        .get("grades")?
-        .as_object()?
-        .iter()
-        .map(|(id, grade)| Some((id.clone(), grade.as_f64()?)))
-        .collect::<Option<BTreeMap<_, _>>>()?;
-    Some(Asked {
-        text: value.get("question")?.as_str()?.to_owned(),
-        passages,
-        grades,
-    })
-}
-
-/// nDCG@[`CUT`] of `order`, ids best first, against `grades`.
-fn ndcg(order: &[&str], grades: &BTreeMap<String, f64>) -> f64 {
-    let gain = |rank: usize, grade: f64| (grade.exp2() - 1.0) / (rank as f64 + 2.0).log2();
-    let dcg: f64 = order
-        .iter()
-        .take(CUT)
-        .enumerate()
-        .map(|(rank, id)| gain(rank, grades.get(*id).copied().unwrap_or(0.0)))
-        .sum();
-    let mut ideal: Vec<f64> = grades.values().copied().collect();
-    ideal.sort_by(|left, right| right.total_cmp(left));
-    let best: f64 = ideal
-        .iter()
-        .take(CUT)
-        .enumerate()
-        .map(|(rank, grade)| gain(rank, *grade))
-        .sum();
-    if best > 0.0 { dcg / best } else { 0.0 }
-}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

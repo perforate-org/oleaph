@@ -70,10 +70,14 @@ pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
 pub use self::route::{Asking, Chosen, Routed};
-pub use self::search::{ASKED_PASSAGES, Answered, Hit, MOST_HITS, Quality, Search, UnknownQuality};
+pub use self::search::{
+    ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
+    Quality, Search, UnknownQuality,
+};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
+const JUDGE: u8 = 3;
 
 const BEGIN: u8 = 1;
 const GET: u8 = 2;
@@ -131,6 +135,7 @@ const STATUSES: u8 = 26;
 const FOUND: u8 = 27;
 const ROUTED: u8 = 28;
 const PROCEDURES: u8 = 29;
+const JUDGED: u8 = 30;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -187,6 +192,9 @@ pub enum Request {
     Map,
     /// A call on this node's replica of a shard.
     Shard(ShardId, Call),
+    /// The passages of a judged search, for this node's judge to order: a
+    /// [`Reply::Judged`].
+    Judge(Judging),
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -440,6 +448,9 @@ pub enum Reply {
     /// The answer to [`Call::Search`]: the shard as the replica knows it,
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
+    /// The answer to [`Request::Judge`]: the passages as the judge placed
+    /// them, best first.
+    Judged(Vec<Placed>),
     /// The answer to [`Call::Route`].
     Routed(Routed),
     /// The answer to [`Call::Procedures`].
@@ -500,6 +511,10 @@ impl Request {
                 out.extend_from_slice(&shard.get().to_le_bytes());
                 call.encode(&mut out)?;
             }
+            Self::Judge(judging) => {
+                out.push(JUDGE);
+                judging.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -514,6 +529,7 @@ impl Request {
         let request = match reader.read::<u8>()? {
             MAP => Self::Map,
             SHARD => Self::Shard(ShardId::new(reader.read()?), Call::decode(&mut reader)?),
+            JUDGE => Self::Judge(Judging::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -825,6 +841,7 @@ impl Reply {
             | Self::Status(_)
             | Self::Statuses(_)
             | Self::Found(..)
+            | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Certified(_)
@@ -904,6 +921,7 @@ impl Reply {
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
+            Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
@@ -986,6 +1004,7 @@ impl Reply {
                 let (shard, hits) = search::read_found(&mut reader)?;
                 Self::Found(shard, hits)
             }
+            JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),

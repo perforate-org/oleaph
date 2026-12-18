@@ -462,7 +462,7 @@ impl Reach for &Committee {
                 peers: self.peers.clone(),
             },
             Request::Shard(shard, call) => self.answer(node, *shard, call.clone()).await?,
-            _ => return Err(io::Error::other("an unknown request")),
+            Request::Judge(_) | _ => return Err(io::Error::other("an unknown request")),
         };
         if self.network.ferry(node, CLIENT).await == Passage::Lost {
             return Err(io::Error::other("the reply was lost"));

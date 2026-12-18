@@ -11,9 +11,11 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
-use oleaph_meta::{Assurance, Durability, Gateway, Mix, Namespace, NamespaceName, Registry};
+use oleaph_meta::{
+    Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
+};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{Deadline, TxnId};
+use oleaph_storage::{Deadline, Searchable, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -26,7 +28,7 @@ use crate::across::Mixed;
 use crate::agree::Tally;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
-use crate::remote::{Call, Reach, Reply, Request};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled, tell, watch};
@@ -100,6 +102,8 @@ pub struct Client<R, T> {
     /// The number of the last write on the fast path: the gateway each
     /// goes from is `origin`.
     fasts: AtomicU64,
+    /// How many judged searches this client sent a judge.
+    judged: AtomicU64,
     /// The writes on the fast path this client gave up on, by number, that
     /// no write of it that applied since named.
     given_up: Mutex<BTreeSet<u64>>,
@@ -146,6 +150,10 @@ struct Known {
     fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
     /// The nodes that serve Redis clients, and where.
     gateways: Vec<Gateway>,
+    /// The nodes that run a judge.
+    judges: Vec<NodeId>,
+    /// How each namespace declared searchable is.
+    searchable: BTreeMap<NamespaceId, Searchable>,
 }
 
 impl Known {
@@ -193,10 +201,13 @@ impl<R: Reach, T: Time> Client<R, T> {
                 committees: BTreeMap::new(),
                 fast: BTreeMap::new(),
                 gateways: Vec::new(),
+                judges: Vec::new(),
+                searchable: BTreeMap::new(),
             }),
             origin,
             txns: AtomicU64::new(0),
             fasts: AtomicU64::new(0),
+            judged: AtomicU64::new(0),
             given_up: Mutex::new(BTreeSet::new()),
             #[cfg(feature = "bft")]
             signer: None,
@@ -524,6 +535,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         );
         known.mixes = registry.mixed().copied().collect();
         known.gateways = registry.gateways().copied().collect();
+        known.judges = registry.judges().map(JudgeNode::node).collect();
+        known.searchable = registry
+            .namespaces()
+            .map(|(_, namespace)| (namespace.id(), registry.searchable(namespace.id())))
+            .filter(|(_, searchable)| *searchable != Searchable::Not)
+            .collect();
         known.committees.extend(replicas(registry, |namespace| {
             namespace.assurance() == Assurance::Bft
         }));
@@ -635,12 +652,12 @@ impl<R: Reach, T: Time> Client<R, T> {
             // the write to one more member would only add to the load that
             // slowed it. The caller watches for it instead.
             let replaced = match answer {
-                Asked::Answered(reply) => match tally.add(reply) {
+                Ok(reply) => match tally.add(reply) {
                     Some(agreed) => return Some(agreed),
                     None => true,
                 },
-                Asked::Unanswered => true,
-                Asked::Late => patience == Patience::Asking,
+                Err(Missed::Unanswered) => true,
+                Err(Missed::Late) => patience == Patience::Asking,
             };
             let next = (replaced && asked.is_empty())
                 .then(|| members.next())
@@ -926,29 +943,28 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or `None` when it did not answer in time.
     async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
-        match self.ask_within(Patience::Asking, id, peer, request).await {
-            Asked::Answered(reply) => Some(reply),
-            Asked::Unanswered | Asked::Late => None,
-        }
+        self.ask_within(Patience::Asking, id, peer, request)
+            .await
+            .ok()
     }
 
     /// Makes `request` on the member `id`, reached at `peer`, waiting as
-    /// long as `patience` allows: what came of it.
+    /// long as `patience` allows: its reply, or why there is none.
     async fn ask_within(
         &self,
         patience: Patience,
         id: NodeId,
         peer: Peer,
         request: &Request,
-    ) -> Asked {
+    ) -> Result<Reply, Missed> {
         match self
             .time
             .within(patience.limit(), self.reach.reach(id, &peer, request))
             .await
         {
-            Some(Ok(reply)) => Asked::Answered(reply),
-            Some(Err(_)) => Asked::Unanswered,
-            None => Asked::Late,
+            Some(Ok(reply)) => Ok(reply),
+            Some(Err(_)) => Err(Missed::Unanswered),
+            None => Err(Missed::Late),
         }
     }
 
@@ -1096,6 +1112,37 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.ask_member(id, peer, &Request::Shard(shard, call))
             .await
     }
+
+    fn searchable(&self, namespace: NamespaceId) -> Option<Searchable> {
+        let known = self.known.lock();
+        let declared = known.searchable.get(&namespace).copied();
+        let mapped = known.maps.contains_key(&namespace);
+        drop(known);
+        // Every namespace this client knows is not searchable unless declared.
+        declared.or_else(|| mapped.then_some(Searchable::Not))
+    }
+
+    /// Asks the judges in turn, from one after the last a search asked, so
+    /// that searches share them out.
+    async fn judge(&self, judging: &Judging) -> Option<Vec<Placed>> {
+        let judges = self.known.lock().judges.clone();
+        let turn = usize::try_from(self.judged.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+        let start = turn.checked_rem(judges.len()).unwrap_or(0);
+        let request = Request::Judge(judging.clone());
+        for id in judges.iter().cycle().skip(start).take(judges.len()) {
+            let Some((id, peer)) = self.reached(*id) else {
+                continue;
+            };
+            let answer = self
+                .time
+                .within(JUDGE_PATIENCE, self.reach.reach(id, &peer, &request))
+                .await;
+            if let Some(Ok(Reply::Judged(placed))) = answer {
+                return Some(placed);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(feature = "bft")]
@@ -1159,11 +1206,9 @@ impl Patience {
     }
 }
 
-/// What came of asking one member.
-#[derive(Debug)]
-enum Asked {
-    /// It answered.
-    Answered(Reply),
+/// Why one member asked gave no reply.
+#[derive(Debug, Clone, Copy)]
+enum Missed {
     /// It could not be reached, or its connection broke.
     Unanswered,
     /// It did not answer in time.

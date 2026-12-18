@@ -54,6 +54,12 @@ impl Launch {
         }
     }
 
+    /// The digest that names its model.
+    #[must_use]
+    pub const fn model(&self) -> oleaph_infer::Digest {
+        self.model.digest()
+    }
+
     /// The same launch, once the model's bytes have the digest that
     /// names it.
     fn verified(self) -> Result<Self, LoadError> {
