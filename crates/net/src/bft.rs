@@ -194,21 +194,7 @@ pub struct Wire {
 }
 
 impl Host for Wire {
-    fn early(&self) -> Option<oleaph_bft::dag::Early> {
-        let queues = self.queues.lock().clone();
-        let shard = self.shard;
-        Some(oleaph_bft::dag::Early(Arc::new(move |to, message| {
-            if let (Ok(frame), Some(queue)) = (frame(shard, message), queues.get(&to)) {
-                let _queued = queue.try_send(frame);
-            }
-        })))
-    }
-
     fn send(&self, to: NodeId, message: &Message) {
-        if let Message::Blocks(bs) = message {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
-            if let Some(b) = bs.last() { eprintln!("DIAG send t={t} r={} a={} to={to}", b.header().round().get(), b.header().author()); }
-        }
         let Ok(frame) = frame(self.shard, message) else {
             return;
         };

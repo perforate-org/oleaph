@@ -132,7 +132,7 @@ impl Default for Cadence {
     /// command.
     fn default() -> Self {
         Self::new(
-            Duration::from_millis(std::env::var("DIAG_GRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(3)),
+            Duration::from_millis(3),
             Duration::from_millis(1),
             Duration::from_millis(500),
         )
@@ -932,7 +932,6 @@ impl Core {
         // One that waits was found sound when it first came: it is not
         // checked again, only asked what it still waits for.
         if !self.waiting.contains_key(&id) {
-            eprintln!("DIAG take t={} r={} a={}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros()), block.header().round().get(), block.header().author());
             let (sound, header) = block.verify(
                 self.config.vouchers.committee(),
                 self.config.vouchers.domain(),
@@ -1062,7 +1061,6 @@ impl Core {
     /// Notes the block `id`, which the DAG took in.
     fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
         let slot = (header.round(), header.author());
-        eprintln!("DIAG keep t={} r={} a={} at={}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros()), header.round().get(), header.author(), self.round().get());
         if !self.first.contains_key(&slot) {
             self.spread.came(header.round(), self.now);
         }
@@ -1222,7 +1220,6 @@ impl Core {
                 Led::Yes => {}
                 Led::After(least) => {
                     let grace = self.spread.wait(before, self.now, least);
-                    eprintln!("DIAG grace r={} us={}", before.get(), grace.as_micros());
                     self.wait_briefly(before, grace, step);
                     return;
                 }
@@ -1333,7 +1330,6 @@ impl Core {
             return (Batch::EMPTY, Payload::Empty);
         }
         let batch = Batch::fill(&mut self.pending);
-        eprintln!("DIAG lade t={} n={} bytes={} left={}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()), batch.commands().len(), batch.commands().iter().map(|c| c.as_bytes().len()).sum::<usize>(), self.pending.len());
         self.freight.drained(batch.commands().len());
         let payload = batch.payload();
         (batch, payload)
@@ -1364,9 +1360,6 @@ impl Core {
             .max();
         if let Some(after) = led.and_then(Round::next) {
             self.lapsed = self.lapsed.split_off(&after);
-        }
-        for (slot, decision) in fresh {
-            eprintln!("DIAG decided {slot:?} {} at {}", match decision { Decision::Commit(_) => "C", Decision::Skip => "S", Decision::Undecided => "U" }, self.round().get());
         }
         step.decided.extend(fresh);
         let committed = self.ledger.commit(&self.dag, &self.blocks, fresh);

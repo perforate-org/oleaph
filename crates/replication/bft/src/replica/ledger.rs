@@ -409,14 +409,12 @@ impl Ledger {
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect();
-        if std::env::var_os("DIAG_NOTREE").is_none() {
         self.tree.update(
             mem::take(&mut self.touched),
             self.state.kv(),
             (&self.receipts, &self.imports),
         );
         self.tree.seal(self.height, self.summary());
-        } else { drop(mem::take(&mut self.touched)); }
         settled
     }
 

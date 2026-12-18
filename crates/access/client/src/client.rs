@@ -827,7 +827,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // The writes ready at the same moment join it first.
         yielded().await;
-        let (lead, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
+        let (lead, flight, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
         let commands = std::iter::once(mine)
             .chain(others.iter().map(|other| other.command().to_vec()))
             .collect();
@@ -845,6 +845,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             .await
             .into_iter();
         let reply = replies.next().flatten();
+        // Landed: the writes that queued meanwhile go in the next batch.
+        drop(flight);
         for (other, told) in others.into_iter().zip(replies) {
             other.tell(told);
         }
@@ -877,9 +879,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         ) else {
             return vec![None; asks.len()];
         };
-        static DIAG_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let diag_t = std::time::Instant::now();
-        let diag_in = DIAG_FLIGHT.fetch_add(1, Ordering::Relaxed);
         let write = Write::new(shard, &submit, &asks, first, tally.wanted(&submit));
         self.hand_in(committee, write, &mut hearing).await;
         // Members that take longer to settle an ingress than the client
@@ -911,8 +910,6 @@ impl<R: Reach, T: Time> Client<R, T> {
                 rest.await;
             }
         }
-        let _ = DIAG_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-        eprintln!("DIAG batch n={} flight={diag_in} ms={}", asks.len(), diag_t.elapsed().as_millis());
         hearing.told()
     }
 
@@ -949,8 +946,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         // A member busy with many writes takes long to settle each, and
         // handing them to more members only adds to its load: the write
         // goes to one more member only every so many rounds.
-        let handed = usize::try_from(round.checked_div(HAND_AGAIN).unwrap_or_default())
-            .unwrap_or_default();
+        let handed =
+            usize::try_from(round.checked_div(HAND_AGAIN).unwrap_or_default()).unwrap_or_default();
         let again = committee
             .iter()
             .cycle()

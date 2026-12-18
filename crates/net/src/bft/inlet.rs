@@ -64,10 +64,6 @@ impl Inlet {
     /// queue is full: a stream that sends faster than the replica takes
     /// in slows to its pace.
     pub(super) async fn send(&self, sender: NodeId, message: Message) {
-        if let Message::Blocks(bs) = &message {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
-            for b in bs { eprintln!("DIAG wire t={t} r={} a={}", b.header().round().get(), b.header().author()); }
-        }
         if let Some(queue) = &self.queue {
             // A replica that panicked takes nothing more in.
             let _queued = queue.send((sender, message)).await;

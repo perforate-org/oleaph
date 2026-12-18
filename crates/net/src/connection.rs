@@ -297,16 +297,7 @@ impl QuicLink {
     /// Writes a BFT frame after those before it, within `deadline`.
     #[cfg(feature = "bft")]
     pub(crate) async fn post_bft(&mut self, frame: &[u8], deadline: Duration) -> io::Result<()> {
-        let r = self.posted(Channel::Bft, frame, deadline).await;
-        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if LAST.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
-            if let Some(c) = &self.connection {
-                let st = c.stats();
-                eprintln!("DIAG quic to={} cwnd={} rtt_ms={} lost={} cong={} sent_pk={} frame={}", self.target, st.path.cwnd, st.path.rtt.as_millis(), st.path.lost_packets, st.path.congestion_events, st.path.sent_packets, frame.len());
-            }
-        }
-        r
+        self.posted(Channel::Bft, frame, deadline).await
     }
 
     /// Sends `request` on `channel` and reads the answer within

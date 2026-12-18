@@ -161,6 +161,11 @@ enum Node {
     /// and tells it settled as this when asked after.
     #[cfg(feature = "bft")]
     Busy(Outcome),
+    /// It never answers an ingress handed in, though it stays reachable,
+    /// and tells it pending when asked after: it took the ingress, and
+    /// never passed it on.
+    #[cfg(feature = "bft")]
+    Stalls,
     /// It settles each ingress handed in at once, at version 10 and
     /// on, in order.
     #[cfg(feature = "bft")]
@@ -273,7 +278,11 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Mute(_), Request::Shard(_, Call::Submit(_))) => Err(io::Error::other("mute")),
             #[cfg(feature = "bft")]
-            (Node::Busy(_), Request::Shard(_, Call::Submit(_))) => std::future::pending().await,
+            (Node::Busy(_) | Node::Stalls, Request::Shard(_, Call::Submit(_))) => {
+                std::future::pending().await
+            }
+            #[cfg(feature = "bft")]
+            (Node::Stalls, _) => Ok(Reply::Status(crate::Status::Pending)),
             #[cfg(feature = "bft")]
             (Node::Proves(proof), Request::Shard(_, Call::Certified(_))) => {
                 Ok(Reply::Certified(proof))
@@ -1045,6 +1054,37 @@ fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
         .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
         .count();
     assert_eq!(handed, 1, "one carries it, and no one else");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_that_does_not_settle_goes_to_one_more_member_every_so_many_rounds() {
+    let client = signing(&[
+        (1, Node::Stalls),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    let applied = agreed(&client, write());
+    assert!(
+        matches!(applied, Some(Reply::Applied(_))),
+        "applied once two members it went to settle it: {applied:?}"
+    );
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(handed, [1, 2, 3], "one more member at a time");
+    let rounds = u32::try_from(2 * super::HAND_AGAIN).unwrap();
+    assert_eq!(
+        *client.time.pauses.lock(),
+        rounds,
+        "a pause each round until the second member more"
+    );
 }
 
 #[cfg(feature = "bft")]
