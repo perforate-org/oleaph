@@ -653,7 +653,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         // A member whose answer was lost is asked once more, after the
         // rest: with as many members up as must agree, one lost message
         // would leave them short.
-        let mut lost = Vec::new();
+        let mut lost = Lost::default();
         while let Some((id, peer, answer)) = asked.next().await {
             // A member slow to settle a write still carries it: handing
             // the write to one more member would only add to the load that
@@ -664,13 +664,13 @@ impl<R: Reach, T: Time> Client<R, T> {
                     None => true,
                 },
                 Err(Missed::Unanswered) => {
-                    lost.push((id, peer));
+                    lost.lose(id, peer);
                     true
                 }
                 Err(Missed::Late) => patience == Patience::Asking,
             };
             if replaced && asked.is_empty() {
-                let next = members.next().or_else(|| lost.pop());
+                let next = members.next().or_else(|| lost.again());
                 asked.extend(next.map(ask));
             }
         }
@@ -1080,6 +1080,32 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
         let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
         Ok(reply)
+    }
+}
+
+/// The members whose answers to a call were lost: each is asked again
+/// once, after the rest.
+#[derive(Debug, Default)]
+struct Lost {
+    /// Those to ask again, the last lost first.
+    lost: Vec<(NodeId, Peer)>,
+    /// Those asked again already.
+    again: BTreeSet<NodeId>,
+}
+
+impl Lost {
+    /// Notes that the answer of `id`, reached at `peer`, was lost.
+    fn lose(&mut self, id: NodeId, peer: Peer) {
+        if !self.again.contains(&id) {
+            self.lost.push((id, peer));
+        }
+    }
+
+    /// The member to ask again, if any is left.
+    fn again(&mut self) -> Option<(NodeId, Peer)> {
+        let (id, peer) = self.lost.pop()?;
+        let _first = self.again.insert(id);
+        Some((id, peer))
     }
 }
 

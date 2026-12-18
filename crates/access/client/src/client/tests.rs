@@ -738,6 +738,35 @@ fn a_member_behind_or_down_is_replaced() {
 }
 
 #[test]
+fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
+    let begun = Node::Says(Reply::Begun {
+        shard: ledger(),
+        at: Version::new(4),
+    });
+    let client = committee(&[
+        (1, Node::Down),
+        (2, Node::Down),
+        (3, begun.clone()),
+        (4, begun),
+    ]);
+    assert_eq!(
+        agreed(&client, Call::Begin),
+        None,
+        "two of the three needed"
+    );
+    let mut calls = client.reach.calls();
+    if cfg!(feature = "bft") {
+        let _proof = calls.remove(0);
+    }
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        [1, 1, 2, 2, 3, 4],
+        "each lost answer asked again once"
+    );
+}
+
+#[test]
 fn a_committee_that_does_not_agree_is_not_believed() {
     let client = committee(&[
         (1, Node::Says(value(1))),
