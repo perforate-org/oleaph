@@ -885,6 +885,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             if hearing.heard() {
                 break;
             }
+            eprintln!("DIAG {:?} round {round} unheard {}", std::time::SystemTime::now(), hearing.unheard().len());
             let asked = self.ask_round(committee, write, hearing.unheard(), round);
             let asked = std::pin::pin!(asked);
             let paused = std::pin::pin!(self.time.pause(STATUS_PAUSE));
@@ -1035,8 +1036,14 @@ impl<R: Reach, T: Time> Client<R, T> {
             .await
         {
             Some(Ok(reply)) => Ok(reply),
-            Some(Err(_)) => Err(Missed::Unanswered),
-            None => Err(Missed::Late),
+            Some(Err(error)) => {
+                eprintln!("DIAG {:?} unanswered {id:?} {} {error}", std::time::SystemTime::now(), diag_kind(request));
+                Err(Missed::Unanswered)
+            }
+            None => {
+                eprintln!("DIAG {:?} late {id:?} {}", std::time::SystemTime::now(), diag_kind(request));
+                Err(Missed::Late)
+            }
         }
     }
 
@@ -1272,6 +1279,11 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
     fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
         self.committee(shard)
     }
+}
+
+/// What kind of call `request` makes, for diagnostics.
+fn diag_kind(request: &Request) -> String {
+    format!("{request:?}").chars().take(24).collect()
 }
 
 /// Why one member asked gave no reply.

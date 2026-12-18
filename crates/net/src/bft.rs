@@ -339,7 +339,14 @@ impl Replicas {
             ref ingresses,
         } = call
         else {
-            return Ok(oleaph_client::answer_bft(&replica, call).await);
+            let started = std::time::Instant::now();
+            let kind: String = format!("{call:?}").chars().take(16).collect();
+            let reply = oleaph_client::answer_bft(&replica, call).await;
+            let took = started.elapsed();
+            if took > Duration::from_millis(500) {
+                eprintln!("DIAG {:?} slow {kind} {took:?}", std::time::SystemTime::now());
+            }
+            return Ok(reply);
         };
         let within = within.min(MOST_WATCH);
         // A watch that runs out answers what it would have: the ingresses
@@ -348,7 +355,10 @@ impl Replicas {
         Ok(
             tokio::time::timeout(within, oleaph_client::answer_bft(&replica, call))
                 .await
-                .unwrap_or(Reply::Statuses(pending)),
+                .unwrap_or_else(|_| {
+                    eprintln!("DIAG {:?} watch ran out", std::time::SystemTime::now());
+                    Reply::Statuses(pending)
+                }),
         )
     }
 }
