@@ -45,11 +45,14 @@ pub(crate) fn read_asked(line: &str) -> Option<Asked> {
     })
 }
 
-/// nDCG@[`CUT`] of `order`, ids best first, against `grades`.
+/// nDCG@[`CUT`] of `order`, ids best first, against `grades`; an id
+/// that comes again counts only where it came first.
 pub(crate) fn ndcg(order: &[&str], grades: &BTreeMap<String, f64>) -> f64 {
     let gain = |rank: usize, grade: f64| (grade.exp2() - 1.0) / (rank as f64 + 2.0).log2();
+    let mut seen = std::collections::BTreeSet::new();
     let dcg: f64 = order
         .iter()
+        .filter(|id| seen.insert(**id))
         .take(CUT)
         .enumerate()
         .map(|(rank, id)| gain(rank, grades.get(*id).copied().unwrap_or(0.0)))
