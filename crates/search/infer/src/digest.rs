@@ -195,5 +195,6 @@ mod tests {
             format!("Digest({})", "ab".repeat(32)),
             "debug form"
         );
+        assert_eq!(digest.to_bytes(), [0xab; 32], "its bytes back");
     }
 }
