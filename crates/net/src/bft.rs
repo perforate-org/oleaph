@@ -334,16 +334,21 @@ impl Replicas {
         let Some(replica) = self.get(shard) else {
             return Err(call);
         };
-        let Call::Watch { within, .. } = call else {
+        let Call::Watch {
+            within,
+            ref ingresses,
+        } = call
+        else {
             return Ok(oleaph_client::answer_bft(&replica, call).await);
         };
         let within = within.min(MOST_WATCH);
-        // A watch that runs out answers what it would have: the ingress
-        // has not settled yet.
+        // A watch that runs out answers what it would have: the ingresses
+        // have not all settled yet.
+        let pending = vec![oleaph_client::Status::Pending; ingresses.len()];
         Ok(
             tokio::time::timeout(within, oleaph_client::answer_bft(&replica, call))
                 .await
-                .unwrap_or(Reply::Status(oleaph_client::Status::Pending)),
+                .unwrap_or(Reply::Statuses(pending)),
         )
     }
 }

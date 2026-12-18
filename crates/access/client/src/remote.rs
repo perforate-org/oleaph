@@ -153,6 +153,10 @@ const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 /// listing holds.
 const MAX_SPANS: usize = 16;
 
+/// The most ingresses one [`Call::Watch`] watches: as many as one signed
+/// batch carries.
+pub(crate) const MOST_WATCHED: usize = 64;
+
 /// The most keys a [`Call::Latest`] reads.
 pub const MOST_LATEST: usize = 1 << 10;
 
@@ -263,15 +267,16 @@ pub enum Call {
         /// Its expiry, in nanoseconds since the Unix epoch.
         expiry: u64,
     },
-    /// [`Call::Status`], once a height the replica applies settles the
-    /// ingress, or once `within` passed: a Byzantine fault tolerant
-    /// shard's member tells a client that lost its submission what
-    /// became of it as soon as it knows.
+    /// [`Call::Status`] of each of some ingresses, as a
+    /// [`Reply::Statuses`] in their order, once heights the replica
+    /// applies settle them all, or once `within` passed: a Byzantine fault
+    /// tolerant shard's member tells a client what became of a write it
+    /// handed to another member as soon as it knows. At most
+    /// 64, as many as one signed batch carries.
     Watch {
-        /// The ingress's id.
-        ingress: [u8; 32],
-        /// Its expiry, in nanoseconds since the Unix epoch.
-        expiry: u64,
+        /// Each ingress's id, with its expiry in nanoseconds since the
+        /// Unix epoch.
+        ingresses: Vec<([u8; 32], u64)>,
         /// How long the client waits, at most.
         within: Duration,
     },
@@ -615,12 +620,13 @@ impl Call {
             }
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
-            Self::Watch {
-                ingress,
-                expiry,
-                within,
-            } => {
-                put_ingress(out, WATCH, ingress, *expiry);
+            Self::Watch { ingresses, within } => {
+                out.push(WATCH);
+                put_count(out, ingresses.len())?;
+                for (ingress, expiry) in ingresses {
+                    out.extend_from_slice(ingress);
+                    out.extend_from_slice(&expiry.to_le_bytes());
+                }
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
             Self::Certified(call) => {
@@ -738,11 +744,7 @@ impl Call {
                 ingress: reader.read()?,
                 expiry: reader.read()?,
             }),
-            WATCH => Ok(Self::Watch {
-                ingress: reader.read()?,
-                expiry: reader.read()?,
-                within: Duration::from_millis(reader.read()?),
-            }),
+            WATCH => read_watch(reader),
             // One level deep: what is certified is a read or a status.
             CERTIFY => {
                 let call = Self::decode(reader)?;
@@ -1042,6 +1044,22 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
 
 /// The call tagged `tag` that names the ingress `ingress`, which
 /// expires at `expiry`.
+/// A [`Call::Watch`], after its tag.
+fn read_watch(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MOST_WATCHED) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut ingresses = Vec::new();
+    for _ in 0..count {
+        ingresses.push((reader.read()?, reader.read()?));
+    }
+    Ok(Call::Watch {
+        ingresses,
+        within: Duration::from_millis(reader.read()?),
+    })
+}
+
 fn put_ingress(out: &mut Vec<u8>, tag: u8, ingress: &[u8; 32], expiry: u64) {
     out.push(tag);
     out.extend_from_slice(ingress);

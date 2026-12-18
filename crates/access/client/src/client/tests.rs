@@ -738,6 +738,35 @@ fn a_member_behind_or_down_is_replaced() {
 }
 
 #[test]
+fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
+    let begun = Node::Says(Reply::Begun {
+        shard: ledger(),
+        at: Version::new(4),
+    });
+    let client = committee(&[
+        (1, Node::Down),
+        (2, Node::Down),
+        (3, begun.clone()),
+        (4, begun),
+    ]);
+    assert_eq!(
+        agreed(&client, Call::Begin),
+        None,
+        "two of the three needed"
+    );
+    let mut calls = client.reach.calls();
+    if cfg!(feature = "bft") {
+        let _proof = calls.remove(0);
+    }
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        [1, 1, 2, 2, 3, 4],
+        "each lost answer asked again once"
+    );
+}
+
+#[test]
 fn a_committee_that_does_not_agree_is_not_believed() {
     let client = committee(&[
         (1, Node::Says(value(1))),
@@ -832,7 +861,7 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
             }
         })
         .collect();
-    assert_eq!(submits.len(), 2, "two hand it in");
+    assert_eq!(submits.len(), 1, "one hands it in");
     let Ok(oleaph_bft::Order::Command(signed)) = oleaph_bft::Order::decode(submits[0]) else {
         panic!("not a signed ingress");
     };
@@ -868,8 +897,8 @@ fn writes_take_turns_at_the_members_that_carry_them() {
         .collect();
     assert_eq!(
         handed,
-        [1, 2, 2, 3, 3, 4, 4, 1],
-        "each write goes to f + 1 members from the next one on"
+        [1, 2, 3, 4],
+        "each write goes to one member, the next in turn"
     );
 }
 
@@ -898,7 +927,10 @@ fn writes_that_come_together_are_signed_together() {
             Request::Map | Request::Shard(..) | Request::Judge(_) => None,
         })
         .collect();
-    assert_eq!(orders.len(), 2, "f + 1 hand in one batch");
+    // The members watching here never learn of what another member took,
+    // so the batch goes to one more once a watch ends unsettled.
+    assert_eq!(orders.len(), 2, "one member, then the next, take one batch");
+    assert_eq!(orders[0], orders[1], "the same batch");
     let oleaph_bft::Order::Batch(batch) = &orders[0] else {
         panic!("a batch: {orders:?}");
     };
@@ -1012,7 +1044,7 @@ fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
         .iter()
         .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
         .count();
-    assert_eq!(handed, 2, "f + 1 carry it, and no one else");
+    assert_eq!(handed, 1, "one carries it, and no one else");
 }
 
 #[cfg(feature = "bft")]
@@ -1228,12 +1260,4 @@ fn a_client_knows_how_each_namespace_is_searchable() {
         "known, and not declared"
     );
     assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
-}
-
-#[test]
-fn a_member_late_with_a_write_is_not_replaced_but_one_late_with_an_answer_is() {
-    let submit = Request::Shard(ShardId::new(1), Call::Submit(Vec::new()));
-    let read = Request::Shard(ShardId::new(1), Call::Begin);
-    assert_eq!(super::Patience::of(&submit), super::Patience::Settling);
-    assert_eq!(super::Patience::of(&read), super::Patience::Asking);
 }
