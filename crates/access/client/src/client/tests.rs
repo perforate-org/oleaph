@@ -1261,11 +1261,3 @@ fn a_client_knows_how_each_namespace_is_searchable() {
     );
     assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
 }
-
-#[test]
-fn a_member_late_with_a_write_is_not_replaced_but_one_late_with_an_answer_is() {
-    let submit = Request::Shard(ShardId::new(1), Call::Submit(Vec::new()));
-    let read = Request::Shard(ShardId::new(1), Call::Begin);
-    assert_eq!(super::Patience::of(&submit), super::Patience::Settling);
-    assert_eq!(super::Patience::of(&read), super::Patience::Asking);
-}

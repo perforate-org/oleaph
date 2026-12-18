@@ -621,28 +621,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
-        self.agree_from(committee, call, shard, 0).await
-    }
-
-    /// [`Client::agree`], asking the members of `committee` from the one
-    /// at position `first` on, and the ones before it last.
-    async fn agree_from(
-        &self,
-        committee: &BTreeSet<NodeId>,
-        call: Call,
-        shard: ShardId,
-        first: usize,
-    ) -> Option<Reply> {
         let mut tally = Tally::new(committee.len())?;
         let wanted = tally.wanted(&call);
         let request = Request::Shard(shard, call);
-        let mut members = committee
-            .iter()
-            .cycle()
-            .skip(first)
-            .take(committee.len())
-            .filter_map(|id| self.reached(*id));
-        let patience = Patience::of(&request);
+        let mut members = committee.iter().filter_map(|id| self.reached(*id));
         let asking = &request;
         let ask = |(id, peer): (NodeId, Peer)| async move {
             let answer = self.ask_once(id, peer.clone(), asking).await;
@@ -655,21 +637,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         // would leave them short.
         let mut lost = Lost::default();
         while let Some((id, peer, answer)) = asked.next().await {
-            // A member slow to settle a write still carries it: handing
-            // the write to one more member would only add to the load that
-            // slowed it. The caller watches for it instead.
-            let replaced = match answer {
-                Ok(reply) => match tally.add(reply) {
-                    Some(agreed) => return Some(agreed),
-                    None => true,
-                },
+            let agreed = match answer {
+                Ok(reply) => tally.add(reply),
                 Err(Missed::Unanswered) => {
                     lost.lose(id, peer);
-                    true
+                    None
                 }
-                Err(Missed::Late) => patience == Patience::Asking,
+                Err(Missed::Late) => None,
             };
-            if replaced && asked.is_empty() {
+            if agreed.is_some() {
+                return agreed;
+            }
+            if asked.is_empty() {
                 let next = members.next().or_else(|| lost.again());
                 asked.extend(next.map(ask));
             }
@@ -1292,30 +1271,6 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
 
     fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
         self.committee(shard)
-    }
-}
-
-/// What a client does about a member that answers late.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Patience {
-    /// It asks another member: the answer was one the member has at hand.
-    Asking,
-    /// It asks no one else: the member was handed a write to settle, and
-    /// answers late, not never, when its committee is busy. Handing the
-    /// write to one more member would add to the load that slowed it; the
-    /// client watches for the write instead. A member that died breaks
-    /// its connection, and is replaced.
-    Settling,
-}
-
-impl Patience {
-    /// The patience `request` calls for.
-    const fn of(request: &Request) -> Self {
-        if matches!(request, Request::Shard(_, Call::Submit(_))) {
-            Self::Settling
-        } else {
-            Self::Asking
-        }
     }
 }
 
