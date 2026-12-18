@@ -1296,7 +1296,7 @@ mod tests {
     #[test]
     fn commands_too_long_for_a_block_run_as_one() {
         let mut table = Table::new();
-        let long = vec![7; 70_000];
+        let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
         let parcel = Parcel::new(put(1, "long", &long)).unwrap();
         table.tell(1, Told::Consigned(parcel));
         table.submit(1, put(2, "a", b"1"));

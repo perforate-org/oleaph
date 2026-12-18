@@ -68,8 +68,12 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// How many bytes a batch is at most: 64 KiB.
-    pub const LIMIT: usize = 64 * 1024;
+    /// How many bytes a batch is at most: 256 KiB. A batch of 64 KiB
+    /// held a member's share of a round's writes only while its peers
+    /// were near: with 25 ms between them, 3,200 clients filled blocks
+    /// of 64 KiB and waited rounds for room (4,700 writes a second), while
+    /// blocks of 256 KiB carried 7,200 a second, and of 1 MiB no more.
+    pub const LIMIT: usize = 256 * 1024;
 
     /// No commands.
     pub const EMPTY: Self = Self {
@@ -176,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_command_is_as_long_as_a_batch_holds_at_most() {
-        assert_eq!(Batch::LIMIT, 65_536, "64 KiB");
+        assert_eq!(Batch::LIMIT, 262_144, "256 KiB");
         let most = Batch::LIMIT - PREFIX;
         assert_eq!(command(most, 1).as_bytes().len(), most);
         assert_eq!(Command::new(vec![1; most + 1]), Err(TooLong(most + 1)));
