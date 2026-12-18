@@ -827,7 +827,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // The writes ready at the same moment join it first.
         yielded().await;
-        let (lead, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
+        let (lead, flight, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
         let commands = std::iter::once(mine)
             .chain(others.iter().map(|other| other.command().to_vec()))
             .collect();
@@ -845,6 +845,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             .await
             .into_iter();
         let reply = replies.next().flatten();
+        // Landed: the writes that queued meanwhile go in the next batch.
+        drop(flight);
         for (other, told) in others.into_iter().zip(replies) {
             other.tell(told);
         }
