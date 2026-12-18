@@ -418,8 +418,18 @@ mod tests {
             Ok(placed.to_vec())
         );
         assert_eq!((placed[0].place(), placed[0].score()), (1, 7));
-        let too_many = (u32::from(MOST_JUDGED) + 1).to_le_bytes();
-        assert!(read_judged(&mut Reader::new(&too_many)).is_err());
+        let most = vec![Placed::new(0, 1); usize::from(MOST_JUDGED)];
+        let mut full = Vec::new();
+        put_judged(&mut full, &most).unwrap();
+        assert_eq!(
+            read_judged(&mut Reader::new(after_tag(&full))),
+            Ok(most.clone())
+        );
+        let mut more = most;
+        more.push(Placed::new(0, 1));
+        let mut too_many = Vec::new();
+        put_judged(&mut too_many, &more).unwrap();
+        assert!(read_judged(&mut Reader::new(after_tag(&too_many))).is_err());
     }
 
     #[test]

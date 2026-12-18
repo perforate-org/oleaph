@@ -1322,6 +1322,8 @@ fn a_search_is_ranked_as_its_namespace_declares_unless_asked() {
     let mut judged = found_on_two();
     judged.searchable = Some(oleaph_storage::Searchable::Judged);
     judged.judge = Some(placed.clone());
+    // Shared, as a client is: the declared ranking passes through.
+    let judged = std::sync::Arc::new(judged);
     let as_declared = Direct::new(&judged)
         .search(
             NamespaceId::DEFAULT,
