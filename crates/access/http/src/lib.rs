@@ -13,13 +13,14 @@
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
-//! GET /<namespace>/_search?q=<query>&most=<hits>&quality=<fast|judged>
+//! GET /<namespace>/_search?q=<query>&most=<hits>&quality=<declared|fast|judged>
 //! ```
 //!
 //! It answers `200 OK` with a JSON object, `{"hits": [{"key", "passage",
 //! "text", "score"}, …]}`, best first, at most `most` of them (10 unless
 //! given, and at most [`oleaph_client::MOST_HITS`]), ranked as `quality`
-//! says ([`oleaph_client::Quality`], fast unless given). A key that is not
+//! says ([`oleaph_client::Quality`]: unless given, as the namespace
+//! declares, judged when it is searchable as `judged`). A key that is not
 //! UTF-8 is shown with its bad bytes replaced. The namespace must be
 //! searchable; `503` says that a shard's leader keeps no index of it.
 //!
@@ -27,7 +28,7 @@
 //! UTF-8:
 //!
 //! ```text
-//! POST /<namespace>/_ask?quality=<fast|judged>
+//! POST /<namespace>/_ask?quality=<declared|fast|judged>
 //! ```
 //!
 //! It answers `200 OK` with `{"answer": "passages", "passages": […]}`, the

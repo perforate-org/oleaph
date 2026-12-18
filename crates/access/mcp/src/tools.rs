@@ -188,9 +188,10 @@ fn quality() -> Value {
     json!({
         "type": "string",
         "enum": names,
-        "description": "fast (the default) ranks by words and meaning; judged also has a judge \
-                        model read the best passages and order them by how likely each answers, \
-                        which takes seconds and a node that runs one.",
+        "description": "fast ranks by words and meaning; judged also has a judge model read the \
+                        best passages and order them by how likely each answers, which takes \
+                        seconds and a node that runs one. Unless given, as the namespace \
+                        declares.",
     })
 }
 
@@ -234,7 +235,7 @@ pub(crate) async fn call<S: Shards>(served: Served<'_, S>, params: &Map<String, 
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let text = |name: &str| args.get(name).and_then(Value::as_str);
-    let Ok(quality) = text("quality").map_or(Ok(Quality::Fast), str::parse::<Quality>) else {
+    let Ok(quality) = text("quality").map_or(Ok(Quality::Declared), str::parse::<Quality>) else {
         return Called::Unknown("quality is fast or judged".to_owned());
     };
     let ran = match tool {

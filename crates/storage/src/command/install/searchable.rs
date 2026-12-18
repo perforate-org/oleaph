@@ -20,12 +20,17 @@ pub enum Searchable {
     /// The text of every value is: the value itself when it is UTF-8,
     /// or the strings of a JSON document.
     Text,
+    /// As [`Searchable::Text`], and a search that does not say how to
+    /// rank is judged: a node's judge reads the best passages and orders
+    /// them by how likely each answers, which takes seconds and a node
+    /// that runs one.
+    Judged,
 }
 
 /// Text that names no [`Searchable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("searchable is `text` or `none`")]
+#[error("searchable is `text`, `judged` or `none`")]
 pub struct BadSearchable;
 
 impl FromStr for Searchable {
@@ -35,17 +40,19 @@ impl FromStr for Searchable {
         match name {
             "none" => Ok(Self::Not),
             "text" => Ok(Self::Text),
+            "judged" => Ok(Self::Judged),
             _ => Err(BadSearchable),
         }
     }
 }
 
-/// `none` or `text`.
+/// `none`, `text` or `judged`.
 impl fmt::Display for Searchable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Not => "none",
             Self::Text => "text",
+            Self::Judged => "judged",
         })
     }
 }
@@ -54,6 +61,8 @@ impl fmt::Display for Searchable {
 const NOT: u8 = 0;
 /// The tag of [`Searchable::Text`].
 const TEXT: u8 = 1;
+/// The tag of [`Searchable::Judged`].
+const JUDGED: u8 = 2;
 
 impl Searchable {
     /// Appends its tag.
@@ -61,6 +70,7 @@ impl Searchable {
         out.push(match self {
             Self::Not => NOT,
             Self::Text => TEXT,
+            Self::Judged => JUDGED,
         });
     }
 
@@ -69,6 +79,7 @@ impl Searchable {
         match reader.read::<u8>()? {
             NOT => Ok(Self::Not),
             TEXT => Ok(Self::Text),
+            JUDGED => Ok(Self::Judged),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -82,13 +93,13 @@ mod tests {
 
     #[test]
     fn it_reads_back_and_spells_itself() {
-        for searchable in [Searchable::Not, Searchable::Text] {
+        for searchable in [Searchable::Not, Searchable::Text, Searchable::Judged] {
             let mut out = Vec::new();
             searchable.encode(&mut out);
             assert_eq!(Searchable::decode(&mut Reader::new(&out)), Ok(searchable));
             assert_eq!(searchable.to_string().parse(), Ok(searchable));
         }
-        assert_eq!(Searchable::decode(&mut Reader::new(&[2])).ok(), None);
+        assert_eq!(Searchable::decode(&mut Reader::new(&[3])).ok(), None);
         assert_eq!("yes".parse::<Searchable>().ok(), None);
     }
 }

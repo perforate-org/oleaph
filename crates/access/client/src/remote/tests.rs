@@ -483,7 +483,11 @@ fn call() -> impl Strategy<Value = Call> {
         (
             ".{0,8}",
             0..=200_u16,
-            prop_oneof![Just(Quality::Fast), Just(Quality::Judged)]
+            prop_oneof![
+                Just(Quality::Declared),
+                Just(Quality::Fast),
+                Just(Quality::Judged)
+            ]
         )
             .prop_map(|(query, most, quality)| Call::Search(
                 Search::new(query, most).ranked(quality)
