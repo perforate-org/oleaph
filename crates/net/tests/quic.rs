@@ -124,10 +124,17 @@ fn watched(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
     nodes.values().find_map(Node::first).unwrap()
 }
 
-/// The leader of the first shard, once one leads.
+/// The leader of the first shard, once one leads: the leader seen, since
+/// a replica may step down between two looks.
 async fn elected(nodes: &BTreeMap<u64, Node>) -> Arc<Replica> {
-    until(&watched(nodes), || leader(nodes).is_some()).await;
-    leader(nodes).unwrap()
+    let watched = watched(nodes);
+    loop {
+        let change = watched.changes();
+        if let Some(leader) = leader(nodes) {
+            return leader;
+        }
+        change.await.unwrap();
+    }
 }
 
 fn leader(nodes: &BTreeMap<u64, Node>) -> Option<Arc<Replica>> {
