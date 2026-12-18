@@ -50,6 +50,13 @@ const KEEP_ALIVE: Duration = Duration::from_millis(250);
 /// leader's death stops requests for about as long as electing the next.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The socket buffers a replica asks the system for, each way. The usual
+/// default, about 200 KiB, overflows when a committee is busy: datagrams
+/// dropped there wait for the connection to find them lost. The system
+/// grants at most its own ceiling (`net.core.rmem_max` and
+/// `net.core.wmem_max` on Linux).
+const SOCKET_BUFFER: usize = 8 << 20;
+
 /// A replica's QUIC endpoint: it connects to peers from the moment it is
 /// bound, and listens once it serves a replica, authenticated by the
 /// replica's transport key.
@@ -84,7 +91,12 @@ impl Endpoint {
                 quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
             ));
         Ok(Self {
-            socket: quinn::Endpoint::client(addr)?,
+            socket: quinn::Endpoint::new(
+                quinn::EndpointConfig::default(),
+                None,
+                socket(addr)?,
+                quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?,
+            )?,
             identity,
             bootstrap,
             clients: Vec::new(),
@@ -626,4 +638,21 @@ async fn map(serving: &Serving) -> Reply {
         },
         Err(error) => Reply::Failed(error.to_string()),
     }
+}
+
+/// A UDP socket bound to `addr`, with buffers as large as the system
+/// grants up to [`SOCKET_BUFFER`]. An IPv6 one takes IPv4 too, where the
+/// system lets it.
+fn socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        // Only an IPv6 peer reaches a socket the system keeps to IPv6.
+        let _either = socket.set_only_v6(false);
+    }
+    // The system caps each at its ceiling rather than refuse it.
+    socket.set_recv_buffer_size(SOCKET_BUFFER)?;
+    socket.set_send_buffer_size(SOCKET_BUFFER)?;
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
 }

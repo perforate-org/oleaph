@@ -330,6 +330,14 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 
 ## BFT シャードを動かす(試作)
 
+負荷の高い委員会では、ノードは UDP の送受信バッファを 8 MiB まで求める。Linux は
+`net.core.rmem_max`・`net.core.wmem_max` を上限に削るので(既定は約 200 KiB)、別機で
+動かすときは上げておく。足りないと混んだときにデータグラムが落ち、書き込みが待たされる。
+
+```sh
+sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
+```
+
 BFT シャードは委員会ファイル(charter)で始める。全メンバーに同じファイルを配り、
 `--bft <file>` で起動する(複数可)。charter は最初の委員会だけを決め、以後は変えない。
 委員会の変更は下の「委員会を変える」の手順で委員会自身が決める。合意鍵は

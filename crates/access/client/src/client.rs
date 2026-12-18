@@ -61,6 +61,12 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long a client waits for a member to settle a write it handed it
+/// before it watches for the write instead. A member that is alive but
+/// busy answers late, not never: one that died breaks its connection
+/// sooner.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// A clock and a timer: the runtime a client runs on.
 pub trait Time: Sync {
     /// Now, on the clock that coordinators share.
@@ -619,17 +625,28 @@ impl<R: Reach, T: Time> Client<R, T> {
             .skip(first)
             .take(committee.len())
             .filter_map(|id| self.reached(*id));
+        let patience = Patience::of(&request);
         let mut asked = FuturesUnordered::new();
         for (id, peer) in members.by_ref().take(wanted) {
-            asked.push(self.ask_member(id, peer, &request));
+            asked.push(self.ask_within(patience, id, peer, &request));
         }
-        while let Some(reply) = asked.next().await {
-            if let Some(agreed) = reply.and_then(|reply| tally.add(reply)) {
-                return Some(agreed);
-            }
-            let next = asked.is_empty().then(|| members.next()).flatten();
+        while let Some(answer) = asked.next().await {
+            // A member slow to settle a write still carries it: handing
+            // the write to one more member would only add to the load that
+            // slowed it. The caller watches for it instead.
+            let replaced = match answer {
+                Asked::Answered(reply) => match tally.add(reply) {
+                    Some(agreed) => return Some(agreed),
+                    None => true,
+                },
+                Asked::Unanswered => true,
+                Asked::Late => patience == Patience::Asking,
+            };
+            let next = (replaced && asked.is_empty())
+                .then(|| members.next())
+                .flatten();
             if let Some((id, peer)) = next {
-                asked.push(self.ask_member(id, peer, &request));
+                asked.push(self.ask_within(patience, id, peer, &request));
             }
         }
         None
@@ -909,10 +926,30 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or `None` when it did not answer in time.
     async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
-        self.time
-            .within(ASK_TIMEOUT, self.reach.reach(id, &peer, request))
-            .await?
-            .ok()
+        match self.ask_within(Patience::Asking, id, peer, request).await {
+            Asked::Answered(reply) => Some(reply),
+            Asked::Unanswered | Asked::Late => None,
+        }
+    }
+
+    /// Makes `request` on the member `id`, reached at `peer`, waiting as
+    /// long as `patience` allows: what came of it.
+    async fn ask_within(
+        &self,
+        patience: Patience,
+        id: NodeId,
+        peer: Peer,
+        request: &Request,
+    ) -> Asked {
+        match self
+            .time
+            .within(patience.limit(), self.reach.reach(id, &peer, request))
+            .await
+        {
+            Some(Ok(reply)) => Asked::Answered(reply),
+            Some(Err(_)) => Asked::Unanswered,
+            None => Asked::Late,
+        }
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
@@ -1090,6 +1127,47 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
     fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
         self.committee(shard)
     }
+}
+
+/// How long a client waits for one member's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    /// For an answer the member has at hand: one that takes longer is
+    /// asked of another member.
+    Asking,
+    /// For a write the member was handed to settle, which takes as long as
+    /// its committee is busy.
+    Settling,
+}
+
+impl Patience {
+    /// The patience `request` calls for.
+    const fn of(request: &Request) -> Self {
+        if matches!(request, Request::Shard(_, Call::Submit(_))) {
+            Self::Settling
+        } else {
+            Self::Asking
+        }
+    }
+
+    /// How long it waits.
+    const fn limit(self) -> Duration {
+        match self {
+            Self::Asking => ASK_TIMEOUT,
+            Self::Settling => SUBMIT_TIMEOUT,
+        }
+    }
+}
+
+/// What came of asking one member.
+#[derive(Debug)]
+enum Asked {
+    /// It answered.
+    Answered(Reply),
+    /// It could not be reached, or its connection broke.
+    Unanswered,
+    /// It did not answer in time.
+    Late,
 }
 
 #[cfg(test)]
