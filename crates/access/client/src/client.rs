@@ -8,6 +8,8 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(feature = "bft")]
+use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
@@ -24,6 +26,8 @@ use self::batch::{Batching, Joined, Turn, yielded};
 use self::carry::{Carries, Lands};
 #[cfg(feature = "bft")]
 use self::find::{Following, Global};
+#[cfg(feature = "bft")]
+use self::hand::{Hearing, Write};
 use crate::across::Mixed;
 use crate::agree::Tally;
 #[cfg(feature = "bft")]
@@ -31,7 +35,7 @@ use crate::proved::{self, Provers};
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled, tell, watch};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
@@ -49,6 +53,8 @@ mod carry;
 pub use self::carry::{Carriage, Carried, Uncarried};
 #[cfg(feature = "bft")]
 mod find;
+#[cfg(feature = "bft")]
+mod hand;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -637,11 +643,18 @@ impl<R: Reach, T: Time> Client<R, T> {
             .take(committee.len())
             .filter_map(|id| self.reached(*id));
         let patience = Patience::of(&request);
+        let asking = &request;
+        let ask = |(id, peer): (NodeId, Peer)| async move {
+            let answer = self.ask_once(id, peer.clone(), asking).await;
+            (id, peer, answer)
+        };
         let mut asked = FuturesUnordered::new();
-        for (id, peer) in members.by_ref().take(wanted) {
-            asked.push(self.ask_once(id, peer, &request));
-        }
-        while let Some(answer) = asked.next().await {
+        asked.extend(members.by_ref().take(wanted).map(ask));
+        // A member whose answer was lost is asked once more, after the
+        // rest: with as many members up as must agree, one lost message
+        // would leave them short.
+        let mut lost = Vec::new();
+        while let Some((id, peer, answer)) = asked.next().await {
             // A member slow to settle a write still carries it: handing
             // the write to one more member would only add to the load that
             // slowed it. The caller watches for it instead.
@@ -650,14 +663,15 @@ impl<R: Reach, T: Time> Client<R, T> {
                     Some(agreed) => return Some(agreed),
                     None => true,
                 },
-                Err(Missed::Unanswered) => true,
+                Err(Missed::Unanswered) => {
+                    lost.push((id, peer));
+                    true
+                }
                 Err(Missed::Late) => patience == Patience::Asking,
             };
-            let next = (replaced && asked.is_empty())
-                .then(|| members.next())
-                .flatten();
-            if let Some((id, peer)) = next {
-                asked.push(self.ask_once(id, peer, &request));
+            if replaced && asked.is_empty() {
+                let next = members.next().or_else(|| lost.pop());
+                asked.extend(next.map(ask));
             }
         }
         None
@@ -854,9 +868,8 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// Hands `submit`, one or a batch of signed ingresses, to the shard
     /// `shard` that `committee` keeps, then asks with each of `asks` what
-    /// became of its ingress until one member proves, or enough agree, it
-    /// settled: the reply each stands for, in order, `None` where that is
-    /// unknown.
+    /// became of its ingress until enough members agree it settled: the
+    /// reply each stands for, in order, `None` where that is unknown.
     #[cfg(feature = "bft")]
     async fn settle_each(
         &self,
@@ -865,57 +878,151 @@ impl<R: Reach, T: Time> Client<R, T> {
         submit: Call,
         asks: Vec<Call>,
     ) -> Vec<Option<Reply>> {
-        // Members that take longer to settle an ingress than the client
-        // waits still hand it on: the client watches for what became of
-        // it, as enough members agree once a height they apply settles it,
-        // until it settled, or until it expired on every member's clock. A
-        // watch that ends unsettled sooner than a pause is not asked again
-        // before the pause is over.
-        // The members asked first take the write into their blocks.
+        // One member takes the write into its blocks; as many others as
+        // must agree with it watch for what became of it meanwhile. Each
+        // write is handed to the next member in turn.
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         let first = usize::try_from(turn)
             .unwrap_or_default()
             .checked_rem(committee.len())
             .unwrap_or_default();
-        let mut told = match self.agree_from(committee, submit, shard, first).await {
-            Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
-                statuses.into_iter().map(settled).collect()
-            }
-            Some(Reply::Status(status)) => vec![settled(status); asks.len()],
-            Some(Reply::Statuses(_)) | None => vec![None; asks.len()],
-            Some(other) => vec![Some(other); asks.len()],
+        let (Some(mut hearing), Some(tally)) = (
+            Hearing::new(committee.len(), asks.len()),
+            Tally::new(committee.len()),
+        ) else {
+            return vec![None; asks.len()];
         };
-        for _ in 0..STATUS_POLLS {
-            if told.iter().all(Option::is_some) {
+        let write = Write::new(shard, &submit, &asks, first, tally.wanted(&submit));
+        self.hand_in(committee, write, &mut hearing).await;
+        // Members that take longer to settle an ingress than the client
+        // waits still hand it on: the client watches for what became of
+        // it, as enough members agree once a height they apply settles it,
+        // until it settled, or until it expired on every member's clock. A
+        // watch that ends unsettled sooner than a pause is not asked again
+        // before the pause is over. After a watch that ended unsettled, the
+        // write is handed to one more member too, in case the one that took
+        // it did not pass it on.
+        for round in 0..STATUS_POLLS {
+            if hearing.heard() {
                 break;
             }
-            let unsettled = told.iter().zip(&asks).enumerate();
-            let watched = unsettled.filter(|(_, (answer, _))| answer.is_none()).map(
-                |(slot, (_, ask))| async move {
-                    let reply = match self.agree_from(committee, watch(ask), shard, first).await {
-                        Some(Reply::Status(status)) => settled(status),
-                        other => other,
-                    };
-                    (slot, reply)
-                },
-            );
-            let watched = std::pin::pin!(futures_util::future::join_all(watched));
+            let asked = self.ask_round(committee, write, hearing.unheard(), round);
+            let asked = std::pin::pin!(asked);
             let paused = std::pin::pin!(self.time.pause(STATUS_PAUSE));
-            let unpaused = match futures_util::future::select(watched, paused).await {
-                futures_util::future::Either::Left((replies, rest)) => {
-                    tell(&mut told, replies);
-                    Some(rest)
-                }
-                futures_util::future::Either::Right(((), watched)) => {
-                    tell(&mut told, watched.await);
-                    None
-                }
+            let (heard, rest) = match futures_util::future::select(asked, paused).await {
+                futures_util::future::Either::Left((heard, rest)) => (heard, Some(rest)),
+                futures_util::future::Either::Right(((), asked)) => (asked.await, None),
             };
-            if let Some(rest) = unpaused.filter(|_| told.iter().any(Option::is_none)) {
+            let answered = heard.into_iter();
+            for (id, slots, reply) in
+                answered.filter_map(|(id, slots, a)| Some((id, slots, a.ok()?)))
+            {
+                hearing.hear(id, &slots, reply);
+            }
+            if let Some(rest) = rest.filter(|_| !hearing.heard()) {
                 rest.await;
             }
         }
-        told
+        hearing.told()
+    }
+
+    /// One round, the `round`-th, of asking after `write` once it was
+    /// handed in: as many members as must agree, from the one after the
+    /// first by `round`, watch for the ingresses in `unheard`; from
+    /// the second round on, the member `round` places after the first
+    /// is handed the write too.
+    #[cfg(feature = "bft")]
+    async fn ask_round(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        write: Write<'_>,
+        unheard: Vec<usize>,
+        round: u128,
+    ) -> Vec<(NodeId, Vec<usize>, Result<Reply, Missed>)> {
+        let watching = watch(unheard.iter().filter_map(|slot| write.asks().get(*slot)));
+        let steps = usize::try_from(round).unwrap_or_default();
+        let watchers = committee
+            .iter()
+            .cycle()
+            .skip(write.first().saturating_add(steps))
+            .take(write.wanted())
+            .filter_map(|id| self.reached(*id));
+        let mut asked: Vec<_> = watching
+            .map(|watching| {
+                watchers
+                    .map(|(id, peer)| {
+                        let request = Request::Shard(write.shard(), watching.clone());
+                        self.heard(id, peer, request, unheard.clone()).boxed()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let again = committee
+            .iter()
+            .cycle()
+            .nth(write.first().saturating_add(steps))
+            .filter(|_| round > 0)
+            .and_then(|id| self.reached(*id));
+        if let Some((id, peer)) = again {
+            let request = Request::Shard(write.shard(), write.submit().clone());
+            asked.push(self.heard(id, peer, request, write.slots()).boxed());
+        }
+        futures_util::future::join_all(asked).await
+    }
+
+    /// Hands `write` to one member of `committee`, the first of its
+    /// turn, and meanwhile has as many members after it as must agree with
+    /// it watch for its ingresses, until they do: what they tell goes to
+    /// `hearing`. A member that cannot be reached is replaced by the next;
+    /// one that is slow is not.
+    #[cfg(feature = "bft")]
+    async fn hand_in(&self, committee: &BTreeSet<NodeId>, write: Write<'_>, hearing: &mut Hearing) {
+        let mut members = committee
+            .iter()
+            .cycle()
+            .skip(write.first())
+            .take(committee.len())
+            .filter_map(|id| self.reached(*id));
+        let handing = Request::Shard(write.shard(), write.submit().clone());
+        let mut heard = FuturesUnordered::new();
+        let hand = |(id, peer)| self.heard(id, peer, handing.clone(), write.slots()).boxed();
+        let mut handed = members.next();
+        heard.extend(handed.clone().map(hand));
+        let watching = watch(write.asks()).map(|watching| Request::Shard(write.shard(), watching));
+        for (id, peer) in members.by_ref().take(write.wanted().saturating_sub(1)) {
+            if let Some(request) = &watching {
+                heard.push(self.heard(id, peer, request.clone(), write.slots()).boxed());
+            }
+        }
+        while let Some((id, slots, answer)) = heard.next().await {
+            match answer {
+                Ok(reply) => hearing.hear(id, &slots, reply),
+                // Only the member handed the write is replaced: a watcher
+                // that cannot be reached leaves the rest to the rounds
+                // after.
+                Err(Missed::Unanswered) if handed.as_ref().is_some_and(|(to, _)| *to == id) => {
+                    handed = members.next();
+                    heard.extend(handed.clone().map(hand));
+                }
+                Err(Missed::Unanswered | Missed::Late) => {}
+            }
+            if hearing.heard() {
+                break;
+            }
+        }
+    }
+
+    /// Makes `request` on the member `id`, reached at `peer`, about the
+    /// ingresses in `slots`: the member and the slots, with the reply.
+    #[cfg(feature = "bft")]
+    async fn heard(
+        &self,
+        id: NodeId,
+        peer: Peer,
+        request: Request,
+        slots: Vec<usize>,
+    ) -> (NodeId, Vec<usize>, Result<Reply, Missed>) {
+        (id, slots, self.ask_once(id, peer, &request).await)
     }
 
     /// The committee of the Byzantine fault tolerant shard `shard`, if

@@ -411,6 +411,19 @@ impl Committee {
     fn misreport(&self, reply: Reply) -> Reply {
         match reply {
             Reply::Status(Status::Applied(_)) => Reply::Status(Status::Unapplied),
+            Reply::Statuses(statuses) => Reply::Statuses(
+                statuses
+                    .into_iter()
+                    .map(|status| {
+                        if matches!(status, Status::Applied(_)) {
+                            Status::Unapplied
+                        } else {
+                            let version = Version::new(self.rng.lock().below(1_000));
+                            Status::Applied(Outcome::Committed(version))
+                        }
+                    })
+                    .collect(),
+            ),
             Reply::Status(_) | Reply::Applied(_) => {
                 let version = Version::new(self.rng.lock().below(1_000));
                 Reply::Status(Status::Applied(Outcome::Committed(version)))

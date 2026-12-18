@@ -259,13 +259,15 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         )),
         // The node bounds the wait by `within`: the replica has no clock
         // of its own to wait by.
-        Call::Watch {
-            ingress, expiry, ..
-        } => Reply::Status(status(
-            replica
-                .watch(IngressId::new(ingress), Time::new(expiry))
-                .await,
-        )),
+        Call::Watch { ingresses, .. } => Reply::Statuses(
+            futures_util::future::join_all(ingresses.into_iter().map(|(ingress, expiry)| {
+                replica.watch(IngressId::new(ingress), Time::new(expiry))
+            }))
+            .await
+            .into_iter()
+            .map(status)
+            .collect(),
+        ),
         Call::Certified(call) => certified(replica, &call),
         Call::Txn(_) => certified(replica, &call),
         Call::Vouchers => {
@@ -365,26 +367,24 @@ fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         .unwrap_or(Reply::Uncertified)
 }
 
-/// Puts each of `replies` in the slot of `told` it answers.
-pub(crate) fn tell(told: &mut [Option<Reply>], replies: Vec<(usize, Option<Reply>)>) {
-    for (slot, reply) in replies {
-        if let Some(told) = told.get_mut(slot) {
-            *told = reply;
-        }
-    }
-}
-
-/// The call that waits for what `ask`, a [`Call::Status`], asks of.
-pub(crate) fn watch(ask: &Call) -> Call {
-    if let Call::Status { ingress, expiry } = *ask {
-        Call::Watch {
-            ingress,
-            expiry,
-            within: WATCH,
-        }
-    } else {
-        ask.clone()
-    }
+/// The call that waits for what each of `asks`, each a [`Call::Status`],
+/// asks of: `None` when one is not, or there are more than a
+/// [`Call::Watch`] watches.
+pub(crate) fn watch<'a>(asks: impl IntoIterator<Item = &'a Call>) -> Option<Call> {
+    let ingresses = asks
+        .into_iter()
+        .map(|ask| {
+            if let Call::Status { ingress, expiry } = *ask {
+                Some((ingress, expiry))
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (ingresses.len() <= crate::remote::MOST_WATCHED).then_some(Call::Watch {
+        ingresses,
+        within: WATCH,
+    })
 }
 
 #[cfg(test)]

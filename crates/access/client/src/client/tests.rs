@@ -832,7 +832,7 @@ fn a_signed_write_settles_once_f_plus_one_agree() {
             }
         })
         .collect();
-    assert_eq!(submits.len(), 2, "two hand it in");
+    assert_eq!(submits.len(), 1, "one hands it in");
     let Ok(oleaph_bft::Order::Command(signed)) = oleaph_bft::Order::decode(submits[0]) else {
         panic!("not a signed ingress");
     };
@@ -868,8 +868,8 @@ fn writes_take_turns_at_the_members_that_carry_them() {
         .collect();
     assert_eq!(
         handed,
-        [1, 2, 2, 3, 3, 4, 4, 1],
-        "each write goes to f + 1 members from the next one on"
+        [1, 2, 3, 4],
+        "each write goes to one member, the next in turn"
     );
 }
 
@@ -898,7 +898,10 @@ fn writes_that_come_together_are_signed_together() {
             Request::Map | Request::Shard(..) | Request::Judge(_) => None,
         })
         .collect();
-    assert_eq!(orders.len(), 2, "f + 1 hand in one batch");
+    // The members watching here never learn of what another member took,
+    // so the batch goes to one more once a watch ends unsettled.
+    assert_eq!(orders.len(), 2, "one member, then the next, take one batch");
+    assert_eq!(orders[0], orders[1], "the same batch");
     let oleaph_bft::Order::Batch(batch) = &orders[0] else {
         panic!("a batch: {orders:?}");
     };
@@ -1012,7 +1015,7 @@ fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
         .iter()
         .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
         .count();
-    assert_eq!(handed, 2, "f + 1 carry it, and no one else");
+    assert_eq!(handed, 1, "one carries it, and no one else");
 }
 
 #[cfg(feature = "bft")]
