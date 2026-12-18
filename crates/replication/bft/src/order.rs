@@ -332,6 +332,21 @@ impl Ingress {
         let sender = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         Ok(Self::new(expiry, nonce, sender, reader.rest().to_vec()))
     }
+
+    /// As [`Ingress::encode`], without the sender, which whoever reads it
+    /// knows otherwise.
+    fn encode_unsent(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.expiry.get().to_le_bytes());
+        out.extend_from_slice(self.nonce.as_bytes());
+        out.extend_from_slice(&self.command);
+    }
+
+    /// What [`Ingress::encode_unsent`] wrote, from `sender`.
+    fn decode_unsent(reader: &mut Reader<'_>, sender: Principal) -> Result<Self, DecodeError> {
+        let expiry = Time::new(reader.read()?);
+        let nonce = Nonce(reader.read()?);
+        Ok(Self::new(expiry, nonce, sender, reader.rest().to_vec()))
+    }
 }
 
 /// What an ingress signature is over, before the shard and the id.
@@ -473,7 +488,7 @@ const BATCH_SIGNATURE: &[u8] = b"oleaph-bft ingress batch";
 /// before without refusing the rest.
 ///
 /// It encodes as the chain, the signature, the count of the ingresses,
-/// and each one with its length.
+/// and each one with its length, without its sender: the chain's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedBatch {
     chain: Chain,
@@ -487,8 +502,8 @@ impl SignedBatch {
 
     /// `ingresses`, for `shard`, signed by `session`, the key the last of
     /// `chain`'s delegations lets speak for its root, whose principal must
-    /// be each one's sender. `None` when there are none, or more than
-    /// [`SignedBatch::MAX`].
+    /// be each one's sender. `None` when there are none, more than
+    /// [`SignedBatch::MAX`], or one of another sender.
     #[must_use]
     pub fn delegated(
         chain: Chain,
@@ -497,6 +512,10 @@ impl SignedBatch {
         ingresses: Vec<Ingress>,
     ) -> Option<Self> {
         if ingresses.is_empty() || ingresses.len() > Self::MAX {
+            return None;
+        }
+        let sender = chain.sender();
+        if ingresses.iter().any(|ingress| ingress.sender() != sender) {
             return None;
         }
         let signature = session.sign(&batch_signed(shard, &ingresses));
@@ -513,22 +532,16 @@ impl SignedBatch {
     ///
     /// # Errors
     ///
-    /// The [`Forgery`] it is: one ingress from another sender forges them
-    /// all, as the signature covers them all.
+    /// The [`Forgery`] it is: one ingress changed forges them all, as the
+    /// signature covers them all.
     pub fn verified(
         self,
         shard: &Shard,
         time: Time,
         trust: &Trust,
     ) -> Result<Vec<Ingress>, Forgery> {
-        let sender = self.chain.sender();
-        if self
-            .ingresses
-            .iter()
-            .any(|ingress| ingress.sender() != sender)
-        {
-            return Err(Forgery::Sender);
-        }
+        // Every ingress is the chain's sender's: the batch was made so,
+        // or read so.
         let session = self
             .chain
             .session(time.get(), trust)
@@ -554,7 +567,7 @@ impl SignedBatch {
         let _count = put_count(out, self.ingresses.len());
         for ingress in &self.ingresses {
             let mut encoded = Vec::new();
-            ingress.encode(&mut encoded);
+            ingress.encode_unsent(&mut encoded);
             let _ingress = put_bytes(out, &encoded);
         }
     }
@@ -566,8 +579,9 @@ impl SignedBatch {
         if count == 0 || count > Self::MAX {
             return Err(DecodeError::Invalid);
         }
+        let sender = chain.sender();
         let ingresses = (0..count)
-            .map(|_| Ingress::decode(&mut Reader::new(reader.bytes()?)))
+            .map(|_| Ingress::decode_unsent(&mut Reader::new(reader.bytes()?), sender))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             chain,
@@ -949,13 +963,7 @@ mod batches {
             oleaph_crypto::Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));
-        assert_eq!(
-            batch(&shard, mixed)
-                .unwrap()
-                .verified(&shard, Time::ZERO, &KEYS),
-            Err(Forgery::Sender),
-            "another sender"
-        );
+        assert_eq!(batch(&shard, mixed), None, "another sender's");
         // The signature covers which ingresses, in which order.
         let mut swapped = ingresses(3);
         swapped.swap(0, 1);
@@ -1007,8 +1015,12 @@ mod batches {
                 "trailing"
             );
         }
-        // A count of none, or past the most, does not decode.
+        // An ingress takes its length, expiry, nonce and command: its
+        // sender is the chain's.
         let one = Order::Batch(batch(&shard, ingresses(1)).unwrap()).encode();
+        let two = Order::Batch(batch(&shard, ingresses(2)).unwrap()).encode();
+        assert_eq!(two.len() - one.len(), 4 + 8 + 16 + 1, "no sender");
+        // A count of none, or past the most, does not decode.
         let signed = batch(&shard, ingresses(1)).unwrap();
         let mut head = vec![one[0]];
         crate::wire::put_chain(&mut head, &signed.chain).unwrap();
