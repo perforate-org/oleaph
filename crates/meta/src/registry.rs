@@ -13,8 +13,9 @@ use oleaph_wal::{Protection, Signer};
 use crate::Unread;
 use crate::apps::Apps;
 
+use crate::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
+use crate::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
-use crate::gateway::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::mix::{MIXES, MIXES_END, Mix};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::Placement;
@@ -209,6 +210,8 @@ pub struct Registry {
     placements: BTreeMap<ShardId, Placement>,
     /// Where each node that serves Redis clients serves them.
     gateways: BTreeMap<NodeId, Gateway>,
+    /// Each node that runs a judge, and its model.
+    judges: BTreeMap<NodeId, JudgeNode>,
     next: ShardId,
 }
 
@@ -278,6 +281,12 @@ impl Registry {
             let gateway = Gateway::from_record(&key, &value)?;
             let _earlier: Option<Gateway> = gateways.insert(gateway.node(), gateway);
         }
+        let mut judges = BTreeMap::new();
+        for entry in kv.range(Bound::Included(JUDGES), Bound::Excluded(JUDGES_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let judge = JudgeNode::from_record(&key, &value)?;
+            let _earlier: Option<JudgeNode> = judges.insert(judge.node(), judge);
+        }
         Ok(Self {
             namespaces,
             mixes,
@@ -286,6 +295,7 @@ impl Registry {
             apps,
             placements,
             gateways,
+            judges,
             next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
         })
     }
@@ -398,6 +408,11 @@ impl Registry {
         self.gateways.values()
     }
 
+    /// Every node that runs a judge, by id.
+    pub fn judges(&self) -> impl Iterator<Item = &JudgeNode> {
+        self.judges.values()
+    }
+
     /// The id the next split will get.
     #[must_use]
     pub const fn next(&self) -> ShardId {
@@ -416,10 +431,11 @@ impl Registry {
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
     /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
     /// high u32)* | count u32 (namespace u32 durability)* | count u32
-    /// namespace u32* | apps | count u32 (node u64 addr)*`, placements by
+    /// namespace u32* | apps | count u32 (node u64 addr)* | count u32 (node u64
+    /// model [u8; 32])*`, placements by
     /// id, namespaces by name, pairs given leave to mix, durabilities and
     /// the namespaces that sign by namespace in order, the apps as
-    /// the apps module encodes them, and gateways by node,
+    /// the apps module encodes them, and gateways and judges by node,
     /// each as [`Placement::encode`],
     /// [`Namespace::encode`] and a durability's record write it. The
     /// default namespace is left out, since every registry holds it, and
@@ -467,6 +483,11 @@ impl Registry {
         out.extend_from_slice(&gateway_count.to_le_bytes());
         for gateway in self.gateways.values() {
             gateway.encode(out);
+        }
+        let judge_count = u32::try_from(self.judges.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&judge_count.to_le_bytes());
+        for judge in self.judges.values() {
+            judge.encode(out);
         }
         Ok(())
     }
@@ -551,6 +572,18 @@ impl Registry {
             }
             let _earlier: Option<Gateway> = gateways.insert(gateway.node(), gateway);
         }
+        let mut judges = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let judge = JudgeNode::decode(reader)?;
+            // Above the last, so in order and once.
+            if judges
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= judge.node())
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _earlier: Option<JudgeNode> = judges.insert(judge.node(), judge);
+        }
         Ok(Self {
             namespaces,
             mixes,
@@ -559,6 +592,7 @@ impl Registry {
             apps,
             placements,
             gateways,
+            judges,
             next,
         })
     }
@@ -577,8 +611,9 @@ mod tests {
 
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
     use crate::Unread;
+    use crate::announcement::Gateway;
+    use crate::announcement::{JudgeNode, Model, judge_key};
     use crate::durability::{Durability, Period};
-    use crate::gateway::Gateway;
     use crate::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
@@ -712,13 +747,13 @@ mod tests {
         );
         let mut twice = wire(&[("ledger", 3)]);
         // Everything after the namespaces: the mixes, and nothing else.
-        let at = twice.len().saturating_sub(36);
+        let at = twice.len().saturating_sub(40);
         twice.truncate(at);
         twice.extend_from_slice(&2_u32.to_le_bytes());
         for _ in 0..2 {
             mix.encode(&mut twice);
         }
-        twice.extend_from_slice(&[0; 32]);
+        twice.extend_from_slice(&[0; 36]);
         assert_eq!(
             Registry::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
@@ -787,14 +822,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(32);
+            let at = listed.len().saturating_sub(36);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 28]);
+            listed.extend_from_slice(&[0; 32]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -879,14 +914,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(28);
+            let at = listed.len().saturating_sub(32);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 24]);
+            listed.extend_from_slice(&[0; 28]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -926,11 +961,60 @@ mod tests {
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |gateways: &[Gateway]| {
             let mut listed = wire(&[]);
-            let at = listed.len().saturating_sub(4);
+            let at = listed.len().saturating_sub(8);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(gateways.len()).unwrap().to_le_bytes());
             for gateway in gateways {
                 gateway.encode(&mut listed);
+            }
+            listed.extend_from_slice(&[0; 4]);
+            Registry::decode(&mut Reader::new(&listed))
+        };
+        assert!(listed(&[one, two]).is_ok(), "in order");
+        assert_eq!(
+            listed(&[two, one]),
+            Err(DecodeError::Invalid),
+            "out of order"
+        );
+        assert_eq!(listed(&[one, one]), Err(DecodeError::Invalid), "twice");
+    }
+
+    #[test]
+    fn nodes_run_judges_as_their_records_say() {
+        let mut state = KvState::default();
+        let two = JudgeNode::new(NodeId::new(2), Model::new([2; 32]));
+        let one = JudgeNode::new(NodeId::new(1), Model::new([1; 32]));
+        for (version, judge) in [(1, two), (2, one)] {
+            record(
+                &mut state,
+                version,
+                judge_key(judge.node()),
+                judge.model().digest().to_vec(),
+            );
+        }
+        let registry = Registry::read(&state).unwrap();
+        assert_eq!(
+            registry.judges().collect::<Vec<_>>(),
+            [&one, &two],
+            "by node"
+        );
+        let mut out = Vec::new();
+        registry.encode(&mut out).unwrap();
+        assert_eq!(
+            Registry::decode(&mut Reader::new(&out)),
+            Ok(registry),
+            "roundtrip"
+        );
+        let mut bad = state.clone();
+        record(&mut bad, 3, b"judge/\x01".to_vec(), vec![1; 32]);
+        assert!(Registry::read(&bad).is_err(), "a short key");
+        let listed = |judges: &[JudgeNode]| {
+            let mut listed = wire(&[]);
+            let at = listed.len().saturating_sub(4);
+            listed.truncate(at);
+            listed.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
+            for judge in judges {
+                judge.encode(&mut listed);
             }
             Registry::decode(&mut Reader::new(&listed))
         };
@@ -964,8 +1048,9 @@ mod tests {
         }
         // No pairs mix, every namespace syncs, none signs, none has apps,
         // anyone writes each, every call burns the default fuel, no app
-        // calls out, none is searchable, and no node serves Redis clients.
-        out.extend_from_slice(&[0; 36]);
+        // calls out, none is searchable, no node serves Redis clients, and none
+        // runs a judge.
+        out.extend_from_slice(&[0; 40]);
         out
     }
 

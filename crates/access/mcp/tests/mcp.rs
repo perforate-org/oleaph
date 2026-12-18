@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Mutex, PoisonError};
 
-use oleaph_client::{Call, Hit, Procedure, Quality, Reply, Routed, Shards};
+use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -30,6 +30,13 @@ impl Held {
 impl Shards for Held {
     fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
         Some(ShardId::FIRST)
+    }
+
+    /// A judge that keeps the order found, and scores apart.
+    async fn judge(&self, judging: &oleaph_client::Judging) -> Option<Vec<oleaph_client::Placed>> {
+        (0..judging.passages().len())
+            .map(|place| Some(oleaph_client::Placed::new(u16::try_from(place).ok()?, 2)))
+            .collect()
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
@@ -61,12 +68,7 @@ impl Shards for Held {
                 Some(Reply::Values(Version::new(5), found))
             }
             Call::Search(search) => {
-                // A judged search scores apart.
-                let score = if search.quality() == Quality::Judged {
-                    2
-                } else {
-                    1
-                };
+                let score = 1;
                 let hits = self
                     .values()
                     .iter()

@@ -225,7 +225,7 @@ fn a_node_answers_searches_over_http() {
     let missing = super::apps::http(&addr, "GET", "/diary/_search?q=green", "");
     assert!(missing.contains("no namespace diary"), "{missing}");
     let unjudged = super::apps::http(&addr, "GET", "/notes/_search?q=green&quality=judged", "");
-    assert!(unjudged.contains("this node runs no judge"), "{unjudged}");
+    assert!(unjudged.contains("no judge answered"), "{unjudged}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

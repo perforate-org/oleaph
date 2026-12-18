@@ -102,11 +102,13 @@ pub trait Apps: Send + Sync + 'static {
         call: Call,
     ) -> impl Future<Output = Result<Interpreted, Error>> + Send;
 
-    /// The passages of `namespace` that best match `search`, best first.
+    /// The passages of `namespace` that best match `search`, best first,
+    /// ranked as `quality` says.
     fn search(
         &self,
         namespace: NamespaceId,
         search: Search,
+        quality: Quality,
     ) -> impl Future<Output = Result<Vec<Hit>, Error>> + Send;
 
     /// The answer to `question` from what `namespace` holds, a search
@@ -162,8 +164,12 @@ async fn called(apps: &impl Apps, asked: Asked) -> Answer {
             Some(id) => Answer::of(apps.call(id, call).await),
             None => Answer::unnamed(&namespace),
         },
-        Asked::Search { namespace, search } => match apps.namespace(&namespace).await {
-            Some(id) => Answer::found(apps.search(id, search).await),
+        Asked::Search {
+            namespace,
+            search,
+            quality,
+        } => match apps.namespace(&namespace).await {
+            Some(id) => Answer::found(apps.search(id, search, quality).await),
             None => Answer::unnamed(&namespace),
         },
         Asked::Ask {

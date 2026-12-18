@@ -51,6 +51,12 @@ impl Digest {
     pub const fn from_bytes(bytes: [u8; LEN]) -> Self {
         Self(bytes)
     }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; LEN] {
+        self.0
+    }
 }
 
 impl fmt::Display for Digest {

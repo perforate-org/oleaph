@@ -6,10 +6,11 @@
 //! so reporting the same placement again changes nothing, and a report
 //! that a leader change cut off is made again on the next beat.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Gateway, Meta, MetaError, Placement};
+use oleaph_meta::{Announcement, Meta, MetaError, Placement};
 use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
@@ -17,10 +18,11 @@ use oleaph_shard::ShardId;
 pub const EVERY: Duration = Duration::from_secs(2);
 
 /// Reports every shard but the meta shard whose chores are the [`Duty`] of
-/// a replica of `store`, then the node's gateway, `unannounced`.
+/// a replica of `store`, then what the node announces of itself,
+/// `unannounced`.
 ///
-/// The gateway is the one the meta shard does not record yet, if any, and
-/// is taken once recorded. Reports go through the store's replica of the
+/// Those are what the meta shard does not record yet, each taken once
+/// recorded. Reports go through the store's replica of the
 /// meta shard and `ask`. The first failure ends the beat.
 ///
 /// # Errors
@@ -29,7 +31,7 @@ pub const EVERY: Duration = Duration::from_secs(2);
 pub async fn heartbeat(
     store: &Store,
     ask: &Quic,
-    unannounced: &mut Option<Gateway>,
+    unannounced: &mut VecDeque<Announcement>,
 ) -> Result<(), Unreported> {
     let meta = store
         .inbox()
@@ -44,9 +46,9 @@ pub async fn heartbeat(
     for replica in leading {
         let _reported = meta.report(&Placement::of(&replica)).await?;
     }
-    if let Some(gateway) = *unannounced {
-        let _recorded = meta.announce(gateway).await?;
-        *unannounced = None;
+    while let Some(announcement) = unannounced.front().copied() {
+        let _recorded = meta.announce(announcement).await?;
+        let _announced = unannounced.pop_front();
     }
     Ok(())
 }

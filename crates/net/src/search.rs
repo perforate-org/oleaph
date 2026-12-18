@@ -1,8 +1,10 @@
 //! Searches of the indexes a node keeps of its replicas' shards.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 
-use oleaph_client::{Hit, Search};
+use oleaph_client::{Hit, Judging, Placed, Search};
 use oleaph_shard::ShardId;
 
 /// What answers a client's searches on this node: the indexes the node
@@ -26,4 +28,17 @@ pub enum Unsearched {
     Unindexed,
     /// It could not search as asked: why, which the client hears.
     Failed(String),
+}
+
+/// What orders the passages of judged searches on this node: its judge.
+pub trait Judges: Send + Sync + fmt::Debug {
+    /// `judging`'s passages as this node's judge placed them, best first.
+    ///
+    /// # Errors
+    ///
+    /// Why the judge could not, which the client hears.
+    fn judge<'a>(
+        &'a self,
+        judging: &'a Judging,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Placed>, String>> + Send + 'a>>;
 }

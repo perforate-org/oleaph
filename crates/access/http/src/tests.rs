@@ -35,7 +35,12 @@ impl Apps for Echo {
         }
     }
 
-    async fn search(&self, _namespace: NamespaceId, search: Search) -> Result<Vec<Hit>, Error> {
+    async fn search(
+        &self,
+        _namespace: NamespaceId,
+        search: Search,
+        quality: Quality,
+    ) -> Result<Vec<Hit>, Error> {
         if search.query() == "down" {
             return Err(Error::Unanswered);
         }
@@ -43,7 +48,7 @@ impl Apps for Echo {
             b"k".to_vec(),
             0,
             // A judged search says so.
-            match search.quality() {
+            match quality {
                 Quality::Judged => format!("{} (judged)", search.query()),
                 Quality::Declared | Quality::Fast | _ => search.query().to_owned(),
             },
@@ -57,8 +62,9 @@ impl Apps for Echo {
         question: String,
         quality: Quality,
     ) -> Result<Answered, Error> {
-        let search = Search::new(question, 1).ranked(quality);
-        let hits = self.search(namespace, search).await?;
+        let hits = self
+            .search(namespace, Search::new(question, 1), quality)
+            .await?;
         Ok(Answered::Passages(hits))
     }
 }
