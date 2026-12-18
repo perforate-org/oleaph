@@ -636,17 +636,28 @@ impl<R: Reach, T: Time> Client<R, T> {
             .skip(first)
             .take(committee.len())
             .filter_map(|id| self.reached(*id));
+        let patience = Patience::of(&request);
         let mut asked = FuturesUnordered::new();
         for (id, peer) in members.by_ref().take(wanted) {
-            asked.push(self.ask_member(id, peer, &request));
+            asked.push(self.ask_once(id, peer, &request));
         }
-        while let Some(reply) = asked.next().await {
-            if let Some(agreed) = reply.and_then(|reply| tally.add(reply)) {
-                return Some(agreed);
-            }
-            let next = asked.is_empty().then(|| members.next()).flatten();
+        while let Some(answer) = asked.next().await {
+            // A member slow to settle a write still carries it: handing
+            // the write to one more member would only add to the load that
+            // slowed it. The caller watches for it instead.
+            let replaced = match answer {
+                Ok(reply) => match tally.add(reply) {
+                    Some(agreed) => return Some(agreed),
+                    None => true,
+                },
+                Err(Missed::Unanswered) => true,
+                Err(Missed::Late) => patience == Patience::Asking,
+            };
+            let next = (replaced && asked.is_empty())
+                .then(|| members.next())
+                .flatten();
             if let Some((id, peer)) = next {
-                asked.push(self.ask_member(id, peer, &request));
+                asked.push(self.ask_once(id, peer, &request));
             }
         }
         None
@@ -926,10 +937,21 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or `None` when it did not answer in time.
     async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
-        self.time
+        self.ask_once(id, peer, request).await.ok()
+    }
+
+    /// Makes `request` on the member `id`, reached at `peer`: its reply,
+    /// or why there is none.
+    async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
+        match self
+            .time
             .within(ASK_TIMEOUT, self.reach.reach(id, &peer, request))
-            .await?
-            .ok()
+            .await
+        {
+            Some(Ok(reply)) => Ok(reply),
+            Some(Err(_)) => Err(Missed::Unanswered),
+            None => Err(Missed::Late),
+        }
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
@@ -1138,6 +1160,39 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
     fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
         self.committee(shard)
     }
+}
+
+/// What a client does about a member that answers late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    /// It asks another member: the answer was one the member has at hand.
+    Asking,
+    /// It asks no one else: the member was handed a write to settle, and
+    /// answers late, not never, when its committee is busy. Handing the
+    /// write to one more member would add to the load that slowed it; the
+    /// client watches for the write instead. A member that died breaks
+    /// its connection, and is replaced.
+    Settling,
+}
+
+impl Patience {
+    /// The patience `request` calls for.
+    const fn of(request: &Request) -> Self {
+        if matches!(request, Request::Shard(_, Call::Submit(_))) {
+            Self::Settling
+        } else {
+            Self::Asking
+        }
+    }
+}
+
+/// Why one member asked gave no reply.
+#[derive(Debug, Clone, Copy)]
+enum Missed {
+    /// It could not be reached, or its connection broke.
+    Unanswered,
+    /// It did not answer in time.
+    Late,
 }
 
 #[cfg(test)]

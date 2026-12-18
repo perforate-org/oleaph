@@ -157,6 +157,10 @@ enum Node {
     /// as this when asked after.
     #[cfg(feature = "bft")]
     Mute(Outcome),
+    /// It never answers an ingress handed in, though it stays reachable,
+    /// and tells it settled as this when asked after.
+    #[cfg(feature = "bft")]
+    Busy(Outcome),
     /// It settles each ingress handed in at once, at version 10 and
     /// on, in order.
     #[cfg(feature = "bft")]
@@ -269,6 +273,8 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Mute(_), Request::Shard(_, Call::Submit(_))) => Err(io::Error::other("mute")),
             #[cfg(feature = "bft")]
+            (Node::Busy(_), Request::Shard(_, Call::Submit(_))) => std::future::pending().await,
+            #[cfg(feature = "bft")]
             (Node::Proves(proof), Request::Shard(_, Call::Certified(_))) => {
                 Ok(Reply::Certified(proof))
             }
@@ -281,7 +287,7 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Proves(_), _) => Ok(Reply::Value(Some(b"3".to_vec()))),
             #[cfg(feature = "bft")]
-            (Node::Settles(outcome) | Node::Mute(outcome), _) => {
+            (Node::Settles(outcome) | Node::Mute(outcome) | Node::Busy(outcome), _) => {
                 Ok(Reply::Status(crate::Status::Applied(outcome)))
             }
         }
@@ -304,12 +310,14 @@ impl Time for Stopped {
         *pauses = pauses.checked_add(1).unwrap();
     }
 
+    /// The stopped clock never moves: a future not done at once never
+    /// will be in time.
     async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
     where
         F: Future + Send,
         F::Output: Send,
     {
-        Some(future.await)
+        future.now_or_never()
     }
 }
 
@@ -984,6 +992,31 @@ fn a_write_that_stays_pending_gives_up() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Busy(committed.clone())),
+        (2, Node::Busy(committed.clone())),
+        (3, Node::Busy(committed.clone())),
+        (4, Node::Busy(committed.clone())),
+    ]);
+    assert_eq!(
+        agreed(&client, write()),
+        Some(Reply::Applied(committed)),
+        "watched until applied"
+    );
+    let handed = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .count();
+    assert_eq!(handed, 2, "f + 1 carry it, and no one else");
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn a_write_handed_in_unanswered_is_asked_after() {
     let committed = Outcome::Committed(Version::new(5));
     let client = signing(&[
@@ -1195,4 +1228,12 @@ fn a_client_knows_how_each_namespace_is_searchable() {
         "known, and not declared"
     );
     assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
+}
+
+#[test]
+fn a_member_late_with_a_write_is_not_replaced_but_one_late_with_an_answer_is() {
+    let submit = Request::Shard(ShardId::new(1), Call::Submit(Vec::new()));
+    let read = Request::Shard(ShardId::new(1), Call::Begin);
+    assert_eq!(super::Patience::of(&submit), super::Patience::Settling);
+    assert_eq!(super::Patience::of(&read), super::Patience::Asking);
 }

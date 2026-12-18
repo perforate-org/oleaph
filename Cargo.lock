@@ -2337,6 +2337,7 @@ dependencies = [
  "proptest",
  "quinn",
  "rustls",
+ "socket2",
  "tempfile",
  "thiserror",
  "tokio",
