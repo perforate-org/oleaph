@@ -518,7 +518,9 @@ impl oleaph_net::Judges for Judges {
                 .judged(judging.question(), &passages)
                 .await
                 .map_err(|error| format!("the judge: {error}"))?;
-            Ok(judged
+            // The passages come best first, so the search's order is
+            // blended back in: the judge alone pulls a strong search down.
+            Ok(oleaph_judge::blended(&judged, passages.len())
                 .iter()
                 .filter_map(|judged| {
                     let place = u16::try_from(judged.place).ok()?;

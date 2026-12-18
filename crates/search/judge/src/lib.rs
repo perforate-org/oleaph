@@ -11,14 +11,19 @@
 //! in glev, E1). The judging itself is glev's `glev-judge`, its prompts
 //! word for word those of the experiment (given the same passages and
 //! model, OleaphDB's copy of them, before they moved to glev, scored the
-//! same 0.725; `examples/parity.rs` measures it). This crate serves the
-//! model and sends glev's requests to it.
+//! same 0.725; `examples/parity.rs` measures it). The judge alone tops
+//! out near 0.73 there and pulls a stronger search down, so a node
+//! answers with its scores [`blended`] with the search's places: 0.765
+//! over OleaphDB's own search (0.623 alone) on the same questions. This
+//! crate serves the model and sends glev's requests to it.
 
 mod endpoint;
 mod served;
 
 pub use endpoint::{Endpoint, Misjudged};
-pub use glev_judge::{CANDIDATES, FINAL, Judged, PER_REQUEST, Passage, READ_CHARS};
+pub use glev_judge::{
+    CANDIDATES, FINAL, Judged, PER_REQUEST, Passage, READ_CHARS, SEARCH_QUARTERS, blended,
+};
 pub use served::{Judge, Launch, Readiness};
 
 /// The order the judge at `endpoint` puts `passages` in for `question`,

@@ -328,9 +328,11 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
         }),
         "never judged: {judged}"
     );
-    // 1 + 0.9 for the choice's favourite, as a fixed-point score.
+    // The judge's 1 + 0.9 for the choice's favourite, halved, takes three
+    // quarters; its search place (second of two, so 1/2) the last quarter:
+    // (2^23 + 3 * 15_938_355) / 4 as a fixed-point score.
     assert!(
-        judged.contains(r#"{"hits":[{"key":"scone","passage":0,"score":31876710"#),
+        judged.contains(r#"{"hits":[{"key":"scone","passage":0,"score":14050918"#),
         "{judged}"
     );
     // Once the namespace is searchable as judged, a search that does not
