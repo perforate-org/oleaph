@@ -443,7 +443,7 @@ fn a_replica_signs_what_its_node_issues_as_its_caller() {
 #[test]
 fn a_command_too_long_for_a_block_travels_apart_and_one_too_long_to_travel_is_refused() {
     let cluster = Cluster::new();
-    let long = vec![7; 70_000];
+    let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
     cluster.run(1, put(1, "long", &long));
     assert_eq!(cluster.read(4, "long"), Some(long));
     let longer = vec![7; Parcel::LIMIT];
