@@ -18,9 +18,12 @@ pub const MOST_HITS: u16 = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Quality {
+    /// As the namespace declares: judged when it is searchable as
+    /// [`Judged`](oleaph_storage::Searchable::Judged), fast otherwise.
+    #[default]
+    Declared,
     /// By how well each matches the query in words and in meaning, as the
     /// index fuses them: fast, but no passage is read.
-    #[default]
     Fast,
     /// As above, and then by a judge that reads the best passages together
     /// and orders them by how likely each answers the query: seconds, on a
@@ -29,10 +32,12 @@ pub enum Quality {
 }
 
 impl Quality {
-    /// Its name, as a person or a model asks for it: `fast` or `judged`.
+    /// Its name, as a person or a model asks for it: `declared`, `fast`
+    /// or `judged`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Declared => "declared",
             Self::Fast => "fast",
             Self::Judged => "judged",
         }
@@ -43,6 +48,7 @@ impl Quality {
         match self {
             Self::Fast => 0,
             Self::Judged => 1,
+            Self::Declared => 2,
         }
     }
 
@@ -51,6 +57,7 @@ impl Quality {
         match tag {
             0 => Some(Self::Fast),
             1 => Some(Self::Judged),
+            2 => Some(Self::Declared),
             _ => None,
         }
     }
@@ -58,7 +65,7 @@ impl Quality {
 
 /// A name that is no [`Quality`]'s.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a search is ranked fast or judged")]
+#[error("a search is ranked as declared, fast or judged")]
 #[non_exhaustive]
 pub struct UnknownQuality;
 
@@ -66,7 +73,7 @@ impl std::str::FromStr for Quality {
     type Err = UnknownQuality;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        [Self::Fast, Self::Judged]
+        [Self::Declared, Self::Fast, Self::Judged]
             .into_iter()
             .find(|quality| quality.name() == name)
             .ok_or(UnknownQuality)
@@ -90,7 +97,7 @@ impl Search {
         Self {
             query: query.into(),
             most: most.min(MOST_HITS),
-            quality: Quality::Fast,
+            quality: Quality::Declared,
         }
     }
 
@@ -291,8 +298,8 @@ mod tests {
     fn a_search_says_how_it_ranks() {
         assert_eq!(
             Search::new("tea", 3).quality(),
-            Quality::Fast,
-            "fast unless asked"
+            Quality::Declared,
+            "as the namespace declares unless asked"
         );
         let judged = Search::new("tea", 3).ranked(Quality::Judged);
         assert_eq!(judged.quality(), Quality::Judged);
@@ -305,11 +312,12 @@ mod tests {
         );
         // A quality this build does not know.
         if let Some(last) = out.last_mut() {
-            *last = 2;
+            *last = 3;
         }
         assert!(Search::decode(&mut Reader::new(after_tag(&out))).is_err());
         assert_eq!("judged".parse(), Ok(Quality::Judged));
         assert_eq!("fast".parse(), Ok(Quality::Fast));
+        assert_eq!("declared".parse(), Ok(Quality::Declared));
         assert!("best".parse::<Quality>().is_err());
     }
 

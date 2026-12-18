@@ -1137,7 +1137,7 @@ fn a_question_no_procedure_answers_is_answered_with_the_passages_a_search_finds(
         ),
     ]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Fast)
+        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::Passages(vec![hit("tea", 2)])));
@@ -1174,7 +1174,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
         .ask(
             NamespaceId::DEFAULT,
             "what did I note about tea?",
-            Quality::Fast,
+            Quality::Declared,
         )
         .now_or_never()
         .unwrap();
@@ -1209,7 +1209,7 @@ fn a_question_that_leaves_out_an_argument_asks_for_it() {
     );
     let shards = Scripted::new([Reply::Routed(Routed::NeedsInput(asking.clone()))]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "what did I note?", Quality::Fast)
+        .ask(NamespaceId::DEFAULT, "what did I note?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert_eq!(answered, Ok(Answered::NeedsInput(asking)));
@@ -1220,7 +1220,7 @@ fn a_question_that_leaves_out_an_argument_asks_for_it() {
 fn a_question_a_node_cannot_route_fails() {
     let shards = Scripted::new([Reply::NoReplica]);
     let answered = Direct::new(&shards)
-        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Fast)
+        .ask(NamespaceId::DEFAULT, "how is tea made?", Quality::Declared)
         .now_or_never()
         .unwrap();
     assert!(answered.is_err(), "{answered:?}");

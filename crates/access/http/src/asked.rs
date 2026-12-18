@@ -130,11 +130,11 @@ fn named(path: &str) -> Option<(&str, Named)> {
 }
 
 /// The search `query` asks for: its `q`, its `most` or [`MOST`], and its
-/// `quality` or [`Quality::Fast`].
+/// `quality` or [`Quality::Declared`].
 fn search(query: &str) -> Result<Search, Unasked> {
     let mut asked = None;
     let mut most = MOST;
-    let mut quality = Quality::Fast;
+    let mut quality = Quality::Declared;
     for (name, value) in form(query) {
         let value = value?;
         match name {
@@ -150,9 +150,9 @@ fn search(query: &str) -> Result<Search, Unasked> {
 }
 
 /// How a question's `query` asks a search for it to rank: its `quality`
-/// or [`Quality::Fast`].
+/// or [`Quality::Declared`].
 fn ranked(query: &str) -> Result<Quality, Unasked> {
-    let mut quality = Quality::Fast;
+    let mut quality = Quality::Declared;
     for (name, value) in form(query) {
         match name {
             "quality" => quality = value?.parse().map_err(|_| Unasked::Malformed)?,
@@ -335,7 +335,7 @@ mod tests {
             Ok(Asked::Ask {
                 namespace: "notes".to_owned(),
                 question: "緑茶の淹れ方は？".to_owned(),
-                quality: Quality::Fast,
+                quality: Quality::Declared,
             })
         );
         assert_eq!(

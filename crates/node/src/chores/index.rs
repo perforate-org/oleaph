@@ -33,10 +33,12 @@ pub struct Indexes {
     held: Arc<Mutex<BTreeMap<ShardId, Held>>>,
 }
 
-/// One shard's index, and the namespace the shard is of.
+/// One shard's index, the namespace the shard is of, and how the shard
+/// was searchable when last indexed.
 #[derive(Debug, Clone)]
 struct Held {
     namespace: NamespaceId,
+    searchable: Searchable,
     index: Arc<Mutex<Index>>,
 }
 
@@ -71,11 +73,12 @@ impl Indexes {
             // is dropped, if any.
             .filter(|replica| replica.shard_id() != ShardId::META);
         for replica in replicas {
-            if replica.read_local(|state| state.kv().searchable()) == Searchable::Not {
+            let searchable = replica.read_local(|state| state.kv().searchable());
+            if searchable == Searchable::Not {
                 self.drop_index(&replica);
                 continue;
             }
-            if self.keep_one(&replica).is_ok() {
+            if self.keep_one(&replica, searchable).is_ok() {
                 indexed = indexed.saturating_add(1);
             } else {
                 // Starts over on the next round, from every key.
@@ -121,12 +124,13 @@ impl Indexes {
     }
 
     /// The index this node keeps of `shard`, if any.
-    fn of(&self, shard: ShardId) -> Option<Arc<Mutex<Index>>> {
-        self.lock().get(&shard).map(|held| Arc::clone(&held.index))
+    fn of(&self, shard: ShardId) -> Option<Held> {
+        self.lock().get(&shard).cloned()
     }
 
-    /// Indexes what `replica` changed since the last round.
-    fn keep_one(&self, replica: &Replica) -> Result<(), Unkept> {
+    /// Indexes what `replica` changed since the last round, its shard being
+    /// `searchable`.
+    fn keep_one(&self, replica: &Replica, searchable: Searchable) -> Result<(), Unkept> {
         let shard = replica.shard_id();
         let namespace = replica.shard().namespace();
         let Some((version, changes, followed)) = replica.follow_changes(take) else {
@@ -141,11 +145,15 @@ impl Indexes {
                     shard,
                     Held {
                         namespace,
+                        searchable,
                         index: Arc::new(Mutex::new(Index::new(self.encoder.clone()))),
                     },
                 );
             }
-            indexes.get(&shard).cloned()
+            indexes.get_mut(&shard).map(|held| {
+                held.searchable = searchable;
+                held.clone()
+            })
         };
         // Changes with no index to take them: start over from everything.
         let held = held.ok_or(Unkept)?;
@@ -219,18 +227,25 @@ impl oleaph_net::Searching for Indexes {
         shard: ShardId,
         search: &oleaph_client::Search,
     ) -> Result<Vec<Hit>, Unsearched> {
-        let index = self.of(shard).ok_or(Unsearched::Unindexed)?;
+        let held = self.of(shard).ok_or(Unsearched::Unindexed)?;
         let most = usize::from(search.most());
-        let judge = match search.quality() {
+        // A search that does not say how to rank is ranked as its
+        // namespace declares.
+        let quality = match (search.quality(), held.searchable) {
+            (Quality::Declared, Searchable::Judged) => Quality::Judged,
+            (quality, _) => quality,
+        };
+        let judge = match quality {
             Quality::Judged => Some(
                 self.judge
                     .as_ref()
                     .ok_or_else(|| Unsearched::Failed("this node runs no judge".to_owned()))?,
             ),
-            Quality::Fast | _ => None,
+            Quality::Fast | Quality::Declared | _ => None,
         };
         let read = judge.map_or(most, |_| most.max(CANDIDATES));
-        let hits: Vec<Hit> = index
+        let hits: Vec<Hit> = held
+            .index
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .search(search.query(), read)

@@ -45,7 +45,7 @@ impl Apps for Echo {
             // A judged search says so.
             match search.quality() {
                 Quality::Judged => format!("{} (judged)", search.query()),
-                Quality::Fast | _ => search.query().to_owned(),
+                Quality::Declared | Quality::Fast | _ => search.query().to_owned(),
             },
             u64::from(search.most()),
         )])
