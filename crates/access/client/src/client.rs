@@ -56,6 +56,12 @@ mod find;
 #[cfg(feature = "bft")]
 mod hand;
 
+/// Every how many rounds of asking after a write that did not settle the
+/// client hands it to one more member: some seconds apart, as each round
+/// takes a pause at least.
+#[cfg(feature = "bft")]
+const HAND_AGAIN: u128 = 16;
+
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -878,9 +884,9 @@ impl<R: Reach, T: Time> Client<R, T> {
         // it, as enough members agree once a height they apply settles it,
         // until it settled, or until it expired on every member's clock. A
         // watch that ends unsettled sooner than a pause is not asked again
-        // before the pause is over. After a watch that ended unsettled, the
-        // write is handed to one more member too, in case the one that took
-        // it did not pass it on.
+        // before the pause is over. Every so many rounds the write is handed
+        // to one more member too, in case the one that took it did not pass
+        // it on.
         for round in 0..STATUS_POLLS {
             if hearing.heard() {
                 break;
@@ -907,9 +913,8 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// One round, the `round`-th, of asking after `write` once it was
     /// handed in: as many members as must agree, from the one after the
-    /// first by `round`, watch for the ingresses in `unheard`; from
-    /// the second round on, the member `round` places after the first
-    /// is handed the write too.
+    /// first by `round`, watch for the ingresses in `unheard`; every
+    /// [`HAND_AGAIN`] rounds, one more member is handed the write too.
     #[cfg(feature = "bft")]
     async fn ask_round(
         &self,
@@ -936,11 +941,16 @@ impl<R: Reach, T: Time> Client<R, T> {
                     .collect()
             })
             .unwrap_or_default();
+        // A member busy with many writes takes long to settle each, and
+        // handing them to more members only adds to its load: the write
+        // goes to one more member only every so many rounds.
+        let handed =
+            usize::try_from(round.checked_div(HAND_AGAIN).unwrap_or_default()).unwrap_or_default();
         let again = committee
             .iter()
             .cycle()
-            .nth(write.first().saturating_add(steps))
-            .filter(|_| round > 0)
+            .nth(write.first().saturating_add(handed))
+            .filter(|_| round > 0 && round.checked_rem(HAND_AGAIN) == Some(0))
             .and_then(|id| self.reached(*id));
         if let Some((id, peer)) = again {
             let request = Request::Shard(write.shard(), write.submit().clone());
