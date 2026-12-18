@@ -737,6 +737,18 @@ fn a_write_names_at_most_so_many_given_up_on() {
 }
 
 #[test]
+fn a_watch_watches_at_most_so_many_ingresses() {
+    let watch = |count| Call::Watch {
+        ingresses: vec![([7; 32], 9); count],
+        within: std::time::Duration::from_millis(5),
+    };
+    holds_at_most(
+        |count| Request::Shard(ShardId::new(1), watch(count)),
+        super::MOST_WATCHED,
+    );
+}
+
+#[test]
 fn a_call_reads_at_most_so_many_latest_keys() {
     let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
     holds_at_most(
