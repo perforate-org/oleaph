@@ -889,7 +889,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
     /// or prefix it declares; [`Error::Failed`] on a Byzantine fault
     /// tolerant namespace, whose shards run no such scripts, or when the
-    /// keys it may touch lie on more than one shard; and as
+    /// keys a call by digest may touch lie on more than one shard. A call
+    /// of an app whose keys do runs ahead in a transaction across them
+    /// ([`Across::run_in`]), as many times as writes to what it read come
+    /// first: [`Error::Contended`] when they always do; and as
     /// [`Direct::write`].
     pub async fn run_call(
         self,
@@ -911,10 +914,54 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             {
                 Ok(Ok(reply)) => return Ok(reply),
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
-                Err(error) => across(call, &key, misrouted(error)?)?,
+                Err(error) => misrouted(error)?,
             };
+            if spans(call, &key, &error) {
+                return self.run_across(namespace, call).await;
+            }
             let Some(pause) = pauses.next() else {
                 return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
+    /// transaction across them, and commits what it wrote: what it
+    /// replied. A transaction that a write to a key it read came before
+    /// runs again, on the new value.
+    async fn run_across(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Interpreted, Error> {
+        let Some(app) = call.app_name() else {
+            return Err(Error::Failed(
+                "the keys the call may touch lie on more than one shard".to_owned(),
+            ));
+        };
+        let (digest, fuel) = self
+            .shards
+            .installed(namespace, app)
+            .ok_or(Error::Refused(Abort::Uninstalled))?;
+        let kept = oleaph_storage::Kept::installed(oleaph_storage::module(digest), fuel, digest);
+        let mut pauses = pauses();
+        loop {
+            let mut txn = Coordinator::new(self.shards).begin(namespace);
+            let reply = txn
+                .run_in(namespace, call, &kept)
+                .await?
+                .map_err(Error::Refused)?;
+            match txn.commit().await {
+                Transacted::Committed(_) => return Ok(reply),
+                Transacted::Aborted => {}
+                Transacted::Rejected => {
+                    return Err(Error::Failed("the transaction is too large".to_owned()));
+                }
+                Transacted::Unknown => return Err(Error::Uncertain),
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(Error::Contended);
             };
             self.shards.pause(pause).await;
         }
@@ -1267,19 +1314,12 @@ impl Slot {
     }
 }
 
-/// `error`, a misroute of `call`, unless the shard that holds `home`
-/// does not hold every key `call` may touch: then no one shard does,
-/// and the call fails.
-fn across(call: &oleaph_storage::Call, home: &[u8], error: Error) -> Result<Error, Error> {
-    if let Error::Misrouted(held) = &error
-        && held.span().contains(home)
-        && !call.fits(held.span())
-    {
-        return Err(Error::Failed(
-            "the keys the call may touch lie on more than one shard".to_owned(),
-        ));
-    }
-    Ok(error)
+/// Whether `error`, a misroute, says the keys `call` may touch lie on
+/// more than one shard: the shard it names holds `home`, but not every
+/// key the call may touch.
+fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
+    matches!(error, Error::Misrouted(held)
+        if held.span().contains(home) && !call.fits(held.span()))
 }
 
 /// `error`, if trying again could pass it: the shard split, and the
