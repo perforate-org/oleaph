@@ -14,8 +14,6 @@
 //! nothing. Past that moment it takes no delivery of the message at all,
 //! so it never runs one twice, whatever the shards' clocks say.
 
-use std::collections::BTreeMap;
-use std::io;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -24,7 +22,6 @@ use super::Handing;
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
-use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
 /// How long a message may wait to be delivered.
@@ -53,12 +50,6 @@ impl Message {
             args,
             delivery: None,
         }
-    }
-
-    /// The app it calls.
-    #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
     }
 
     /// Its call's parts: the app, the procedure, the prefixes it declares
@@ -148,8 +139,7 @@ impl MessageId {
     }
 
     /// Its bytes.
-    #[must_use]
-    pub const fn bytes(&self) -> &[u8; 20] {
+    pub(crate) const fn bytes(&self) -> &[u8; 20] {
         &self.0
     }
 }
@@ -169,14 +159,12 @@ impl Delivery {
     }
 
     /// The message it delivers: no other message has this id.
-    #[must_use]
-    pub const fn id(self) -> MessageId {
+    pub(crate) const fn id(self) -> MessageId {
         self.id
     }
 
     /// The moment after which the message is no longer delivered.
-    #[must_use]
-    pub const fn until(self) -> Deadline {
+    pub(crate) const fn until(self) -> Deadline {
         self.until
     }
 
@@ -186,7 +174,7 @@ impl Delivery {
             None => out.push(NONE),
             Some(Self { id, until }) => {
                 out.push(SOME);
-                out.extend_from_slice(id.bytes());
+                out.extend_from_slice(&id.0);
                 until.encode(out);
             }
         }
@@ -209,119 +197,3 @@ impl Delivery {
 const NONE: u8 = 0;
 /// The tag of a delivery.
 const SOME: u8 = 1;
-
-/// The messages a shard took, each until its delivery's moment passes,
-/// with what the call that took it replied: what answers a second
-/// delivery of one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Received(BTreeMap<MessageId, Taken>);
-
-/// A message a shard took: until when, the first key of the call that
-/// took it, the version it applied at, and what it replied.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Taken {
-    until: Deadline,
-    home: Vec<u8>,
-    at: Version,
-    reply: Interpreted,
-}
-
-impl Received {
-    /// None taken.
-    pub(crate) const EMPTY: Self = Self(BTreeMap::new());
-
-    /// Whether to run the call that makes `delivery` at `now`: `None`
-    /// when it is to run, or the version and reply of the call that
-    /// took the message before. Forgets each message whose moment passed
-    /// by `now`, as no delivery of it is taken any more.
-    ///
-    /// # Errors
-    ///
-    /// [`Abort::Expired`] when the moment of `delivery` passed by `now`
-    /// and the shard did not take the message before.
-    pub(crate) fn admit(
-        &mut self,
-        delivery: Delivery,
-        now: Deadline,
-    ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        self.0.retain(|_, taken| !taken.until.has_passed(now));
-        if let Some(taken) = self.0.get(&delivery.id) {
-            return Ok(Some((taken.at, taken.reply.clone())));
-        }
-        if delivery.until.has_passed(now) {
-            return Err(Abort::Expired);
-        }
-        Ok(None)
-    }
-
-    /// Notes that the call whose first key is `home`, applied at `at`,
-    /// took the message of `delivery`, and replied `reply`.
-    pub(crate) fn took(
-        &mut self,
-        delivery: Delivery,
-        (home, at): (Vec<u8>, Version),
-        reply: Interpreted,
-    ) {
-        let _new = self.0.insert(
-            delivery.id,
-            Taken {
-                until: delivery.until,
-                home,
-                at,
-                reply,
-            },
-        );
-    }
-
-    /// The messages a half of a split from `at` on took, which this half
-    /// then no longer holds: those whose calls' first keys lie there.
-    pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let (kept, moved) = std::mem::take(&mut self.0)
-            .into_iter()
-            .partition(|(_, taken)| taken.home.as_slice() < at);
-        self.0 = kept;
-        Self(moved)
-    }
-
-    /// Appends `count u32 | (id [20] | until u64 | home | at u64 |
-    /// reply)*` in id order, each home length prefixed and each reply as
-    /// [`Interpreted`] encodes it.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for (id, taken) in &self.0 {
-            out.extend_from_slice(id.bytes());
-            taken.until.encode(out);
-            put_bytes(out, &taken.home)?;
-            out.extend_from_slice(&taken.at.get().to_le_bytes());
-            taken.reply.encode(out)?;
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Received::encode`] wrote off the front of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// [`DecodeError::Invalid`] when the ids are out of order.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut received = BTreeMap::new();
-        for _ in 0..reader.read::<u32>()? {
-            let id = MessageId(reader.read()?);
-            if received
-                .last_key_value()
-                .is_some_and(|(before, _)| *before >= id)
-            {
-                return Err(DecodeError::Invalid);
-            }
-            let taken = Taken {
-                until: Deadline::decode(reader)?,
-                home: reader.bytes()?.to_vec(),
-                at: Version::new(reader.read()?),
-                reply: Interpreted::decode(reader)?,
-            };
-            let _new = received.insert(id, taken);
-        }
-        Ok(Self(received))
-    }
-}

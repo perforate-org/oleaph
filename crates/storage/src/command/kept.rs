@@ -13,6 +13,7 @@
 //! keep every app.
 
 pub(crate) mod modules;
+mod received;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -20,6 +21,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::received::Received;
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
@@ -27,7 +29,6 @@ use crate::command::card::Access;
 use crate::command::install::{
     AppName, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
-use crate::command::outcall::message::Received;
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;

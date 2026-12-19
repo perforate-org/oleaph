@@ -626,7 +626,6 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
     };
     assert_eq!(*id, OutcallId::new(Version::new(3), 0));
     let message = sent.outcall().message().expect("a message to an app");
-    assert_eq!(message.app(), &cart);
     let delivered = Call::delivered(message).expect("stamped as it was kept");
     assert_eq!(delivered.app_name(), Some(&cart));
     assert_eq!(

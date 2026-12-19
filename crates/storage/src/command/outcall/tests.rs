@@ -1,13 +1,13 @@
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::message::{Delivery, Message, MessageId, Received};
+use super::message::Message;
 use super::{
     Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
 };
 use crate::across::Deadline;
 use crate::command::call::{Call, Target};
-use crate::outcome::{Abort, Interpreted};
+use crate::outcome::Interpreted;
 use crate::version::Version;
 
 fn methods() -> impl Strategy<Value = Method> {
@@ -190,62 +190,13 @@ fn a_message_is_stamped_with_an_id_of_its_own_and_its_moment() {
             .unwrap()
     };
     let first = stamp(b"a", 3, 0);
-    let life = u64::try_from(super::message::LIFE.as_millis()).unwrap();
-    assert_eq!(first.until(), Deadline::new(5 + life));
     assert_eq!(stamp(b"a", 3, 0), first, "the same on every replica");
     for other in [stamp(b"b", 3, 0), stamp(b"a", 4, 0), stamp(b"a", 3, 1)] {
-        assert_ne!(other.id(), first.id());
+        // Stamped at one moment, they differ by their ids alone.
+        assert_ne!(other, first);
     }
-}
-
-#[test]
-fn messages_taken_split_by_their_calls_and_round_trip() {
-    let mut received = Received::EMPTY;
-    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
-    received.took(
-        delivery(2),
-        (b"z".to_vec(), Version::new(4)),
-        Interpreted::Failed(b"no".to_vec()),
-    );
-    received.took(
-        delivery(1),
-        (b"a".to_vec(), Version::new(3)),
-        Interpreted::Replied(b"ok".to_vec()),
-    );
-    let mut out = Vec::new();
-    received.encode(&mut out).unwrap();
-    assert_eq!(
-        Received::decode(&mut Reader::new(&out)),
-        Ok(received.clone())
-    );
-    let mut one = Received::EMPTY;
-    one.took(
-        delivery(1),
-        (b"a".to_vec(), Version::new(3)),
-        Interpreted::Replied(b"ok".to_vec()),
-    );
-    let mut single = Vec::new();
-    one.encode(&mut single).unwrap();
-    let entry = &single[4..];
-    let twice = [&2_u32.to_le_bytes(), entry, entry].concat();
-    assert_eq!(
-        Received::decode(&mut Reader::new(&twice)),
-        Err(DecodeError::Invalid),
-        "an id twice"
-    );
-    let mut low = received.clone();
-    let mut high = low.split_off(b"m");
-    let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
-    assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
-    assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
-    assert_eq!(
-        high.admit(delivery(2), Deadline::new(9)),
-        Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))))
-    );
-    assert_eq!(
-        high.admit(delivery(2), Deadline::new(10)),
-        Err(Abort::Expired)
-    );
+    let life = u64::try_from(super::message::LIFE.as_millis()).unwrap();
+    assert_eq!(first.until(), Deadline::new(5 + life), "an hour on");
 }
 
 #[test]
