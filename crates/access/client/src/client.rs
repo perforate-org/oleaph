@@ -23,6 +23,8 @@ use parking_lot::Mutex;
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Turn, yielded};
 #[cfg(feature = "bft")]
+use self::budget::Budget;
+#[cfg(feature = "bft")]
 use self::carry::{Carries, Lands};
 #[cfg(feature = "bft")]
 use self::find::{Following, Global};
@@ -47,6 +49,8 @@ use oleaph_storage::Span;
 
 #[cfg(feature = "bft")]
 mod batch;
+#[cfg(feature = "bft")]
+mod budget;
 #[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
@@ -122,6 +126,10 @@ pub struct Client<R, T> {
     /// member carries writes in its blocks, not the first ones alone.
     #[cfg(feature = "bft")]
     turns: AtomicU64,
+    /// How often it may still hand a write that did not settle to one
+    /// more member.
+    #[cfg(feature = "bft")]
+    hands: Budget,
     /// Its writes to each Byzantine fault tolerant shard that wait to be
     /// signed.
     #[cfg(feature = "bft")]
@@ -219,6 +227,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             signer: None,
             #[cfg(feature = "bft")]
             turns: AtomicU64::new(0),
+            #[cfg(feature = "bft")]
+            hands: Budget::default(),
             #[cfg(feature = "bft")]
             batching: Batching::default(),
             #[cfg(feature = "bft")]
@@ -910,6 +920,9 @@ impl<R: Reach, T: Time> Client<R, T> {
                 rest.await;
             }
         }
+        if hearing.heard() {
+            self.hands.earn();
+        }
         hearing.told()
     }
 
@@ -945,7 +958,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             .unwrap_or_default();
         // A member busy with many writes takes long to settle each, and
         // handing them to more members only adds to its load: the write
-        // goes to one more member only every so many rounds.
+        // goes to one more member only every so many rounds, and only as
+        // often as the client's writes settle.
         let handed =
             usize::try_from(round.checked_div(HAND_AGAIN).unwrap_or_default()).unwrap_or_default();
         let again = committee
@@ -953,6 +967,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             .cycle()
             .nth(write.first().saturating_add(handed))
             .filter(|_| round > 0 && round.checked_rem(HAND_AGAIN) == Some(0))
+            .filter(|_| self.hands.spend())
             .and_then(|id| self.reached(*id));
         if let Some((id, peer)) = again {
             let request = Request::Shard(write.shard(), write.submit().clone());
