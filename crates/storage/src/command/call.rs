@@ -338,7 +338,7 @@ impl Call {
 
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
-    const fn is_beside(&self) -> bool {
+    pub(crate) const fn is_beside(&self) -> bool {
         matches!(self.callee, Callee::Wasm(_))
     }
 
@@ -486,7 +486,7 @@ impl Call {
         &self,
         now: Deadline,
         holding: &mut H,
-        kept: Kept<'_>,
+        kept: &Kept,
     ) -> Result<Result<Ran, Abort>, H::Error>
     where
         H: Holding + Send,
@@ -989,19 +989,19 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     }
 }
 /// What a shard keeps that a call runs with: the body of the version
-/// it runs, if the shard keeps it, and how many instructions it may run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Kept<'kept> {
-    body: Option<&'kept [u8]>,
+/// it runs, if the shard has it, and how many instructions it may run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    body: Option<Arc<[u8]>>,
     fuel: Fuel,
     /// The digest of the version of the app a call of an app runs.
     digest: Option<Digest>,
 }
 
-impl<'kept> Kept<'kept> {
+impl Kept {
     /// `body`, run within `fuel`.
     #[must_use]
-    pub const fn new(body: Option<&'kept [u8]>, fuel: Fuel) -> Self {
+    pub const fn new(body: Option<Arc<[u8]>>, fuel: Fuel) -> Self {
         Self {
             body,
             fuel,
@@ -1010,9 +1010,9 @@ impl<'kept> Kept<'kept> {
     }
 
     /// What a call of an app runs with: `body`, the version of the app
-    /// of `digest` the shard has installed, if it keeps it, run within
+    /// of `digest` the shard has installed, if it has it, run within
     /// `fuel`.
-    pub(crate) const fn installed(body: Option<&'kept [u8]>, fuel: Fuel, digest: Digest) -> Self {
+    pub(crate) const fn installed(body: Option<Arc<[u8]>>, fuel: Fuel, digest: Digest) -> Self {
         Self {
             body,
             fuel,
@@ -1022,13 +1022,13 @@ impl<'kept> Kept<'kept> {
 
     /// The body, if kept.
     #[must_use]
-    pub const fn body(self) -> Option<&'kept [u8]> {
-        self.body
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
     }
 
     /// How many instructions the call may run.
     #[must_use]
-    pub const fn fuel(self) -> Fuel {
+    pub const fn fuel(&self) -> Fuel {
         self.fuel
     }
 }

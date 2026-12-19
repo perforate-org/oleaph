@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! app/<id u32 BE><name>   the digest of the app's version, [u8; 20]
-//! module/<digest [u8; 20]> the version's body, while an app is of it
+//! module/<digest [u8; 20]> the version's body, kept once recorded
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
@@ -391,27 +391,21 @@ pub enum Installing {
 }
 
 /// Records `install` for the namespace `namespace` in `txn`. A version's
-/// body is kept while an app of the namespace or another is of it.
-pub(crate) fn record(
-    txn: &mut impl Transaction,
-    namespace: NamespaceId,
-    install: &Install,
-) -> crate::Result<()> {
+/// body is kept once recorded: a replica that starts from a snapshot
+/// fetches the body of each app it runs from here, the app's version
+/// since replaced or not.
+pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install: &Install) {
     match install {
         Install::App { app, body } => {
             let digest = Digest::of(body);
             let key = app_key(namespace, app);
-            let before = txn.get(&key)?;
             txn.put(module_key(digest), body.clone());
             txn.put(key, digest.bytes().to_vec());
-            forget(txn, before, Some(digest))?;
         }
         Install::Removal(app) => {
             let key = app_key(namespace, app);
-            let before = txn.get(&key)?;
             txn.delete(key);
             txn.delete(grants_key(namespace, app));
-            forget(txn, before, None)?;
         }
         Install::Writers(writers) => {
             if *writers == Writers::Apps {
@@ -450,33 +444,6 @@ pub(crate) fn record(
         }
         _ => {}
     }
-    Ok(())
-}
-
-/// Removes the body of the version an app was, `before`, unless it is
-/// `now` or another app is of it still.
-fn forget(
-    txn: &mut impl Transaction,
-    before: Option<Vec<u8>>,
-    now: Option<Digest>,
-) -> crate::Result<()> {
-    let Some(before) = before else {
-        return Ok(());
-    };
-    let before = Digest::new(
-        before
-            .as_slice()
-            .try_into()
-            .map_err(|_| DecodeError::Invalid)?,
-    );
-    if Some(before) == now {
-        return Ok(());
-    }
-    let apps = txn.range(Bound::Included(APPS), Bound::Excluded(APPS_END))?;
-    if !apps.iter().any(|(_, kept)| kept == before.bytes()) {
-        txn.delete(module_key(before));
-    }
-    Ok(())
 }
 
 /// The key of the app `app` of the namespace `namespace`.
@@ -668,7 +635,7 @@ mod tests {
         let mut kv = KvState::default();
         let games = NamespaceId::new(2);
         let installing = |state: &mut KvState, install: Install| {
-            record(&mut Applying(state), games, &install).unwrap();
+            record(&mut Applying(state), games, &install);
         };
         let version = |name: &str, body: &[u8]| Install::App {
             app: name.parse().unwrap(),
@@ -681,7 +648,11 @@ mod tests {
         assert_eq!(kept(&kv, b"one"), Some(b"one".to_vec()), "cart is of it");
         assert_eq!(kept(&kv, b"two"), Some(b"two".to_vec()));
         installing(&mut kv, Install::Removal("cart".parse().unwrap()));
-        assert_eq!(kept(&kv, b"one"), None, "no app is of it");
+        assert_eq!(
+            kept(&kv, b"one"),
+            Some(b"one".to_vec()),
+            "kept for a replica that has yet to run it"
+        );
         let apps = Apps::read(&kv, installs).unwrap();
         let names: Vec<_> = apps
             .of(games)
@@ -770,7 +741,7 @@ mod tests {
             app: shop(),
             body: b"one".to_vec(),
         };
-        record(&mut Applying(&mut kv), NamespaceId::new(2), &install).unwrap();
+        record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
         let mut out = Vec::new();
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
         let listed = &out[4..out.len() - 12];

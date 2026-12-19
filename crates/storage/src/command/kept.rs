@@ -6,9 +6,13 @@
 //! declares ranges of keys, which belong to no slot, so its body cannot
 //! lie among them: the shard keeps it beside its keys instead, as it
 //! keeps its clock, and both halves of a split keep every body. A call
-//! carries its body the first time a shard runs it, as a script's does;
-//! an app's body comes with the [`Install`](super::install::Install)
-//! that installs it, and both halves of a split keep every app.
+//! carries its body the first time a shard runs it, as a script's does.
+//! An app's body comes with the [`Install`](super::install::Install)
+//! that installs it, but the shard keeps only its digest: the body lies
+//! once for the process among its [`modules`]. Both halves of a split
+//! keep every app.
+
+pub(crate) mod modules;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -60,24 +64,66 @@ impl Procedures {
     /// installed, [`Abort::Misdigested`] when it calls an app and carries
     /// a body, and [`Abort::Ungranted`] when it declares keys outside the
     /// app's space that the app is not granted.
-    pub(crate) fn resolve(&self, call: &Call) -> Result<Kept<'_>, Abort> {
+    pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
-        if let Some(app) = call.app_name() {
-            let grants = self.granted(app);
-            if !call
-                .shared()
-                .iter()
-                .all(|prefix| grants.admits(prefix, Access::Read))
-            {
-                return Err(Abort::Ungranted);
-            }
+        let Some(app) = call.app_name() else {
+            let carried = self.bodies.get(&digest).cloned();
+            return Ok(Kept::installed(carried, self.fuel(), digest));
+        };
+        let grants = self.granted(app);
+        if !call
+            .shared()
+            .iter()
+            .all(|prefix| grants.admits(prefix, Access::Read))
+        {
+            return Err(Abort::Ungranted);
         }
-        Ok(Kept::installed(self.get(digest), self.fuel(), digest))
+        Ok(Kept::installed(modules::body(digest), self.fuel(), digest))
+    }
+
+    /// Takes in what `call`, which ran at `at`, asks of the shard besides
+    /// its writes, `writes`: the outcalls it asks for, and the body it
+    /// carried, which the shard keeps beside its keys from now on.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Ungranted`] when a call of an app writes a key outside
+    /// its space that no grant lets it write, [`Abort::Guarded`] when
+    /// another call writes an app's space, and [`Abort::Unanswerable`]
+    /// when a call of no app asks for outcalls. Nothing changes then.
+    pub(crate) fn ran(
+        &mut self,
+        at: Version,
+        call: &Call,
+        writes: &WriteBatch,
+        outcalls: Vec<Outcall>,
+    ) -> Result<(), Abort> {
+        if self.oversteps(call, writes) {
+            return Err(Abort::Ungranted);
+        }
+        let by_app = call.app_name();
+        // A call of an app writes only its own space and what its grants
+        // open: it declares no other key.
+        if by_app.is_none() && self.guards(writes) {
+            return Err(Abort::Guarded);
+        }
+        match (by_app, outcalls.is_empty()) {
+            (_, true) => {}
+            (Some(app), false) => {
+                let app = app.clone();
+                self.send(at, &app, outcalls);
+            }
+            (None, false) => return Err(Abort::Unanswerable),
+        }
+        if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
+            self.keep(digest, body);
+        }
+        Ok(())
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the
     /// app's space that no grant lets it write.
-    pub(crate) fn oversteps(&self, call: &Call, writes: &WriteBatch) -> bool {
+    fn oversteps(&self, call: &Call, writes: &WriteBatch) -> bool {
         let Some(app) = call.app_name() else {
             return false;
         };
@@ -146,7 +192,7 @@ impl Procedures {
         match install {
             Install::App { app, body } => {
                 let digest = Digest::of(&body);
-                self.keep(digest, &body);
+                modules::keep(digest, Arc::from(body));
                 let _was = self.apps.insert(app, digest);
             }
             Install::Removal(app) => {
@@ -168,7 +214,7 @@ impl Procedures {
 
     /// Keeps `outcalls`, which a call of `app` applied at `at` asked for,
     /// until they are answered.
-    pub(crate) fn send(&mut self, at: Version, app: &AppName, outcalls: Vec<Outcall>) {
+    fn send(&mut self, at: Version, app: &AppName, outcalls: Vec<Outcall>) {
         for (index, outcall) in (0_u32..).zip(outcalls) {
             let _new = self
                 .outbox
@@ -201,13 +247,17 @@ impl Procedures {
         }
     }
 
-    /// The body of `digest`, if kept.
-    pub(crate) fn get(&self, digest: Digest) -> Option<&[u8]> {
-        self.bodies.get(&digest).map(AsRef::as_ref)
+    /// The body of `digest`, if a call that ran here carried it or this
+    /// process has it as an app's, fetching none.
+    pub(crate) fn get(&self, digest: Digest) -> Option<Arc<[u8]>> {
+        self.bodies
+            .get(&digest)
+            .cloned()
+            .or_else(|| modules::had(digest))
     }
 
     /// Keeps `body` as the body of `digest`, unless it keeps one already.
-    pub(crate) fn keep(&mut self, digest: Digest, body: &[u8]) {
+    fn keep(&mut self, digest: Digest, body: &[u8]) {
         let _kept = self.bodies.entry(digest).or_insert_with(|| body.into());
     }
 
@@ -259,7 +309,7 @@ impl Procedures {
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when the digests or the apps are out of
-    /// order, a digest is not its body's, or an app's is not one kept.
+    /// order, or a digest is not its body's.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut bodies = BTreeMap::new();
         let mut last = None;
@@ -279,7 +329,7 @@ impl Procedures {
             let in_order = apps
                 .last_key_value()
                 .is_none_or(|(before, _)| *before < app);
-            if !in_order || !bodies.contains_key(&digest) {
+            if !in_order {
                 return Err(DecodeError::Invalid);
             }
             let _new = apps.insert(app, digest);

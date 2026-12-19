@@ -27,7 +27,7 @@ fn a_body_is_kept_once_under_its_digest() {
     let mut procedures = Procedures::EMPTY;
     procedures.keep(Digest::of(b"a"), b"a");
     procedures.keep(Digest::of(b"a"), b"other");
-    assert_eq!(procedures.get(Digest::of(b"a")), Some(&b"a"[..]));
+    assert_eq!(procedures.get(Digest::of(b"a")).as_deref(), Some(&b"a"[..]));
     assert_eq!(procedures.get(Digest::of(b"b")), None);
 }
 
@@ -61,21 +61,20 @@ fn bodies_out_of_order_do_not_decode() {
 }
 
 #[test]
-fn an_app_of_a_body_not_kept_does_not_decode() {
+fn a_shard_keeps_an_apps_digest_and_not_its_body() {
+    let body = b"the body of an app kept by its digest".to_vec();
+    let mut procedures = Procedures::EMPTY;
+    procedures.install(Install::App {
+        app: "shop".parse().unwrap(),
+        body: body.clone(),
+    });
     let mut out = Vec::new();
-    Procedures::EMPTY.encode(&mut out).unwrap();
-    out.truncate(4);
-    out.extend_from_slice(&1_u32.to_le_bytes());
-    out.extend_from_slice(&4_u32.to_le_bytes());
-    out.extend_from_slice(b"shop");
-    out.extend_from_slice(Digest::of(b"x").bytes());
-    out.push(0);
-    out.extend_from_slice(&Fuel::DEFAULT.get().to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    assert_eq!(
-        Procedures::decode(&mut Reader::new(&out)),
-        Err(DecodeError::Invalid)
+    procedures.encode(&mut out).unwrap();
+    assert!(
+        !out.windows(body.len()).any(|window| window == body),
+        "its body lies among the process's modules"
     );
+    assert_eq!(Procedures::decode(&mut Reader::new(&out)), Ok(procedures));
 }
 
 #[test]
@@ -91,8 +90,12 @@ fn apps_out_of_order_do_not_decode() {
     procedures.encode(&mut out).unwrap();
     let decoded = Procedures::decode(&mut Reader::new(&out)).unwrap();
     assert_eq!(decoded, procedures, "kept in order");
-    let at = out.len() - 13 - 2 * (4 + 1 + 20);
-    let (first, second) = (at, at + 25);
+    let named = |name: u8| {
+        out.windows(5)
+            .position(|window| window == [1, 0, 0, 0, name])
+            .unwrap()
+    };
+    let (first, second) = (named(b'a'), named(b'b'));
     let mut swapped = out.clone();
     swapped[first + 4] = b'b';
     swapped[second + 4] = b'a';
