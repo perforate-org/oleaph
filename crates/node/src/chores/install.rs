@@ -1,22 +1,23 @@
 //! Installing on each shard the apps its namespace's records say.
 //!
 //! The operator records the apps of a namespace, who may write it, the
-//! fuel a call in it may burn, where its apps may call out to and whether
-//! its replicas index its values for search, in the meta shard. The leader of each shard compares what its shard has
+//! fuel a call in it may burn, where its apps may call out to, whether
+//! its replicas index its values for search and what its apps may reach
+//! outside their spaces, in the meta shard. The leader of each shard compares what its shard has
 //! installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
 //! switches at the same place in its log. A proposal that does not apply
 //! is made again on the next round.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    AppName, Command, Destinations, Digest, Fuel, Install, Outcome, Searchable, Writers,
+    AppName, Command, Destinations, Digest, Fuel, Grants, Install, Outcome, Searchable, Writers,
 };
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
@@ -65,6 +66,10 @@ async fn install_on(
             fuel: kv.fuel(),
             destinations: kv.destinations().clone(),
             searchable: kv.searchable(),
+            grants: kv
+                .grants()
+                .map(|(app, grants)| (app.clone(), grants.clone()))
+                .collect(),
         };
         (state.shard().namespace(), installed)
     });
@@ -77,6 +82,10 @@ async fn install_on(
         fuel: registry.fuel(namespace),
         destinations: registry.destinations(namespace),
         searchable: registry.searchable(namespace),
+        grants: registry
+            .grants(namespace)
+            .map(|(app, grants)| (app.clone(), grants.clone()))
+            .collect(),
     };
     let mut applied = 0_usize;
     for change in changes(recorded, &installed, body) {
@@ -101,6 +110,8 @@ struct Shape {
     destinations: Destinations,
     /// Whether its replicas index its values for search.
     searchable: Searchable,
+    /// What each app granted any keys outside its space may reach.
+    grants: BTreeMap<AppName, Grants>,
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
@@ -141,6 +152,18 @@ fn changes(
     if recorded.searchable != installed.searchable {
         changes.push(Install::Searchable(recorded.searchable));
     }
+    let apps: BTreeSet<&AppName> = recorded
+        .grants
+        .keys()
+        .chain(installed.grants.keys())
+        .collect();
+    changes.extend(apps.into_iter().filter_map(|app| {
+        let grants = recorded.grants.get(app);
+        (grants != installed.grants.get(app)).then(|| Install::Grants {
+            app: app.clone(),
+            grants: grants.cloned().unwrap_or_default(),
+        })
+    }));
     changes
 }
 

@@ -2,8 +2,10 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadFuel, BadWriters, Fuel, Install, Searchable, Writers, is_label,
+    AppName, BadAppName, BadFuel, BadWriters, Fuel, Grant, Grants, Install, Searchable, Writers,
+    is_label,
 };
+use crate::command::card::Access;
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
@@ -22,6 +24,19 @@ fn installs() -> impl Strategy<Value = Install> {
             Just(Searchable::Judged)
         ]
         .prop_map(Install::Searchable),
+        (
+            names(),
+            prop::collection::vec(
+                (prop::collection::vec(any::<u8>(), 0..8), any::<bool>()),
+                0..4
+            )
+        )
+            .prop_map(|(app, grants)| Install::Grants {
+                app,
+                grants: Grants::new(grants.into_iter().map(|(prefix, write)| {
+                    Grant::new(prefix, if write { Access::Write } else { Access::Read })
+                })),
+            }),
     ]
 }
 

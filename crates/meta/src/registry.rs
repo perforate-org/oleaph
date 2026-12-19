@@ -7,7 +7,9 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{AppName, Destinations, Digest, Fuel, KvStateOn, Medium, Searchable, Writers};
+use oleaph_storage::{
+    AppName, Destinations, Digest, Fuel, Grants, KvStateOn, Medium, Searchable, Writers,
+};
 use oleaph_wal::{Protection, Signer};
 
 use crate::Unread;
@@ -375,6 +377,12 @@ impl Registry {
         self.apps.searchable(namespace)
     }
 
+    /// What each app of `namespace` granted any keys outside its space
+    /// may reach, by name: nothing unless the operator granted it.
+    pub fn grants(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.apps.grants(namespace)
+    }
+
     /// The namespace called `name`, if there is one.
     #[must_use]
     pub fn namespace(&self, name: &NamespaceName) -> Option<&Namespace> {
@@ -679,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_tells_what_each_app_is_granted() {
+        let name: NamespaceName = "games".parse().unwrap();
+        let games = NamespaceId::new(1);
+        let namespace = Namespace::new(games, Assurance::Cft);
+        let mut bytes = Vec::new();
+        namespace.encode(&mut bytes).unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, namespace_key(&name), bytes);
+        let key = [&b"grants/"[..], &games.get().to_be_bytes(), b"shop"].concat();
+        record(&mut state, 2, key, b"read:users/".to_vec());
+        let registry = Registry::read(&state).unwrap();
+        let granted: Vec<(String, String)> = registry
+            .grants(games)
+            .map(|(app, grants)| (app.to_string(), grants.to_string()))
+            .collect();
+        assert_eq!(granted, [("shop".to_owned(), "read:users/".to_owned())]);
+        assert_eq!(registry.grants(NamespaceId::DEFAULT).count(), 0, "none");
+    }
+
+    #[test]
     fn namespaces_route_by_their_own_shards() {
         let name: NamespaceName = "payments".parse().unwrap();
         let other = NamespaceId::new(1);
@@ -822,14 +850,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(36);
+            let at = listed.len().saturating_sub(40);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 32]);
+            listed.extend_from_slice(&[0; 36]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -914,14 +942,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(32);
+            let at = listed.len().saturating_sub(36);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 28]);
+            listed.extend_from_slice(&[0; 32]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1048,9 +1076,9 @@ mod tests {
         }
         // No pairs mix, every namespace syncs, none signs, none has apps,
         // anyone writes each, every call burns the default fuel, no app
-        // calls out, none is searchable, no node serves Redis clients, and none
-        // runs a judge.
-        out.extend_from_slice(&[0; 40]);
+        // calls out, none is searchable, no app is granted keys outside its
+        // space, no node serves Redis clients, and none runs a judge.
+        out.extend_from_slice(&[0; 44]);
         out
     }
 

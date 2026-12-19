@@ -43,6 +43,14 @@ impl Interpret for Lines {
                     lives: Lives::AsBefore,
                 },
                 [b"get", name] => Op::Get { key: named(name) },
+                // A key as it is, outside an app's space.
+                [b"put", key, value] => Op::Put {
+                    key: key.to_vec(),
+                    value: value.to_vec(),
+                    when: When::Always,
+                    lives: Lives::AsBefore,
+                },
+                [b"read", key] => Op::Get { key: key.to_vec() },
                 [b"stray"] => Op::Get {
                     key: b"plain".to_vec(),
                 },

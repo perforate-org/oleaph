@@ -12,7 +12,9 @@
 //!
 //! The prefixes are named from the app's space, `app/<app>/`, as its
 //! procedures name keys; a request that names none lets the call touch the
-//! whole space.
+//! whole space. A `shared=<prefix>` field declares keys outside the space,
+//! named as they are, which the namespace must grant the app (`403`
+//! otherwise).
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!

@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request};
+use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request, Shared};
 
 struct Guest;
 
@@ -156,6 +156,22 @@ impl Procedures for Guest {
             }
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
+            // Moves users/1 to users/2, outside the app's space, counts
+            // users/n up by 2, and answers what it moved and every value
+            // under users/.
+            "share" => {
+                let (users, tallies) = (raw(), counters());
+                let (shared, tallied) = (Shared::of(&users), Shared::of(&tallies));
+                let mut update = call.update();
+                replied((|| {
+                    let copied = update.get(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    update.put(&shared, &Raw::new("users/2"), &copied)?;
+                    let moved = update.remove(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    update.add(&tallied, &Raw::new("users/n"), 2)?;
+                    let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
+                    Ok(moved.into_iter().chain(listed.into_iter().flat_map(|(_, value)| value)).collect())
+                })())
+            }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),
             // A NaN made at run time, as its bits.

@@ -11,12 +11,15 @@
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
+//! grants/<id u32 BE><name> the keys outside its space the app may
+//!                         reach, as text, such as `read:users/ write:orders/`
 //! ```
 //!
 //! A namespace without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
 //! without an `outcalls` record lets its apps call nowhere, and one
-//! without a `searchable` record is not indexed for search. Each node
+//! without a `searchable` record is not indexed for search, and an app
+//! without a `grants` record reaches nothing outside its space. Each node
 //! has the shards it leads install what their namespace's records say,
 //! one [`Install`] command at a time: the records are what the operator
 //! asked for, and the shards follow.
@@ -29,7 +32,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    AppName, Destinations, Digest, Fuel, Install, KvStateOn, Medium, Searchable, Writers,
+    AppName, Destinations, Digest, Fuel, Grants, Install, KvStateOn, Medium, Searchable, Writers,
 };
 
 use crate::Unread;
@@ -57,6 +60,10 @@ const OUTCALLS_END: &[u8] = b"outcalls0";
 const SEARCHABLE: &[u8] = b"searchable/";
 /// The first key after every namespace's searchable record's.
 const SEARCHABLE_END: &[u8] = b"searchable0";
+/// The prefix of every app's grants' key.
+const GRANTS: &[u8] = b"grants/";
+/// The first key after every app's grants'.
+const GRANTS_END: &[u8] = b"grants0";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
 /// The record of [`Searchable::Text`].
@@ -74,6 +81,7 @@ pub(crate) struct Apps {
     fuels: BTreeMap<NamespaceId, Fuel>,
     destinations: BTreeMap<NamespaceId, Destinations>,
     searchable: BTreeMap<NamespaceId, Searchable>,
+    grants: BTreeMap<NamespaceId, BTreeMap<AppName, Grants>>,
 }
 
 impl Apps {
@@ -120,6 +128,15 @@ impl Apps {
     #[must_use]
     pub(crate) fn searchable(&self, namespace: NamespaceId) -> Searchable {
         self.searchable.get(&namespace).copied().unwrap_or_default()
+    }
+
+    /// What each app of `namespace` granted any keys outside its space
+    /// may reach, by name.
+    pub(crate) fn grants(
+        &self,
+        namespace: NamespaceId,
+    ) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.grants.get(&namespace).into_iter().flatten()
     }
 
     /// What the records in `kv` say, for the namespaces `installs` lets
@@ -177,17 +194,28 @@ impl Apps {
                 .searchable
                 .insert(installs(id_of(&key, SEARCHABLE)?)?, searchable_of(*record)?);
         }
+        for entry in kv.range(Bound::Included(GRANTS), Bound::Excluded(GRANTS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let (id, app) = named_in(&key, GRANTS)?;
+            let _earlier = apps
+                .grants
+                .entry(installs(id)?)
+                .or_default()
+                .insert(app, granted(&value)?);
+        }
         Ok(apps)
     }
 
     /// Writes `count u32 | (namespace u32 | count u32 | (name |
     /// digest [20])*)* | count u32 | namespace u32* | count u32 |
     /// (namespace u32 | fuel u64)* | count u32 | (namespace u32 |
-    /// destinations)* | count u32 | namespace u32*`: the apps of each
-    /// namespace that has any, then the namespaces only apps write, then
-    /// the fuel and the destinations of each namespace that records them,
-    /// then the namespaces indexed for search, all in order, the
-    /// destinations as text, length prefixed.
+    /// destinations)* | count u32 | (namespace u32 | record u8)* | count
+    /// u32 | (namespace u32 | count u32 | (name | grants)*)*`: the apps of
+    /// each namespace that has any, then the namespaces only apps write,
+    /// then the fuel and the destinations of each namespace that records
+    /// them, then the namespaces indexed for search, then the grants of
+    /// each app granted any, all in order, the destinations and the
+    /// grants as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -216,6 +244,15 @@ impl Apps {
         for (id, searchable) in &self.searchable {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.push(record_of(*searchable));
+        }
+        put_count(out, self.grants.len())?;
+        for (id, apps) in &self.grants {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_count(out, apps.len())?;
+            for (app, grants) in apps {
+                put_bytes(out, app.as_str().as_bytes())?;
+                put_bytes(out, grants.to_string().as_bytes())?;
+            }
         }
         Ok(())
     }
@@ -282,8 +319,34 @@ impl Apps {
                 .searchable
                 .insert(id, searchable_of(reader.read()?)?);
         }
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            let ascending = decoded
+                .grants
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < id);
+            let apps = decode_grants(reader)?;
+            if !ascending || apps.is_empty() {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.grants.insert(id, apps);
+        }
         Ok(decoded)
     }
+}
+
+/// Reads `count u32 | (name | grants)*` off the front of `reader`, the
+/// names in order.
+fn decode_grants(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Grants>, DecodeError> {
+    let mut apps: BTreeMap<AppName, Grants> = BTreeMap::new();
+    for _ in 0..reader.read::<u32>()? {
+        let app = name(reader.bytes()?)?;
+        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = apps.insert(app, granted(reader.bytes()?)?);
+    }
+    Ok(apps)
 }
 
 /// Reads `count u32 | (name | digest [20])*` off the front of `reader`,
@@ -347,6 +410,7 @@ pub(crate) fn record(
             let key = app_key(namespace, app);
             let before = txn.get(&key)?;
             txn.delete(key);
+            txn.delete(grants_key(namespace, app));
             forget(txn, before, None)?;
         }
         Install::Writers(writers) => {
@@ -375,6 +439,13 @@ pub(crate) fn record(
                 txn.delete(searchable_key(namespace));
             } else {
                 txn.put(searchable_key(namespace), [record_of(*searchable)]);
+            }
+        }
+        Install::Grants { app, grants } => {
+            if *grants == Grants::NONE {
+                txn.delete(grants_key(namespace, app));
+            } else {
+                txn.put(grants_key(namespace, app), grants.to_string().into_bytes());
             }
         }
         _ => {}
@@ -410,8 +481,18 @@ fn forget(
 
 /// The key of the app `app` of the namespace `namespace`.
 fn app_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
+    named_key(APPS, namespace, app)
+}
+
+/// The key of the grants of the app `app` of the namespace `namespace`.
+fn grants_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
+    named_key(GRANTS, namespace, app)
+}
+
+/// The key under `prefix` of the app `app` of the namespace `namespace`.
+fn named_key(prefix: &[u8], namespace: NamespaceId, app: &AppName) -> Vec<u8> {
     [
-        APPS,
+        prefix,
         &namespace.get().to_be_bytes(),
         app.as_str().as_bytes(),
     ]
@@ -420,9 +501,25 @@ fn app_key(namespace: NamespaceId, app: &AppName) -> Vec<u8> {
 
 /// The namespace and the app whose key is `key`.
 fn app_of(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
-    let rest = key.strip_prefix(APPS).ok_or(DecodeError::Invalid)?;
+    named_in(key, APPS)
+}
+
+/// The namespace and the app whose key under `prefix` is `key`.
+fn named_in(key: &[u8], prefix: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+    let rest = key.strip_prefix(prefix).ok_or(DecodeError::Invalid)?;
     let (id, app) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
     Ok((NamespaceId::new(u32::from_be_bytes(*id)), name(app)?))
+}
+
+/// The grants a record holds: some, since an app granted none keeps no
+/// record.
+fn granted(bytes: &[u8]) -> Result<Grants, DecodeError> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| DecodeError::Invalid)?
+        .parse()
+        .ok()
+        .filter(|grants| *grants != Grants::NONE)
+        .ok_or(DecodeError::Invalid)
 }
 
 /// The app name `bytes` spell.
@@ -510,13 +607,13 @@ mod tests {
     use oleaph_consensus::Transaction;
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{
-        Command, Destinations, Digest, Fuel, Install, KeyValue, KvState, Searchable, Version,
-        WriteBatch, Writers,
+        Command, Destinations, Digest, Fuel, Grants, Install, KeyValue, KvState, Searchable,
+        Version, WriteBatch, Writers,
     };
 
     use super::{
-        APPS, Apps, JUDGED, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key, id_of,
-        module, module_key, outcalls_key, record, searchable_key, writers_key,
+        APPS, Apps, JUDGED, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key,
+        grants_key, id_of, module, module_key, outcalls_key, record, searchable_key, writers_key,
     };
 
     /// A transaction that applies each write to the state at once.
@@ -625,6 +722,45 @@ mod tests {
         assert_eq!(kv.get(&searchable_key(games)).unwrap(), None, "no record");
         let plain = Apps::read(&kv, installs).unwrap();
         assert_eq!(plain.searchable(games), Searchable::Not, "not again");
+        let grants = "read:users/".parse::<Grants>().unwrap();
+        installing(
+            &mut kv,
+            Install::Grants {
+                app: shop(),
+                grants: grants.clone(),
+            },
+        );
+        let granted = Apps::read(&kv, installs).unwrap();
+        assert_eq!(
+            granted.grants(games).collect::<Vec<_>>(),
+            [(&shop(), &grants)],
+            "granted"
+        );
+        installing(
+            &mut kv,
+            Install::Grants {
+                app: shop(),
+                grants: Grants::NONE,
+            },
+        );
+        assert_eq!(
+            kv.get(&grants_key(games, &shop())).unwrap(),
+            None,
+            "no record"
+        );
+        installing(
+            &mut kv,
+            Install::Grants {
+                app: shop(),
+                grants,
+            },
+        );
+        installing(&mut kv, Install::Removal(shop()));
+        assert_eq!(
+            kv.get(&grants_key(games, &shop())).unwrap(),
+            None,
+            "a removed app is granted nothing"
+        );
     }
 
     #[test]
@@ -691,7 +827,11 @@ mod tests {
                     b"api.example.com:443".to_vec(),
                 )
                 .put(searchable_key(NamespaceId::new(3)), vec![TEXT])
-                .put(searchable_key(NamespaceId::new(2)), vec![JUDGED]),
+                .put(searchable_key(NamespaceId::new(2)), vec![JUDGED])
+                .put(
+                    grants_key(NamespaceId::new(3), &shop()),
+                    b"write:orders/".to_vec(),
+                ),
         )
     }
 
@@ -723,6 +863,13 @@ mod tests {
         assert_eq!(apps.searchable(NamespaceId::new(2)), Searchable::Judged);
         assert_eq!(apps.searchable(NamespaceId::new(3)), Searchable::Text);
         assert_eq!(apps.searchable(NamespaceId::new(4)), Searchable::Not);
+        assert_eq!(apps.grants(NamespaceId::new(2)).count(), 0, "none granted");
+        assert_eq!(
+            apps.grants(NamespaceId::new(3))
+                .map(|(app, grants)| (app.as_str(), grants.to_string()))
+                .collect::<Vec<_>>(),
+            [("shop", "write:orders/".to_owned())]
+        );
         assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
         assert_eq!(module(&kv, Digest::of(b"other")).unwrap(), None);
     }
@@ -772,7 +919,7 @@ mod tests {
         let fuels = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 8][..], &count, &listed, &[0; 8]].concat()
+            [&[0; 8][..], &count, &listed, &[0; 12]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -792,7 +939,7 @@ mod tests {
         let places = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 12][..], &count, &listed, &[0; 4]].concat()
+            [&[0; 12][..], &count, &listed, &[0; 8]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -814,7 +961,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 16][..], &count, &listed].concat()
+            [&[0; 16][..], &count, &listed, &[0; 4]].concat()
         };
         let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
         assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -823,6 +970,56 @@ mod tests {
             read(&[3, 2]),
             Err(DecodeError::Invalid),
             "searchable out of order"
+        );
+    }
+
+    #[test]
+    fn grants_decode_only_with_their_apps_in_order() {
+        let text = |bytes: &[u8]| {
+            [
+                &u32::try_from(bytes.len()).unwrap().to_le_bytes()[..],
+                bytes,
+            ]
+            .concat()
+        };
+        let granted = |names: &[&str]| {
+            let listed: Vec<u8> = names
+                .iter()
+                .flat_map(|name| [text(name.as_bytes()), text(b"read:a")].concat())
+                .collect();
+            let count = u32::try_from(names.len()).unwrap().to_le_bytes();
+            let namespace = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
+            [&[0; 20][..], &namespace, &count, &listed].concat()
+        };
+        let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
+        let apps = read(&["cart", "shop"]).unwrap();
+        assert_eq!(apps.grants(NamespaceId::new(2)).count(), 2, "in order");
+        assert_eq!(read(&["shop", "shop"]), Err(DecodeError::Invalid), "twice");
+        assert_eq!(
+            read(&["shop", "cart"]),
+            Err(DecodeError::Invalid),
+            "out of order"
+        );
+        let one = [&1_u32.to_le_bytes()[..], &text(b"shop"), &text(b"read:a")].concat();
+        let namespaces = |ids: &[u32]| {
+            let listed: Vec<u8> = ids
+                .iter()
+                .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
+                .collect();
+            let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 20][..], &count, &listed].concat()
+        };
+        let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
+        assert!(spread(&[2, 3]).is_ok(), "namespaces in order");
+        assert_eq!(
+            spread(&[3, 3]),
+            Err(DecodeError::Invalid),
+            "a namespace twice"
+        );
+        assert_eq!(
+            spread(&[3, 2]),
+            Err(DecodeError::Invalid),
+            "namespaces out of order"
         );
     }
 
@@ -854,6 +1051,14 @@ mod tests {
         assert!(
             Apps::read(&empty, installs).is_err(),
             "no place is no record"
+        );
+        let ungranted = holding(WriteBatch::new().put(
+            grants_key(NamespaceId::new(2), &shop()),
+            0_u32.to_le_bytes().to_vec(),
+        ));
+        assert!(
+            Apps::read(&ungranted, installs).is_err(),
+            "no grant is no record"
         );
         assert_eq!(
             app_of(&[APPS, &[0, 0, 0, 2], b"a-"].concat()),

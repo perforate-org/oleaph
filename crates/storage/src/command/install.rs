@@ -18,10 +18,12 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::error::{Error, Result};
 
 mod destinations;
+mod grants;
 mod searchable;
 mod settings;
 
 pub use destinations::{BadDestination, Destination, Destinations};
+pub use grants::{BadGrant, Grant, Grants};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 
@@ -270,7 +272,8 @@ pub enum Install {
         /// The component's body.
         body: Vec<u8>,
     },
-    /// The app is no more: calls of it are refused from now on.
+    /// The app is no more: calls of it are refused from now on, and it is
+    /// granted nothing.
     Removal(AppName),
     /// Who may write the shard's keys from now on.
     Writers(Writers),
@@ -281,6 +284,14 @@ pub enum Install {
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
+    /// The keys outside its space the app may reach from now on, in place
+    /// of those it was granted before.
+    Grants {
+        /// The app.
+        app: AppName,
+        /// What it may reach.
+        grants: Grants,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -295,13 +306,16 @@ const FUEL: u8 = 3;
 const DESTINATIONS: u8 = 4;
 /// The tag of [`Install::Searchable`].
 const SEARCHABLE: u8 = 5;
+/// The tag of [`Install::Grants`].
+const GRANTS: u8 = 6;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
-    /// `5 | searchable` for whether replicas index values, the name and
-    /// the body length prefixed.
+    /// `5 | searchable` for whether replicas index values, or
+    /// `6 | name | grants` for what an app may reach outside its space,
+    /// the name and the body length prefixed.
     ///
     /// # Errors
     ///
@@ -333,6 +347,11 @@ impl Install {
                 out.push(SEARCHABLE);
                 searchable.encode(out);
             }
+            Self::Grants { app, grants } => {
+                out.push(GRANTS);
+                app.encode(out)?;
+                grants.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -353,6 +372,10 @@ impl Install {
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
+            GRANTS => Ok(Self::Grants {
+                app: AppName::decode(reader)?,
+                grants: Grants::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }

@@ -205,3 +205,59 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "an id twice"
     );
 }
+
+#[test]
+fn grants_decode_once_each_in_order_and_never_empty() {
+    let granting = |grants: &str| Install::Grants {
+        app: "shop".parse().unwrap(),
+        grants: grants.parse().unwrap(),
+    };
+    let mut procedures = Procedures::EMPTY;
+    procedures.install(granting("read:users/"));
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&out)),
+        Ok(procedures.clone())
+    );
+    let entry = |install: Install| {
+        let mut entry = Vec::new();
+        install.encode(&mut entry).unwrap();
+        entry
+    };
+    let granted = entry(granting("read:users/"));
+    let head = out.len() - 4 - granted.len();
+    let with = |entries: &[Vec<u8>]| {
+        let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
+        [&out[..head], &count, &entries.concat()].concat()
+    };
+    let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
+    let cart = entry(Install::Grants {
+        app: "cart".parse().unwrap(),
+        grants: "read:a".parse().unwrap(),
+    });
+    assert!(
+        read(with(&[cart.clone(), granted.clone()])).is_ok(),
+        "in order"
+    );
+    assert_eq!(
+        read(with(&[granted.clone(), cart])),
+        Err(DecodeError::Invalid),
+        "out of order"
+    );
+    assert_eq!(
+        read(with(&[granted.clone(), granted])),
+        Err(DecodeError::Invalid),
+        "one app twice"
+    );
+    assert_eq!(
+        read(with(&[entry(granting(""))])),
+        Err(DecodeError::Invalid),
+        "granted nothing"
+    );
+    assert_eq!(
+        read(with(&[entry(Install::Removal("shop".parse().unwrap()))])),
+        Err(DecodeError::Invalid),
+        "not a grant"
+    );
+}

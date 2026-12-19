@@ -2,11 +2,15 @@
 
 use std::ops::{Deref, RangeBounds};
 
-use oleaph_data::{Counter, Key, Map, Value};
+use oleaph_data::{Counter, Value};
 
-use crate::__bindings::oleaph::db::{clock, keys, outcalls};
+use crate::__bindings::oleaph::db::{clock, outcalls};
 use crate::error::{Error, Failed, Refusal};
 use crate::outcall::Request;
+use crate::place::Placed;
+
+/// The entries a range of a map reads: its keys and values, in key order.
+type Entries<M> = Vec<(<M as Placed>::Key, <M as Placed>::Value)>;
 
 /// A call of a procedure: its name, the prefixes it declares, and its
 /// arguments.
@@ -35,7 +39,7 @@ impl Call {
     }
 
     /// The prefixes of the keys it may reach: a map's
-    /// [`prefix`](Map::prefix), for each map the caller lets it reach.
+    /// [`prefix`](oleaph_data::Map::prefix), for each map the caller lets it reach.
     #[must_use]
     pub fn prefixes(&self) -> &[Vec<u8>] {
         &self.prefixes
@@ -105,10 +109,13 @@ impl Query<'_> {
     ///
     /// # Errors
     ///
-    /// When the database refuses it, or the value is not a `V`.
-    pub fn get<K: Key, V: Value>(&self, map: &Map<K, V>, key: &K) -> Result<Option<V>, Error> {
-        let held = keys::get(&map.key(key)).map_err(Refusal::from)?;
-        Ok(held.map(V::from_bytes).transpose()?)
+    /// When the database refuses it, or the value is not of the map's.
+    pub fn get<M: Placed>(&self, map: &M, key: &M::Key) -> Result<Option<M::Value>, Error> {
+        let held = map
+            .__place()
+            .get(&map.__map().key(key))
+            .map_err(Refusal::from)?;
+        Ok(held.map(M::Value::from_bytes).transpose()?)
     }
 
     /// The first `limit` entries of `map` in `bounds`, in key order.
@@ -117,19 +124,22 @@ impl Query<'_> {
     ///
     /// When the database refuses it, or an entry is not of the map's
     /// types.
-    pub fn range<K: Key, V: Value>(
+    pub fn range<M: Placed>(
         &self,
-        map: &Map<K, V>,
-        bounds: &impl RangeBounds<K>,
+        map: &M,
+        bounds: &impl RangeBounds<M::Key>,
         limit: u32,
-    ) -> Result<Vec<(K, V)>, Error> {
-        let Some(range) = map.range(bounds) else {
+    ) -> Result<Entries<M>, Error> {
+        let Some(range) = map.__map().range(bounds) else {
             return Ok(Vec::new());
         };
-        let entries = keys::entries(range.start(), range.end(), limit).map_err(Refusal::from)?;
+        let entries = map
+            .__place()
+            .entries(range.start(), range.end(), limit)
+            .map_err(Refusal::from)?;
         entries
             .into_iter()
-            .map(|(key, value)| Ok((map.read_key(&key)?, V::from_bytes(value)?)))
+            .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
             .collect()
     }
 
@@ -162,14 +172,17 @@ impl Update<'_> {
     /// # Errors
     ///
     /// When the database refuses it, or the value it held is not a `V`.
-    pub fn put<K: Key, V: Value>(
+    pub fn put<M: Placed>(
         &mut self,
-        map: &Map<K, V>,
-        key: &K,
-        value: &V,
-    ) -> Result<Option<V>, Error> {
-        let held = keys::put(&map.key(key), &value.to_bytes()).map_err(Refusal::from)?;
-        Ok(held.map(V::from_bytes).transpose()?)
+        map: &M,
+        key: &M::Key,
+        value: &M::Value,
+    ) -> Result<Option<M::Value>, Error> {
+        let held = map
+            .__place()
+            .put(&map.__map().key(key), &value.to_bytes())
+            .map_err(Refusal::from)?;
+        Ok(held.map(M::Value::from_bytes).transpose()?)
     }
 
     /// Removes `key` of `map`: the value it held.
@@ -177,13 +190,12 @@ impl Update<'_> {
     /// # Errors
     ///
     /// When the database refuses it, or the value it held is not a `V`.
-    pub fn remove<K: Key, V: Value>(
-        &mut self,
-        map: &Map<K, V>,
-        key: &K,
-    ) -> Result<Option<V>, Error> {
-        let held = keys::take(&map.key(key)).map_err(Refusal::from)?;
-        Ok(held.map(V::from_bytes).transpose()?)
+    pub fn remove<M: Placed>(&mut self, map: &M, key: &M::Key) -> Result<Option<M::Value>, Error> {
+        let held = map
+            .__place()
+            .take(&map.__map().key(key))
+            .map_err(Refusal::from)?;
+        Ok(held.map(M::Value::from_bytes).transpose()?)
     }
 
     /// Adds `by` to the counter `key` of `map`, none being zero: the sum.
@@ -192,13 +204,15 @@ impl Update<'_> {
     ///
     /// When the database refuses it: the key holds no integer, or the sum
     /// would overflow.
-    pub fn add<K: Key, V: Counter>(
-        &mut self,
-        map: &Map<K, V>,
-        key: &K,
-        by: i64,
-    ) -> Result<i64, Error> {
-        Ok(keys::add(&map.key(key), by).map_err(Refusal::from)?)
+    pub fn add<M>(&mut self, map: &M, key: &M::Key, by: i64) -> Result<i64, Error>
+    where
+        M: Placed,
+        M::Value: Counter,
+    {
+        Ok(map
+            .__place()
+            .add(&map.__map().key(key), by)
+            .map_err(Refusal::from)?)
     }
 
     /// Asks for `request` once the call's writes apply: its answer comes

@@ -18,8 +18,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
+use crate::command::card::Access;
 use crate::command::install::{
-    AppName, Destinations, Fuel, Install, Searchable, Settings, Writers,
+    AppName, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
@@ -33,6 +34,9 @@ pub(crate) struct Procedures {
     apps: BTreeMap<AppName, Digest>,
     settings: Settings,
     outbox: BTreeMap<OutcallId, Sent>,
+    /// What each app may reach outside its space, for the apps granted
+    /// any.
+    grants: BTreeMap<AppName, Grants>,
 }
 
 impl Procedures {
@@ -43,6 +47,7 @@ impl Procedures {
         apps: BTreeMap::new(),
         settings: Settings::DEFAULT,
         outbox: BTreeMap::new(),
+        grants: BTreeMap::new(),
     };
 
     /// `call` as it runs here, with the body it runs if the shard keeps
@@ -52,11 +57,36 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
-    /// installed, and [`Abort::Misdigested`] when it calls an app and
-    /// carries a body.
+    /// installed, [`Abort::Misdigested`] when it calls an app and carries
+    /// a body, and [`Abort::Ungranted`] when it declares keys outside the
+    /// app's space that the app is not granted.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept<'_>, Abort> {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
+        if let Some(app) = call.app_name() {
+            let grants = self.granted(app);
+            if !call
+                .shared()
+                .iter()
+                .all(|prefix| grants.admits(prefix, Access::Read))
+            {
+                return Err(Abort::Ungranted);
+            }
+        }
         Ok(Kept::installed(self.get(digest), self.fuel(), digest))
+    }
+
+    /// Whether a call of an app writes, in `writes`, a key outside the
+    /// app's space that no grant lets it write.
+    pub(crate) fn oversteps(&self, call: &Call, writes: &WriteBatch) -> bool {
+        let Some(app) = call.app_name() else {
+            return false;
+        };
+        let (space, grants) = (app.space(), self.granted(app));
+        writes
+            .ops()
+            .iter()
+            .map(KvOp::key)
+            .any(|key| !key.starts_with(&space) && !grants.admits(key, Access::Write))
     }
 
     /// How many instructions a call may run.
@@ -95,6 +125,17 @@ impl Procedures {
         }
     }
 
+    /// What `app` may reach outside its space.
+    pub(crate) fn granted(&self, app: &AppName) -> &Grants {
+        static NONE: Grants = Grants::NONE;
+        self.grants.get(app).unwrap_or(&NONE)
+    }
+
+    /// The apps granted keys outside their spaces, each with its grants.
+    pub(crate) fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.grants.iter()
+    }
+
     /// The apps installed, each with the digest of its version.
     pub(crate) fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
         self.apps.iter().map(|(app, digest)| (app, *digest))
@@ -110,6 +151,13 @@ impl Procedures {
             }
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
+                let _granted = self.grants.remove(&app);
+            }
+            Install::Grants { app, grants } if grants == Grants::NONE => {
+                let _was = self.grants.remove(&app);
+            }
+            Install::Grants { app, grants } => {
+                let _was = self.grants.insert(app, grants);
             }
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
@@ -165,8 +213,9 @@ impl Procedures {
 
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
-    /// name order, then the settings, as [`Settings`] encodes them, and
-    /// `count u32 | (id | sent)*` in id order.
+    /// name order, then the settings, as [`Settings`] encodes them,
+    /// `count u32 | (id | sent)*` in id order, and `count u32 | grants*` in app
+    /// name order, each as the [`Install::Grants`] that made it.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -192,6 +241,15 @@ impl Procedures {
         for (id, sent) in &self.outbox {
             id.encode(&mut buffer);
             sent.encode(&mut buffer).map_err(io::Error::other)?;
+        }
+        let granted = u32::try_from(self.grants.len()).map_err(io::Error::other)?;
+        buffer.extend_from_slice(&granted.to_le_bytes());
+        for (app, grants) in &self.grants {
+            let granting = Install::Grants {
+                app: app.clone(),
+                grants: grants.clone(),
+            };
+            granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
         out.write_all(&buffer)
     }
@@ -238,11 +296,29 @@ impl Procedures {
             }
             let _new = outbox.insert(id, Sent::decode(reader)?);
         }
+        let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let Install::Grants {
+                app,
+                grants: granted,
+            } = Install::decode(reader)?
+            else {
+                return Err(DecodeError::Invalid);
+            };
+            let in_order = grants
+                .last_key_value()
+                .is_none_or(|(before, _)| *before < app);
+            if !in_order || granted == Grants::NONE {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = grants.insert(app, granted);
+        }
         Ok(Self {
             bodies,
             apps,
             settings,
             outbox,
+            grants,
         })
     }
 }
