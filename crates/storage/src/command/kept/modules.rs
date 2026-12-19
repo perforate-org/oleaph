@@ -43,9 +43,11 @@ pub(crate) fn keep(digest: Digest, body: Arc<[u8]>) {
     let _kept = bodies().entry(digest).or_insert(body);
 }
 
-/// The body of `digest`: the one this process has, or else the one its
-/// source fetches, if that is the body of `digest`.
-pub(crate) fn body(digest: Digest) -> Option<Arc<[u8]>> {
+/// The body of the app's component of `digest`: the one this process
+/// has, or else the one its source fetches, if that is the body of
+/// `digest`, which may wait for it.
+#[must_use]
+pub fn body(digest: Digest) -> Option<Arc<[u8]>> {
     if let Some(body) = had(digest) {
         return Some(body);
     }
@@ -106,7 +108,7 @@ mod tests {
         let digest = Digest::of(&kept);
         assert_eq!(body(Digest::of(b"a body never kept")), None);
         keep(digest, Arc::clone(&kept));
-        assert_eq!(body(digest), Some(kept));
+        assert_eq!(body(digest), Some(Arc::clone(&kept)));
     }
 
     #[test]
