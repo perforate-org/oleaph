@@ -257,9 +257,9 @@ impl Samples {
 
 /// Where a shard holding `key` could split so that the right half starts
 /// at or before it: the start of its group of keys, such as a Redis key's
-/// slot, or the key itself.
+/// slot or an app's plot, or the key itself.
 fn splittable(key: &[u8]) -> &[u8] {
-    group::start(key).unwrap_or(key)
+    group::whole(key).unwrap_or(key)
 }
 
 impl Load {

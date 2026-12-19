@@ -200,6 +200,44 @@ mod tests {
         assert_eq!(alone.middle().sure(), None, "nothing before the slot");
     }
 
+    #[test]
+    fn the_middle_keeps_an_apps_plot_whole() {
+        let put = |state: &mut KvState, step, key: Vec<u8>, len| {
+            let batch = WriteBatch::new().put(key, vec![0; len]);
+            let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
+        };
+        let plotted =
+            |plot: &[u8], rest: &[u8]| [b"app/shop/".as_slice(), &group::plot(plot), rest].concat();
+        // The middle falls among the keys of the plot "b": the split moves
+        // to where the plot begins.
+        let mut state = KvState::default();
+        put(&mut state, 1, plotted(b"a", b"x"), 10);
+        put(&mut state, 2, plotted(b"b", b"h"), 1);
+        put(&mut state, 3, plotted(b"b", b"f1"), 10);
+        put(&mut state, 4, plotted(b"b", b"f2"), 10);
+        put(&mut state, 5, plotted(b"b", b"f3"), 10);
+        assert_eq!(
+            state.middle().sure().as_deref(),
+            Some(plotted(b"b", b"").as_slice()),
+            "where the plot b begins"
+        );
+        // A plot alone does not split, whatever keys it holds.
+        let mut alone = KvState::default();
+        put(&mut alone, 1, plotted(b"a", b"1"), 10);
+        put(&mut alone, 2, plotted(b"a", b"2"), 10);
+        put(&mut alone, 3, plotted(b"a", b"3"), 10);
+        assert_eq!(alone.middle().sure(), None, "nothing before the plot");
+        // Keys of the space outside its plots split as any key does.
+        let mut loose = KvState::default();
+        put(&mut loose, 1, b"app/shop/1".to_vec(), 10);
+        put(&mut loose, 2, b"app/shop/2".to_vec(), 10);
+        put(&mut loose, 3, b"app/shop/3".to_vec(), 10);
+        assert_eq!(
+            loose.middle().sure().as_deref(),
+            Some(b"app/shop/3".as_slice())
+        );
+    }
+
     fn writes() -> impl Strategy<Value = Vec<(u8, Option<usize>)>> {
         proptest::collection::vec((0_u8..8, proptest::option::of(0_usize..40)), 0..24)
     }
