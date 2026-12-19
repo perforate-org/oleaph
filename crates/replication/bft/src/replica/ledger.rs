@@ -409,14 +409,6 @@ impl Ledger {
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect();
-        // Measurement only: with OLEAPH_DIAG_NOTREE set, the tree is not
-        // grown at all, to bound what growing it costs.
-        static NOTREE: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var_os("OLEAPH_DIAG_NOTREE").is_some());
-        if *NOTREE {
-            self.touched = Default::default();
-            return settled;
-        }
         self.tree.update(
             mem::take(&mut self.touched),
             self.state.kv(),
