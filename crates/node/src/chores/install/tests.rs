@@ -90,3 +90,35 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
         ]
     );
 }
+
+#[test]
+fn grants_follow_their_records_and_none_recorded_takes_them_away() {
+    let grants = |text: &str| text.parse::<oleaph_storage::Grants>().unwrap();
+    let granted = |pairs: &[(&str, &str)]| Shape {
+        grants: pairs
+            .iter()
+            .map(|&(name, text)| (app(name), grants(text)))
+            .collect(),
+        ..with(&[])
+    };
+    let recorded = granted(&[("cart", "read:users/"), ("shop", "write:orders/")]);
+    let installed = granted(&[("cart", "read:users/"), ("old", "read:a")]);
+    assert_eq!(
+        changes(recorded.clone(), &installed, found),
+        [
+            Install::Grants {
+                app: app("old"),
+                grants: oleaph_storage::Grants::NONE,
+            },
+            Install::Grants {
+                app: app("shop"),
+                grants: grants("write:orders/"),
+            },
+        ]
+    );
+    assert_eq!(
+        changes(recorded.clone(), &recorded, found),
+        [],
+        "as recorded"
+    );
+}

@@ -232,6 +232,19 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         [&out[..head], &count, &entries.concat()].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
+    let cart = entry(Install::Grants {
+        app: "cart".parse().unwrap(),
+        grants: "read:a".parse().unwrap(),
+    });
+    assert!(
+        read(with(&[cart.clone(), granted.clone()])).is_ok(),
+        "in order"
+    );
+    assert_eq!(
+        read(with(&[granted.clone(), cart])),
+        Err(DecodeError::Invalid),
+        "out of order"
+    );
     assert_eq!(
         read(with(&[granted.clone(), granted])),
         Err(DecodeError::Invalid),
