@@ -138,6 +138,20 @@ mod tests {
     const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
 
     #[test]
+    fn components_as_large_as_the_guest_are_kept_by_the_dozen() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Components::new(&engine);
+        let digest = |byte| Digest::new([byte; 20]);
+        for byte in 0..12 {
+            assert!(components.get(digest(byte), GUEST).is_ok(), "compiled");
+        }
+        let kept = (0..12)
+            .filter(|&byte| components.get(digest(byte), b"gone").is_ok())
+            .count();
+        assert_eq!(kept, 12, "all kept");
+    }
+
+    #[test]
     fn components_past_the_bytes_kept_drop_those_used_longest_ago() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
         let mut components = Components::new(&engine);
