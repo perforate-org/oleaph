@@ -133,7 +133,48 @@ fn fork(at: bits::Position, left: Digest, right: Digest) -> Digest {
 
 #[cfg(test)]
 mod tests {
-    use super::Digest;
+    use super::{CONTENT, Digest, FORK, LEAF, bits, fork, leaf};
+
+    /// The hash of `parts` in the key derived from `context`, as BLAKE3
+    /// defines it.
+    fn derived(context: &str, parts: &[&[u8]]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new_derive_key(context);
+        for part in parts {
+            let _hasher = hasher.update(part);
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    #[test]
+    fn each_hash_is_in_the_key_derived_from_its_context() {
+        let content = Digest::of(b"content");
+        assert_eq!(
+            content.as_bytes(),
+            &derived(CONTENT, &[b"content"]),
+            "content"
+        );
+        let key = b"key";
+        assert_eq!(
+            leaf(key, content).as_bytes(),
+            &derived(LEAF, &[&3_u64.to_le_bytes(), key, content.as_bytes()]),
+            "leaf"
+        );
+        let at = bits::split(b"a", b"b").unwrap();
+        let right = Digest::new([7; 32]);
+        assert_eq!(
+            fork(at, content, right).as_bytes(),
+            &derived(
+                FORK,
+                &[
+                    &at.byte().to_le_bytes(),
+                    &[at.bit()],
+                    content.as_bytes(),
+                    right.as_bytes()
+                ]
+            ),
+            "fork"
+        );
+    }
 
     #[test]
     fn a_digest_shows_its_first_bytes() {
