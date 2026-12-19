@@ -13,6 +13,7 @@
 //! keep every app.
 
 pub(crate) mod modules;
+mod received;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -20,6 +21,8 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::received::Received;
+use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::card::Access;
@@ -27,7 +30,7 @@ use crate::command::install::{
     AppName, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::{Outcall, OutcallId, Sent};
-use crate::outcome::Abort;
+use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
 /// The bodies a shard keeps, its apps and who may write it: see the
@@ -41,6 +44,9 @@ pub(crate) struct Procedures {
     /// What each app may reach outside its space, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
+    /// The messages the shard's apps took, until each may no longer be
+    /// delivered.
+    received: Received,
 }
 
 impl Procedures {
@@ -52,6 +58,7 @@ impl Procedures {
         settings: Settings::DEFAULT,
         outbox: BTreeMap::new(),
         grants: BTreeMap::new(),
+        received: Received::EMPTY,
     };
 
     /// `call` as it runs here, with the body it runs if the shard keeps
@@ -81,9 +88,10 @@ impl Procedures {
         Ok(Kept::installed(modules::body(digest), self.fuel(), digest))
     }
 
-    /// Takes in what `call`, which ran at `at`, asks of the shard besides
-    /// its writes, `writes`: the outcalls it asks for, and the body it
-    /// carried, which the shard keeps beside its keys from now on.
+    /// Takes in what `call`, which ran at `at` and replied `reply`, asks
+    /// of the shard besides its writes, `writes`: the outcalls it asks
+    /// for, the body it carried, which the shard keeps beside its keys
+    /// from now on, and the message it took, if it delivers one.
     ///
     /// # Errors
     ///
@@ -93,9 +101,9 @@ impl Procedures {
     /// when a call of no app asks for outcalls. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
-        at: Version,
+        (at, now): (Version, Deadline),
         call: &Call,
-        writes: &WriteBatch,
+        (reply, writes): (&Interpreted, &WriteBatch),
         outcalls: Vec<Outcall>,
     ) -> Result<(), Abort> {
         if self.oversteps(call, writes) {
@@ -111,12 +119,16 @@ impl Procedures {
             (_, true) => {}
             (Some(app), false) => {
                 let app = app.clone();
-                self.send(at, &app, outcalls);
+                self.send((at, now), (&app, &call.home()), outcalls);
             }
             (None, false) => return Err(Abort::Unanswerable),
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
+        }
+        if let Some(delivery) = call.delivery() {
+            self.received
+                .took(delivery, (call.home(), at), reply.clone());
         }
         Ok(())
     }
@@ -239,13 +251,20 @@ impl Procedures {
         }
     }
 
-    /// Keeps `outcalls`, which a call of `app` applied at `at` asked for,
-    /// until they are answered.
-    fn send(&mut self, at: Version, app: &AppName, outcalls: Vec<Outcall>) {
+    /// Keeps `outcalls`, which a call of `app` whose first key is `home`
+    /// applied at `at` on the shard's clock `now` asked for, until they
+    /// are answered, each message stamped for its delivery.
+    fn send(
+        &mut self,
+        (at, now): (Version, Deadline),
+        (app, home): (&AppName, &[u8]),
+        outcalls: Vec<Outcall>,
+    ) {
         for (index, outcall) in (0_u32..).zip(outcalls) {
+            let stamped = outcall.stamped(home, (at, index), now);
             let _new = self
                 .outbox
-                .insert(OutcallId::new(at, index), Sent::new(app.clone(), outcall));
+                .insert(OutcallId::new(at, index), Sent::new(app.clone(), stamped));
         }
     }
 
@@ -270,8 +289,20 @@ impl Procedures {
         self.outbox = kept;
         Self {
             outbox: moved,
+            received: self.received.split_off(at),
             ..self.clone()
         }
+    }
+
+    /// Whether to run `call` at `now`, if it delivers a message: see
+    /// [`Received::admit`].
+    pub(crate) fn admit(
+        &mut self,
+        call: &Call,
+        now: Deadline,
+    ) -> Result<Option<(Version, Interpreted)>, Abort> {
+        call.delivery()
+            .map_or(Ok(None), |delivery| self.received.admit(delivery, now))
     }
 
     /// The body of `digest`, if a call that ran here carried it or this
@@ -328,6 +359,7 @@ impl Procedures {
             };
             granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
+        self.received.encode(&mut buffer)?;
         out.write_all(&buffer)
     }
 
@@ -396,6 +428,7 @@ impl Procedures {
             settings,
             outbox,
             grants,
+            received: Received::decode(reader)?,
         })
     }
 }

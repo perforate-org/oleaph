@@ -16,7 +16,9 @@ wasmtime::component::bindgen!({
 });
 
 pub(crate) use oleaph::db::keys::Refusal;
-pub(crate) use oleaph::db::outcalls::{Method as Asked, Refusal as Unsent, Request};
+pub(crate) use oleaph::db::outcalls::{
+    Message, Method as Asked, Refusal as Unsent, Request, Unsent as Untold,
+};
 
 /// What a store holds while a call runs.
 pub(crate) struct Host {
@@ -147,6 +149,12 @@ impl oleaph::db::outcalls::Host for Host {
     async fn send(&mut self, request: Request) -> Result<(), Unsent> {
         self.mailbox
             .ask(move |session, call| Ok(serve::send(session, call, request)))
+            .await
+    }
+
+    async fn send_message(&mut self, message: Message) -> Result<(), Untold> {
+        self.mailbox
+            .ask(move |session, call| Ok(serve::tell(session, call, message)))
             .await
     }
 }

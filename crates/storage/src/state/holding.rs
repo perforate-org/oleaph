@@ -189,6 +189,11 @@ impl<M: Medium> KvStateOn<M> {
         call: &Call,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
+        match self.procedures.admit(call, self.clock.now()) {
+            Ok(None) => {}
+            Ok(Some((at, reply))) => return Ok(Outcome::Called { at, reply }),
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        }
         let kept = match self.procedures.resolve(call) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -205,7 +210,12 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if let Err(abort) = self.procedures.ran(version, call, &writes, outcalls) {
+        if let Err(abort) = self.procedures.ran(
+            (version, self.clock.now()),
+            call,
+            (&reply, &writes),
+            outcalls,
+        ) {
             return Ok(Outcome::Aborted(abort));
         }
         if !writes.is_empty() {

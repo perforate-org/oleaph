@@ -310,7 +310,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
-    let mut sending = outcall::Sending::new(oleaph_http::Sender::new(outcall::PATIENCE)?);
+    let mut sending = outcall::Sending::new(
+        oleaph_http::Sender::new(outcall::PATIENCE)?,
+        client(&store, &quic),
+    );
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();

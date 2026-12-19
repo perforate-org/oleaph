@@ -64,6 +64,7 @@ const UNANSWERABLE: u8 = 18;
 const UNAWAITED: u8 = 19;
 const UNGRANTED: u8 = 20;
 const REINSTALLED: u8 = 21;
+const EXPIRED: u8 = 22;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -371,6 +372,11 @@ pub enum Abort {
     /// version installed.
     #[error("the app was installed at another version since its call ran")]
     Reinstalled,
+    /// A call delivering a message came after the message's moment
+    /// passed, and the shard had not taken it before: it ran nothing, and
+    /// never will for that message.
+    #[error("the message was not delivered in time")]
+    Expired,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -475,6 +481,7 @@ impl Abort {
             Self::Unawaited => out.push(UNAWAITED),
             Self::Ungranted => out.push(UNGRANTED),
             Self::Reinstalled => out.push(REINSTALLED),
+            Self::Expired => out.push(EXPIRED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -527,6 +534,7 @@ impl Abort {
             UNAWAITED => Self::Unawaited,
             UNGRANTED => Self::Ungranted,
             REINSTALLED => Self::Reinstalled,
+            EXPIRED => Self::Expired,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -790,6 +798,7 @@ mod tests {
             Just(Abort::Unawaited),
             Just(Abort::Ungranted),
             Just(Abort::Reinstalled),
+            Just(Abort::Expired),
         ]
     }
 

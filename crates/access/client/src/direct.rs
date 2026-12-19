@@ -889,8 +889,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
     /// or prefix it declares; [`Error::Failed`] on a Byzantine fault
     /// tolerant namespace, whose shards run no such scripts, or when the
-    /// keys a call by digest may touch lie on more than one shard. A call
-    /// of an app whose keys do runs ahead in a transaction across them
+    /// keys a call by digest, or one that delivers a message, may touch
+    /// lie on more than one shard. A call of an app whose keys do runs
+    /// ahead in a transaction across them
     /// ([`Across::run_in`]), as many times as writes to what it read come
     /// first: [`Error::Contended`] when they always do; and as
     /// [`Direct::write`].
@@ -935,7 +936,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let Some(app) = call.app_name() else {
+        // A message is taken once by the shard that runs it, which a
+        // transaction across shards does not do.
+        let Some(app) = call.app_name().filter(|_| call.delivery().is_none()) else {
             return Err(Error::Failed(
                 "the keys the call may touch lie on more than one shard".to_owned(),
             ));

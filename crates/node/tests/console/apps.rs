@@ -315,3 +315,58 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     drop(ask_for(&mut console, "outcalls default none", 1, "ok"));
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+#[test]
+fn an_app_sends_a_message_to_another_and_takes_its_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    for app in ["cart", "shop"] {
+        drop(ask_for(
+            &mut console,
+            &format!("install default {app} {GUEST}"),
+            1,
+            "ok: default's shards install it",
+        ));
+    }
+    // Both apps are installed once each answers.
+    for app in ["cart", "shop"] {
+        let echoed = http_until(
+            &mut console,
+            (addr, "GET", &format!("/default/{app}/echo?arg=up")),
+            "HTTP/1.1 200 ",
+        );
+        assert!(echoed.ends_with("\r\n\r\nup"), "{echoed}");
+    }
+    // The shop sends the cart's `echo` a message; the leader delivers it,
+    // and the reply goes to the shop's `told`, which writes it under the
+    // call's prefix.
+    let target = "/default/shop/tell?key=k&arg=cart&arg=echo&arg=hi";
+    let sent = http(addr, "POST", target, "");
+    assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
+    let mut taken = String::new();
+    assert!(
+        console.rounds_within("send", 50, |_| {
+            taken = http(addr, "POST", "/default/shop/take?key=k", "");
+            taken.ends_with("\r\n\r\nctx ok hi")
+        }),
+        "{taken}"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
