@@ -1,6 +1,7 @@
 //! Calls out of the shard: an [`Update`](crate::Update) asks for an HTTP
-//! request, and a procedure of the same app takes its answer later, as
-//! the arguments of a call of its own.
+//! request, or sends a message to a procedure of another app, and a
+//! procedure of the same app takes its answer or reply later, as the
+//! arguments of a call of its own.
 
 use crate::__bindings::oleaph::db::outcalls;
 use crate::error::Failed;
@@ -88,6 +89,25 @@ pub enum Unanswered {
     TooLarge,
     /// The request could not be sent, or its answer read.
     Failed,
+    /// The app a message called would not take it: it is not installed,
+    /// or the keys the message declares are not its to touch.
+    Refused,
+    /// The message was not delivered within the hour.
+    Expired,
+}
+
+/// Why a message or request brought back nothing, by the tag its
+/// handler's call carries.
+fn unanswered(status: &[u8]) -> Option<Unanswered> {
+    match status {
+        [1] => Some(Unanswered::TimedOut),
+        [2] => Some(Unanswered::Forbidden),
+        [3] => Some(Unanswered::TooLarge),
+        [4] => Some(Unanswered::Failed),
+        [5] => Some(Unanswered::Refused),
+        [6] => Some(Unanswered::Expired),
+        _ => None,
+    }
 }
 
 /// What a request came to, as its handler is given it: the context it
@@ -130,19 +150,112 @@ impl<'call> Answer<'call> {
                         .collect(),
                 })
             }
-            [1] => Err(Unanswered::TimedOut),
-            [2] => Err(Unanswered::Forbidden),
-            [3] => Err(Unanswered::TooLarge),
-            [4] => Err(Unanswered::Failed),
-            _ => return Err(not()),
+            other => Err(unanswered(other).ok_or_else(not)?),
         };
         Ok(Self { context, fetched })
     }
 }
 
+/// A call of a procedure of another app of the same namespace, which may
+/// lie on another shard, and the procedure of its own app that takes the
+/// reply.
+#[derive(Debug, Clone)]
+pub struct Message(outcalls::Message);
+
+impl Message {
+    /// A call of `procedure` of `app`, which declares no keys and is given
+    /// no arguments, whose reply goes to the procedure `handler`, which
+    /// declares no prefixes and is given no context.
+    #[must_use]
+    pub fn new(app: &str, procedure: &str, handler: &str) -> Self {
+        Self(outcalls::Message {
+            app: app.to_owned(),
+            procedure: procedure.to_owned(),
+            keys: Vec::new(),
+            args: Vec::new(),
+            handler: handler.to_owned(),
+            prefixes: Vec::new(),
+            context: Vec::new(),
+        })
+    }
+
+    /// Its procedure declaring the prefixes `keys` of its app's space.
+    #[must_use]
+    pub fn keys(mut self, keys: Vec<Vec<u8>>) -> Self {
+        self.0.keys = keys;
+        self
+    }
+
+    /// Its procedure given `args`.
+    #[must_use]
+    pub fn args(mut self, args: Vec<Vec<u8>>) -> Self {
+        self.0.args = args;
+        self
+    }
+
+    /// Its handler declaring the key prefixes `prefixes`.
+    #[must_use]
+    pub fn prefixes(mut self, prefixes: Vec<Vec<u8>>) -> Self {
+        self.0.prefixes = prefixes;
+        self
+    }
+
+    /// Its handler given `context` along with the reply.
+    #[must_use]
+    pub fn context(mut self, context: Vec<u8>) -> Self {
+        self.0.context = context;
+        self
+    }
+
+    pub(crate) fn into_inner(self) -> outcalls::Message {
+        self.0
+    }
+}
+
+/// What a procedure a message called replied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Returned<'call> {
+    /// It ended well, and replied this.
+    Replied(&'call [u8]),
+    /// It failed, and said this.
+    Failed(&'call [u8]),
+}
+
+/// What a message came to, as its handler is given it: the context it
+/// carried, and the reply or why there was none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Reply<'call> {
+    /// What the message carried for its handler.
+    pub context: &'call [u8],
+    /// The reply, or why there was none.
+    pub replied: Result<Returned<'call>, Unanswered>,
+}
+
+impl<'call> Reply<'call> {
+    /// What a message came to, as a handler's call carries it: `args`
+    /// are the call's arguments, [`Call::args`](crate::Call::args).
+    ///
+    /// # Errors
+    ///
+    /// When the arguments are not a reply.
+    pub fn of(args: &'call [Vec<u8>]) -> Result<Self, Failed> {
+        let not = || Failed::with("the call carries no reply");
+        let (context, rest) = args.split_first().ok_or_else(not)?;
+        let replied = match rest {
+            [tag, reply] if tag.as_slice() == [7] => Ok(Returned::Replied(reply)),
+            [tag, reply] if tag.as_slice() == [8] => Ok(Returned::Failed(reply)),
+            [tag] => Err(unanswered(tag).ok_or_else(not)?),
+            _ => return Err(not()),
+        };
+        Ok(Self { context, replied })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Response, Unanswered};
+    use super::{Answer, Reply, Response, Returned, Unanswered};
 
     #[test]
     fn an_answer_reads_as_its_handler_is_called() {
@@ -176,7 +289,7 @@ mod tests {
         for broken in [
             vec![],
             vec![b"ctx".to_vec()],
-            vec![b"ctx".to_vec(), vec![5]],
+            vec![b"ctx".to_vec(), vec![9]],
             vec![b"ctx".to_vec(), vec![0, 2, 0]],
             vec![
                 b"ctx".to_vec(),
@@ -186,6 +299,32 @@ mod tests {
             ],
         ] {
             assert!(Answer::of(&broken).is_err(), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn a_reply_reads_as_its_handler_is_called() {
+        let replied = [b"ctx".to_vec(), vec![7], b"ok".to_vec()];
+        let reply = Reply::of(&replied).unwrap();
+        assert_eq!(reply.context, b"ctx");
+        assert_eq!(reply.replied, Ok(Returned::Replied(b"ok")));
+        let failed = [b"ctx".to_vec(), vec![8], b"no".to_vec()];
+        assert_eq!(
+            Reply::of(&failed).unwrap().replied,
+            Ok(Returned::Failed(b"no"))
+        );
+        for (tag, why) in [(5, Unanswered::Refused), (6, Unanswered::Expired)] {
+            let unanswered = [b"ctx".to_vec(), vec![tag]];
+            assert_eq!(Reply::of(&unanswered).unwrap().replied, Err(why), "{tag}");
+        }
+        for broken in [
+            vec![],
+            vec![b"ctx".to_vec()],
+            vec![b"ctx".to_vec(), vec![9]],
+            vec![b"ctx".to_vec(), vec![7]],
+            vec![b"ctx".to_vec(), vec![9], b"x".to_vec()],
+        ] {
+            assert!(Reply::of(&broken).is_err(), "{broken:?}");
         }
     }
 }

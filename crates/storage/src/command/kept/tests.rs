@@ -2,6 +2,7 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::Procedures;
+use crate::across::Deadline;
 use crate::command::call::Digest;
 use crate::command::install::{AppName, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId};
@@ -155,13 +156,13 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         Outcall::new(Method::Get, "https://x", 1, b"h").with_prefixes(vec![prefix.to_vec()])
     };
     procedures.send(
-        Version::new(3),
-        &"shop".parse::<AppName>().unwrap(),
+        (Version::new(3), Deadline::new(0)),
+        (&"shop".parse::<AppName>().unwrap(), b""),
         vec![asked(b"a"), asked(b"m")],
     );
     procedures.send(
-        Version::new(4),
-        &"cart".parse::<AppName>().unwrap(),
+        (Version::new(4), Deadline::new(0)),
+        (&"cart".parse::<AppName>().unwrap(), b""),
         vec![Outcall::new(Method::Get, "", 1, b"h")],
     );
     let ids: Vec<OutcallId> = procedures.outbox().map(|(id, _)| id).collect();
@@ -191,8 +192,8 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     assert_eq!(procedures.answered(second), None, "once");
     let mut one = Procedures::EMPTY;
     one.send(
-        Version::new(1),
-        &"shop".parse::<AppName>().unwrap(),
+        (Version::new(1), Deadline::new(0)),
+        (&"shop".parse::<AppName>().unwrap(), b""),
         vec![asked(b"a")],
     );
     let mut bytes = Vec::new();
@@ -229,10 +230,11 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    let head = out.len() - 4 - granted.len();
+    // The grants, then no messages taken.
+    let head = out.len() - 4 - granted.len() - 4;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat()].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 4]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {

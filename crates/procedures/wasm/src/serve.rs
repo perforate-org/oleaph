@@ -12,11 +12,11 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall, Unread,
-    When,
+    Access, Answer, AppName, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall,
+    Recipient, Unread, When,
 };
 
-use crate::host::{Asked, Refusal, Request, Unsent};
+use crate::host::{Asked, Message, Refusal, Request, Unsent, Untold};
 
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
@@ -174,16 +174,41 @@ pub(crate) fn send(
         .map(|(name, value)| (name.into_boxed_str(), value))
         .collect();
     session.call_out(
-        Outcall::new(
-            method,
-            &request.url,
-            request.limit,
+        Outcall::to(
+            Recipient::Web(
+                oleaph_storage::Request::new(method, &request.url, request.limit)
+                    .with_headers(headers)
+                    .with_body(request.body),
+            ),
             request.handler.as_bytes(),
         )
-        .with_headers(headers)
-        .with_body(request.body)
         .with_prefixes(request.prefixes)
         .with_context(request.context),
+    );
+    Ok(())
+}
+
+/// Sends `message` once the call's writes apply, unless the call may not
+/// write or the message names no app that may be.
+pub(crate) fn tell(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    message: Message,
+) -> Result<(), Untold> {
+    if call.access() == Access::Read {
+        return Err(Untold::ReadOnly);
+    }
+    let app: AppName = message.app.parse().map_err(|_| Untold::Misnamed)?;
+    let told = oleaph_storage::Message::new(
+        app,
+        message.procedure.as_bytes(),
+        message.keys,
+        message.args,
+    );
+    session.call_out(
+        Outcall::to(Recipient::App(told), message.handler.as_bytes())
+            .with_prefixes(message.prefixes)
+            .with_context(message.context),
     );
     Ok(())
 }

@@ -1,22 +1,30 @@
 //! Sending what the apps of the shards this node leads asked for.
 //!
-//! A call of an app may ask for HTTP requests; the shard keeps each in
-//! its outbox until an answer applies. The leader of each shard looks at
-//! its outbox every [`EVERY`], sends each request it is not sending
-//! already, and proposes what came back, or why nothing did, as
+//! A call of an app may ask for HTTP requests, and send messages to other
+//! apps of its namespace; the shard keeps each in its outbox until an
+//! answer applies. The leader of each shard looks at its outbox every
+//! [`EVERY`], sends each request or message it is not sending already,
+//! and proposes what came back, or why nothing did, as
 //! [`Command::Outcalled`]. A request whose answer did not apply, as when
 //! leadership moved, is sent again by whoever leads next, with the same
-//! `Idempotency-Key`.
+//! `Idempotency-Key`; a message is delivered again, and the shard that
+//! took it answers with its first reply. A message that could not be
+//! delivered yet, as when its shard had no leader, is tried again on a
+//! later look.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
-use oleaph_net::{Replica, Store};
-use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Destinations, Outcall, OutcallId, Outcalled};
+use oleaph_net::{Quic, Replica, Store, Wall};
+use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::{
+    Abort, Call, Command, Destinations, Interpreted, Message, OutcallId, Outcalled, Replied,
+    Request, Unanswered,
+};
 use tokio::time::Interval;
 
 /// How often a leader looks at its shards' outboxes.
@@ -30,17 +38,20 @@ pub const PATIENCE: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub struct Sending {
     sender: Sender,
-    flying: Arc<Mutex<BTreeSet<(ShardId, OutcallId)>>>,
+    client: Arc<Client<Quic, Wall>>,
+    flying: Flying,
     looks: Interval,
 }
 
 impl Sending {
-    /// Sends with `sender`, nothing in flight yet.
+    /// Sends requests with `sender` and messages with `client`, nothing
+    /// in flight yet.
     #[must_use]
-    pub fn new(sender: Sender) -> Self {
+    pub fn new(sender: Sender, client: Client<Quic, Wall>) -> Self {
         Self {
             sender,
-            flying: Arc::default(),
+            client: Arc::new(client),
+            flying: Flying::default(),
             looks: tokio::time::interval(EVERY),
         }
     }
@@ -54,50 +65,152 @@ impl Sending {
             sends(replica.shard_id(), duty)
         });
         for replica in replicas {
-            let (destinations, awaited) = replica.read_local(|state| {
+            let (namespace, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
-                let awaited: Vec<(OutcallId, Outcall)> = kv
+                let outbox: Vec<(OutcallId, Awaited)> = kv
                     .outbox()
-                    .map(|(id, sent)| (id, sent.outcall().clone()))
+                    .filter_map(|(id, sent)| Some((id, Awaited::of(sent.outcall())?)))
                     .collect();
-                (kv.destinations().clone(), awaited)
+                (state.shard().namespace(), kv.destinations().clone(), outbox)
             });
             let shard = replica.shard_id();
-            for (id, outcall) in awaited
+            for (id, awaited) in outbox
                 .into_iter()
-                .filter(|(id, _)| self.take_off(shard, *id))
+                .filter(|(id, _)| self.flying.take_off(shard, *id))
             {
-                self.fly(Arc::clone(&replica), id, outcall, destinations.clone());
+                self.start(
+                    Arc::clone(&replica),
+                    (namespace, id),
+                    awaited,
+                    &destinations,
+                );
             }
         }
     }
 
+    /// Starts sending `awaited`, the outcall `id` of `replica`'s shard of
+    /// `namespace`, whose apps may call the places `allowed`.
+    fn start(
+        &self,
+        replica: Arc<Replica>,
+        (namespace, id): (NamespaceId, OutcallId),
+        awaited: Awaited,
+        allowed: &Destinations,
+    ) {
+        let flying = self.flying.clone();
+        let landing = (replica.shard_id(), id);
+        let replied = match awaited {
+            Awaited::Request(request) => {
+                let sender = self.sender.clone();
+                let allowed = allowed.clone();
+                tokio::spawn(async move {
+                    Some(Outcalled::new(
+                        id,
+                        sender.send(id, &request, &allowed).await,
+                    ))
+                })
+            }
+            Awaited::Message(message) => {
+                let client = Arc::clone(&self.client);
+                tokio::spawn(async move {
+                    let reply = deliver(&client, namespace, &message).await?;
+                    Some(Outcalled::replied(id, reply))
+                })
+            }
+        };
+        drop(tokio::spawn(async move {
+            if let Ok(Some(outcalled)) = replied.await {
+                // An answer that does not apply is sent again, or the
+                // message delivered again and answered alike, on a later
+                // look.
+                drop(replica.propose(Command::Outcalled(outcalled)).await);
+            }
+            flying.land(landing);
+        }));
+    }
+}
+
+/// The outcalls this node is sending, by shard.
+#[derive(Debug, Clone, Default)]
+struct Flying(Arc<Mutex<BTreeSet<(ShardId, OutcallId)>>>);
+
+impl Flying {
     /// Marks `id` of `shard` as in flight: whether it was not already.
     fn take_off(&self, shard: ShardId, id: OutcallId) -> bool {
-        self.flying
+        self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((shard, id))
     }
 
-    /// Sends `outcall`, then proposes its answer on `replica`.
-    fn fly(&self, replica: Arc<Replica>, id: OutcallId, outcall: Outcall, allowed: Destinations) {
-        let sender = self.sender.clone();
-        let flying = Arc::clone(&self.flying);
-        drop(tokio::spawn(async move {
-            let fetched = sender.send(id, &outcall, &allowed).await;
-            // An answer that does not apply is sent again on a later look.
-            drop(
-                replica
-                    .propose(Command::Outcalled(Outcalled::new(id, fetched)))
-                    .await,
-            );
-            let _landed = flying
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&(replica.shard_id(), id));
-        }));
+    /// Marks `landed` as no longer in flight.
+    fn land(&self, landed: (ShardId, OutcallId)) {
+        let _flew = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&landed);
     }
+}
+
+/// Delivers `message`, kept by a shard of `namespace`, through `client`:
+/// what it came to, or `None` when it is to be delivered again.
+async fn deliver(
+    client: &Client<Quic, Wall>,
+    namespace: NamespaceId,
+    message: &Message,
+) -> Option<Replied> {
+    let call = Call::delivered(message)?;
+    // A client that learned nothing new routes as it knew.
+    let _learned = client.learn().await;
+    replied(Direct::new(client).run_call(namespace, &call).await)
+}
+
+/// An outcall a shard awaits the answer to, as this node sends it.
+enum Awaited {
+    Request(Request),
+    Message(Message),
+}
+
+impl Awaited {
+    fn of(outcall: &oleaph_storage::Outcall) -> Option<Self> {
+        outcall
+            .request()
+            .map(|request| Self::Request(request.clone()))
+            .or_else(|| {
+                outcall
+                    .message()
+                    .map(|message| Self::Message(message.clone()))
+            })
+    }
+}
+
+/// What a delivery of a message that `ran` came to tells its sender, or
+/// `None` when it is to be delivered again: what the procedure replied,
+/// [`Unanswered::Expired`] when it came too late, and
+/// [`Unanswered::Refused`] when the app would not take it, or its keys lie
+/// on more than one shard.
+fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
+    match ran {
+        Ok(reply) => Some(Ok(reply)),
+        Err(Error::Refused(Abort::Expired)) => Some(Err(Unanswered::Expired)),
+        Err(Error::Refused(abort)) if refuses(&abort) => Some(Err(Unanswered::Refused)),
+        Err(Error::Failed(_)) => Some(Err(Unanswered::Refused)),
+        Err(_) => None,
+    }
+}
+
+/// Whether `abort` refuses a message for good: the app is not installed,
+/// or its keys are not its to touch.
+const fn refuses(abort: &Abort) -> bool {
+    matches!(
+        abort,
+        Abort::Uninstalled
+            | Abort::Ungranted
+            | Abort::Undeclared(_)
+            | Abort::Guarded
+            | Abort::Unscripted
+    )
 }
 
 /// Whether a replica of `shard` whose duty is `duty`, `None` until the
@@ -112,11 +225,39 @@ mod tests {
     use oleaph_consensus::Duty;
     use oleaph_shard::ShardId;
 
-    use std::time::Duration;
-
     use oleaph_storage::{OutcallId, Version};
 
-    use super::{Sending, sends};
+    use oleaph_client::Error;
+    use oleaph_storage::{Abort, Interpreted, Unanswered};
+
+    use super::{Flying, replied, sends};
+
+    #[test]
+    fn a_delivery_tells_its_sender_what_it_came_to_or_is_made_again() {
+        let reply = Interpreted::Replied(b"ok".to_vec());
+        assert_eq!(replied(Ok(reply.clone())), Some(Ok(reply)));
+        assert_eq!(
+            replied(Err(Error::Refused(Abort::Expired))),
+            Some(Err(Unanswered::Expired))
+        );
+        for refused in [
+            Error::Refused(Abort::Uninstalled),
+            Error::Refused(Abort::Ungranted),
+            Error::Refused(Abort::Undeclared(b"k".to_vec())),
+            Error::Refused(Abort::Guarded),
+            Error::Refused(Abort::Unscripted),
+            Error::Failed("on two shards".to_owned()),
+        ] {
+            assert_eq!(replied(Err(refused)), Some(Err(Unanswered::Refused)));
+        }
+        for again in [
+            Error::Contended,
+            Error::Uncertain,
+            Error::Refused(Abort::Unawaited),
+        ] {
+            assert_eq!(replied(Err(again)), None);
+        }
+    }
 
     #[test]
     fn only_the_leader_of_a_shard_that_runs_apps_sends() {
@@ -127,13 +268,15 @@ mod tests {
         assert!(!sends(ShardId::META, Some(Duty::Mine)), "the meta shard");
     }
 
-    #[tokio::test]
-    async fn an_outcall_in_flight_is_not_sent_again() {
-        let sending = Sending::new(oleaph_http::Sender::new(Duration::from_secs(1)).unwrap());
+    #[test]
+    fn an_outcall_in_flight_is_not_sent_again_until_it_lands() {
+        let flying = Flying::default();
         let shard = ShardId::new(3);
         let id = OutcallId::new(Version::new(5), 0);
-        assert!(sending.take_off(shard, id), "first");
-        assert!(!sending.take_off(shard, id), "already flying");
-        assert!(sending.take_off(ShardId::new(4), id), "another shard's");
+        assert!(flying.take_off(shard, id), "first");
+        assert!(!flying.take_off(shard, id), "already flying");
+        assert!(flying.take_off(ShardId::new(4), id), "another shard's");
+        flying.land((shard, id));
+        assert!(flying.take_off(shard, id), "landed");
     }
 }

@@ -1,7 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use oleaph_storage::{Destinations, Method, Outcall, OutcallId, Response, Unanswered, Version};
+use oleaph_storage::{Destinations, Method, OutcallId, Request, Response, Unanswered, Version};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -46,12 +46,7 @@ fn sender() -> Sender {
 #[tokio::test]
 async fn an_outcall_brings_back_the_answer_and_names_itself() {
     let (addr, serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
-    let outcall = Outcall::new(
-        Method::Get,
-        &format!("http://{addr}/price?item=7"),
-        1024,
-        b"priced",
-    );
+    let outcall = Request::new(Method::Get, &format!("http://{addr}/price?item=7"), 1024);
     let fetched = sender()
         .send(id(), &outcall, &allowing(&addr.ip().to_string()))
         .await;
@@ -68,7 +63,7 @@ async fn an_outcall_brings_back_the_answer_and_names_itself() {
 #[tokio::test]
 async fn an_answer_longer_than_asked_for_is_too_large() {
     let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")).await;
-    let outcall = Outcall::new(Method::Get, &format!("http://{addr}/"), 4, b"priced");
+    let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
     let fetched = sender()
         .send(id(), &outcall, &allowing(&addr.ip().to_string()))
         .await;
@@ -78,7 +73,7 @@ async fn an_answer_longer_than_asked_for_is_too_large() {
 #[tokio::test]
 async fn a_server_that_does_not_answer_times_out() {
     let (addr, _serving) = server(None).await;
-    let outcall = Outcall::new(Method::Get, &format!("http://{addr}/"), 4, b"priced");
+    let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
     let fetched = sender()
         .send(id(), &outcall, &allowing(&addr.ip().to_string()))
         .await;
@@ -89,7 +84,7 @@ async fn a_server_that_does_not_answer_times_out() {
 async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
     let (addr, _serving) = server(Some("HTTP/1.1 204 No Content\r\n\r\n")).await;
     let port = addr.port();
-    let to = |host: &str| Outcall::new(Method::Get, &format!("http://{host}:{port}/"), 4, b"h");
+    let to = |host: &str| Request::new(Method::Get, &format!("http://{host}:{port}/"), 4);
     let sender = sender();
     assert_eq!(
         sender
@@ -112,7 +107,7 @@ async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
         Err(Unanswered::Forbidden),
         "a name that leads to this machine"
     );
-    let unsupported = Outcall::new(Method::Get, &format!("ftp://127.0.0.1:{port}/"), 4, b"h");
+    let unsupported = Request::new(Method::Get, &format!("ftp://127.0.0.1:{port}/"), 4);
     assert_eq!(
         sender
             .send(id(), &unsupported, &allowing("127.0.0.1"))

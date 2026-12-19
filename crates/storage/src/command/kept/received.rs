@@ -1,0 +1,192 @@
+//! The messages a shard took: what answers a second delivery of one.
+//!
+//! See [`message`](crate::command::outcall::message) for how a message
+//! is delivered exactly once.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use crate::across::Deadline;
+use crate::command::outcall::message::{Delivery, MessageId};
+use crate::outcome::{Abort, Interpreted};
+use crate::version::Version;
+
+/// The messages a shard took, each until its delivery's moment passes,
+/// with what the call that took it replied: what answers a second
+/// delivery of one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Received(BTreeMap<MessageId, Taken>);
+
+/// A message a shard took: until when, the first key of the call that
+/// took it, the version it applied at, and what it replied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Taken {
+    until: Deadline,
+    home: Vec<u8>,
+    at: Version,
+    reply: Interpreted,
+}
+
+impl Received {
+    /// None taken.
+    pub(crate) const EMPTY: Self = Self(BTreeMap::new());
+
+    /// Whether to run the call that makes `delivery` at `now`: `None`
+    /// when it is to run, or the version and reply of the call that
+    /// took the message before. Forgets each message whose moment passed
+    /// by `now`, as no delivery of it is taken any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Expired`] when the moment of `delivery` passed by `now`
+    /// and the shard did not take the message before.
+    pub(crate) fn admit(
+        &mut self,
+        delivery: Delivery,
+        now: Deadline,
+    ) -> Result<Option<(Version, Interpreted)>, Abort> {
+        self.0.retain(|_, taken| !taken.until.has_passed(now));
+        if let Some(taken) = self.0.get(&delivery.id()) {
+            return Ok(Some((taken.at, taken.reply.clone())));
+        }
+        if delivery.until().has_passed(now) {
+            return Err(Abort::Expired);
+        }
+        Ok(None)
+    }
+
+    /// Notes that the call whose first key is `home`, applied at `at`,
+    /// took the message of `delivery`, and replied `reply`.
+    pub(crate) fn took(
+        &mut self,
+        delivery: Delivery,
+        (home, at): (Vec<u8>, Version),
+        reply: Interpreted,
+    ) {
+        let _new = self.0.insert(
+            delivery.id(),
+            Taken {
+                until: delivery.until(),
+                home,
+                at,
+                reply,
+            },
+        );
+    }
+
+    /// The messages a half of a split from `at` on took, which this half
+    /// then no longer holds: those whose calls' first keys lie there.
+    pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
+        let (kept, moved) = std::mem::take(&mut self.0)
+            .into_iter()
+            .partition(|(_, taken)| taken.home.as_slice() < at);
+        self.0 = kept;
+        Self(moved)
+    }
+
+    /// Appends `count u32 | (id [20] | until u64 | home | at u64 |
+    /// reply)*` in id order, each home length prefixed and each reply as
+    /// [`Interpreted`] encodes it.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&count.to_le_bytes());
+        for (id, taken) in &self.0 {
+            out.extend_from_slice(id.bytes());
+            taken.until.encode(out);
+            put_bytes(out, &taken.home)?;
+            out.extend_from_slice(&taken.at.get().to_le_bytes());
+            taken.reply.encode(out)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Received::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when the ids are out of order.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut received = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let id = MessageId::new(reader.read()?);
+            if received
+                .last_key_value()
+                .is_some_and(|(before, _)| *before >= id)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let taken = Taken {
+                until: Deadline::decode(reader)?,
+                home: reader.bytes()?.to_vec(),
+                at: Version::new(reader.read()?),
+                reply: Interpreted::decode(reader)?,
+            };
+            let _new = received.insert(id, taken);
+        }
+        Ok(Self(received))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::Received;
+    use crate::across::Deadline;
+    use crate::command::outcall::message::{Delivery, MessageId};
+    use crate::outcome::{Abort, Interpreted};
+    use crate::version::Version;
+
+    #[test]
+    fn messages_taken_split_by_their_calls_and_round_trip() {
+        let mut received = Received::EMPTY;
+        let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
+        received.took(
+            delivery(2),
+            (b"z".to_vec(), Version::new(4)),
+            Interpreted::Failed(b"no".to_vec()),
+        );
+        received.took(
+            delivery(1),
+            (b"a".to_vec(), Version::new(3)),
+            Interpreted::Replied(b"ok".to_vec()),
+        );
+        let mut out = Vec::new();
+        received.encode(&mut out).unwrap();
+        assert_eq!(
+            Received::decode(&mut Reader::new(&out)),
+            Ok(received.clone())
+        );
+        let mut one = Received::EMPTY;
+        one.took(
+            delivery(1),
+            (b"a".to_vec(), Version::new(3)),
+            Interpreted::Replied(b"ok".to_vec()),
+        );
+        let mut single = Vec::new();
+        one.encode(&mut single).unwrap();
+        let entry = &single[4..];
+        let twice = [&2_u32.to_le_bytes(), entry, entry].concat();
+        assert_eq!(
+            Received::decode(&mut Reader::new(&twice)),
+            Err(DecodeError::Invalid),
+            "an id twice"
+        );
+        let mut low = received.clone();
+        // A message whose call begins at the split goes with the keys from it.
+        let mut high = low.split_off(b"z");
+        let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
+        assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
+        assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
+        assert_eq!(
+            high.admit(delivery(2), Deadline::new(9)),
+            Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))))
+        );
+        assert_eq!(
+            high.admit(delivery(2), Deadline::new(10)),
+            Err(Abort::Expired)
+        );
+    }
+}

@@ -72,7 +72,7 @@ pub use call::{Call, Query, Update};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
-pub use outcall::{Answer, Method, Request, Response, Unanswered};
+pub use outcall::{Answer, Message, Method, Reply, Request, Response, Returned, Unanswered};
 pub use place::{Placed, Shared};
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new

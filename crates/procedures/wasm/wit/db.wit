@@ -110,6 +110,38 @@ interface outcalls {
   /// `Idempotency-Key` the shard gives it: a server may get it more than
   /// once.
   send: func(request: request) -> result<_, refusal>;
+
+  /// A call of a procedure of an app of the same namespace, which may
+  /// lie on another shard.
+  record message {
+    /// The app whose procedure takes it.
+    app: string,
+    /// The procedure of that app it calls.
+    procedure: string,
+    /// The prefixes of keys in that app's space the procedure declares.
+    keys: list<list<u8>>,
+    /// The arguments the procedure is given.
+    args: list<list<u8>>,
+    /// The procedure of the same app that takes the reply.
+    handler: string,
+    /// The prefixes of the keys the handler declares.
+    prefixes: list<list<u8>>,
+    /// What the handler is given along with the reply.
+    context: list<u8>,
+  }
+
+  /// Why the host refused to send a message.
+  enum unsent {
+    /// The call may not write, so may not send: it runs as a query.
+    read-only,
+    /// No app may have the name the message gives.
+    misnamed,
+  }
+
+  /// Sends `message` once the call's writes apply. Its procedure runs
+  /// once, if the message reaches it within the hour; the handler is given
+  /// its reply, or why there was none.
+  send-message: func(message: message) -> result<_, unsent>;
 }
 
 /// What a component says of its procedures, so that a reader who asks a
