@@ -214,8 +214,8 @@ impl Procedures {
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
     /// name order, then the settings, as [`Settings`] encodes them,
-    /// `count u32 | (id | sent)*` in id order, and `count u32 | (app |
-    /// grants)*` in name order, the grants length prefixed.
+    /// `count u32 | (id | sent)*` in id order, and `count u32 | grants*` in app
+    /// name order, each as the [`Install::Grants`] that made it.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -245,8 +245,11 @@ impl Procedures {
         let granted = u32::try_from(self.grants.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&granted.to_le_bytes());
         for (app, grants) in &self.grants {
-            app.encode(&mut buffer).map_err(io::Error::other)?;
-            put_bytes(&mut buffer, &grants.to_bytes().map_err(io::Error::other)?)?;
+            let granting = Install::Grants {
+                app: app.clone(),
+                grants: grants.clone(),
+            };
+            granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
         out.write_all(&buffer)
     }
@@ -295,8 +298,13 @@ impl Procedures {
         }
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
-            let app = AppName::decode(reader)?;
-            let granted = Grants::from_bytes(reader.bytes()?)?;
+            let Install::Grants {
+                app,
+                grants: granted,
+            } = Install::decode(reader)?
+            else {
+                return Err(DecodeError::Invalid);
+            };
             let in_order = grants
                 .last_key_value()
                 .is_none_or(|(before, _)| *before < app);

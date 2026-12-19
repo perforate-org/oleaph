@@ -12,7 +12,7 @@
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
 //! grants/<id u32 BE><name> the keys outside its space the app may
-//!                         reach, as `Grants::to_bytes` writes them
+//!                         reach, as text, such as `read:users/ write:orders/`
 //! ```
 //!
 //! A namespace without a `writers` record lets anyone write it, one
@@ -214,8 +214,8 @@ impl Apps {
     /// each namespace that has any, then the namespaces only apps write,
     /// then the fuel and the destinations of each namespace that records
     /// them, then the namespaces indexed for search, then the grants of
-    /// each app granted any, all in order, the destinations as text and
-    /// the grants as their record, length prefixed.
+    /// each app granted any, all in order, the destinations and the
+    /// grants as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -251,7 +251,7 @@ impl Apps {
             put_count(out, apps.len())?;
             for (app, grants) in apps {
                 put_bytes(out, app.as_str().as_bytes())?;
-                put_bytes(out, &grants.to_bytes().map_err(io::Error::other)?)?;
+                put_bytes(out, grants.to_string().as_bytes())?;
             }
         }
         Ok(())
@@ -445,10 +445,7 @@ pub(crate) fn record(
             if *grants == Grants::NONE {
                 txn.delete(grants_key(namespace, app));
             } else {
-                txn.put(
-                    grants_key(namespace, app),
-                    grants.to_bytes().map_err(|_| DecodeError::Invalid)?,
-                );
+                txn.put(grants_key(namespace, app), grants.to_string().into_bytes());
             }
         }
         _ => {}
@@ -517,7 +514,9 @@ fn named_in(key: &[u8], prefix: &[u8]) -> Result<(NamespaceId, AppName), DecodeE
 /// The grants a record holds: some, since an app granted none keeps no
 /// record.
 fn granted(bytes: &[u8]) -> Result<Grants, DecodeError> {
-    Grants::from_bytes(bytes)
+    std::str::from_utf8(bytes)
+        .map_err(|_| DecodeError::Invalid)?
+        .parse()
         .ok()
         .filter(|grants| *grants != Grants::NONE)
         .ok_or(DecodeError::Invalid)
@@ -831,11 +830,7 @@ mod tests {
                 .put(searchable_key(NamespaceId::new(2)), vec![JUDGED])
                 .put(
                     grants_key(NamespaceId::new(3), &shop()),
-                    "write:orders/"
-                        .parse::<Grants>()
-                        .unwrap()
-                        .to_bytes()
-                        .unwrap(),
+                    b"write:orders/".to_vec(),
                 ),
         )
     }

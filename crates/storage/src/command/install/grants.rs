@@ -35,7 +35,7 @@ impl Grant {
     /// The keys that begin with `prefix`, which an app may reach as
     /// `access` says: read them, or write them too.
     #[must_use]
-    pub const fn new(prefix: Vec<u8>, access: Access) -> Self {
+    pub(crate) const fn new(prefix: Vec<u8>, access: Access) -> Self {
         let write = match access {
             Access::Write => Writes::Yes,
             Access::Read => Writes::No,
@@ -101,30 +101,6 @@ impl Grants {
         self.0.iter().any(|grant| {
             grant.holds(prefix) && (access == Access::Read || grant.write == Writes::Yes)
         })
-    }
-
-    /// Its bytes, `count u32 | (tag u8 | prefix)*`: what a record of
-    /// them holds.
-    ///
-    /// # Errors
-    ///
-    /// When there are too many grants to count, or a prefix is too long.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.encode(&mut out)?;
-        Ok(out)
-    }
-
-    /// The grants `bytes` hold, as [`Grants::to_bytes`] wrote them.
-    ///
-    /// # Errors
-    ///
-    /// When they do not decode, or bytes are left over.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let grants = Self::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(grants)
     }
 
     /// Appends `count u32 | (tag u8 | prefix)*`, each prefix length
@@ -232,14 +208,6 @@ mod tests {
         let mut reader = Reader::new(&out);
         assert_eq!(Grants::decode(&mut reader), Ok(grants.clone()));
         assert!(reader.finish().is_ok());
-        assert_eq!(
-            Grants::from_bytes(&grants.to_bytes().unwrap()),
-            Ok(grants.clone())
-        );
-        assert!(
-            Grants::from_bytes(&[out.as_slice(), &[0]].concat()).is_err(),
-            "left over"
-        );
         let mut one = Vec::new();
         Grants::new(["read:a".parse().unwrap()])
             .encode(&mut one)
