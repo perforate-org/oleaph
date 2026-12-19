@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request, Shared};
+use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared};
 
 struct Guest;
 
@@ -44,6 +44,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::ReadOnly) => "read-only",
         Error::Refused(Refusal::NotAnInteger) => "not an integer",
         Error::Refused(Refusal::Overflow) => "overflow",
+        Error::Refused(Refusal::Misnamed) => "misnamed",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -189,6 +190,32 @@ impl Procedures for Guest {
                     .context(b"ctx".to_vec());
                 let mut update = call.update();
                 replied(update.call_out(request).map(|()| b"asked".to_vec()))
+            }
+            // Sends the procedure named by the second argument of the app
+            // named by the first, on the call's prefixes, the rest of the
+            // arguments; its reply goes to `told` with the context `ctx`.
+            "tell" => {
+                let (app, procedure) = (call.text(0)?, call.text(1)?);
+                let message = Message::new(&app, &procedure, "told")
+                    .keys(call.prefixes().to_vec())
+                    .args(call.args().get(2..).unwrap_or_default().to_vec())
+                    .prefixes(call.prefixes().to_vec())
+                    .context(b"ctx".to_vec());
+                let mut update = call.update();
+                replied(update.send_message(message).map(|()| b"sent".to_vec()))
+            }
+            // Takes a reply: writes it, or why there was none, to the
+            // prefix's key.
+            "told" => {
+                let reply = Reply::of(call.args())?;
+                let said = match reply.replied {
+                    Ok(Returned::Replied(bytes)) => [reply.context, b" ok ", bytes].concat(),
+                    Ok(Returned::Failed(bytes)) => [reply.context, b" failed ", bytes].concat(),
+                    Ok(_) => [reply.context, b" other"].concat(),
+                    Err(unanswered) => [reply.context, b" ", format!("{unanswered:?}").as_bytes()].concat(),
+                };
+                let mut update = call.update();
+                replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
             }
             // Takes an answer: writes the status and the body, or why there
             // was none, to the prefix's key.

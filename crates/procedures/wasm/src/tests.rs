@@ -588,3 +588,75 @@ fn what_is_no_component_or_stalls_says_no_cards() {
         ))
     );
 }
+
+#[test]
+fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
+    use oleaph_storage::{AppName, Install, OutcallId, Outcalled};
+    let (shop, cart): (AppName, AppName) = ("shop".parse().unwrap(), "cart".parse().unwrap());
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, version: u64, command: Command| {
+        interpreting();
+        shard
+            .apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    for (version, app) in [(1, &shop), (2, &cart)] {
+        let install = Install::App {
+            app: app.clone(),
+            body: GUEST.to_vec(),
+        };
+        let _installed = command(&mut state, version, Command::Install(install));
+    }
+    let tell = Call::app(
+        shop.clone(),
+        b"tell".to_vec(),
+        vec![b"p".to_vec()],
+        vec![b"cart".to_vec(), b"echo".to_vec(), b"hi".to_vec()],
+    );
+    assert_eq!(
+        command(&mut state, 3, Command::Call(tell)),
+        called(3, b"sent")
+    );
+    let sent: Vec<_> = state
+        .outbox()
+        .map(|(id, sent)| (id, sent.clone()))
+        .collect();
+    let [(id, sent)] = sent.as_slice() else {
+        panic!("one message: {sent:?}");
+    };
+    assert_eq!(*id, OutcallId::new(Version::new(3), 0));
+    let message = sent.outcall().message().expect("a message to an app");
+    assert_eq!(message.app(), &cart);
+    let delivered = Call::delivered(message).expect("stamped as it was kept");
+    assert_eq!(delivered.app_name(), Some(&cart));
+    assert_eq!(
+        command(&mut state, 4, Command::Call(delivered.clone())),
+        called(4, b"hi"),
+        "the procedure of the other app runs"
+    );
+    assert_eq!(
+        command(&mut state, 5, Command::Call(delivered)),
+        called(4, b"hi"),
+        "delivered twice, it ran once"
+    );
+    let reply = Outcalled::replied(*id, Ok(Interpreted::Replied(b"hi".to_vec())));
+    assert_eq!(
+        command(&mut state, 6, Command::Outcalled(reply)),
+        called(6, b"ctx ok hi"),
+        "the sender's handler takes the reply"
+    );
+    assert_eq!(
+        state.get(b"app/shop/p").unwrap().as_deref(),
+        Some(&b"ctx ok hi"[..])
+    );
+    let misnamed = Call::app(
+        shop,
+        b"tell".to_vec(),
+        vec![b"p".to_vec()],
+        vec![b"Not An App".to_vec(), b"echo".to_vec()],
+    );
+    assert_eq!(
+        command(&mut state, 7, Command::Call(misnamed)),
+        called(7, b"refused: misnamed")
+    );
+}

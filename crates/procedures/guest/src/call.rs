@@ -6,7 +6,7 @@ use oleaph_data::{Counter, Value};
 
 use crate::__bindings::oleaph::db::{clock, outcalls};
 use crate::error::{Error, Failed, Refusal};
-use crate::outcall::Request;
+use crate::outcall::{Message, Request};
 use crate::place::Placed;
 
 /// The entries a range of a map reads: its keys and values, in key order.
@@ -224,6 +224,22 @@ impl Update<'_> {
     /// When the call may not write.
     pub fn call_out(&mut self, request: Request) -> Result<(), Error> {
         outcalls::send(&request.into_inner()).map_err(|_read_only| Refusal::ReadOnly)?;
+        Ok(())
+    }
+
+    /// Sends `message` once the call's writes apply: the procedure it
+    /// calls runs once, if the message reaches it within the hour, and
+    /// its reply comes later, as a call of the handler it names.
+    ///
+    /// # Errors
+    ///
+    /// When the call may not write, or the message names no app that may
+    /// be.
+    pub fn send_message(&mut self, message: Message) -> Result<(), Error> {
+        outcalls::send_message(&message.into_inner()).map_err(|unsent| match unsent {
+            outcalls::Unsent::ReadOnly => Refusal::ReadOnly,
+            outcalls::Unsent::Misnamed => Refusal::Misnamed,
+        })?;
         Ok(())
     }
 }
