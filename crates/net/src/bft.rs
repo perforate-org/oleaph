@@ -118,12 +118,17 @@ impl Wiring {
     #[must_use]
     pub fn start(
         self,
-        member: Member,
+        mut member: Member,
         peers: BTreeMap<NodeId, Peer>,
         pace: Pace,
     ) -> Arc<BftReplica> {
         let runtime = self.runtime.clone();
         let replica = Arc::new_cyclic(|replica| {
+            // The member applies its heights on a thread of its own,
+            // while the consensus goes on; or, if that thread does not
+            // start, each as the consensus commits it.
+            let applied = collector(Weak::clone(replica), self.runtime.clone());
+            let _apart = member.apart(applied);
             let wire = Wire {
                 node: member.node(),
                 shard: self.shard,
@@ -141,21 +146,17 @@ impl Wiring {
             oleaph_bft::dag::Replica::start(member, peers, pace, wire)
         });
         drop(runtime.spawn(beat(Arc::downgrade(&replica), pace.rank())));
-        // The tree over the state grows beside the consensus, which
-        // learns of each height's root once it grew. The replica may
-        // wait for the tree as the tree's thread tells it, so it is
-        // told on another thread. Without a thread of its own, the
-        // tree grows in the consensus's.
-        let grown = Arc::downgrade(&replica);
-        let _inline = replica.grow_apart(move || {
-            let replica = Weak::clone(&grown);
-            drop(runtime.spawn_blocking(move || {
-                if let Some(replica) = replica.upgrade() {
-                    replica.grew();
-                }
-            }));
-        });
         replica
+    }
+}
+
+/// What has `replica` learn of the heights its member applied apart,
+/// on a thread of `runtime`'s for blocking work.
+fn collector(replica: Weak<BftReplica>, runtime: Handle) -> impl Fn() + Send + 'static {
+    move || {
+        if let Some(replica) = replica.upgrade() {
+            drop(runtime.spawn_blocking(move || replica.collect()));
+        }
     }
 }
 

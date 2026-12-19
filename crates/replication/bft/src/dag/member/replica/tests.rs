@@ -316,9 +316,8 @@ impl Cluster {
 
     /// What the replica `node` holds at `key`.
     fn read(&self, node: u64, key: &str) -> Option<Vec<u8>> {
-        let ledger = &self.replica(node).inner.lock().member;
-        let kv = ledger.ledger().kv();
-        kv.get(key.as_bytes()).unwrap().map(|value| value.to_vec())
+        let read = |kv: &KvState| kv.get(key.as_bytes()).unwrap().map(|value| value.to_vec());
+        self.replica(node).inner.lock().member.read(read)
     }
 }
 
@@ -703,7 +702,11 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let stranger = Rejection::Stranger(NodeId::new(5));
     assert_eq!(fifth.endorse(&next), Err(stranger));
     let split = division(b"m");
-    let divided = fifth.inner.lock().member.consent().divide(&split);
+    let divided = fifth
+        .inner
+        .lock()
+        .member
+        .consent(|consent| consent.divide(&split));
     assert_eq!(divided, Err(stranger));
     drop((fifth, first));
     // A member that starts again in the epoch holds none either.

@@ -18,7 +18,6 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
 use super::annals::Annals;
-use super::arborist::{Arborist, Grown};
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -170,9 +169,9 @@ pub struct Ledger {
     receipts: Receipts,
     /// The imports open into the shard, and what they staged.
     imports: Imports,
-    /// Grows the tree over the keys and receipts, which names the state
-    /// after every block.
-    arborist: Arborist,
+    /// The tree over the keys and receipts, which names the state after
+    /// every block.
+    tree: StateTree,
     /// How many blocks it applied.
     height: Height,
     interval: Interval,
@@ -230,11 +229,7 @@ impl Ledger {
     #[must_use]
     pub fn new(state: ShardState) -> Self {
         Self {
-            arborist: Arborist::new(StateTree::of(
-                state.kv(),
-                &Receipts::new(),
-                &Imports::default(),
-            )),
+            tree: StateTree::of(state.kv(), &Receipts::new(), &Imports::default()),
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
@@ -357,7 +352,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
-            arborist: Arborist::new(StateTree::of(state.kv(), &receipts, &imports)),
+            tree: StateTree::of(state.kv(), &receipts, &imports),
             state,
             receipts,
             imports,
@@ -414,9 +409,12 @@ impl Ledger {
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect();
-        let growth =
-            mem::take(&mut self.touched).gather(self.state.kv(), (&self.receipts, &self.imports));
-        self.arborist.grow(self.height, self.summary(), growth);
+        self.tree.update(
+            mem::take(&mut self.touched),
+            self.state.kv(),
+            (&self.receipts, &self.imports),
+        );
+        self.tree.seal(self.height, self.summary());
         settled
     }
 
@@ -439,10 +437,16 @@ impl Ledger {
 
     /// Whether a checkpoint falls at the height it reached.
     pub(crate) fn falls(&self) -> bool {
-        let first = Height::ZERO.next() == Some(self.height);
+        self.falls_at(self.height)
+    }
+
+    /// Whether a checkpoint falls at `height`, once it reaches it from
+    /// where it started.
+    pub(crate) fn falls_at(&self, height: Height) -> bool {
+        let first = Height::ZERO.next() == Some(height);
         match self.origin {
-            Origin::Parted => first || self.interval.at(self.height),
-            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
+            Origin::Parted => first || self.interval.at(height),
+            Origin::Chartered | Origin::Awaited => self.interval.at(height),
         }
     }
 
@@ -502,8 +506,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
-        self.arborist
-            .replace(StateTree::of(shard.kv(), &receipts, &imports));
+        self.tree = StateTree::of(shard.kv(), &receipts, &imports);
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
@@ -518,7 +521,7 @@ impl Ledger {
     /// members sign after each block.
     #[must_use]
     pub fn attested(&self) -> Digest {
-        self.arborist.tree().attested(&self.summary())
+        self.tree.attested(&self.summary())
     }
 
     /// What [`Ledger::attested`] says of the shard besides its keys
@@ -526,27 +529,7 @@ impl Ledger {
     /// kept last before the ledger's height.
     #[must_use]
     pub fn outline(&self) -> Outline {
-        self.arborist.tree().outline(self.summary())
-    }
-
-    /// Grows the tree over the state from now on in a thread of its own,
-    /// named `name`, which calls `grew` each time a height's tree grew:
-    /// the ledger goes on to the next height meanwhile, and what reads
-    /// the tree waits for it.
-    ///
-    /// # Errors
-    ///
-    /// When the thread cannot be started.
-    pub fn grow_apart(&mut self, name: String, grew: impl Fn() + Send + 'static) -> io::Result<()> {
-        self.arborist.apart(name, grew)
-    }
-
-    /// What the trees of the heights that grew since it was asked last
-    /// say of the state, in order: at once after each height, unless the
-    /// tree grows apart.
-    #[must_use]
-    pub fn grown(&self) -> Vec<Grown> {
-        self.arborist.grown()
+        self.tree.outline(self.summary())
     }
 
     /// The attested root of a tree made afresh from what it holds, which
@@ -600,8 +583,7 @@ impl Ledger {
     /// [`Ledger::attested`].
     #[must_use]
     pub fn prove_keys_at(&self, span: &Span, at: Version) -> Proof {
-        self.arborist
-            .tree()
+        self.tree
             .prove_keys(self.summary(), self.state.kv(), span, at)
     }
 
@@ -609,18 +591,14 @@ impl Ledger {
     /// [`Ledger::attested`].
     #[must_use]
     pub fn prove_receipt(&self, id: IngressId) -> Proof {
-        self.arborist
-            .tree()
-            .prove_receipt(self.summary(), &self.receipts, id)
+        self.tree.prove_receipt(self.summary(), &self.receipts, id)
     }
 
     /// A proof of where the transaction across shards `id` stands,
     /// against [`Ledger::attested`].
     #[must_use]
     pub fn prove_txn(&self, id: TxnId) -> Proof {
-        self.arborist
-            .tree()
-            .prove_txn(self.summary(), self.state.kv(), id)
+        self.tree.prove_txn(self.summary(), self.state.kv(), id)
     }
 
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
@@ -654,19 +632,13 @@ impl Ledger {
         }
         let kv = self.state.kv();
         match claim {
-            Claim::Keys(span) => self.arborist.tree().prove_keys_back(height, kv, span, None),
-            Claim::KeysAt(span, at) => {
-                self.arborist
-                    .tree()
-                    .prove_keys_back(height, kv, span, Some(*at))
-            }
+            Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None),
+            Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at)),
             Claim::State => {
                 let start = self.shard().span().start();
                 let first = Span::new(start, End::Before([start, &[0]].concat()));
                 let span = first.unwrap_or(Span::FULL);
-                self.arborist
-                    .tree()
-                    .prove_keys_back(height, kv, &span, None)
+                self.tree.prove_keys_back(height, kv, &span, None)
             }
             Claim::Receipt(_) | Claim::Txn(_) => None,
         }
@@ -1627,6 +1599,8 @@ mod tests {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         assert!(!ledger.falls(), "nothing decided");
+        let ahead = [1, 2, 3, 4].map(|at| ledger.falls_at(Height::new(at)));
+        assert_eq!(ahead, [false, true, false, true], "known ahead");
         let first = Tick::untimed(vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
         assert_eq!(ledger.height(), Height::new(1), "one block");
@@ -1769,7 +1743,7 @@ mod tests {
                 let block = Tick::at(Time::new(time), commands);
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
-                    ledger.arborist.tree().attested(&ledger.summary()),
+                    ledger.tree.attested(&ledger.summary()),
                     StateTree::of(ledger.kv(), &ledger.receipts, &ledger.imports).attested(&ledger.summary())
                 );
             }

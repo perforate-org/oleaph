@@ -118,6 +118,14 @@ impl Order {
         }
     }
 
+    /// Whether `bytes` claim to be a change of the committee, by their
+    /// tag alone: what a height that holds one needs is handed along
+    /// before anyone decodes it.
+    #[must_use]
+    pub(crate) fn names_change(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&CHANGE)
+    }
+
     /// The order `bytes` encode.
     ///
     /// # Errors
@@ -839,6 +847,9 @@ mod orders {
             Ok(change.clone()),
             "change"
         );
+        assert!(Order::names_change(&change.encode()), "named by its tag");
+        assert!(!Order::names_change(&[0, 1]), "a command's tag");
+        assert!(!Order::names_change(&[]), "nothing");
         let mut longer = change.encode();
         longer.push(0);
         assert_eq!(

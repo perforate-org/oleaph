@@ -8,7 +8,6 @@ pub(crate) use self::receipts::Receipts;
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
 
 pub use self::annals::Annals;
-pub use self::arborist::Grown;
 pub(crate) use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
@@ -24,7 +23,6 @@ pub(crate) use self::states::{Depot, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
-mod arborist;
 mod catchup;
 mod certified;
 mod feeds;

@@ -63,6 +63,10 @@ type SimReplica = oleaph_bft::dag::Replica<Wire>;
 /// past a message there and its answer back.
 const BEAT: Duration = Duration::from_millis(100);
 
+/// How often a member applies the heights it committed since it last
+/// did.
+const APPLYING: Duration = Duration::from_millis(5);
+
 /// How long a member waits for the leaders of a round the first time.
 const PACE: Pace = Pace::new(Duration::from_secs(1));
 
@@ -521,8 +525,11 @@ fn start(
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
+    let mut member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
         .map_err(io::Error::other)?;
+    // It applies its heights apart from the consensus, as a node does,
+    // a while after it commits them.
+    member.defer();
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),
@@ -530,6 +537,16 @@ fn start(
         };
         oleaph_bft::dag::Replica::start(member, peers.clone(), PACE, wire)
     });
+    let applying = Arc::downgrade(&replica);
+    drop(SimRuntime::spawn(async move {
+        loop {
+            SimRuntime::sleep(APPLYING).await;
+            match applying.upgrade() {
+                Some(held) => held.collect(),
+                None => return,
+            }
+        }
+    }));
     let beating = Arc::downgrade(&replica);
     drop(SimRuntime::spawn(async move {
         loop {

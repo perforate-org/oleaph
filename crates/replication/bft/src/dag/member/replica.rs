@@ -7,7 +7,6 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
@@ -87,7 +86,7 @@ fn refused(rejection: Rejection) -> Error {
 }
 
 /// The failure an order that does not encode is.
-fn unwritten(error: io::Error) -> Error {
+fn unwritten(error: std::io::Error) -> Error {
     Error::Failed(error.into())
 }
 
@@ -316,33 +315,19 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// Grows the tree over the ledger's state in a thread of its own,
-    /// which calls `grew` each time a height's tree grew: `grew` is to
-    /// call [`Replica::grew`], but not before it returns, as the replica
-    /// may wait for the tree meanwhile.
-    ///
-    /// # Errors
-    ///
-    /// When the thread cannot be started: the replica grows the tree in
-    /// its own thread then.
-    pub fn grow_apart(&self, grew: impl Fn() + Send + 'static) -> io::Result<()> {
-        let inner = &mut self.inner.lock();
-        let name = format!("oleaph-tree-{}", inner.member.shard().id().get());
-        inner.member.grow_apart(name, grew)
-    }
-
-    /// Tells the consensus what the tree over the ledger's state says of
-    /// the heights that grew apart since.
-    pub fn grew(&self) {
-        let inner = &mut self.inner.lock();
-        self.handle(inner, Told::Grew);
-    }
-
     /// Waits for the leaders of `round` no longer.
     pub fn expire(&self, round: Round) {
         let inner = &mut self.inner.lock();
         inner.timed = inner.timed.filter(|timed| timed.round().ne(&round));
         self.handle(inner, Told::Expired(round));
+    }
+
+    /// Learns what became of the heights the member applied apart from
+    /// the consensus since it last learned of them
+    /// ([`Member::apart`]).
+    pub fn collect(&self) {
+        let inner = &mut self.inner.lock();
+        self.handle(inner, Told::Applied);
     }
 
     /// Asks again for what did not come, and tells the others what the
@@ -438,7 +423,10 @@ impl<H: Host> Replica<H> {
     ///
     /// As [`Consent::endorse`](crate::dag::Consent::endorse).
     pub fn endorse(&self, change: &Change) -> std::result::Result<Endorsement, Rejection> {
-        self.inner.lock().member.consent().endorse(change)
+        self.inner
+            .lock()
+            .member
+            .consent(|consent| consent.endorse(change))
     }
 
     /// Whether the heights this replica applied in its epoch hold its
@@ -446,7 +434,10 @@ impl<H: Host> Replica<H> {
     /// latest.
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
-        self.inner.lock().member.consent().seconded(change)
+        self.inner
+            .lock()
+            .member
+            .consent(|consent| consent.seconded(change))
     }
 
     /// Endorses `change` through the shard's blocks, and waits until a
@@ -469,7 +460,10 @@ impl<H: Host> Replica<H> {
     /// its latest of a split.
     #[must_use]
     pub fn divides(&self, division: &Division) -> bool {
-        self.inner.lock().member.consent().divides(division)
+        self.inner
+            .lock()
+            .member
+            .consent(|consent| consent.divides(division))
     }
 
     /// The split a quorum of the committee endorsed through
@@ -479,7 +473,7 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn divided(&self) -> Option<(Division, Signatures)> {
         let member = &self.inner.lock().member;
-        member.consent().divided(&member.shard())
+        member.consent(|consent| consent.divided(&member.shard()))
     }
 
     /// The split of the shard to endorse, as this replica applied it,
@@ -493,7 +487,7 @@ impl<H: Host> Replica<H> {
         let at = member.split_point(ceiling)?;
         let shard = member.shard();
         let ours = || Division::new(shard.id(), shard.epoch(), at);
-        Some(member.consent().division(&shard).unwrap_or_else(ours))
+        Some(member.consent(|consent| consent.division(&shard).unwrap_or_else(ours)))
     }
 
     /// Endorses `division` through the shard's blocks, and waits until
@@ -505,7 +499,11 @@ impl<H: Host> Replica<H> {
     /// As [`Consent::divide`](crate::dag::Consent::divide), or
     /// [`Replica::offer`].
     pub async fn divide(&self, division: Division) -> Result<()> {
-        let endorsed = self.inner.lock().member.consent().divide(&division);
+        let endorsed = self
+            .inner
+            .lock()
+            .member
+            .consent(|consent| consent.divide(&division));
         let endorsement = endorsed.map_err(refused)?;
         self.endorsed(&Order::Divide(division, endorsement)).await
     }
@@ -532,7 +530,11 @@ impl<H: Host> Replica<H> {
     /// When the committee cannot make the change, or committed another
     /// first, or as [`Replica::offer`].
     pub async fn change(&self, change: ChangeCertificate) -> Result<Epoch> {
-        let admitted = self.inner.lock().member.consent().admits(&change);
+        let admitted = self
+            .inner
+            .lock()
+            .member
+            .consent(|consent| consent.admits(&change));
         admitted.map_err(refused)?;
         let settled = self.submit(&Order::Change(change)).await?;
         if let Settled::Change(epoch) = settled {
@@ -624,7 +626,10 @@ impl<H: Host> Replica<H> {
         &self,
         statement: impl FnOnce(Domain) -> Vec<u8>,
     ) -> std::result::Result<(NodeId, Signature), Rejection> {
-        self.inner.lock().member.consent().countersign(statement)
+        self.inner
+            .lock()
+            .member
+            .consent(|consent| consent.countersign(statement))
     }
 
     /// Submits `certificate`, an amendment to the shard's terms, and
@@ -635,7 +640,11 @@ impl<H: Host> Replica<H> {
     /// When the committee did not sign it, or it amends other terms, or
     /// as [`Replica::offer`].
     pub async fn amend(&self, certificate: AmendmentCertificate) -> Result<u64> {
-        let signed = self.inner.lock().member.consent().amends(&certificate);
+        let signed = self
+            .inner
+            .lock()
+            .member
+            .consent(|consent| consent.amends(&certificate));
         signed.map_err(refused)?;
         let order = certificate.order().map_err(unwritten)?;
         let settled = self.submit(&order).await?;
