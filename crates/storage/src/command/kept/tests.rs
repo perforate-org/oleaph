@@ -141,7 +141,7 @@ fn a_shard_burns_the_fuel_installed_last() {
         Vec::new(),
         Vec::new(),
     );
-    let (_, kept) = procedures.resolve(&call).unwrap();
+    let kept = procedures.resolve(&call).unwrap();
     assert_eq!((kept.fuel(), kept.body()), (Fuel::new(7), None));
 }
 
@@ -175,9 +175,13 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         Ok(procedures.clone())
     );
     let mut low = procedures.clone();
-    let high = low.split_off(b"m");
+    let high = low.split_off(b"app/shop/m");
     let awaited = |half: &Procedures| half.outbox().map(|(id, _)| id).collect::<Vec<_>>();
-    assert_eq!(awaited(&low), [first, third], "below the split, or no keys");
+    assert_eq!(
+        awaited(&low),
+        [first, third],
+        "below the split, or the space of an app below it"
+    );
     assert_eq!(awaited(&high), [second]);
     let taken = procedures.answered(second).unwrap();
     assert_eq!(taken.app().as_str(), "shop");

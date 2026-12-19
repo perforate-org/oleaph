@@ -10,6 +10,10 @@
 //! POST /<namespace>/<app>/<procedure>?key=<prefix>&arg=<argument>
 //! ```
 //!
+//! The prefixes are named from the app's space, `app/<app>/`, as its
+//! procedures name keys; a request that names none lets the call touch the
+//! whole space.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text

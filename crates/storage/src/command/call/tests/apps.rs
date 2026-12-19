@@ -28,6 +28,11 @@ fn of_shop() -> Call {
     )
 }
 
+/// The key of the name `name` in the space of `shop`.
+fn in_shop(name: &[u8]) -> Vec<u8> {
+    [b"app/shop/".as_slice(), &group::key(name, b"")].concat()
+}
+
 fn install(state: &mut KvState, version: u64, install: Install) -> Outcome {
     state
         .apply(Version::new(version), Command::Install(install))
@@ -83,8 +88,9 @@ fn an_app_runs_the_version_installed_as_it_applies() {
         "the new one"
     );
     assert_eq!(
-        state.get(&group::key(b"n", b"")).unwrap().as_deref(),
-        Some(b"v".as_slice())
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
+        Some(b"v".as_slice()),
+        "in the app's space"
     );
     let _gone = install(&mut state, 6, Install::Removal(shop()));
     assert_eq!(
@@ -185,9 +191,9 @@ fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
     );
     assert_eq!(apply(&mut state, 11, of_shop()), called(11, ""));
     assert_eq!(
-        state.get(&key).unwrap().as_deref(),
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
         Some(b"v".as_slice()),
-        "the app wrote"
+        "the app wrote its space"
     );
     let _open = install(&mut state, 12, Install::Writers(Writers::Anyone));
     assert!(matches!(
@@ -220,5 +226,59 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
             [(&shop(), Digest::of(b"echo"))]
         );
         assert_eq!(kept.writers(), Writers::Apps);
+    }
+}
+
+#[test]
+fn only_its_app_writes_an_apps_space_while_it_is_installed() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("set n v"));
+    let (key, beside) = (in_shop(b"n"), b"app/shopping/n".to_vec());
+    let writing = |written: &[u8]| {
+        [
+            Command::Kv(WriteBatch::new().put(written.to_vec(), b"x".to_vec())),
+            Command::Txn(Transaction::new(
+                Version::new(1),
+                ReadSet::default(),
+                WriteBatch::new().put(written.to_vec(), b"x".to_vec()),
+            )),
+            Command::Script(Script::new().then(Op::Put {
+                key: written.to_vec(),
+                value: b"x".to_vec(),
+                when: When::Always,
+                lives: Lives::AsBefore,
+            })),
+        ]
+    };
+    for (at, refused) in (2..).zip(writing(&key)) {
+        assert_eq!(
+            command(&mut state, at, refused.clone()),
+            Outcome::Aborted(Abort::Guarded),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(state.get(&key).unwrap(), None, "nothing written");
+    for (at, open) in (5..).zip(writing(&beside)) {
+        assert!(
+            !matches!(command(&mut state, at, open), Outcome::Aborted(_)),
+            "another app's space, which no app installed keeps"
+        );
+    }
+    let whole = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
+    assert_eq!(whole.space(), Some(b"app/shop/".to_vec()));
+    assert!(whole.declares(&key) && !whole.declares(&beside));
+    assert_eq!(
+        apply(&mut state, 8, whole),
+        called(8, ""),
+        "the whole space"
+    );
+    assert_eq!(state.get(&key).unwrap().as_deref(), Some(b"v".as_slice()));
+    let _gone = install(&mut state, 9, Install::Removal(shop()));
+    for (at, open) in (10..).zip(writing(&key)) {
+        assert!(
+            !matches!(command(&mut state, at, open), Outcome::Aborted(_)),
+            "no app keeps it once removed"
+        );
     }
 }

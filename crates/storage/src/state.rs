@@ -13,7 +13,6 @@ use oleaph_tree::{Checkpoints, TreeError};
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::install::Writers;
 use crate::command::kept::Procedures;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
@@ -302,12 +301,7 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        if self.procedures.writers() == Writers::Apps
-            && matches!(
-                command,
-                Command::Kv(_) | Command::Txn(_) | Command::Prepare(_)
-            )
-        {
+        if self.guards(&command) {
             return Ok(Outcome::Aborted(Abort::Guarded));
         }
         let writes = match command {
