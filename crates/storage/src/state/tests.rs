@@ -573,7 +573,7 @@ impl Model {
         for (key, value) in writes {
             let wrote = match value {
                 Some(value) => {
-                    drop(state.insert(*key, *value));
+                    let _old = state.insert(*key, *value);
                     true
                 }
                 None => state.remove(key).is_some(),
