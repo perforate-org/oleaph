@@ -247,6 +247,36 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
     assert_eq!(shards.calls.lock().len(), 1, "not tried again");
 }
 
+#[test]
+fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
+    let procedure = oleaph_storage::Call::procedure(
+        oleaph_storage::Digest::of(b"component"),
+        b"p".to_vec(),
+        vec![b"a".to_vec()],
+        Vec::new(),
+    );
+    let halves = shard()
+        .split(&oleaph_shard::Split::new(
+            b"m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .expect("splits");
+    let shards = Scripted::new([
+        Reply::Misrouted(halves.right().clone()),
+        Reply::Applied(Outcome::Called {
+            at: Version::new(5),
+            reply: Interpreted::Replied(b"ok".to_vec()),
+        }),
+    ]);
+    let ran = Direct::new(&shards)
+        .run_call(NamespaceId::DEFAULT, &procedure)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(ran, Ok(Interpreted::Replied(b"ok".to_vec())));
+    assert_eq!(shards.calls.lock().len(), 2, "tried again");
+}
+
 /// Writes `app/shop/a` and `z`, which lie on two shards, and replies `ok`.
 struct Writing;
 
