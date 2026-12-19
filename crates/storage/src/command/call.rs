@@ -89,6 +89,9 @@ pub enum Target {
 pub struct Call {
     target: Target,
     keys: Vec<Vec<u8>>,
+    /// For a call of an app, the prefixes of the keys outside its space it
+    /// declares, as they are: the namespace must grant them to the app.
+    shared: Vec<Vec<u8>>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
     callee: Callee,
@@ -114,6 +117,7 @@ impl Call {
         let mut call = Self {
             target,
             keys,
+            shared: Vec::new(),
             args,
             body: None,
             callee: Callee::Script,
@@ -192,6 +196,25 @@ impl Call {
     pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
         Self::app(app, handler, prefixes, args)
+    }
+
+    /// The call of an app, which also touches the keys outside the app's
+    /// space that begin with one of `prefixes`, named as they are: the
+    /// namespace must grant them to the app ([`Abort::Ungranted`]). A
+    /// call by digest declares no such keys, and is as it was.
+    #[must_use]
+    pub fn with_shared(mut self, prefixes: Vec<Vec<u8>>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.shared = prefixes;
+            self.reach = self.reached();
+        }
+        self
+    }
+
+    /// The prefixes of the keys outside its app's space it declares.
+    #[must_use]
+    pub fn shared(&self) -> &[Vec<u8>] {
+        &self.shared
     }
 
     /// The call of the handler `sent` names, given nothing: where the
@@ -379,6 +402,11 @@ impl Call {
                 None => (group::prefix(declared), End::Before(group::end(declared))),
             })
             .chain(whole)
+            .chain(
+                self.shared
+                    .iter()
+                    .map(|prefix| (prefix.clone(), End::past_prefix(prefix))),
+            )
     }
 
     /// The keys a call of an app names its keys from, its app's space; none
@@ -524,7 +552,8 @@ impl Call {
     }
 
     /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
-    /// its name, then `count u32 | key* | count u32 | arg* | 0`,
+    /// its name, then `count u32 | key* | count u32 | arg*`, then for a
+    /// call of an app `count u32 | shared prefix*`, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -546,6 +575,13 @@ impl Call {
             out.extend_from_slice(&count.to_le_bytes());
             for bytes in list {
                 put_bytes(out, bytes).map_err(Error::too_large)?;
+            }
+        }
+        if matches!(self.target, Target::App(_)) {
+            let count = u32::try_from(self.shared.len()).map_err(|_| Error::BatchTooLarge)?;
+            out.extend_from_slice(&count.to_le_bytes());
+            for prefix in &self.shared {
+                put_bytes(out, prefix).map_err(Error::too_large)?;
             }
         }
         match &self.body {
@@ -587,6 +623,12 @@ impl Call {
             }
         }
         let [keys, args] = lists;
+        let mut shared = Vec::new();
+        if matches!(target, Target::App(_)) {
+            for _ in 0..reader.read::<u32>()? {
+                shared.push(reader.bytes()?.to_vec());
+            }
+        }
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
             WITH_BODY => Some(reader.bytes()?.into()),
@@ -607,6 +649,7 @@ impl Call {
             return Err(DecodeError::Invalid);
         }
         let mut call = Self {
+            shared,
             body,
             callee,
             access,

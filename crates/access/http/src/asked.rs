@@ -113,13 +113,19 @@ impl Asked {
             .and_then(|app| app.parse().ok())
             .ok_or(Unasked::Unnamed)?;
         let procedure = unescaped(procedure).ok_or(Unasked::Unnamed)?;
-        let (prefixes, mut args) = fields(uri.query().unwrap_or_default())?;
+        let Fields {
+            prefixes,
+            shared,
+            mut args,
+        } = fields(uri.query().unwrap_or_default())?;
         if !body.is_empty() {
             args.push(body);
         }
         Ok(Self::Call {
             namespace,
-            call: Call::app(app, procedure, prefixes, args).with_access(access),
+            call: Call::app(app, procedure, prefixes, args)
+                .with_shared(shared)
+                .with_access(access),
         })
     }
 }
@@ -183,8 +189,13 @@ fn form(query: &str) -> impl Iterator<Item = (&str, Result<String, Unasked>)> {
         })
 }
 
-/// The prefixes a query declares and the arguments it gives.
-type Fields = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+/// The prefixes a query declares, within the app's space and outside it,
+/// and the arguments it gives.
+struct Fields {
+    prefixes: Vec<Vec<u8>>,
+    shared: Vec<Vec<u8>>,
+    args: Vec<Vec<u8>>,
+}
 
 /// What a request of `method` may do: a query only reads.
 fn access(method: &Method) -> Result<Access, Unasked> {
@@ -200,17 +211,23 @@ fn access(method: &Method) -> Result<Access, Unasked> {
 /// The prefixes and the arguments `query` gives, each in its order.
 fn fields(query: &str) -> Result<Fields, Unasked> {
     let mut prefixes = Vec::new();
+    let mut shared = Vec::new();
     let mut args = Vec::new();
     for field in query.split('&').filter(|field| !field.is_empty()) {
         let (name, value) = field.split_once('=').unwrap_or((field, ""));
         let value = unescaped(value).ok_or(Unasked::Malformed)?;
         match name {
             "key" => prefixes.push(value),
+            "shared" => shared.push(value),
             "arg" => args.push(value),
             _ => return Err(Unasked::Malformed),
         }
     }
-    Ok((prefixes, args))
+    Ok(Fields {
+        prefixes,
+        shared,
+        args,
+    })
 }
 
 /// `escaped` percent-decoded, as UTF-8.
@@ -285,6 +302,15 @@ mod tests {
         );
         let bare = asked(&Method::DELETE, "/games/shop/buy", b"");
         assert_eq!(bare, Ok(called("games", shop(&[], &[]))), "no query");
+        let shared = asked(&Method::POST, "/games/shop/buy?shared=users%2F&key=a", b"");
+        assert_eq!(
+            shared,
+            Ok(called(
+                "games",
+                shop(&[b"a"], &[]).with_shared(vec![b"users/".to_vec()])
+            )),
+            "keys outside the app's space"
+        );
     }
 
     #[test]

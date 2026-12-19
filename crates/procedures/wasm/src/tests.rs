@@ -161,6 +161,61 @@ fn an_app_names_its_keys_from_its_space_and_reaches_all_of_it_by_default() {
 }
 
 #[test]
+fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
+    use oleaph_storage::{Abort, AppName, Grants, WriteBatch};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |held: &mut KvState, version: u64, command: Command| {
+        interpreting();
+        held.apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, 1, Command::Install(install));
+    let user = WriteBatch::new().put(b"users/1".to_vec(), b"ada".to_vec());
+    let _user = command(&mut state, 2, Command::Kv(user));
+    let share = || {
+        Call::app(shop.clone(), b"share".to_vec(), Vec::new(), Vec::new())
+            .with_shared(vec![b"users/".to_vec()])
+    };
+    assert_eq!(
+        command(&mut state, 3, Command::Call(share())),
+        Outcome::Aborted(Abort::Ungranted),
+        "not granted"
+    );
+    let grants = "write:users/".parse::<Grants>().unwrap();
+    let _granted = command(
+        &mut state,
+        4,
+        Command::Install(Install::Grants {
+            app: shop.clone(),
+            grants,
+        }),
+    );
+    assert_eq!(apply(&mut state, 5, share()), called(5, b"ada"));
+    assert_eq!(
+        state.get(b"users/2").unwrap().as_deref(),
+        Some(&b"ada"[..]),
+        "as it is, outside the space"
+    );
+    let undeclared = Call::app(shop, b"share".to_vec(), Vec::new(), Vec::new());
+    assert_eq!(
+        apply(&mut state, 6, undeclared),
+        called(6, b"refused: undeclared"),
+        "granted, but not declared"
+    );
+    let by_digest = call("share", &[""], &[]);
+    assert_eq!(
+        apply(&mut state, 7, by_digest),
+        called(7, b"refused: undeclared"),
+        "a call by digest has no space to be outside of"
+    );
+}
+
+#[test]
 fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
     assert_eq!(

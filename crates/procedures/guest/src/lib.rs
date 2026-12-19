@@ -47,6 +47,7 @@ mod call;
 mod card;
 mod error;
 mod outcall;
+mod place;
 
 #[doc(hidden)]
 #[expect(
@@ -72,6 +73,7 @@ pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
 pub use outcall::{Answer, Method, Request, Response, Unanswered};
+pub use place::{Placed, Shared};
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.

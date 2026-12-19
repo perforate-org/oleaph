@@ -37,6 +37,32 @@ interface keys {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
+/// The keys outside an app's space a call of it declares, named as they
+/// are, as of the moment it runs at.
+///
+/// The namespace grants an app such keys: those under a prefix it may
+/// read, or read and write. A call declares the prefixes it reaches, each
+/// within a grant, or it does not run; it writes only where a grant lets
+/// it, or it writes nothing. A call by digest has no space, and reaches
+/// nothing here.
+interface shared {
+  use keys.{refusal};
+
+  /// The value `key` holds, if it lives.
+  get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Sets `key` to `value`: the value it held before.
+  put: func(key: list<u8>, value: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Removes `key`: the value it held.
+  take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
+  /// Adds `by` to the integer `key` holds in decimal, none being zero,
+  /// and writes the sum in decimal: the sum.
+  add: func(key: list<u8>, by: s64) -> result<s64, refusal>;
+  /// The first `limit` keys from `start` up to `end`, or past every key,
+  /// with their values, in order. The range lies within one declared
+  /// prefix's keys.
+  entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+}
+
 /// The shard's clock.
 interface clock {
   /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -142,6 +168,7 @@ interface cards {
 /// but what it writes.
 world procedures {
   import keys;
+  import shared;
   import clock;
   import outcalls;
   use cards.{card};

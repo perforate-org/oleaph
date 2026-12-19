@@ -25,9 +25,13 @@ type Served<T> = Result<Result<T, Refusal>, Unread>;
 pub(crate) fn get(
     session: &mut Calling<'_, '_>,
     call: &Call,
+    naming: Naming,
     key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    let key = Space::of(call).rooted(key);
+    let Some(space) = Space::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let key = space.rooted(key);
     if let Err(refusal) = reaches(call, &key, Reach::Read) {
         return Ok(Err(refusal));
     }
@@ -38,11 +42,15 @@ pub(crate) fn get(
 pub(crate) fn put(
     session: &mut Calling<'_, '_>,
     call: &Call,
+    naming: Naming,
     key: &[u8],
     value: Vec<u8>,
 ) -> Served<Option<Vec<u8>>> {
+    let Some(space) = Space::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
     let op = Op::Put {
-        key: Space::of(call).rooted(key),
+        key: space.rooted(key),
         value,
         when: When::Always,
         lives: Lives::Ending(Ends::Never),
@@ -54,16 +62,29 @@ pub(crate) fn put(
 pub(crate) fn take(
     session: &mut Calling<'_, '_>,
     call: &Call,
+    naming: Naming,
     key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    let key = Space::of(call).rooted(key);
+    let Some(space) = Space::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let key = space.rooted(key);
     run(session, call, &Op::Take { key }).map(|ran| ran.map(held))
 }
 
 /// Adds `by` to the integer `key` holds: the sum.
-pub(crate) fn add(session: &mut Calling<'_, '_>, call: &Call, key: &[u8], by: i64) -> Served<i64> {
+pub(crate) fn add(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    key: &[u8],
+    by: i64,
+) -> Served<i64> {
+    let Some(space) = Space::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
     let op = Op::Add {
-        key: Space::of(call).rooted(key),
+        key: space.rooted(key),
         by,
         within: Bounds::ANY,
     };
@@ -89,9 +110,12 @@ impl Within {
 pub(crate) fn entries(
     session: &mut Calling<'_, '_>,
     call: &Call,
+    naming: Naming,
     within: &Within,
 ) -> Served<Vec<(Vec<u8>, Vec<u8>)>> {
-    let space = Space::of(call);
+    let Some(space) = Space::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
     let first = space.rooted(&within.start);
     let past = space.end(within.end.as_deref());
     let (start, end) = (Bound::Included(first.as_slice()), past.bound());
@@ -172,12 +196,26 @@ fn run(session: &mut Calling<'_, '_>, call: &Call, op: &Op) -> Served<Answer> {
     Ok(session.run(op)?.map_err(Refusal::from))
 }
 
+/// How a host call names keys: from the call's app's space, as the
+/// `keys` interface does, or as they are, outside it, as `shared` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    Own,
+    Shared,
+}
+
 /// What a call names its keys from: its app's space, or nothing.
 struct Space(Vec<u8>);
 
 impl Space {
-    fn of(call: &Call) -> Self {
-        Self(call.space().unwrap_or_default())
+    /// What `call` names keys from as `naming` says: none for a call by
+    /// digest that names keys outside a space, which it has not.
+    fn of(call: &Call, naming: Naming) -> Option<Self> {
+        match (naming, call.space()) {
+            (Naming::Own, space) => Some(Self(space.unwrap_or_default())),
+            (Naming::Shared, Some(_)) => Some(Self(Vec::new())),
+            (Naming::Shared, None) => None,
+        }
     }
 
     /// The key `key` names from the space.

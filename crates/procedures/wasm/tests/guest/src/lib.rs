@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request};
+use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Method, Procedures, Raw, Refusal, Request, Shared};
 
 struct Guest;
 
@@ -156,6 +156,18 @@ impl Procedures for Guest {
             }
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
+            // Copies the key `users/1` outside the app's space to
+            // `users/2`, and says what it copied.
+            "share" => {
+                let users = raw();
+                let shared = Shared::of(&users);
+                let mut update = call.update();
+                replied((|| {
+                    let copied = update.get(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    update.put(&shared, &Raw::new("users/2"), &copied)?;
+                    Ok(copied)
+                })())
+            }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),
             // A NaN made at run time, as its bits.

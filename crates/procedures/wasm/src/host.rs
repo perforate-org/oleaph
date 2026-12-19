@@ -6,7 +6,7 @@ use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
 use crate::limits::Limits;
 use crate::mailbox::Mailbox;
-use crate::serve::{self, Within};
+use crate::serve::{self, Naming, Within};
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -42,6 +42,46 @@ impl Host {
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
         &mut self.limits
     }
+
+    // What each key interface asks of the session, named as `naming` says.
+    async fn get_as(&self, naming: Naming, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::get(session, call, naming, &key))
+            .await
+    }
+
+    async fn put_as(
+        &self,
+        naming: Naming,
+        key: Vec<u8>,
+        value: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::put(session, call, naming, &key, value))
+            .await
+    }
+
+    async fn take_as(&self, naming: Naming, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::take(session, call, naming, &key))
+            .await
+    }
+
+    async fn add_as(&self, naming: Naming, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::add(session, call, naming, &key, by))
+            .await
+    }
+
+    async fn entries_as(
+        &self,
+        naming: Naming,
+        within: Within,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::entries(session, call, naming, &within))
+            .await
+    }
 }
 
 /// The cards interface holds types alone: it asks the host nothing.
@@ -49,27 +89,19 @@ impl oleaph::db::cards::Host for Host {}
 
 impl oleaph::db::keys::Host for Host {
     async fn get(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
-        self.mailbox
-            .ask(move |session, call| serve::get(session, call, &key))
-            .await
+        self.get_as(Naming::Own, key).await
     }
 
     async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
-        self.mailbox
-            .ask(move |session, call| serve::put(session, call, &key, value))
-            .await
+        self.put_as(Naming::Own, key, value).await
     }
 
     async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
-        self.mailbox
-            .ask(move |session, call| serve::take(session, call, &key))
-            .await
+        self.take_as(Naming::Own, key).await
     }
 
     async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
-        self.mailbox
-            .ask(move |session, call| serve::add(session, call, &key, by))
-            .await
+        self.add_as(Naming::Own, key, by).await
     }
 
     async fn entries(
@@ -78,9 +110,35 @@ impl oleaph::db::keys::Host for Host {
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        let within = Within::new(start, end, limit);
-        self.mailbox
-            .ask(move |session, call| serve::entries(session, call, &within))
+        self.entries_as(Naming::Own, Within::new(start, end, limit))
+            .await
+    }
+}
+
+impl oleaph::db::shared::Host for Host {
+    async fn get(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+        self.get_as(Naming::Shared, key).await
+    }
+
+    async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+        self.put_as(Naming::Shared, key, value).await
+    }
+
+    async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
+        self.take_as(Naming::Shared, key).await
+    }
+
+    async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
+        self.add_as(Naming::Shared, key, by).await
+    }
+
+    async fn entries(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        self.entries_as(Naming::Shared, Within::new(start, end, limit))
             .await
     }
 }

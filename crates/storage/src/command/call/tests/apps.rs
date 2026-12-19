@@ -137,8 +137,9 @@ fn a_call_of_an_app_names_it_and_round_trips() {
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, no body, a script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // No keys, no arguments, no shared prefixes, no body, a script,
+    // which may write.
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)
@@ -211,6 +212,17 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
     let mut state = KvState::default();
     let _installed = install(&mut state, 1, version("echo"));
     let _guarded = install(&mut state, 2, Install::Writers(Writers::Apps));
+    let grants = "read:users/"
+        .parse::<crate::command::install::Grants>()
+        .unwrap();
+    let _granted = install(
+        &mut state,
+        3,
+        Install::Grants {
+            app: shop(),
+            grants: grants.clone(),
+        },
+    );
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
     let decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
@@ -226,6 +238,7 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
             [(&shop(), Digest::of(b"echo"))]
         );
         assert_eq!(kept.writers(), Writers::Apps);
+        assert_eq!(kept.grants().collect::<Vec<_>>(), [(&shop(), &grants)]);
     }
 }
 
@@ -281,4 +294,70 @@ fn only_its_app_writes_an_apps_space_while_it_is_installed() {
             "no app keeps it once removed"
         );
     }
+}
+
+#[test]
+fn an_app_reaches_keys_outside_its_space_only_as_granted() {
+    use crate::command::install::Grants;
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("read users/1\nput users/2 b"));
+    let _user = command(
+        &mut state,
+        2,
+        Command::Kv(WriteBatch::new().put(b"users/1".to_vec(), b"a".to_vec())),
+    );
+    let reading = || {
+        Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
+            .with_shared(vec![b"users/".to_vec()])
+    };
+    assert_eq!(reading().shared(), [b"users/".to_vec()]);
+    assert!(reading().declares(b"users/9") && !reading().declares(b"orders/9"));
+    assert_eq!(
+        apply(&mut state, 3, reading()),
+        Outcome::Aborted(Abort::Ungranted),
+        "declared, not granted"
+    );
+    let grant = |grant: &str| Install::Grants {
+        app: shop(),
+        grants: grant.parse::<Grants>().unwrap(),
+    };
+    let _read = install(&mut state, 4, grant("read:users/"));
+    assert_eq!(
+        apply(&mut state, 5, reading()),
+        Outcome::Aborted(Abort::Ungranted),
+        "read, but written"
+    );
+    assert_eq!(state.get(b"users/2").unwrap(), None);
+    let _write = install(&mut state, 6, grant("write:users/"));
+    assert_eq!(apply(&mut state, 7, reading()), called(7, "a"));
+    assert_eq!(
+        state.get(b"users/2").unwrap().as_deref(),
+        Some(b"b".as_slice())
+    );
+    assert_eq!(state.grants().count(), 1);
+    let _none = install(
+        &mut state,
+        8,
+        Install::Grants {
+            app: shop(),
+            grants: Grants::NONE,
+        },
+    );
+    assert_eq!(state.grants().count(), 0, "no grants, no entry");
+    assert_eq!(
+        apply(&mut state, 9, reading()),
+        Outcome::Aborted(Abort::Ungranted)
+    );
+    let by_digest =
+        Call::new(Digest::of(b"x"), Vec::new(), Vec::new()).with_shared(vec![b"a".to_vec()]);
+    assert!(
+        by_digest.shared().is_empty(),
+        "a call by digest names keys as they are"
+    );
+    let encoded = Command::Call(reading()).encode().unwrap();
+    assert_eq!(
+        Command::decode(encoded.payload()).unwrap(),
+        Command::Call(reading())
+    );
 }

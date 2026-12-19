@@ -9,7 +9,7 @@ use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
-use crate::command::install::{AppName, Fuel, Writers};
+use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Destinations, Searchable};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
@@ -100,6 +100,12 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the digest of its version.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, Digest)> {
         self.procedures.apps()
+    }
+
+    /// The apps granted keys outside their spaces here, each with what it
+    /// may reach.
+    pub fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
+        self.procedures.grants()
     }
 
     /// How much fuel a call may burn here.
@@ -197,6 +203,9 @@ impl<M: Medium> KvStateOn<M> {
         }
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
+        }
+        if self.procedures.oversteps(call, &writes) {
+            return Ok(Outcome::Aborted(Abort::Ungranted));
         }
         // A call of an app writes only its own space: it declares no
         // other key.

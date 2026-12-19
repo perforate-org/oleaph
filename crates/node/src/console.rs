@@ -37,11 +37,14 @@
 //!                          (a hundred million by default); a call that runs out fails and writes nothing
 //! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
+//! grant <name> <app> <grant>…
+//!                          let the app reach keys outside its space: read:<prefix> to read those that begin
+//!                          with <prefix>, write:<prefix> to write them too. `none` for nothing (the default)
 //! searchable <name> text|judged|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
 //! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
-//!                          what its replicas index, and its apps with the digests of their versions
+//!                          what its replicas index, and its apps with the digests of their versions and their grants
 //! protection <name> checksummed
 //!                          have a cft namespace's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -111,7 +114,7 @@ use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    AppName, Destinations, Fuel, Install, KvState, Outcome, Searchable, WriteBatch, Writers,
+    AppName, Destinations, Fuel, Grants, Install, KvState, Outcome, Searchable, WriteBatch, Writers,
 };
 
 use crate::amendment::{AmendmentFile, peer_lines};
@@ -284,7 +287,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | searchable <name> text|judged|none | search <name> <query…> | apps \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -339,6 +342,10 @@ impl Command {
             ["outcalls", name, places @ ..] => Self::Install(
                 name.parse().ok()?,
                 Installation::Destinations(places.join(" ").parse().ok()?),
+            ),
+            ["grant", name, app, grants @ ..] if !grants.is_empty() => Self::Install(
+                name.parse().ok()?,
+                Installation::Grants(app.parse().ok()?, granted(grants)?),
             ),
             ["searchable", name, searchable] => Self::Install(
                 name.parse().ok()?,
@@ -1089,6 +1096,16 @@ pub enum Installation {
     Destinations(Destinations),
     /// Whether the namespace's replicas index its values for search.
     Searchable(Searchable),
+    /// What the app of this name may reach outside its space.
+    Grants(AppName, Grants),
+}
+
+/// The grants `words` name: none for `none`.
+fn granted(words: &[&str]) -> Option<Grants> {
+    match words {
+        ["none"] => Some(Grants::NONE),
+        _ => words.join(" ").parse().ok(),
+    }
 }
 
 /// Has the shards of the namespace `name` install `installation`.
@@ -1111,6 +1128,7 @@ async fn install(
         Installation::Fuel(fuel) => Install::Fuel(fuel),
         Installation::Destinations(destinations) => Install::Destinations(destinations),
         Installation::Searchable(searchable) => Install::Searchable(searchable),
+        Installation::Grants(app, grants) => Install::Grants { app, grants },
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
         Ok(Installing::Installed(_)) => format!(
@@ -1168,9 +1186,15 @@ async fn apps(store: &Store, ask: &Quic) -> String {
             .namespaces()
             .map(|(name, namespace)| {
                 let id = namespace.id();
+                let grants: BTreeMap<&AppName, &Grants> = registry.grants(id).collect();
                 let installed: Vec<String> = registry
                     .apps(id)
-                    .map(|(app, digest)| format!("{app} {}", digest.hex()))
+                    .map(|(app, digest)| {
+                        grants.get(app).map_or_else(
+                            || format!("{app} {}", digest.hex()),
+                            |granted| format!("{app} {} grants {}", digest.hex(), granted),
+                        )
+                    })
                     .collect();
                 std::iter::once(format!(
                     "{name} {} writes {} fuel calls {} searches {}",
@@ -1189,6 +1213,7 @@ async fn apps(store: &Store, ask: &Quic) -> String {
     }
 }
 
+/// `grants`, one after another, as the console names them.
 /// Has the replicas of the namespace `name` keep its writes as
 /// `durability` says.
 async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {
@@ -1399,6 +1424,28 @@ mod tests {
             None,
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_line_grants_an_app_keys_outside_its_space() {
+        let shop = || "shop".parse().unwrap();
+        let name = || "games".parse::<NamespaceName>().unwrap();
+        assert_eq!(
+            Command::parse("grant games shop read:users/ write:orders/"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Grants(shop(), "write:orders/ read:users/".parse().unwrap())
+            ))
+        );
+        assert_eq!(
+            Command::parse("grant games shop none"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Grants(shop(), oleaph_storage::Grants::NONE)
+            ))
+        );
+        assert_eq!(Command::parse("grant games shop users/"), None);
+        assert_eq!(Command::parse("grant games shop"), None);
     }
 
     #[test]

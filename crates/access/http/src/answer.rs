@@ -150,7 +150,7 @@ const fn refused(abort: &Abort) -> StatusCode {
     match abort {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
         Abort::Undeclared(_) => StatusCode::BAD_REQUEST,
-        Abort::Guarded => StatusCode::FORBIDDEN,
+        Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
         Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } => StatusCode::CONFLICT,
         Abort::Uninterpreted | Abort::Misdigested | Abort::Unscripted | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -227,6 +227,7 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
             (Error::Refused(Abort::Guarded), StatusCode::FORBIDDEN),
+            (Error::Refused(Abort::Ungranted), StatusCode::FORBIDDEN),
             (
                 Error::Refused(Abort::Uninterpreted),
                 StatusCode::INTERNAL_SERVER_ERROR,

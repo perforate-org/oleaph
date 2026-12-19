@@ -58,8 +58,8 @@ pub use command::call::{
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
 pub use command::install::{
-    AppName, BadAppName, BadDestination, BadFuel, BadSearchable, BadWriters, Destination,
-    Destinations, Fuel, Install, Searchable, Writers, is_label,
+    AppName, BadAppName, BadDestination, BadFuel, BadGrant, BadSearchable, BadWriters, Destination,
+    Destinations, Fuel, Grant, Grants, Install, Searchable, Writers, is_label,
 };
 pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::{
