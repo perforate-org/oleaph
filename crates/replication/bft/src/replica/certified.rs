@@ -314,6 +314,14 @@ impl Outline {
     }
 }
 
+/// The leaves of the tree a height changed, each label with the content
+/// it holds now, or none if it holds none: what the tree takes to come
+/// up to date, read from the state at that height.
+#[derive(Debug, Default)]
+pub(crate) struct Growth {
+    leaves: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+}
+
 /// The leaves a block's changes reach, as it applies: brought up to date
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -351,6 +359,51 @@ impl Touched {
     /// The leaf of import `id`.
     pub(crate) fn import(&mut self, id: ImportId) {
         let _new = self.imports.insert(id);
+    }
+
+    /// What the leaves it names hold in `kv`, `receipts` and `imports`.
+    pub(crate) fn gather(self, kv: &KvState, (receipts, imports): (&Receipts, &Imports)) -> Growth {
+        let Self {
+            keys,
+            receipts: ids,
+            txns,
+            moments,
+            imports: opened,
+        } = self;
+        let keys = keys.into_iter().map(|key| {
+            let content = kv
+                .versions(&key)
+                .sure()
+                .map(|versions| versions_content(&versions));
+            (key_label(&key), content)
+        });
+        let receipts = ids.into_iter().map(|id| {
+            let content = receipts
+                .get(id)
+                .map(|(expiry, receipt)| receipt_content(expiry, receipt));
+            (receipt_label(id), content)
+        });
+        let txns = txns.into_iter().map(|id| {
+            let content = kv.standing(id).map(|standing| standing_content(&standing));
+            (txn_label(id), content)
+        });
+        let moments = moments.into_iter().map(|version| {
+            (
+                moment_label(version),
+                kv.moment_of(version).map(moment_content),
+            )
+        });
+        let imports = opened
+            .into_iter()
+            .map(|id| (import_label(id), imports.content(id)));
+        Growth {
+            leaves: keys
+                .chain(receipts)
+                .chain(txns)
+                .chain(moments)
+                .chain(imports)
+                .collect(),
+        }
     }
 }
 
@@ -487,49 +540,11 @@ impl StateTree {
         Some(Shown { witness, contents })
     }
 
-    /// Brings every leaf `touched` names up to date with `kv`, `receipts`
-    /// and `imports`, all together: a branch above many of them is hashed
-    /// once.
-    pub(crate) fn update(
-        &mut self,
-        touched: Touched,
-        kv: &KvState,
-        (receipts, imports): (&Receipts, &Imports),
-    ) {
-        let Touched {
-            keys,
-            receipts: ids,
-            txns,
-            moments,
-            imports: opened,
-        } = touched;
+    /// Brings the leaves of `growth` up to date, all together.
+    pub(crate) fn grow(&mut self, growth: Growth) {
         let mut batch = self.tree.batch();
-        for key in keys {
-            let content = kv
-                .versions(&key)
-                .sure()
-                .map(|versions| versions_content(&versions));
-            set(&mut batch, &key_label(&key), content);
-        }
-        for id in ids {
-            let content = receipts
-                .get(id)
-                .map(|(expiry, receipt)| receipt_content(expiry, receipt));
-            set(&mut batch, &receipt_label(id), content);
-        }
-        for id in txns {
-            let content = kv.standing(id).map(|standing| standing_content(&standing));
-            set(&mut batch, &txn_label(id), content);
-        }
-        for version in moments {
-            set(
-                &mut batch,
-                &moment_label(version),
-                kv.moment_of(version).map(moment_content),
-            );
-        }
-        for id in opened {
-            set(&mut batch, &import_label(id), imports.content(id));
+        for (label, content) in growth.leaves {
+            set(&mut batch, &label, content);
         }
     }
 

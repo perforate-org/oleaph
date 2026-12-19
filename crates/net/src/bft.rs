@@ -141,6 +141,20 @@ impl Wiring {
             oleaph_bft::dag::Replica::start(member, peers, pace, wire)
         });
         drop(runtime.spawn(beat(Arc::downgrade(&replica), pace.rank())));
+        // The tree over the state grows beside the consensus, which
+        // learns of each height's root once it grew. The replica may
+        // wait for the tree as the tree's thread tells it, so it is
+        // told on another thread. Without a thread of its own, the
+        // tree grows in the consensus's.
+        let grown = Arc::downgrade(&replica);
+        let _inline = replica.grow_apart(move || {
+            let replica = Weak::clone(&grown);
+            drop(runtime.spawn_blocking(move || {
+                if let Some(replica) = replica.upgrade() {
+                    replica.grew();
+                }
+            }));
+        });
         replica
     }
 }

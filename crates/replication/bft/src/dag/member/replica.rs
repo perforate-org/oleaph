@@ -7,6 +7,7 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
@@ -86,7 +87,7 @@ fn refused(rejection: Rejection) -> Error {
 }
 
 /// The failure an order that does not encode is.
-fn unwritten(error: std::io::Error) -> Error {
+fn unwritten(error: io::Error) -> Error {
     Error::Failed(error.into())
 }
 
@@ -313,6 +314,28 @@ impl<H: Host> Replica<H> {
         for (from, message) in messages {
             self.handle(inner, Told::Heard(from, message));
         }
+    }
+
+    /// Grows the tree over the ledger's state in a thread of its own,
+    /// which calls `grew` each time a height's tree grew: `grew` is to
+    /// call [`Replica::grew`], but not before it returns, as the replica
+    /// may wait for the tree meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started: the replica grows the tree in
+    /// its own thread then.
+    pub fn grow_apart(&self, grew: impl Fn() + Send + 'static) -> io::Result<()> {
+        let inner = &mut self.inner.lock();
+        let name = format!("oleaph-tree-{}", inner.member.shard().id().get());
+        inner.member.grow_apart(name, grew)
+    }
+
+    /// Tells the consensus what the tree over the ledger's state says of
+    /// the heights that grew apart since.
+    pub fn grew(&self) {
+        let inner = &mut self.inner.lock();
+        self.handle(inner, Told::Grew);
     }
 
     /// Waits for the leaders of `round` no longer.

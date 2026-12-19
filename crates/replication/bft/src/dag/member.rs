@@ -84,6 +84,9 @@ pub enum Told {
     Submitted(Command),
     /// A client gives it commands too long to travel with a block.
     Consigned(Parcel),
+    /// The tree over its ledger's state grew, apart from it, for a
+    /// height it applied.
+    Grew,
 }
 
 /// A command a height ran, and what became of it.
@@ -184,6 +187,11 @@ pub struct Member {
     /// The ledger it applied that every member says it applied, at
     /// whatever height each is: none since it started with a ledger.
     pinned: Applied,
+    /// The heights it is to pin once their trees grew.
+    pinning: BTreeSet<Height>,
+    /// The last height whose tree grew, with the attested root there:
+    /// the ledger it says it applied.
+    grown: Applied,
     /// How long an answer takes to come at most, as far as it knows.
     beat: Duration,
     /// Which of the others it asks next for what any of them holds.
@@ -277,6 +285,8 @@ impl Member {
             reach,
             waits: Waits::default(),
             pinned: Applied::NONE,
+            pinning: BTreeSet::new(),
+            grown: said,
             beat,
             turn: 0,
             due: due.into_iter().collect(),
@@ -290,6 +300,17 @@ impl Member {
             tracks: Tracks::default(),
             config,
         })
+    }
+
+    /// Grows the tree over its ledger's state in a thread of its own,
+    /// named `name`, which calls `grew` each time a height's tree grew:
+    /// the member is then to be told [`Told::Grew`].
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started.
+    pub fn grow_apart(&mut self, name: String, grew: impl Fn() + Send + 'static) -> io::Result<()> {
+        self.ledger.grow_apart(name, grew)
     }
 
     /// The member.
@@ -313,8 +334,8 @@ impl Member {
     /// The ledger it is at, as its blocks say it: the height, and the
     /// attested root of the state there.
     #[must_use]
-    pub fn applied(&self) -> Applied {
-        Applied::new(self.ledger.height(), self.ledger.attested())
+    pub const fn applied(&self) -> Applied {
+        self.grown
     }
 
     /// A proof of `claim` against the attested root of the ledger at
@@ -498,6 +519,13 @@ impl Member {
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
             Told::Submitted(command) => self.tell(Event::Submitted(command), None, &mut done)?,
             Told::Consigned(parcel) => self.tell(Event::Consigned(parcel), None, &mut done)?,
+            Told::Grew => {
+                let mut grew = VecDeque::from(self.grew());
+                if let Some(first) = grew.pop_front() {
+                    self.due.append(&mut grew);
+                    self.tell(first, None, &mut done)?;
+                }
+            }
             Told::Heard(from, Message::Blocks(blocks)) => {
                 let due = now.after(self.beat);
                 for block in blocks {
@@ -646,7 +674,7 @@ impl Member {
         self.journal.rebase(&self.core, &base)?;
         self.pinned = Applied::NONE;
         self.waits = Waits::default();
-        let said = Applied::new(self.ledger.height(), self.ledger.attested());
+        let said = self.said();
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(said, Applied::NONE)));
@@ -810,11 +838,39 @@ impl Member {
                 self.succeed(handover, done)?;
                 return Ok(Vec::new());
             }
-            self.transfer.applied(height, self.ledger.outline());
-            let latest = Applied::new(height, self.ledger.attested());
-            applied.push(Event::Applied(Attested::new(latest, self.pinned)));
+            applied.extend(self.grew());
         }
         Ok(applied)
+    }
+
+    /// What the consensus is to learn of the heights whose trees grew
+    /// since it asked last: the attested root of each, with the ledger
+    /// every member says it applied.
+    fn grew(&mut self) -> Vec<Event> {
+        let grown = self.ledger.grown();
+        grown
+            .into_iter()
+            .map(|grown| {
+                let latest = Applied::new(grown.height(), grown.attested());
+                if self.pinning.remove(&grown.height()) {
+                    self.pinned = latest;
+                }
+                self.transfer
+                    .applied(grown.height(), grown.outline().clone());
+                self.grown = latest;
+                Event::Applied(Attested::new(latest, self.pinned))
+            })
+            .collect()
+    }
+
+    /// The ledger it is at, once every tree it handed grew, which it
+    /// says it applied from now on: what grew before it no longer tells.
+    fn said(&mut self) -> Applied {
+        let said = Applied::new(self.ledger.height(), self.ledger.attested());
+        let _passed = self.ledger.grown();
+        self.pinning.clear();
+        self.grown = said;
+        said
     }
 
     /// Goes on to the epoch of `handover`, which starts at the height
@@ -860,7 +916,7 @@ impl Member {
         done.succeeded = Some(epoch);
         self.due.clear();
         if seated {
-            let said = Applied::new(self.ledger.height(), self.ledger.attested());
+            let said = self.said();
             let said = Event::Applied(Attested::new(said, Applied::NONE));
             self.due.extend([said, Event::Start]);
         } else {
@@ -912,7 +968,7 @@ impl Member {
         });
         let ran: Vec<Ran> = ran.collect();
         if Attesting::after(prior, time) == Attesting::Now {
-            self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
+            let _new = self.pinning.insert(self.ledger.height());
         }
         let saved = if self.ledger.falls() || ended.is_some() {
             let base = self.core.base(self.ledger.height());
