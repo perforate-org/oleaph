@@ -37,20 +37,28 @@ impl Default for Budget {
 impl Budget {
     /// Takes one hand more out of the budget: whether there was one.
     pub(crate) fn spend(&self) -> bool {
-        self.left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(HAND)
-            })
-            .is_ok()
+        self.change(|left| left.checked_sub(HAND))
     }
 
     /// Adds what a write that settled earns, up to the most it holds.
     pub(crate) fn earn(&self) {
-        let _before = self
-            .left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                Some(left.saturating_add(SETTLED).min(MOST))
-            });
+        let _earned = self.change(|left| Some(left.saturating_add(SETTLED).min(MOST)));
+    }
+
+    /// Sets what is left to what `change` makes of it, unless it makes
+    /// nothing: whether it changed.
+    fn change(&self, change: impl Fn(u64) -> Option<u64>) -> bool {
+        let mut left = self.left.load(Ordering::Relaxed);
+        while let Some(then) = change(left) {
+            match self
+                .left
+                .compare_exchange_weak(left, then, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(now) => left = now,
+            }
+        }
+        false
     }
 }
 
