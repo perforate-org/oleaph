@@ -156,17 +156,20 @@ impl Procedures for Guest {
             }
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
-            // Copies users/1 to users/2, outside the app's space, and
-            // answers every value under users/.
+            // Moves users/1 to users/2, outside the app's space, counts
+            // users/n up by 2, and answers what it moved and every value
+            // under users/.
             "share" => {
-                let users = raw();
-                let shared = Shared::of(&users);
+                let (users, tallies) = (raw(), counters());
+                let (shared, tallied) = (Shared::of(&users), Shared::of(&tallies));
                 let mut update = call.update();
                 replied((|| {
                     let copied = update.get(&shared, &Raw::new("users/1"))?.unwrap_or_default();
                     update.put(&shared, &Raw::new("users/2"), &copied)?;
+                    let moved = update.remove(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    update.add(&tallied, &Raw::new("users/n"), 2)?;
                     let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
-                    Ok(listed.into_iter().flat_map(|(_, value)| value).collect())
+                    Ok(moved.into_iter().chain(listed.into_iter().flat_map(|(_, value)| value)).collect())
                 })())
             }
             // The shard's clock.
