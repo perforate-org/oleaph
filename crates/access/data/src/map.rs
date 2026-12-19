@@ -9,6 +9,11 @@ use crate::error::Malformed;
 use crate::key::{Key, put_escaped};
 use crate::value::Value;
 
+/// The first byte of the keys of a plot, within an app's space: the
+/// storage keeps every key from there through the plot key's end on one
+/// shard (`oleaph_storage::group::PLOT`).
+const PLOT: u8 = 0xFF;
+
 /// Where the keys of a named map end: one past the byte that ends an
 /// escaped part, which ends the map's prefix.
 const PAST_PREFIX: u8 = 0x02;
@@ -58,6 +63,23 @@ impl<K: Key, V: Value> Map<K, V> {
     pub const fn whole() -> Self {
         Self {
             prefix: Vec::new(),
+            types: PhantomData,
+        }
+    }
+
+    /// The part of the map in the plot `plot`: its keys lie next to the
+    /// other keys of the plot, which a namespace never splits between
+    /// shards. A call that reaches one plot runs on one shard, however far
+    /// the app's keys spread.
+    #[must_use]
+    pub fn in_plot<P: Key>(&self, plot: &P) -> Self {
+        let mut key = Vec::new();
+        plot.encode(&mut key);
+        let mut prefix = vec![PLOT];
+        put_escaped(&key, &mut prefix);
+        prefix.extend_from_slice(&self.prefix);
+        Self {
+            prefix,
             types: PhantomData,
         }
     }
@@ -170,6 +192,24 @@ mod tests {
 
     fn users() -> Map<u32, String> {
         Map::named("users")
+    }
+
+    #[test]
+    fn a_maps_part_in_a_plot_lies_after_the_plot_key() {
+        let cart: Map<u32, String> = Map::named("cart").in_plot(&7_u32);
+        assert_eq!(
+            cart.key(&1),
+            [
+                0xFF, 0, 0xFF, 0, 0xFF, 0, 0xFF, 7, 0, 1, // the plot 7
+                b'c', b'a', b'r', b't', 0, 1, // the map
+                0, 0, 0, 1, // the key
+            ]
+        );
+        let other: Map<u32, String> = Map::named("cart").in_plot(&8_u32);
+        assert!(
+            cart.range(&..)
+                .is_some_and(|range| !range.contains(&other.key(&1)))
+        );
     }
 
     proptest! {

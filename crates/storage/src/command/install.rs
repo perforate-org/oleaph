@@ -31,7 +31,7 @@ pub(crate) use settings::Settings;
 const MAX_NAME: usize = 63;
 
 /// What the keys of every app's space begin with: [`AppName::space`].
-const SPACE: &[u8] = b"app/";
+const SPACE: &[u8] = crate::group::APPS;
 
 /// Whether `bytes` spell a DNS label.
 ///
@@ -82,8 +82,7 @@ impl AppName {
 
     /// The name of the app whose space `key` lies in, if it lies in one.
     pub(crate) fn owning(key: &[u8]) -> Option<&str> {
-        let rest = key.strip_prefix(SPACE)?;
-        let (name, _within) = rest.split_at_checked(rest.iter().position(|byte| *byte == b'/')?)?;
+        let name = key.get(SPACE.len()..crate::group::space_end(key)?.checked_sub(1)?)?;
         std::str::from_utf8(name).ok()
     }
 

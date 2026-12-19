@@ -986,9 +986,9 @@ impl<M: Keys> KvStateOn<M> {
     /// no split leaves both sides with a key. It goes down the tree, in
     /// pages or in memory, by the tallies of its branches.
     ///
-    /// A key of a [`group`](crate::group) moves the split to where its
-    /// slot begins, so that the slot stays whole: `None` when no key lies
-    /// before it.
+    /// A key of a [`group`](crate::group) or of an app's plot moves the
+    /// split to where its slot or plot begins, so that it stays whole:
+    /// `None` when no key lies before it.
     ///
     /// # Errors
     ///
@@ -997,7 +997,7 @@ impl<M: Keys> KvStateOn<M> {
         let Some(middle) = self.keys.middle(self.version)? else {
             return Ok(None);
         };
-        let Some(start) = crate::group::start(&middle) else {
+        let Some(start) = crate::group::whole(&middle) else {
             return Ok(Some(middle));
         };
         let start = start.to_vec();

@@ -25,6 +25,17 @@
 //! A slot holds keys of its own too, which belong to no name
 //! ([`reserved`]): they sort before its names, and move with it.
 //!
+//! An app's space holds plots, which no shard splits either:
+//!
+//! ```text
+//! app/<name>/ | PLOT | plot key, each 0x00 written 0x00 0xFF | 0x00 0x01 | rest
+//! ```
+//!
+//! The keys of one plot lie next to each other, so a call that names one
+//! plot ([`plot`]) finds them all on one shard, however the app's keys
+//! spread over its namespace. A shard splits before a plot or past it
+//! ([`whole`]), never inside.
+//!
 //! ```
 //! use oleaph_storage::group::{self, Slot};
 //!
@@ -40,6 +51,13 @@ use crate::Span;
 
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
+
+/// What the keys of every app's space begin with.
+pub(crate) const APPS: &[u8] = b"app/";
+
+/// The first byte of a key of an app's space that belongs to a plot,
+/// after the space.
+pub const PLOT: u8 = 0xFF;
 
 /// The bytes of the mark and the slot, before the name.
 const SLOTTED: usize = 3;
@@ -203,6 +221,24 @@ pub fn prefix(name: &[u8]) -> Vec<u8> {
     // Room for the mark, the slot and the end; a name with zeros grows it.
     let mut out = Vec::with_capacity(name.len().saturating_add(5));
     out.extend_from_slice(&Slot::of(name).start());
+    escape(&mut out, name);
+    out
+}
+
+/// The prefix, within an app's space, of every key of the plot `key`:
+/// [`PLOT`], the key escaped, and its end. The keys an app's call names
+/// from there lie on one shard.
+#[must_use]
+pub fn plot(key: &[u8]) -> Vec<u8> {
+    // Room for the mark and the end; a key with zeros grows it.
+    let mut out = Vec::with_capacity(key.len().saturating_add(3));
+    out.push(PLOT);
+    escape(&mut out, key);
+    out
+}
+
+/// Appends `name` with each 0x00 escaped, and its end.
+fn escape(out: &mut Vec<u8>, name: &[u8]) {
     for &byte in name {
         out.push(byte);
         if byte == ZERO {
@@ -210,7 +246,6 @@ pub fn prefix(name: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(&[ZERO, ENDED]);
-    out
 }
 
 /// The first key after every key of `name`.
@@ -247,6 +282,33 @@ pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
 pub fn start(key: &[u8]) -> Option<&[u8]> {
     slotted(key)?;
     key.get(..SLOTTED)
+}
+
+/// Where the slot or the plot of `key` begins, the place before which a
+/// shard may split so that the slot or the plot stays whole; `None` for a
+/// key that belongs to neither.
+#[must_use]
+pub fn whole(key: &[u8]) -> Option<&[u8]> {
+    start(key).or_else(|| plotted(key))
+}
+
+/// The prefix of the plot of `key` in an app's space, through its end.
+fn plotted(key: &[u8]) -> Option<&[u8]> {
+    let space = space_end(key)?;
+    let (&PLOT, _) = key.get(space..)?.split_first()? else {
+        return None;
+    };
+    let end = escaped_end(key, space.checked_add(1)?)?;
+    key.get(..end.checked_add(2)?)
+}
+
+/// Where the space of the app `key` lies in ends, past its `/`, if it
+/// lies in one.
+pub(crate) fn space_end(key: &[u8]) -> Option<usize> {
+    let rest = key.strip_prefix(APPS)?;
+    APPS.len()
+        .checked_add(rest.iter().position(|byte| *byte == b'/')?)?
+        .checked_add(1)
 }
 
 /// The slot of `key`; `None` for a key that belongs to no group.
@@ -293,7 +355,12 @@ fn name_end(key: &[u8]) -> Option<usize> {
     };
     // A slot past the last is no slot's.
     let _slot = Slot::new(u16::from_be_bytes([*high, *low]))?;
-    let mut at = SLOTTED;
+    escaped_end(key, SLOTTED)
+}
+
+/// Where the escaped name that begins at `at` in `key` ends: the place
+/// of the 0x00 that ends it.
+fn escaped_end(key: &[u8], mut at: usize) -> Option<usize> {
     // Each turn moves past a byte of the name, or two for an escape.
     for _ in 0..key.len() {
         match (key.get(at)?, key.get(at.checked_add(1)?)?) {
@@ -310,12 +377,46 @@ fn name_end(key: &[u8]) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, Slot, Slots, end, key, prefix, slot, split, start};
+    use super::{MARK, PLOT, Slot, Slots, end, key, plot, prefix, slot, split, start, whole};
     use crate::{End, Span};
 
     /// The mark and the slot of `name`, as its keys start.
     fn slotted(name: &[u8]) -> Vec<u8> {
         Slot::of(name).start().to_vec()
+    }
+
+    #[test]
+    fn a_plot_of_an_apps_space_is_whole_through_its_end() {
+        let plotted = [b"app/shop/".as_slice(), &plot(b"c\x00t"), b"rest"].concat();
+        assert_eq!(plot(b"c\x00t"), [PLOT, b'c', 0, 0xFF, b't', 0, 1]);
+        assert_eq!(
+            whole(&plotted),
+            Some(
+                [b"app/shop/".as_slice(), &plot(b"c\x00t")]
+                    .concat()
+                    .as_slice()
+            )
+        );
+        assert_eq!(start(&plotted), None, "no slot's");
+        let name = key(b"n", b"x");
+        assert_eq!(whole(&name), start(&name), "a slot's");
+        assert_eq!(whole(b"app/shop/plain"), None, "not in a plot");
+        assert_eq!(whole(b"app/shop"), None, "no space");
+        assert_eq!(whole(b"apps/shop/\xFFa\x00\x01"), None, "no app's space");
+        assert_eq!(whole(b"app/shop/\xFFa\x00"), None, "a plot never ended");
+        assert_eq!(
+            whole(b"app/shop/\xFFa\x00\x02"),
+            None,
+            "a zero escaped wrong"
+        );
+        assert!(
+            plot(b"a") < plot(b"a\x00"),
+            "a plot sorts before those it starts"
+        );
+        assert!(
+            plot(b"a\x00") < plot(b"b"),
+            "and its keys before the next plot"
+        );
     }
 
     #[test]
