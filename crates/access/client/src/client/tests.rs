@@ -1301,3 +1301,32 @@ fn a_client_knows_how_each_namespace_is_searchable() {
     );
     assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
 }
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it() {
+    let client = signing(&[
+        (1, Node::Stalls),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    // A client whose writes have long not settled spent its budget.
+    while client.hands.spend() {}
+    let unsettled = agreed(&client, write());
+    assert_eq!(unsettled, None, "no member more takes it: {unsettled:?}");
+    let handed = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .count();
+    assert_eq!(handed, 1, "the one it went to first");
+    // Writes that settle earn it hands again.
+    for _ in 0..10 {
+        client.hands.earn();
+    }
+    let applied = agreed(&client, write());
+    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+}
