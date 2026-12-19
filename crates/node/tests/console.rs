@@ -288,17 +288,17 @@ fn payments_settings(console: &mut Console, dir: &Path) {
         "signed logs"
     );
     assert_eq!(signed_segments(dir), 0, "every log checksummed");
-    // The node keeps the namespace as the meta shard records it on its
-    // next round, and the replica signs what it writes after.
-    console.after("keep");
+    // The node keeps the namespace as the meta shard records it on a
+    // round of its own, and the replica signs what it writes after. The
+    // namespace syncs every 50 ms, after it acknowledges a write, so a
+    // signed segment may reach the disk a while after the write does.
     assert!(
-        console
-            .ask("put melon red in payments", 1)
-            .starts_with("ok at"),
-        "a write"
-    );
-    assert!(
-        signed_segments(dir) > 0,
+        console.rounds_until("keep", |console| {
+            let written = console
+                .ask("put melon red in payments", 1)
+                .starts_with("ok at");
+            written && signed_segments(dir) > 0
+        }),
         "the namespace's replica signs its log"
     );
     assert_eq!(
