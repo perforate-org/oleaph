@@ -14,7 +14,7 @@ use oleaph_bft::{
     Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Settled, SignedBatch,
     SignedIngress, Time,
 };
-use oleaph_crypto::{Chain, SigningKey};
+use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
@@ -55,6 +55,9 @@ pub(crate) const fn moment(now: Deadline) -> Time {
 #[derive(Debug, Clone)]
 pub struct Signer {
     chain: Chain,
+    /// The principal `chain` authenticates, found once: finding it hashes
+    /// the root key, which every ingress would otherwise repeat.
+    sender: Principal,
     session: SigningKey,
     nonces: Nonces,
 }
@@ -87,18 +90,15 @@ impl Signer {
     /// Writes as `key`'s own principal.
     #[must_use]
     pub fn key(key: SigningKey) -> Self {
-        Self {
-            chain: Chain::direct(key.verifying_key()),
-            session: key,
-            nonces: Nonces::Fresh,
-        }
+        Self::delegated(Chain::direct(key.verifying_key()), key)
     }
 
     /// Writes as the principal `chain`'s root authenticates, signing with
     /// `session`, the key its last delegation lets speak.
     #[must_use]
-    pub const fn delegated(chain: Chain, session: SigningKey) -> Self {
+    pub fn delegated(chain: Chain, session: SigningKey) -> Self {
         Self {
+            sender: chain.sender(),
             chain,
             session,
             nonces: Nonces::Fresh,
@@ -198,7 +198,7 @@ impl Signer {
         let ingress = Ingress::new(
             moment(now).after(LIFETIME),
             self.nonces.next(),
-            self.chain.sender(),
+            self.sender,
             command,
         );
         let status = Call::Status {
