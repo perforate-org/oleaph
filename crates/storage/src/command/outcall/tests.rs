@@ -195,8 +195,7 @@ fn a_message_is_stamped_with_an_id_of_its_own_and_its_moment() {
         // Stamped at one moment, they differ by their ids alone.
         assert_ne!(other, first);
     }
-    let life = u64::try_from(super::message::LIFE.as_millis()).unwrap();
-    assert_eq!(first.until(), Deadline::new(5 + life), "an hour on");
+    assert_eq!(first.until(), Deadline::new(5 + 3_600_000), "an hour on");
 }
 
 #[test]
