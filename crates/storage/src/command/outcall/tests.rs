@@ -100,8 +100,6 @@ fn an_answer_reaches_its_handler_as_arguments() {
     let outcall = Outcall::new(Method::Post, "https://x", 9, b"took")
         .with_prefixes(vec![b"b".to_vec(), b"a".to_vec()])
         .with_context(b"ctx".to_vec());
-    assert_eq!(outcall.home(), Some(&b"a"[..]), "the least prefix");
-    assert_eq!(Outcall::new(Method::Get, "", 0, b"h").home(), None);
     let sent = Sent::new("shop".parse().unwrap(), outcall);
     let id = OutcallId::new(Version::new(7), 2);
     assert_eq!(id.to_string(), "7.2");

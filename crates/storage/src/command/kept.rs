@@ -10,13 +10,13 @@
 //! an app's body comes with the [`Install`](super::install::Install)
 //! that installs it, and both halves of a split keep every app.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::install::{
     AppName, Destinations, Fuel, Install, Searchable, Settings, Writers,
@@ -54,12 +54,9 @@ impl Procedures {
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
     /// installed, and [`Abort::Misdigested`] when it calls an app and
     /// carries a body.
-    pub(crate) fn resolve<'call>(
-        &self,
-        call: &'call Call,
-    ) -> Result<(Cow<'call, Call>, Kept<'_>), Abort> {
-        let (call, digest) = call.installed(|app| self.apps.get(app).copied())?;
-        Ok((call, Kept::new(self.get(digest), self.fuel())))
+    pub(crate) fn resolve(&self, call: &Call) -> Result<Kept<'_>, Abort> {
+        let digest = call.installed(|app| self.apps.get(app).copied())?;
+        Ok(Kept::installed(self.get(digest), self.fuel(), digest))
     }
 
     /// How many instructions a call may run.
@@ -80,6 +77,22 @@ impl Procedures {
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.settings.writers()
+    }
+
+    /// Whether `writes` writes where only apps may: anywhere, on a shard
+    /// only apps may write, or else in the space of an app installed,
+    /// which only the app's own calls write.
+    pub(crate) fn guards(&self, writes: &WriteBatch) -> bool {
+        let mut keys = writes.ops().iter().map(KvOp::key);
+        match self.writers() {
+            Writers::Apps => keys.next().is_some(),
+            Writers::Anyone => {
+                !self.apps.is_empty()
+                    && keys.any(|key| {
+                        AppName::owning(key).is_some_and(|app| self.apps.contains_key(app))
+                    })
+            }
+        }
     }
 
     /// The apps installed, each with the digest of its version.
@@ -132,7 +145,7 @@ impl Procedures {
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
         let (kept, moved): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.outbox)
             .into_iter()
-            .partition(|(_, sent)| sent.outcall().home().is_none_or(|home| home < at));
+            .partition(|(_, sent)| Call::handling(sent).home().as_slice() < at);
         self.outbox = kept;
         Self {
             outbox: moved,

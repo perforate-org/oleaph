@@ -122,6 +122,45 @@ fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
 }
 
 #[test]
+fn an_app_names_its_keys_from_its_space_and_reaches_all_of_it_by_default() {
+    use oleaph_storage::AppName;
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    interpreting();
+    let _installed = state
+        .apply(Version::new(1), Command::Install(install))
+        .unwrap_or_else(|never| match never {});
+    let of_shop = |prefixes: &[&[u8]]| {
+        Call::app(
+            shop.clone(),
+            b"entries".to_vec(),
+            prefixes.iter().map(|prefix| prefix.to_vec()).collect(),
+            Vec::new(),
+        )
+    };
+    assert_eq!(
+        apply(&mut state, 2, of_shop(&[])),
+        called(2, b"aabb"),
+        "keys named from the space, all of it declared"
+    );
+    assert_eq!(
+        state.get(b"app/shop/c").unwrap().as_deref(),
+        Some(&b"c"[..])
+    );
+    assert_eq!(state.get(b"c").unwrap(), None, "nothing outside it");
+    assert_eq!(
+        apply(&mut state, 3, of_shop(&[b"k"])),
+        called(3, b"kaakbb"),
+        "a prefix of the space"
+    );
+    assert!(state.get(b"app/shop/kc").unwrap().is_some());
+}
+
+#[test]
 fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
     assert_eq!(
@@ -379,8 +418,9 @@ fn an_app_calls_out_and_takes_the_answer_once() {
     );
     assert_eq!(state.outbox().count(), 0, "awaited no more");
     assert_eq!(
-        state.get(b"p").unwrap().as_deref(),
-        Some(&b"ctx 200 42"[..])
+        state.get(b"app/shop/p").unwrap().as_deref(),
+        Some(&b"ctx 200 42"[..]),
+        "in the app's space"
     );
     assert_eq!(
         command(&mut state, 4, Command::Outcalled(answer)),

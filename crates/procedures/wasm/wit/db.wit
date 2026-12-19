@@ -2,7 +2,10 @@ package oleaph:db@0.1.0;
 
 /// The keys a call declares, as of the moment it runs at.
 ///
-/// A call declares prefixes: it reaches only the keys that begin with one
+/// A call of an app names every key from the app's space, `app/<name>/`:
+/// key `k` is the namespace's `app/<name>/k`, and the keys it is handed
+/// back are named so too. It declares prefixes, named so as well, or none
+/// for the whole space: it reaches only the keys that begin with one
 /// of them, which lie on the shard it runs on, and sees its own writes.
 interface keys {
   /// Why the host refused an operation: it wrote nothing.
@@ -27,7 +30,8 @@ interface keys {
   /// Adds `by` to the integer `key` holds in decimal, none being zero,
   /// and writes the sum in decimal: the sum.
   add: func(key: list<u8>, by: s64) -> result<s64, refusal>;
-  /// The first `limit` keys from `start` up to `end`, or past every key,
+  /// The first `limit` keys from `start` up to `end`, or past every key
+  /// (of the space, for a call of an app),
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;

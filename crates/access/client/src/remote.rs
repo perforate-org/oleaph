@@ -1546,7 +1546,7 @@ fn unwritten_call<M: Medium>(
     if kv.is_locked() {
         return Ok(None);
     }
-    let (call, kept) = match kv.resolve(call) {
+    let kept = match kv.resolve(call) {
         Ok(resolved) => resolved,
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };

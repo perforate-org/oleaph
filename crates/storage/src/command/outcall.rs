@@ -180,12 +180,6 @@ impl Outcall {
         self.limit
     }
 
-    /// The first key its handler may touch, where it falls among the
-    /// shard's keys: the least prefix it declares.
-    pub(crate) fn home(&self) -> Option<&[u8]> {
-        self.prefixes.iter().min().map(Vec::as_slice)
-    }
-
     /// Appends `method u8 | url | count u32 | (name | value)* | body |
     /// limit u32 | handler | count u32 | prefix* | context`, each name,
     /// value, url, body, handler, prefix and context length prefixed.
@@ -450,6 +444,17 @@ impl Sent {
     #[must_use]
     pub const fn outcall(&self) -> &Outcall {
         &self.outcall
+    }
+
+    /// What a call of its handler is, given nothing: its app, the
+    /// handler and the prefixes it declares.
+    pub(crate) fn handing(&self) -> Handing {
+        (
+            self.app.clone(),
+            self.outcall.handler.to_vec(),
+            self.outcall.prefixes.clone(),
+            Vec::new(),
+        )
     }
 
     /// Appends the app, then the outcall.

@@ -4,11 +4,16 @@
 //! declares, and writes only when the call may: what it may not do it is
 //! refused, and it writes nothing. What the shard cannot read stops the
 //! call ([`Unread`]).
+//!
+//! A procedure of an app names keys from the app's space
+//! ([`Call::space`]): the host puts the space in front of each key it is
+//! given, and takes it off each key it hands back.
 
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, Bounds, Call, Calling, Ends, Failure, Lives, Method, Op, Outcall, Unread, When,
+    Access, Answer, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall, Unread,
+    When,
 };
 
 use crate::host::{Asked, Refusal, Request, Unsent};
@@ -22,21 +27,22 @@ pub(crate) fn get(
     call: &Call,
     key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
-    if let Err(refusal) = reaches(call, key, Reach::Read) {
+    let key = Space::of(call).rooted(key);
+    if let Err(refusal) = reaches(call, &key, Reach::Read) {
         return Ok(Err(refusal));
     }
-    session.value(key).map(Ok)
+    session.value(&key).map(Ok)
 }
 
 /// Sets `key` to `value`, lasting: the value it held.
 pub(crate) fn put(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    key: Vec<u8>,
+    key: &[u8],
     value: Vec<u8>,
 ) -> Served<Option<Vec<u8>>> {
     let op = Op::Put {
-        key,
+        key: Space::of(call).rooted(key),
         value,
         when: When::Always,
         lives: Lives::Ending(Ends::Never),
@@ -48,20 +54,16 @@ pub(crate) fn put(
 pub(crate) fn take(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    key: Vec<u8>,
+    key: &[u8],
 ) -> Served<Option<Vec<u8>>> {
+    let key = Space::of(call).rooted(key);
     run(session, call, &Op::Take { key }).map(|ran| ran.map(held))
 }
 
 /// Adds `by` to the integer `key` holds: the sum.
-pub(crate) fn add(
-    session: &mut Calling<'_, '_>,
-    call: &Call,
-    key: Vec<u8>,
-    by: i64,
-) -> Served<i64> {
+pub(crate) fn add(session: &mut Calling<'_, '_>, call: &Call, key: &[u8], by: i64) -> Served<i64> {
     let op = Op::Add {
-        key,
+        key: Space::of(call).rooted(key),
         by,
         within: Bounds::ANY,
     };
@@ -81,13 +83,6 @@ impl Within {
     pub(crate) const fn new(start: Vec<u8>, end: Option<Vec<u8>>, limit: u32) -> Self {
         Self { start, end, limit }
     }
-
-    /// Where the keys end.
-    fn end(&self) -> Bound<&[u8]> {
-        self.end
-            .as_deref()
-            .map_or(Bound::Unbounded, Bound::Excluded)
-    }
 }
 
 /// The keys `within` asks for, with their values.
@@ -96,15 +91,18 @@ pub(crate) fn entries(
     call: &Call,
     within: &Within,
 ) -> Served<Vec<(Vec<u8>, Vec<u8>)>> {
-    let start = Bound::Included(within.start.as_slice());
-    if !call.declares_between(start, within.end()) {
+    let space = Space::of(call);
+    let first = space.rooted(&within.start);
+    let past = space.end(within.end.as_deref());
+    let (start, end) = (Bound::Included(first.as_slice()), past.bound());
+    if !call.declares_between(start, end) {
         return Ok(Err(Refusal::Undeclared));
     }
-    let keys = session.keys(start, within.end(), u64::from(within.limit))?;
+    let keys = session.keys(start, end, u64::from(within.limit))?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {
-            entries.push((key, value));
+            entries.push((space.unrooted(key), value));
         }
     }
     Ok(Ok(entries))
@@ -172,6 +170,38 @@ fn run(session: &mut Calling<'_, '_>, call: &Call, op: &Op) -> Served<Answer> {
         return Ok(Err(refusal));
     }
     Ok(session.run(op)?.map_err(Refusal::from))
+}
+
+/// What a call names its keys from: its app's space, or nothing.
+struct Space(Vec<u8>);
+
+impl Space {
+    fn of(call: &Call) -> Self {
+        Self(call.space().unwrap_or_default())
+    }
+
+    /// The key `key` names from the space.
+    fn rooted(&self, key: &[u8]) -> Vec<u8> {
+        [self.0.as_slice(), key].concat()
+    }
+
+    /// Where keys up to `end`, named from the space, end: past the
+    /// space's keys when there is no `end`.
+    fn end(&self, end: Option<&[u8]>) -> End {
+        end.map_or_else(
+            || End::past_prefix(&self.0),
+            |end| End::Before(self.rooted(end)),
+        )
+    }
+
+    /// `key`, of the space, named from it.
+    fn unrooted(&self, key: Vec<u8>) -> Vec<u8> {
+        let mut key = key;
+        if key.starts_with(&self.0) {
+            let _space = key.drain(..self.0.len());
+        }
+        key
+    }
 }
 
 /// The value a put or a take answers: the one the key held.

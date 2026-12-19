@@ -4,9 +4,12 @@
 //! An app is a name the shard maps to the digest of a component it keeps.
 //! Installing a new version under the name is one command in the log, so
 //! every replica runs the calls before it with the old version and those
-//! after with the new one. A shard whose keys only apps may write refuses
-//! every other write, and still serves every read.
+//! after with the new one. Each app keeps the keys of its space
+//! ([`AppName::space`]): while it is installed, only its own calls write
+//! them. A shard whose keys only apps may write refuses every other
+//! write, and still serves every read.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -24,6 +27,9 @@ pub(crate) use settings::Settings;
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
+
+/// What the keys of every app's space begin with: [`AppName::space`].
+const SPACE: &[u8] = b"app/";
 
 /// Whether `bytes` spell a DNS label.
 ///
@@ -64,6 +70,21 @@ impl AppName {
         &self.0
     }
 
+    /// The keys the app keeps its own: those that begin with
+    /// `app/<name>/`. A call of the app names its keys from there, and
+    /// nothing but the app's calls writes them while it is installed.
+    #[must_use]
+    pub fn space(&self) -> Vec<u8> {
+        [SPACE, self.0.as_bytes(), b"/"].concat()
+    }
+
+    /// The name of the app whose space `key` lies in, if it lies in one.
+    pub(crate) fn owning(key: &[u8]) -> Option<&str> {
+        let rest = key.strip_prefix(SPACE)?;
+        let (name, _within) = rest.split_at_checked(rest.iter().position(|byte| *byte == b'/')?)?;
+        std::str::from_utf8(name).ok()
+    }
+
     /// Appends the name, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         put_bytes(out, self.0.as_bytes()).map_err(Error::too_large)
@@ -89,6 +110,14 @@ impl FromStr for AppName {
         } else {
             Err(BadAppName)
         }
+    }
+}
+
+/// An app's name orders as its text does, so a map of apps finds one by
+/// the text of a key of its space.
+impl Borrow<str> for AppName {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 

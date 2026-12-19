@@ -6,6 +6,7 @@ use std::ops::Bound;
 
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
+use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::install::{AppName, Fuel, Writers};
@@ -58,17 +59,35 @@ impl<M: Keys> Holding for &KvStateOn<M> {
 }
 
 impl<M> KvStateOn<M> {
-    /// `call` as it runs here, with the body of the Wasm component it
-    /// runs if a call that ran here carried it or an app installed it: a
-    /// call of an app runs the version installed.
+    /// What `call` runs with here: the body of the Wasm component it
+    /// runs if a call that ran here carried it or an app installed it,
+    /// and for a call of an app, the version installed.
     ///
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when it calls an app not installed here,
     /// and [`Abort::Misdigested`] when it calls an app and carries a
     /// body.
-    pub fn resolve<'call>(&self, call: &'call Call) -> Result<(Cow<'call, Call>, Kept<'_>), Abort> {
+    pub fn resolve(&self, call: &Call) -> Result<Kept<'_>, Abort> {
         self.procedures.resolve(call)
+    }
+
+    /// Whether `command` writes where its writer may not: anywhere but
+    /// through an app on a shard only apps may write, or in the space of
+    /// an app installed here.
+    pub(super) fn guards(&self, command: &Command) -> bool {
+        let writes = match command {
+            Command::Kv(batch) => batch,
+            Command::Txn(transaction) => transaction.writes(),
+            Command::Prepare(prepare) => prepare.transaction().writes(),
+            Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Script(_)
+            | Command::Call(_)
+            | Command::Install(_)
+            | Command::Outcalled(_) => return false,
+        };
+        self.procedures.guards(writes)
     }
 
     /// The body of the Wasm component of `digest`, if a call that ran here
@@ -127,7 +146,7 @@ impl<M: Medium> KvStateOn<M> {
         let effect = script.run(self.clock.now(), &mut &*self)?;
         let nothing = WriteBatch::new();
         let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
-        if self.procedures.writers() == Writers::Apps && !writes.is_empty() {
+        if self.procedures.guards(writes) {
             return Ok(Outcome::Aborted(Abort::Guarded));
         }
         if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
@@ -162,7 +181,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let by_app = call.app_name().cloned();
-        let (call, kept) = match self.procedures.resolve(call) {
+        let kept = match self.procedures.resolve(call) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
@@ -179,7 +198,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if self.procedures.writers() == Writers::Apps && !writes.is_empty() && by_app.is_none() {
+        // A call of an app writes only its own space: it declares no
+        // other key.
+        if by_app.is_none() && self.procedures.guards(&writes) {
             return Ok(Outcome::Aborted(Abort::Guarded));
         }
         match (by_app, outcalls.is_empty()) {

@@ -56,19 +56,19 @@ impl oleaph::db::keys::Host for Host {
 
     async fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::put(session, call, key, value))
+            .ask(move |session, call| serve::put(session, call, &key, value))
             .await
     }
 
     async fn take(&mut self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::take(session, call, key))
+            .ask(move |session, call| serve::take(session, call, &key))
             .await
     }
 
     async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::add(session, call, key, by))
+            .ask(move |session, call| serve::add(session, call, &key, by))
             .await
     }
 

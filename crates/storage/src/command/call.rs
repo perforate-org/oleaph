@@ -15,7 +15,6 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
@@ -155,9 +154,11 @@ impl Call {
     }
 
     /// The call of the procedure `name` of the app `app`, which touches
-    /// the keys that begin with one of `prefixes` and is given `args`: it
-    /// runs the version of the app the shard has installed as it applies,
-    /// and never carries a body.
+    /// the keys of the app's space ([`AppName::space`]) that begin with
+    /// one of `prefixes` there, or every key of the space when it names
+    /// none, and is given `args`: it runs the version of the app the shard
+    /// has installed as it applies, and never carries a body. Its
+    /// procedure names keys from the space, as the prefixes do.
     #[must_use]
     pub fn app(app: AppName, name: Vec<u8>, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
         let mut call = Self {
@@ -168,9 +169,9 @@ impl Call {
         call
     }
 
-    /// The call as it runs where `installed` tells the digest of the
-    /// version of each app installed, and the digest of what it runs: a
-    /// call of an app runs the version installed, and carries no body.
+    /// The digest of what the call runs where `installed` tells the
+    /// digest of the version of each app installed: a call of an app runs
+    /// the version installed, and carries no body.
     ///
     /// # Errors
     ///
@@ -179,24 +180,24 @@ impl Call {
     pub(crate) fn installed(
         &self,
         installed: impl FnOnce(&AppName) -> Option<Digest>,
-    ) -> Result<(Cow<'_, Self>, Digest), Abort> {
+    ) -> Result<Digest, Abort> {
         match &self.target {
-            Target::Digest(digest) => Ok((Cow::Borrowed(self), *digest)),
+            Target::Digest(digest) => Ok(*digest),
             Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
-            Target::App(app) => {
-                let digest = installed(app).ok_or(Abort::Uninstalled)?;
-                let call = Self {
-                    target: Target::Digest(digest),
-                    ..self.clone()
-                };
-                Ok((Cow::Owned(call), digest))
-            }
+            Target::App(app) => installed(app).ok_or(Abort::Uninstalled),
         }
     }
 
     /// The call that hands `outcalled` to the handler `sent` names.
     pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
+        Self::app(app, handler, prefixes, args)
+    }
+
+    /// The call of the handler `sent` names, given nothing: where the
+    /// keys it touches lie.
+    pub(crate) fn handling(sent: &Sent) -> Self {
+        let (app, handler, prefixes, args) = sent.handing();
         Self::app(app, handler, prefixes, args)
     }
 
@@ -357,16 +358,34 @@ impl Call {
     }
 
     /// The keys of each name or prefix it declares, from the first to
-    /// where they end.
+    /// where they end: for a call of an app, within the app's space, all
+    /// of it when it declares none.
     fn groups(&self) -> impl Iterator<Item = (Vec<u8>, End)> + '_ {
         let beside = self.is_beside();
-        self.keys.iter().map(move |declared| {
-            if beside {
-                (declared.clone(), End::past_prefix(declared))
-            } else {
-                (group::prefix(declared), End::Before(group::end(declared)))
-            }
-        })
+        let space = self.space();
+        let whole = match (&space, self.keys.is_empty()) {
+            (Some(space), true) => Some((space.clone(), End::past_prefix(space))),
+            _ => None,
+        };
+        self.keys
+            .iter()
+            .map(move |declared| match &space {
+                Some(space) => {
+                    let prefix = [space.as_slice(), declared].concat();
+                    let end = End::past_prefix(&prefix);
+                    (prefix, end)
+                }
+                None if beside => (declared.clone(), End::past_prefix(declared)),
+                None => (group::prefix(declared), End::Before(group::end(declared))),
+            })
+            .chain(whole)
+    }
+
+    /// The keys a call of an app names its keys from, its app's space; none
+    /// for a call by digest, which names keys as they are.
+    #[must_use]
+    pub fn space(&self) -> Option<Vec<u8>> {
+        self.app_name().map(AppName::space)
     }
 
     /// Whether `key` is one it may touch.
@@ -448,7 +467,7 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
-        let Target::Digest(digest) = self.target else {
+        let Some(digest) = self.digest().or(kept.digest) else {
             return Ok(Err(Abort::Uninstalled));
         };
         let beside = self.is_beside();
@@ -932,13 +951,30 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
 pub struct Kept<'kept> {
     body: Option<&'kept [u8]>,
     fuel: Fuel,
+    /// The digest of the version of the app a call of an app runs.
+    digest: Option<Digest>,
 }
 
 impl<'kept> Kept<'kept> {
     /// `body`, run within `fuel`.
     #[must_use]
     pub const fn new(body: Option<&'kept [u8]>, fuel: Fuel) -> Self {
-        Self { body, fuel }
+        Self {
+            body,
+            fuel,
+            digest: None,
+        }
+    }
+
+    /// What a call of an app runs with: `body`, the version of the app
+    /// of `digest` the shard has installed, if it keeps it, run within
+    /// `fuel`.
+    pub(crate) const fn installed(body: Option<&'kept [u8]>, fuel: Fuel, digest: Digest) -> Self {
+        Self {
+            body,
+            fuel,
+            digest: Some(digest),
+        }
     }
 
     /// The body, if kept.

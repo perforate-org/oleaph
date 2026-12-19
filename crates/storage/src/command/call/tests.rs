@@ -32,16 +32,17 @@ impl Interpret for Lines {
                 continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+            // A call of an app names its keys from the app's space.
+            let named =
+                |name: &[u8]| [call.space().unwrap_or_default(), group::key(name, b"")].concat();
             let op = match words.as_slice() {
                 [b"set", name, value] => Op::Put {
-                    key: group::key(name, b""),
+                    key: named(name),
                     value: value.to_vec(),
                     when: When::Always,
                     lives: Lives::AsBefore,
                 },
-                [b"get", name] => Op::Get {
-                    key: group::key(name, b""),
-                },
+                [b"get", name] => Op::Get { key: named(name) },
                 [b"stray"] => Op::Get {
                     key: b"plain".to_vec(),
                 },
