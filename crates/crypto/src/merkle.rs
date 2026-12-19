@@ -91,14 +91,18 @@ const FORK: &str = "oleaph-crypto 2026-11 merkle fork";
 const EMPTY: &str = "oleaph-crypto 2026-11 merkle empty";
 
 /// A hasher in the context of each: deriving a context's key costs a
-/// compression, more than hashing a branch's own bytes, so each is
+/// compression, more than hashing a leaf's own bytes, so each is
 /// derived once and the hasher copied after.
 static CONTENT_HASHER: LazyLock<blake3::Hasher> =
     LazyLock::new(|| blake3::Hasher::new_derive_key(CONTENT));
 static LEAF_HASHER: LazyLock<blake3::Hasher> =
     LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF));
-static FORK_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(FORK));
+/// The key derived from [`FORK`], which [`fork`] starts from.
+static FORK_KEY: LazyLock<blake3::hazmat::ContextKey> =
+    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(FORK));
+
+/// How many bytes of input one BLAKE3 chunk counter step stands for.
+const CHUNK: u64 = 1024;
 
 /// A fresh hasher in the context `derived` holds.
 fn hasher(derived: &LazyLock<blake3::Hasher>) -> blake3::Hasher {
@@ -120,15 +124,32 @@ fn leaf(key: &[u8], digest: Digest) -> Digest {
     Digest(*hasher.finalize().as_bytes())
 }
 
-/// The hash of a branch at `at` between `left` and `right`.
+/// The hash of a branch at `at` between `left` and `right`: one BLAKE3
+/// compression. The two hashes fill one 64-byte block, and the branch's
+/// position goes in the block's chunk counter, as BLAKE3 numbers the
+/// chunks of a long input: the chaining value of the chunk `left ‖ right`
+/// would be at that place, in the key derived from [`FORK`].
+///
+/// Branches at different places differ in the counter, and branches at
+/// the same place in the block, so telling two of them apart is finding a
+/// collision in the compression function. The flags and key keep it apart
+/// from every other hash here: a leaf, content and the empty root are
+/// root outputs in keys derived from other contexts.
 fn fork(at: bits::Position, left: Digest, right: Digest) -> Digest {
-    let mut hasher = hasher(&FORK_HASHER);
-    let _hasher = hasher
-        .update(&at.byte().to_le_bytes())
-        .update(&[at.bit()])
-        .update(&left.0)
-        .update(&right.0);
-    Digest(*hasher.finalize().as_bytes())
+    use blake3::hazmat::HasherExt as _;
+    // Each byte's group has nine bits, so at most 2^32 * 9 places, each a
+    // chunk of 1024 bytes: under 2^46.
+    let place = u64::from(at.byte())
+        .saturating_mul(9)
+        .saturating_add(u64::from(at.bit()))
+        .saturating_mul(CHUNK);
+    let mut block = [0; 64];
+    let (low, high) = block.split_at_mut(32);
+    low.copy_from_slice(&left.0);
+    high.copy_from_slice(&right.0);
+    let mut hasher = blake3::Hasher::new_from_context_key(&FORK_KEY);
+    let _hasher = hasher.set_input_offset(place).update(&block);
+    Digest(hasher.finalize_non_root())
 }
 
 #[cfg(test)]
@@ -159,20 +180,49 @@ mod tests {
             &derived(LEAF, &[&3_u64.to_le_bytes(), key, content.as_bytes()]),
             "leaf"
         );
-        let at = bits::split(b"a", b"b").unwrap();
-        let right = Digest::new([7; 32]);
-        assert_eq!(
-            fork(at, content, right).as_bytes(),
-            &derived(
-                FORK,
-                &[
-                    &at.byte().to_le_bytes(),
-                    &[at.bit()],
-                    content.as_bytes(),
-                    right.as_bytes()
-                ]
-            ),
-            "fork"
+    }
+
+    #[test]
+    fn a_branch_hashes_as_the_chunk_at_its_place_in_a_long_input() {
+        let at = bits::split(b"\x00", b"\x10").unwrap();
+        let place = usize::try_from(at.byte() * 9 + u32::from(at.bit())).unwrap();
+        assert!(place.is_power_of_two(), "the left subtree is whole");
+        let (left, right) = (Digest::new([3; 32]), Digest::new([7; 32]));
+        // An input of `place` chunks of filler, then the two hashes as the
+        // last chunk: its BLAKE3 tree is the filler's subtree on the left
+        // and the branch's chunk on the right.
+        let filler = vec![0x5a; place * 1024];
+        let mut input = filler.clone();
+        input.extend_from_slice(left.as_bytes());
+        input.extend_from_slice(right.as_bytes());
+        let whole = derived(FORK, &[&input]);
+        let key = blake3::hazmat::hash_derive_key_context(FORK);
+        let mut hasher = <blake3::Hasher as blake3::hazmat::HasherExt>::new_from_context_key(&key);
+        let padding = blake3::hazmat::HasherExt::finalize_non_root(hasher.update(&filler));
+        let merged = blake3::hazmat::merge_subtrees_root(
+            &padding,
+            fork(at, left, right).as_bytes(),
+            blake3::hazmat::Mode::DeriveKeyMaterial(&key),
+        );
+        assert_eq!(merged.as_bytes(), &whole, "BLAKE3's own tree");
+        assert_ne!(
+            fork(at, left, right),
+            fork(at, right, left),
+            "the sides count"
+        );
+        let other = bits::split(b"\x00", b"\x08").unwrap();
+        assert_ne!(
+            fork(at, left, right),
+            fork(other, left, right),
+            "the place counts"
+        );
+        // The last bit of a byte's group, and the first of the next.
+        let last = bits::split(b"\x00", b"\x01").unwrap();
+        let next = bits::split(b"\x00", b"\x00\x00").unwrap();
+        assert_ne!(
+            fork(last, left, right),
+            fork(next, left, right),
+            "groups apart"
         );
     }
 
