@@ -52,6 +52,8 @@ use std::fmt;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::command::call::Digest;
+use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::span::{NamespaceId, Span};
@@ -208,6 +210,10 @@ const PART_LEN: usize = 32;
 pub struct Part {
     namespace: NamespaceId,
     transaction: Transaction,
+    /// The app, at the version of its digest, whose call ran ahead to
+    /// write it, if one did: boxed, as parts travel inside futures that
+    /// grow with them.
+    by: Option<Box<(AppName, Digest)>>,
 }
 
 impl Part {
@@ -217,7 +223,25 @@ impl Part {
         Self {
             namespace,
             transaction,
+            by: None,
         }
+    }
+
+    /// The part as a call of `app`, at the version of `digest`, wrote it:
+    /// it may write the app's space and what its grants open, which the
+    /// shard checks, with the version the app runs there.
+    #[must_use]
+    pub fn by(self, app: AppName, digest: Digest) -> Self {
+        Self {
+            by: Some(Box::new((app, digest))),
+            ..self
+        }
+    }
+
+    /// The app, and the version of it, whose call wrote it, if one did.
+    #[must_use]
+    pub fn writer(&self) -> Option<&(AppName, Digest)> {
+        self.by.as_deref()
     }
 
     /// The namespace its keys are keys of.
@@ -247,17 +271,35 @@ impl Part {
         Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `namespace u32 | transaction`, the transaction as
-    /// [`Transaction`] encodes it.
+    /// Appends `namespace u32 | transaction | by`, the transaction as
+    /// [`Transaction`] encodes it, and `by` a 0 for no app, or a 1, the
+    /// app's name length prefixed and the 20 bytes of its digest.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
-        self.transaction.encode(out)
+        self.transaction.encode(out)?;
+        match self.by.as_deref() {
+            None => out.push(0),
+            Some((app, digest)) => {
+                out.push(1);
+                app.encode(out)?;
+                out.extend_from_slice(digest.bytes());
+            }
+        }
+        Ok(())
     }
 
     /// Reads a part written by [`Part::encode`].
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let namespace = NamespaceId::new(reader.read()?);
-        Ok(Self::new(namespace, Transaction::decode(reader)?))
+        let part = Self::new(namespace, Transaction::decode(reader)?);
+        match reader.read::<u8>()? {
+            0 => Ok(part),
+            1 => {
+                let app = AppName::decode(reader)?;
+                Ok(part.by(app, Digest::new(reader.read()?)))
+            }
+            _ => Err(DecodeError::Invalid),
+        }
     }
 }
 
@@ -605,6 +647,44 @@ mod tests {
         assert_ne!(one, other, "the namespace is part of the part");
         assert_eq!(part(1, "a").digest().unwrap(), one, "a part has one digest");
         assert_ne!(part(1, "b").digest().unwrap(), one, "so is what it writes");
+    }
+
+    #[test]
+    fn a_part_a_call_of_an_app_wrote_names_the_app_and_its_version() {
+        let app: crate::AppName = "shop".parse().unwrap();
+        let digest = crate::Digest::of(b"shop 1");
+        let plain = part(1, "a");
+        let by = part(1, "a").by(app.clone(), digest);
+        assert_eq!(by.writer(), Some(&(app.clone(), digest)));
+        assert_eq!(plain.writer(), None);
+        assert_ne!(
+            by.digest().unwrap(),
+            plain.digest().unwrap(),
+            "the app is part of the part"
+        );
+        let other = part(1, "a").by(app, crate::Digest::of(b"shop 2"));
+        assert_ne!(
+            by.digest().unwrap(),
+            other.digest().unwrap(),
+            "so is its version"
+        );
+        for written in [plain, by] {
+            let mut encoded = Vec::new();
+            written.encode(&mut encoded).unwrap();
+            let mut reader = Reader::new(&encoded);
+            assert_eq!(Part::decode(&mut reader), Ok(written));
+            assert!(reader.finish().is_ok(), "all of it");
+        }
+        let mut bad = Vec::new();
+        part(1, "a").encode(&mut bad).unwrap();
+        if let Some(last) = bad.last_mut() {
+            *last = 2;
+        }
+        assert_eq!(
+            Part::decode(&mut Reader::new(&bad)),
+            Err(DecodeError::Invalid),
+            "no such tag"
+        );
     }
 
     #[test]

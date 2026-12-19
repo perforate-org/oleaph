@@ -80,6 +80,8 @@ impl<M> KvStateOn<M> {
         let writes = match command {
             Command::Kv(batch) => batch,
             Command::Txn(transaction) => transaction.writes(),
+            // A part a call of an app wrote is checked as the app's.
+            Command::Prepare(prepare) if prepare.part().writer().is_some() => return false,
             Command::Prepare(prepare) => prepare.transaction().writes(),
             Command::Decide(_)
             | Command::Collect(_)

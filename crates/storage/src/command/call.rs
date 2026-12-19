@@ -1028,6 +1028,13 @@ impl Kept {
         self.body.as_deref()
     }
 
+    /// The digest of the version of the app a call of an app runs, if it
+    /// is one's.
+    #[must_use]
+    pub const fn digest(&self) -> Option<Digest> {
+        self.digest
+    }
+
     /// How many instructions the call may run.
     #[must_use]
     pub const fn fuel(&self) -> Fuel {
