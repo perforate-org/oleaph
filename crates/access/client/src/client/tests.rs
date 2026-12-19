@@ -11,7 +11,8 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, Outcome, Span, TxnId, Unreadable, Version, WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, End, Fuel, Outcome, Span, TxnId, Unreadable,
+    Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -93,6 +94,18 @@ fn laid(
     mixes: &[Mix],
     fast: &[NamespaceId],
 ) -> Registry {
+    laid_with(shards, (nodes, namespaces), mixes, fast, None)
+}
+
+/// A registry as [`laid`] gives, where the default namespace has the
+/// app `installed` names, at its digest, and gives a call that fuel.
+fn laid_with(
+    shards: &[Shard],
+    (nodes, namespaces): (&[u8], &[(NamespaceName, Namespace)]),
+    mixes: &[Mix],
+    fast: &[NamespaceId],
+    installed: Option<(&str, Digest, Fuel)>,
+) -> Registry {
     let mut out = 3_u64.to_le_bytes().to_vec();
     out.extend_from_slice(&u32::try_from(shards.len()).unwrap().to_le_bytes());
     for shard in shards {
@@ -123,10 +136,24 @@ fn laid(
     }
     // No namespace signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
-    // No namespace has apps, lets only them write, gives a call other
-    // fuel, lets an app call out, is indexed for search, or grants an app
-    // keys outside its space.
-    out.extend_from_slice(&[0; 24]);
+    // No namespace but the default has apps or gives a call other fuel,
+    // and none lets only apps write, lets an app call out, is indexed for
+    // search, or grants an app keys outside its space.
+    if let Some((app, digest, fuel)) = installed {
+        let default = NamespaceId::DEFAULT.get().to_le_bytes();
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        put_bytes(&mut out, app.as_bytes()).unwrap();
+        out.extend_from_slice(digest.bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        out.extend_from_slice(&fuel.get().to_le_bytes());
+        out.extend_from_slice(&[0; 12]);
+    } else {
+        out.extend_from_slice(&[0; 24]);
+    }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
@@ -1288,6 +1315,47 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
     // The search before the client knew the judges took the first turn,
     // so the next start at node 2, and the last at node 3.
     assert_eq!(judges, [2, 3, 3], "each in turn, from one on");
+}
+
+#[test]
+fn a_client_knows_the_version_and_fuel_of_each_app_installed() {
+    let digest = Digest::of(b"shop 1");
+    let fuel = Fuel::new(7);
+    let registry = laid_with(
+        &halves(),
+        (&[1, 2, 3], &[]),
+        &[],
+        &[],
+        Some(("shop", digest, fuel)),
+    );
+    let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
+    assert!(client.learn().now_or_never().unwrap());
+    let shop: AppName = "shop".parse().unwrap();
+    assert_eq!(
+        client.installed(NamespaceId::DEFAULT, &shop),
+        Some((digest, fuel))
+    );
+    let other: AppName = "other".parse().unwrap();
+    assert_eq!(
+        client.installed(NamespaceId::DEFAULT, &other),
+        None,
+        "not installed"
+    );
+    assert_eq!(
+        client.installed(NamespaceId::new(77), &shop),
+        None,
+        "unknown namespace"
+    );
+    let shared = std::sync::Arc::new(client);
+    assert_eq!(
+        <std::sync::Arc<_> as crate::shards::Shards>::installed(
+            &shared,
+            NamespaceId::DEFAULT,
+            &shop
+        ),
+        Some((digest, fuel)),
+        "shared, as the HTTP entry holds it"
+    );
 }
 
 #[test]

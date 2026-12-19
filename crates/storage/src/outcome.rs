@@ -63,6 +63,7 @@ const GUARDED: u8 = 17;
 const UNANSWERABLE: u8 = 18;
 const UNAWAITED: u8 = 19;
 const UNGRANTED: u8 = 20;
+const REINSTALLED: u8 = 21;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -364,6 +365,12 @@ pub enum Abort {
     /// again fails the same way until the operator grants them.
     #[error("the app is not granted those keys outside its space")]
     Ungranted,
+    /// A part of a transaction across shards that a call of an app wrote
+    /// ran ahead on another version of the app than the shard has
+    /// installed: it locked nothing. Running the call again runs the
+    /// version installed.
+    #[error("the app was installed at another version since its call ran")]
+    Reinstalled,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -467,6 +474,7 @@ impl Abort {
             Self::Unanswerable => out.push(UNANSWERABLE),
             Self::Unawaited => out.push(UNAWAITED),
             Self::Ungranted => out.push(UNGRANTED),
+            Self::Reinstalled => out.push(REINSTALLED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -518,6 +526,7 @@ impl Abort {
             UNANSWERABLE => Self::Unanswerable,
             UNAWAITED => Self::Unawaited,
             UNGRANTED => Self::Ungranted,
+            REINSTALLED => Self::Reinstalled,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -780,6 +789,7 @@ mod tests {
             Just(Abort::Unanswerable),
             Just(Abort::Unawaited),
             Just(Abort::Ungranted),
+            Just(Abort::Reinstalled),
         ]
     }
 

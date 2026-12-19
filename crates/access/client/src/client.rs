@@ -17,7 +17,7 @@ use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{Deadline, Searchable, TxnId};
+use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -151,6 +151,9 @@ struct Known {
     mixes: BTreeSet<Mix>,
     /// The map of each namespace whose shards this client knows.
     maps: BTreeMap<NamespaceId, ShardMap>,
+    /// The digest of the version of each app installed, and the fuel a
+    /// call may burn, by namespace.
+    apps: BTreeMap<NamespaceId, (BTreeMap<AppName, Digest>, Fuel)>,
     peers: BTreeMap<NodeId, Peer>,
     /// Where the members of Byzantine fault tolerant shards found by
     /// name listen.
@@ -209,6 +212,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 )]),
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())]),
+                apps: BTreeMap::new(),
                 peers: entry,
                 members: BTreeMap::new(),
                 leaders: BTreeMap::new(),
@@ -564,6 +568,17 @@ impl<R: Reach, T: Time> Client<R, T> {
             namespace.assurance() == Assurance::Cft
                 && registry.durability(namespace.id()) == Durability::Fast
         });
+        known.apps = registry
+            .namespaces()
+            .map(|(_, namespace)| {
+                let id = namespace.id();
+                let apps = registry
+                    .apps(id)
+                    .map(|(app, digest)| (app.clone(), digest))
+                    .collect();
+                (id, (apps, registry.fuel(id)))
+            })
+            .collect();
         for (_, namespace) in registry.namespaces() {
             if let Some(map) = registry.map(namespace.id()) {
                 drop(known.maps.insert(namespace.id(), map));
@@ -1236,6 +1251,16 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let (id, peer) = self.reached(node)?;
         self.ask_member(id, peer, &Request::Shard(shard, call))
             .await
+    }
+
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+        let known = self.known.lock();
+        let installed = known
+            .apps
+            .get(&namespace)
+            .and_then(|(apps, fuel)| Some((*apps.get(app)?, *fuel)));
+        drop(known);
+        installed
     }
 
     fn searchable(&self, namespace: NamespaceId) -> Option<Searchable> {

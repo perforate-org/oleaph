@@ -353,6 +353,13 @@ impl<M: Keys> KvStateOn<M> {
             if let Err(abort) = self.check(version, prepare.transaction())? {
                 return Ok(Outcome::Aborted(abort));
             }
+            if let Some((app, digest)) = prepare.part().writer()
+                && let Err(abort) =
+                    self.procedures
+                        .written_by(app, *digest, prepare.transaction().writes())
+            {
+                return Ok(Outcome::Aborted(abort));
+            }
             if let Some(key) = self.expiring(prepare.transaction())? {
                 return Ok(Outcome::Aborted(Abort::Expiring(key)));
             }

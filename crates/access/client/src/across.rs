@@ -33,8 +33,9 @@ use std::time::Duration;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, KvOp, Lifetime,
-    Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version, WriteBatch,
+    Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, End, KeyValue,
+    KvOp, Lifetime, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
+    WriteBatch,
 };
 
 use self::resolve::{decide, decision, resolve_expired};
@@ -128,6 +129,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             home: namespace,
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
+            by: None,
         }
     }
 
@@ -164,6 +166,11 @@ pub struct Across<'shards, S> {
     home: NamespaceId,
     mixes: BTreeSet<Mix>,
     parts: BTreeMap<ShardId, Part>,
+    /// The app, at the version of its digest, whose call ran ahead in it,
+    /// if one did: each shard checks the parts against the app's space
+    /// and grants, and the version it has installed. Boxed, as the
+    /// transaction lives in futures that grow with it.
+    by: Option<Box<(AppName, Digest)>>,
 }
 
 /// One shard's part: the shard as its leader held it when the transaction
@@ -404,6 +411,9 @@ impl<S: Shards> Across<'_, S> {
                 ));
             }
             self.write_in(namespace, &writes).await?;
+            if let (Some(app), Some(digest)) = (call.app_name(), kept.digest()) {
+                self.by = Some(Box::new((app.clone(), digest)));
+            }
             return Ok(Ok(reply));
         }
         Err(Error::Failed(
@@ -434,7 +444,10 @@ impl<S: Shards> Across<'_, S> {
     /// primary.
     pub async fn commit(self) -> Transacted {
         let Self {
-            coordinator, parts, ..
+            coordinator,
+            parts,
+            by,
+            ..
         } = self;
         let parts: Vec<(ShardId, Part)> = parts.into_iter().collect();
         let Some((primary_shard, primary_key)) = primary(&parts) else {
@@ -447,7 +460,7 @@ impl<S: Shards> Across<'_, S> {
             .max()
             .unwrap_or(LOCK_TTL);
         let deadline = coordinator.deadline(ttl);
-        let Some((outline, pieces)) = outline(parts) else {
+        let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Transacted::Rejected;
         };
         let mut proposed = Decision::Commit;
@@ -531,11 +544,19 @@ type Outgoing = (ShardId, Shard, Piece);
 
 /// The outline of a transaction with `parts`, and each part as it goes
 /// to its shard, unless a part is too large to encode.
-fn outline(parts: Vec<(ShardId, Part)>) -> Option<(Outline, Vec<Outgoing>)> {
+/// A call of an app wrote each part, if `by` names it.
+fn outline(
+    parts: Vec<(ShardId, Part)>,
+    by: Option<&(AppName, Digest)>,
+) -> Option<(Outline, Vec<Outgoing>)> {
     let pieces: Vec<Outgoing> = parts
         .into_iter()
         .map(|(id, part)| {
             let piece = part.draft.into_part(part.shard.namespace());
+            let piece = match by {
+                Some((app, digest)) => piece.by(app.clone(), *digest),
+                None => piece,
+            };
             (id, part.shard, piece)
         })
         .collect();
@@ -598,8 +619,8 @@ mod tests {
     use oleaph_meta::{Assurance, Mix};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Command, Deadline, Decision, End, KvOp, Lifetime, Outcome, Primary, Span, TxnId,
-        Version,
+        Abort, AppName, Command, Deadline, Decision, Digest, End, KvOp, Lifetime, Outcome, Primary,
+        Span, TxnId, Version,
     };
     use parking_lot::Mutex;
 
@@ -628,6 +649,8 @@ mod tests {
         decided: Mutex<Vec<(ShardId, Decision)>>,
         /// The writes each prepare carried.
         prepared: Mutex<Vec<(ShardId, Vec<KvOp>)>>,
+        /// The app whose call wrote each part prepared, if one did.
+        writers: Mutex<Vec<Option<(AppName, Digest)>>>,
     }
 
     impl Two {
@@ -638,6 +661,7 @@ mod tests {
                 deadlines: Mutex::new(Vec::new()),
                 decided: Mutex::new(Vec::new()),
                 prepared: Mutex::new(Vec::new()),
+                writers: Mutex::new(Vec::new()),
             }
         }
 
@@ -681,6 +705,7 @@ mod tests {
                     self.deadlines.lock().push(prepare.deadline());
                     let writes = prepare.transaction().writes().ops().to_vec();
                     self.prepared.lock().push((id, writes));
+                    self.writers.lock().push(prepare.part().writer().cloned());
                     Reply::Applied(Outcome::Prepared(Version::new(2)))
                 }
                 Call::Get { at, .. } if at == Version::new(1) => {
@@ -766,6 +791,71 @@ mod tests {
         let delete = KvOp::Delete { key: b"z".to_vec() };
         let expected = [(ShardId::FIRST, vec![put]), (ShardId::new(2), vec![delete])];
         assert_eq!(prepared, expected, "each shard's writes");
+    }
+
+    /// Writes `app/shop/a` and `z`, on the two shards, and replies `ok`.
+    struct Writing;
+
+    impl oleaph_storage::Interpret for Writing {
+        fn interpret(
+            &self,
+            _body: oleaph_storage::Body<'_>,
+            _call: &oleaph_storage::Call,
+            session: &mut oleaph_storage::Calling<'_, '_>,
+        ) -> oleaph_storage::Interpreted {
+            session.write(
+                oleaph_storage::WriteBatch::new()
+                    .put(b"app/shop/a".to_vec(), b"1".to_vec())
+                    .put(b"z".to_vec(), b"1".to_vec()),
+            );
+            oleaph_storage::Interpreted::Replied(b"ok".to_vec())
+        }
+
+        fn register(&self, _code: &[u8]) -> Result<oleaph_storage::Library, String> {
+            Err("no libraries".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_call_of_an_app_run_ahead_names_the_app_in_every_part() {
+        let _given = oleaph_storage::interpret_with(
+            oleaph_storage::Language::Wasm,
+            std::sync::Arc::new(Writing),
+        );
+        let shards = Two::new(None);
+        let shop: AppName = "shop".parse().unwrap();
+        let digest = Digest::of(b"shop 1");
+        let call = oleaph_storage::Call::app(shop.clone(), b"p".to_vec(), Vec::new(), Vec::new())
+            .with_shared(vec![b"z".to_vec()]);
+        let kept = oleaph_storage::Kept::installed(
+            Some(std::sync::Arc::from(b"shop 1".as_slice())),
+            oleaph_storage::Fuel::DEFAULT,
+            digest,
+        );
+        let committed = async {
+            let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+            let reply = txn
+                .run_in(NamespaceId::DEFAULT, &call, &kept)
+                .await
+                .unwrap();
+            assert_eq!(
+                reply,
+                Ok(oleaph_storage::Interpreted::Replied(b"ok".to_vec()))
+            );
+            txn.commit().await
+        }
+        .now_or_never()
+        .unwrap();
+        assert_eq!(committed, Transacted::Committed(Version::new(3)));
+        let by = Some((shop, digest));
+        assert_eq!(*shards.writers.lock(), [by.clone(), by], "both parts");
+        assert_eq!(
+            put_a_and_z(&Two::new(None)),
+            Transacted::Committed(Version::new(3))
+        );
+        let plain = Two::new(None);
+        let _committed = put_a_and_z(&plain);
+        assert_eq!(*plain.writers.lock(), [None, None], "no app's");
     }
 
     #[test]

@@ -124,15 +124,42 @@ impl Procedures {
     /// Whether a call of an app writes, in `writes`, a key outside the
     /// app's space that no grant lets it write.
     fn oversteps(&self, call: &Call, writes: &WriteBatch) -> bool {
-        let Some(app) = call.app_name() else {
-            return false;
-        };
+        call.app_name()
+            .is_some_and(|app| self.steps_out(app, writes))
+    }
+
+    /// Whether `writes` holds a key outside the space of `app` that its
+    /// grants do not open.
+    fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
         let (space, grants) = (app.space(), self.granted(app));
         writes
             .ops()
             .iter()
             .map(KvOp::key)
             .any(|key| !key.starts_with(&space) && !grants.admits(key, Access::Write))
+    }
+
+    /// Whether a part of a transaction across shards that a call of `app`
+    /// at the version of `digest` wrote may write `writes` here.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Uninstalled`] when the app is not installed here,
+    /// [`Abort::Reinstalled`] when it is at another version, and
+    /// [`Abort::Ungranted`] when `writes` holds a key outside its space
+    /// that its grants do not open.
+    pub(crate) fn written_by(
+        &self,
+        app: &AppName,
+        digest: Digest,
+        writes: &WriteBatch,
+    ) -> Result<(), Abort> {
+        match self.apps.get(app) {
+            None => Err(Abort::Uninstalled),
+            Some(installed) if *installed != digest => Err(Abort::Reinstalled),
+            Some(_) if self.steps_out(app, writes) => Err(Abort::Ungranted),
+            Some(_) => Ok(()),
+        }
     }
 
     /// How many instructions a call may run.

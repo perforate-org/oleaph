@@ -151,7 +151,9 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
         Abort::Undeclared(_) => StatusCode::BAD_REQUEST,
         Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
-        Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } => StatusCode::CONFLICT,
+        Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
+            StatusCode::CONFLICT
+        }
         Abort::Uninterpreted | Abort::Misdigested | Abort::Unscripted | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
         }

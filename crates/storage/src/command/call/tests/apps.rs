@@ -361,3 +361,61 @@ fn an_app_reaches_keys_outside_its_space_only_as_granted() {
         Command::Call(reading())
     );
 }
+
+/// Prepares writes of `writes` at `version`, as a call of `by` wrote
+/// them if it names one.
+fn prepare(state: &mut KvState, version: u64, writes: WriteBatch, by: Option<Digest>) -> Outcome {
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::two_phase::{Part, Prepare};
+    use crate::span::NamespaceId;
+
+    let first = writes.ops().first().map(|op| op.key().to_vec()).unwrap();
+    let transaction = Transaction::new(Version::new(2), ReadSet::default(), writes);
+    let part = Part::new(NamespaceId::DEFAULT, transaction);
+    let part = match by {
+        Some(digest) => part.by(shop(), digest),
+        None => part,
+    };
+    let primary = Primary::new(NamespaceId::DEFAULT, first);
+    let txn = TxnId::new(u128::from(version));
+    let prepared = Prepare::alone(txn, primary, Deadline::new(100), part).unwrap();
+    command(state, version, Command::Prepare(prepared))
+}
+
+#[test]
+fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("set n v"));
+    let _guarded = install(&mut state, 2, Install::Writers(Writers::Apps));
+    let digest = Digest::of(b"set n v");
+    // Each its own key, so that no part waits for another's lock.
+    let own = |name: &[u8]| WriteBatch::new().put(in_shop(name), b"x".to_vec());
+    assert_eq!(
+        prepare(&mut state, 3, own(b"a"), None),
+        Outcome::Aborted(Abort::Guarded),
+        "no app's"
+    );
+    assert_eq!(
+        prepare(&mut state, 4, own(b"b"), Some(digest)),
+        Outcome::Prepared(Version::new(4)),
+        "the app's own space"
+    );
+    let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());
+    assert_eq!(
+        prepare(&mut state, 5, outside, Some(digest)),
+        Outcome::Aborted(Abort::Ungranted),
+        "outside it"
+    );
+    assert_eq!(
+        prepare(&mut state, 6, own(b"c"), Some(Digest::of(b"set n w"))),
+        Outcome::Aborted(Abort::Reinstalled),
+        "ran ahead on another version"
+    );
+    let _removed = install(&mut state, 7, Install::Removal(shop()));
+    assert_eq!(
+        prepare(&mut state, 8, own(b"d"), Some(digest)),
+        Outcome::Aborted(Abort::Uninstalled),
+        "no longer installed"
+    );
+}

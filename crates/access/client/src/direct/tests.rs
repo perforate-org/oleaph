@@ -45,6 +45,8 @@ struct Scripted {
     judge: Option<Vec<crate::Placed>>,
     /// What judges were asked to order.
     judged: Mutex<Vec<crate::Judging>>,
+    /// The version of each app installed, and the fuel of a call.
+    installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
 }
 
 impl Scripted {
@@ -104,6 +106,14 @@ impl Shards for Scripted {
 
     fn searchable(&self, _namespace: NamespaceId) -> Option<oleaph_storage::Searchable> {
         self.searchable
+    }
+
+    fn installed(
+        &self,
+        _namespace: NamespaceId,
+        _app: &oleaph_storage::AppName,
+    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Fuel)> {
+        self.installed
     }
 
     async fn judge(&self, judging: &crate::Judging) -> Option<Vec<crate::Placed>> {
@@ -235,6 +245,142 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
         .expect("ready");
     assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
     assert_eq!(shards.calls.lock().len(), 1, "not tried again");
+}
+
+#[test]
+fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
+    let procedure = oleaph_storage::Call::procedure(
+        oleaph_storage::Digest::of(b"component"),
+        b"p".to_vec(),
+        vec![b"a".to_vec()],
+        Vec::new(),
+    );
+    let halves = shard()
+        .split(&oleaph_shard::Split::new(
+            b"m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .expect("splits");
+    let shards = Scripted::new([
+        Reply::Misrouted(halves.right().clone()),
+        Reply::Applied(Outcome::Called {
+            at: Version::new(5),
+            reply: Interpreted::Replied(b"ok".to_vec()),
+        }),
+    ]);
+    let ran = Direct::new(&shards)
+        .run_call(NamespaceId::DEFAULT, &procedure)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(ran, Ok(Interpreted::Replied(b"ok".to_vec())));
+    assert_eq!(shards.calls.lock().len(), 2, "tried again");
+}
+
+/// Writes `app/shop/a` and `z`, which lie on two shards, and replies `ok`.
+struct Writing;
+
+impl oleaph_storage::Interpret for Writing {
+    fn interpret(
+        &self,
+        _body: oleaph_storage::Body<'_>,
+        _call: &oleaph_storage::Call,
+        session: &mut oleaph_storage::Calling<'_, '_>,
+    ) -> Interpreted {
+        session.write(
+            WriteBatch::new()
+                .put(b"app/shop/a".to_vec(), b"1".to_vec())
+                .put(b"z".to_vec(), b"1".to_vec()),
+        );
+        Interpreted::Replied(b"ok".to_vec())
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<oleaph_storage::Library, String> {
+        Err("no libraries".to_owned())
+    }
+}
+
+/// The body of the app "shop" at its first version, for every digest
+/// asked.
+struct Shop;
+
+impl oleaph_storage::Modules for Shop {
+    fn fetch(&self, _digest: oleaph_storage::Digest) -> Option<std::sync::Arc<[u8]>> {
+        Some(std::sync::Arc::from(&b"shop 1"[..]))
+    }
+}
+
+#[test]
+fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
+    let _given = oleaph_storage::interpret_with(
+        oleaph_storage::Language::Wasm,
+        std::sync::Arc::new(Writing),
+    );
+    let _fetched = oleaph_storage::fetch_modules_with(std::sync::Arc::new(Shop));
+    let app: oleaph_storage::AppName = "shop".parse().unwrap();
+    let call = oleaph_storage::Call::app(app, b"p".to_vec(), Vec::new(), Vec::new())
+        .with_shared(vec![b"z".to_vec()]);
+    let halves = shard()
+        .split(&oleaph_shard::Split::new(
+            b"m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .expect("splits");
+    let run = |shards: &Scripted| {
+        Direct::new(shards)
+            .run_call(NamespaceId::DEFAULT, &call)
+            .now_or_never()
+            .expect("ready")
+    };
+    let uninstalled = Scripted::new([Reply::Misrouted(halves.left().clone())]);
+    assert_eq!(
+        run(&uninstalled),
+        Err(Error::Refused(Abort::Uninstalled)),
+        "no app"
+    );
+    let prepared = || Reply::Applied(Outcome::Prepared(Version::new(5)));
+    let committed = || Reply::Applied(Outcome::Committed(Version::new(6)));
+    let shards = Scripted {
+        second: Some(b"m"),
+        installed: Some((
+            oleaph_storage::Digest::of(b"shop 1"),
+            oleaph_storage::Fuel::DEFAULT,
+        )),
+        ..Scripted::new([
+            Reply::Misrouted(halves.left().clone()),
+            Reply::Begun {
+                shard: halves.left().clone(),
+                at: Version::new(4),
+            },
+            Reply::Begun {
+                shard: halves.right().clone(),
+                at: Version::new(4),
+            },
+            prepared(),
+            prepared(),
+            committed(),
+            committed(),
+        ])
+    };
+    assert_eq!(run(&shards), Ok(Interpreted::Replied(b"ok".to_vec())));
+    let writers: Vec<_> = shards
+        .calls
+        .lock()
+        .iter()
+        .filter_map(|sent| {
+            if let Call::Propose(Command::Prepare(prepare)) = sent {
+                Some(prepare.part().writer().cloned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let by = Some((
+        "shop".parse().unwrap(),
+        oleaph_storage::Digest::of(b"shop 1"),
+    ));
+    assert_eq!(writers, [by.clone(), by], "both parts, as the app's");
 }
 
 #[test]

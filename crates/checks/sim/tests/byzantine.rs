@@ -205,7 +205,7 @@ fn run(seed: u64) -> (Checked, u64) {
         let mut last = None;
         for _ in 0..LAST_TRIES {
             let reads = (KEYS.0..=KEYS.1).map(Step::Read).collect();
-            let (txn, fate) = run_plan(&client, &committee, reads).await;
+            let (txn, fate) = Box::pin(run_plan(&client, &committee, reads)).await;
             let ended = fate == Fate::Committed;
             let _index = history.record(txn, fate);
             if ended {

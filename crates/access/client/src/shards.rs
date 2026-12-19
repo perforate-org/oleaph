@@ -9,7 +9,7 @@ use std::time::Duration;
 use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Deadline, Searchable, TxnId};
+use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId};
 
 use crate::remote::{Call, Judging, Placed, Reply};
 
@@ -76,6 +76,13 @@ pub trait Shards: Sync {
         None
     }
 
+    /// The digest of the version of `app` installed in `namespace`, and
+    /// the fuel a call may burn there, as far as this client knows: `None`
+    /// when it knows of no such app.
+    fn installed(&self, _namespace: NamespaceId, _app: &AppName) -> Option<(Digest, Fuel)> {
+        None
+    }
+
     /// Has a node that runs a judge order `judging`'s passages: as the
     /// first judge that answered placed them, best first, or `None` when
     /// no judge did.
@@ -134,6 +141,10 @@ impl<S: Shards + Send> Shards for Arc<S> {
 
     fn searchable(&self, namespace: NamespaceId) -> Option<Searchable> {
         S::searchable(self, namespace)
+    }
+
+    fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+        S::installed(self, namespace, app)
     }
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
