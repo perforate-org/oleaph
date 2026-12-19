@@ -175,7 +175,8 @@ mod tests {
             "an id twice"
         );
         let mut low = received.clone();
-        let mut high = low.split_off(b"m");
+        // A message whose call begins at the split goes with the keys from it.
+        let mut high = low.split_off(b"z");
         let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
         assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
         assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
