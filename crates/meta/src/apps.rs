@@ -974,6 +974,56 @@ mod tests {
     }
 
     #[test]
+    fn grants_decode_only_with_their_apps_in_order() {
+        let text = |bytes: &[u8]| {
+            [
+                &u32::try_from(bytes.len()).unwrap().to_le_bytes()[..],
+                bytes,
+            ]
+            .concat()
+        };
+        let granted = |names: &[&str]| {
+            let listed: Vec<u8> = names
+                .iter()
+                .flat_map(|name| [text(name.as_bytes()), text(b"read:a")].concat())
+                .collect();
+            let count = u32::try_from(names.len()).unwrap().to_le_bytes();
+            let namespace = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
+            [&[0; 20][..], &namespace, &count, &listed].concat()
+        };
+        let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
+        let apps = read(&["cart", "shop"]).unwrap();
+        assert_eq!(apps.grants(NamespaceId::new(2)).count(), 2, "in order");
+        assert_eq!(read(&["shop", "shop"]), Err(DecodeError::Invalid), "twice");
+        assert_eq!(
+            read(&["shop", "cart"]),
+            Err(DecodeError::Invalid),
+            "out of order"
+        );
+        let one = [&1_u32.to_le_bytes()[..], &text(b"shop"), &text(b"read:a")].concat();
+        let namespaces = |ids: &[u32]| {
+            let listed: Vec<u8> = ids
+                .iter()
+                .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
+                .collect();
+            let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 20][..], &count, &listed].concat()
+        };
+        let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
+        assert!(read(&[2, 3]).is_ok(), "namespaces in order");
+        assert_eq!(
+            read(&[3, 3]),
+            Err(DecodeError::Invalid),
+            "a namespace twice"
+        );
+        assert_eq!(
+            read(&[3, 2]),
+            Err(DecodeError::Invalid),
+            "namespaces out of order"
+        );
+    }
+
+    #[test]
     fn damaged_records_do_not_read() {
         let unknown =
             holding(WriteBatch::new().put(app_key(NamespaceId::new(9), &shop()), vec![0; 20]));

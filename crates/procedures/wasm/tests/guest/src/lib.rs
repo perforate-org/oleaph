@@ -156,8 +156,8 @@ impl Procedures for Guest {
             }
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
-            // Copies the key `users/1` outside the app's space to
-            // `users/2`, and says what it copied.
+            // Copies users/1 to users/2, outside the app's space, and
+            // answers every value under users/.
             "share" => {
                 let users = raw();
                 let shared = Shared::of(&users);
@@ -165,7 +165,8 @@ impl Procedures for Guest {
                 replied((|| {
                     let copied = update.get(&shared, &Raw::new("users/1"))?.unwrap_or_default();
                     update.put(&shared, &Raw::new("users/2"), &copied)?;
-                    Ok(copied)
+                    let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
+                    Ok(listed.into_iter().flat_map(|(_, value)| value).collect())
                 })())
             }
             // The shard's clock.
