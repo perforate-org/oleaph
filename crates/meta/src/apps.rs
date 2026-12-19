@@ -1009,15 +1009,15 @@ mod tests {
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
             [&[0; 20][..], &count, &listed].concat()
         };
-        let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
-        assert!(read(&[2, 3]).is_ok(), "namespaces in order");
+        let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
+        assert!(spread(&[2, 3]).is_ok(), "namespaces in order");
         assert_eq!(
-            read(&[3, 3]),
+            spread(&[3, 3]),
             Err(DecodeError::Invalid),
             "a namespace twice"
         );
         assert_eq!(
-            read(&[3, 2]),
+            spread(&[3, 2]),
             Err(DecodeError::Invalid),
             "namespaces out of order"
         );
