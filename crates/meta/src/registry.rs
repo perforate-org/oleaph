@@ -687,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_tells_what_each_app_is_granted() {
+        let name: NamespaceName = "games".parse().unwrap();
+        let games = NamespaceId::new(1);
+        let namespace = Namespace::new(games, Assurance::Cft);
+        let mut bytes = Vec::new();
+        namespace.encode(&mut bytes).unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, namespace_key(&name), bytes);
+        let key = [&b"grants/"[..], &games.get().to_be_bytes(), b"shop"].concat();
+        record(&mut state, 2, key, b"read:users/".to_vec());
+        let registry = Registry::read(&state).unwrap();
+        let granted: Vec<(String, String)> = registry
+            .grants(games)
+            .map(|(app, grants)| (app.to_string(), grants.to_string()))
+            .collect();
+        assert_eq!(granted, [("shop".to_owned(), "read:users/".to_owned())]);
+        assert_eq!(registry.grants(NamespaceId::DEFAULT).count(), 0, "none");
+    }
+
+    #[test]
     fn namespaces_route_by_their_own_shards() {
         let name: NamespaceName = "payments".parse().unwrap();
         let other = NamespaceId::new(1);
