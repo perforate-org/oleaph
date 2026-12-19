@@ -1010,9 +1010,11 @@ impl Kept {
     }
 
     /// What a call of an app runs with: `body`, the version of the app
-    /// of `digest` the shard has installed, if it has it, run within
-    /// `fuel`.
-    pub(crate) const fn installed(body: Option<Arc<[u8]>>, fuel: Fuel, digest: Digest) -> Self {
+    /// of `digest` installed, if it is to be had, run within `fuel`. A
+    /// transaction across shards runs a call ahead with the body this
+    /// process keeps or fetches ([`module`](crate::module)).
+    #[must_use]
+    pub const fn installed(body: Option<Arc<[u8]>>, fuel: Fuel, digest: Digest) -> Self {
         Self {
             body,
             fuel,

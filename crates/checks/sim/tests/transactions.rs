@@ -3,7 +3,9 @@
 //! on one shard and across two.
 //! Whatever happens, no transfer is applied by half or twice, so the
 //! accounts always hold the money they started with, and every replica
-//! ends with the same state.
+//! ends with the same state. A procedure whose keys lie on two shards runs
+//! ahead in a transaction across them, which reads each key and span from
+//! its shard as the run reaches it and commits its writes on both at once.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -14,6 +16,8 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::ops::Bound;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
@@ -22,7 +26,10 @@ use oleaph_consensus::Transaction as _;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{
+    Abort, Body, Call, Calling, Digest, Fuel, Interpret, Interpreted, Kept, Language, Library,
+    WriteBatch, interpret_with,
+};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
@@ -258,4 +265,137 @@ fn concurrent_transfers_neither_make_nor_lose_money() {
 #[test]
 fn concurrent_transfers_across_shards_neither_make_nor_lose_money() {
     check(Client::Across);
+}
+
+/// Adds up the counts of every key under `count/`, which lie on two
+/// shards, and writes the sum to `sum` and a copy of it beside the
+/// first count: it replies the sum.
+struct Adding;
+
+impl Interpret for Adding {
+    fn interpret(
+        &self,
+        _body: Body<'_>,
+        _call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Interpreted {
+        let Ok(keys) = session.keys(
+            Bound::Included(b"count/"),
+            Bound::Excluded(b"count0"),
+            u64::MAX,
+        ) else {
+            return Interpreted::Failed(b"unread".to_vec());
+        };
+        let mut sum = 0_u64;
+        for key in keys {
+            let Ok(Some(value)) = session.value(&key) else {
+                return Interpreted::Failed(b"unread".to_vec());
+            };
+            sum = sum.saturating_add(String::from_utf8_lossy(&value).parse().unwrap_or(0));
+        }
+        let Ok(before) = session.value(b"count/sum") else {
+            return Interpreted::Failed(b"unread".to_vec());
+        };
+        let sum = sum.to_string();
+        session.write(
+            WriteBatch::new()
+                .put(b"count/a/copy".to_vec(), sum.clone())
+                .put(b"count/sum".to_vec(), sum.clone()),
+        );
+        Interpreted::Replied([sum.as_bytes(), b" after ", &before.unwrap_or_default()].concat())
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("no libraries".to_owned())
+    }
+}
+
+/// The call of the adding procedure, which carries its body.
+fn adding() -> Call {
+    let _given = interpret_with(Language::Wasm, Arc::new(Adding));
+    let body = b"adding".to_vec();
+    Call::procedure(
+        Digest::of(&body),
+        b"add".to_vec(),
+        vec![b"count/".to_vec()],
+        Vec::new(),
+    )
+    .with_body(body)
+}
+
+#[test]
+fn a_call_across_two_shards_reads_each_and_writes_both_at_once() {
+    SimRuntime::with_seed(1).block_on(async {
+        let mut cluster = Cluster::start(1, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let counts = WriteBatch::new()
+            .put(b"count/a".to_vec(), b"2".to_vec())
+            .put(b"count/b".to_vec(), b"3".to_vec())
+            .put(b"count/x".to_vec(), b"5".to_vec());
+        assert_eq!(cluster.write(counts).await, Outcome::Acked);
+        assert_eq!(cluster.split(b"count/m").await, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let kept = Kept::new(None, Fuel::DEFAULT);
+
+        let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let reply = txn
+            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .await
+            .unwrap();
+        assert_eq!(reply, Ok(Interpreted::Replied(b"10 after ".to_vec())));
+        assert!(matches!(txn.commit().await, Transacted::Committed(_)));
+
+        let mut read = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        assert_eq!(read.get(b"count/sum").await.unwrap(), Some(b"10".to_vec()));
+        assert_eq!(
+            read.get(b"count/a/copy").await.unwrap(),
+            Some(b"10".to_vec())
+        );
+
+        // Run again, it reads its own sums too.
+        let mut again = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let added = again
+            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .await
+            .unwrap();
+        assert_eq!(added, Ok(Interpreted::Replied(b"30 after 10".to_vec())));
+        assert!(matches!(again.commit().await, Transacted::Committed(_)));
+        assert!(cluster.shards().len() >= 2, "{:?}", cluster.shards());
+
+        // A count written between the run and its commit aborts it.
+        let mut raced = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let raced_reply = raced
+            .run_in(NamespaceId::DEFAULT, &adding(), &kept)
+            .await
+            .unwrap();
+        assert!(raced_reply.is_ok(), "{raced_reply:?}");
+        let late = WriteBatch::new().put(b"count/x".to_vec(), b"6".to_vec());
+        assert_eq!(cluster.write(late).await, Outcome::Acked);
+        assert!(matches!(raced.commit().await, Transacted::Aborted));
+        let mut after = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        assert_eq!(after.get(b"count/sum").await.unwrap(), Some(b"30".to_vec()));
+    });
+}
+
+#[test]
+fn a_call_that_touches_a_key_it_does_not_declare_writes_nothing() {
+    SimRuntime::with_seed(2).block_on(async {
+        let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let narrow = Call::procedure(
+            Digest::of(b"adding"),
+            b"add".to_vec(),
+            vec![b"count/a".to_vec()],
+            Vec::new(),
+        )
+        .with_body(b"adding".to_vec());
+        let _given = interpret_with(Language::Wasm, Arc::new(Adding));
+        let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
+        let kept = Kept::new(None, Fuel::DEFAULT);
+        let reply = txn
+            .run_in(NamespaceId::DEFAULT, &narrow, &kept)
+            .await
+            .unwrap();
+        assert!(matches!(reply, Err(Abort::Undeclared(_))), "{reply:?}");
+    });
 }

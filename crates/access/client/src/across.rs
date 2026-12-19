@@ -24,6 +24,7 @@
 
 pub(crate) mod collect;
 pub(crate) mod resolve;
+mod scout;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,11 +33,12 @@ use std::time::Duration;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, Lifetime, Outcome,
-    Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
+    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, KvOp, Lifetime,
+    Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version, WriteBatch,
 };
 
 use self::resolve::{decide, decision, resolve_expired};
+use self::scout::{Missing, Scout};
 use crate::remote::{Call, Reply, bounds};
 use crate::shards::{Error, Shards};
 
@@ -52,6 +54,10 @@ pub const BFT_LOCK_TTL: Duration = Duration::from_secs(60);
 
 /// The most shards [`Across::scan_in`] reads for one span.
 const MOST_SHARDS: usize = 1 << 16;
+
+/// The most times [`Across::run_in`] runs a call ahead: each run past
+/// the first reads one key or span more than the one before.
+const MOST_RUNS: usize = 1 << 12;
 
 /// How long a coordinator means to take over a transaction that touches a
 /// shard kept as `assurance` says.
@@ -350,6 +356,77 @@ impl<S: Shards> Across<'_, S> {
             }
         }
         Ok(entries)
+    }
+
+    /// Runs `call` of `namespace` ahead, on the keys the transaction reads,
+    /// with `kept`'s body and fuel: what it replied, its writes made the
+    /// transaction's own, or why it could not run. Where it reads a key or
+    /// span the transaction did not read yet, the transaction reads it
+    /// from its shard and runs the call again: the call is deterministic,
+    /// so the runs agree on what they read before. The commit fails if
+    /// any read changed before it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] when the call asks for outcalls, which a call
+    /// across shards does not make, or reads more keys and spans than
+    /// it may, 4096; and as [`Across::get_in`].
+    pub async fn run_in(
+        &mut self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+        kept: &oleaph_storage::Kept,
+    ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
+        let now = self.coordinator.shards.now();
+        let mut scout = Scout::default();
+        for _ in 0..MOST_RUNS {
+            let ran = match call.run(now, &mut scout, kept) {
+                Ok(Ok(ran)) => ran,
+                Ok(Err(abort)) => return Ok(Err(abort)),
+                Err(Missing::Key(key)) => {
+                    let value = self.get_in(namespace, &key).await?;
+                    scout.read(key, value);
+                    continue;
+                }
+                Err(Missing::Span(span)) => {
+                    let entries = self.scan_in(namespace, &span).await?;
+                    scout.scanned(span, entries);
+                    continue;
+                }
+            };
+            let (reply, writes, outcalls, strayed) = ran.into_parts();
+            if let Some(key) = strayed {
+                return Ok(Err(Abort::Undeclared(key)));
+            }
+            if !outcalls.is_empty() {
+                return Err(Error::Failed(
+                    "a call across shards makes no outcalls".to_owned(),
+                ));
+            }
+            self.write_in(namespace, &writes).await?;
+            return Ok(Ok(reply));
+        }
+        Err(Error::Failed(
+            "the call read more keys and spans than one runs ahead".to_owned(),
+        ))
+    }
+
+    /// Makes `writes` to `namespace` the transaction's own.
+    async fn write_in(&mut self, namespace: NamespaceId, writes: &WriteBatch) -> Result<(), Error> {
+        for op in writes.ops() {
+            if let KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } = op
+            {
+                self.put_in_for(namespace, key, value.clone(), *lifetime)
+                    .await?;
+            } else {
+                self.delete_in(namespace, op.key()).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Commits the transaction in two phases, with this client as its
