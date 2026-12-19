@@ -517,14 +517,17 @@ fn kept_bodies_outlive_encoding_reopening_and_splits() {
 #[test]
 fn a_procedure_whose_body_is_not_of_its_digest_runs_and_keeps_nothing() {
     interpreting();
-    let lying = Call::procedure(component(), b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
+    // A digest no other test keeps a body of: the bodies of installed
+    // apps are kept once for the whole process.
+    let claimed = Digest::of(b"a body no test keeps");
+    let lying = Call::procedure(claimed, b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
         .with_body(b"set k v".to_vec());
     let mut state = KvState::default();
     assert_eq!(
         apply(&mut state, 1, lying),
         Outcome::Aborted(Abort::Misdigested)
     );
-    assert_eq!(state.procedure(component()).as_deref(), None);
+    assert_eq!(state.procedure(claimed).as_deref(), None);
     assert!(
         state.is_empty().unwrap_or_else(|never| match never {}),
         "nothing ran"
