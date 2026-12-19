@@ -198,6 +198,11 @@ exclude_re = [
     "replace \\|\\| with && in Replica<C>::edit",
     # A replica that a split sowed opens anyway when the
     # first mail for its shard comes; planting it sooner only spares that.
+    # A node that fetches no body, or a body that is not the digest's (which
+    # the storage refuses, as its tests of `modules::body` show), refuses
+    # every call of an app its replica lacks: the console's tests of apps
+    # then retry until they run out the clock, a timeout, not a failure.
+    "replace <impl oleaph_storage::Modules for FromMeta>::fetch -> Option<Arc<\\[u8\\]>> with ",
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 ]
 timeout_multiplier = 3.0

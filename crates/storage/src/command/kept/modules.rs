@@ -75,8 +75,30 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{body, keep};
+    use super::{Modules, body, fetch_modules_with, keep};
     use crate::command::call::Digest;
+
+    const FETCHED: &[u8] = b"a body the source has";
+    const FORGED: &[u8] = b"a body the source mistakes for another";
+
+    /// Has FETCHED by its digest, and FORGED where another body should be.
+    struct Source;
+
+    impl Modules for Source {
+        fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
+            if digest == Digest::of(FETCHED) {
+                Some(Arc::from(FETCHED))
+            } else if digest == forged() {
+                Some(Arc::from(FORGED))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn forged() -> Digest {
+        Digest::of(b"the body the source should have had")
+    }
 
     #[test]
     fn a_body_kept_is_had_by_its_digest_alone() {
@@ -85,5 +107,16 @@ mod tests {
         assert_eq!(body(Digest::of(b"a body never kept")), None);
         keep(digest, Arc::clone(&kept));
         assert_eq!(body(digest), Some(kept));
+    }
+
+    #[test]
+    fn a_body_lacking_is_fetched_from_the_source_only_if_its_digest_matches() {
+        assert!(
+            fetch_modules_with(Arc::new(Source)).is_ok(),
+            "the only source"
+        );
+        assert_eq!(body(Digest::of(FETCHED)), Some(Arc::from(FETCHED)));
+        assert_eq!(body(forged()), None, "another body than its digest's");
+        assert_eq!(body(Digest::of(b"a body none has")), None);
     }
 }
