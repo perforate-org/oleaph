@@ -32,7 +32,7 @@ impl Foresight {
         Self {
             vouchers: member.vouchers().clone(),
             shard: member.shard(),
-            trust: member.trust(),
+            trust: member.trust().clone(),
         }
     }
 

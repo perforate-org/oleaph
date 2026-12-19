@@ -409,6 +409,14 @@ impl Ledger {
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect();
+        // Measurement only: with OLEAPH_DIAG_NOTREE set, the tree is not
+        // grown at all, to bound what growing it costs.
+        static NOTREE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("OLEAPH_DIAG_NOTREE").is_some());
+        if *NOTREE {
+            self.touched = Default::default();
+            return settled;
+        }
         self.tree.update(
             mem::take(&mut self.touched),
             self.state.kv(),
@@ -437,16 +445,10 @@ impl Ledger {
 
     /// Whether a checkpoint falls at the height it reached.
     pub(crate) fn falls(&self) -> bool {
-        self.falls_at(self.height)
-    }
-
-    /// Whether a checkpoint falls at `height`, once it reaches it from
-    /// where it started.
-    pub(crate) fn falls_at(&self, height: Height) -> bool {
-        let first = Height::ZERO.next() == Some(height);
+        let first = Height::ZERO.next() == Some(self.height);
         match self.origin {
-            Origin::Parted => first || self.interval.at(height),
-            Origin::Chartered | Origin::Awaited => self.interval.at(height),
+            Origin::Parted => first || self.interval.at(self.height),
+            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
         }
     }
 
@@ -1599,8 +1601,6 @@ mod tests {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         assert!(!ledger.falls(), "nothing decided");
-        let ahead = [1, 2, 3, 4].map(|at| ledger.falls_at(Height::new(at)));
-        assert_eq!(ahead, [false, true, false, true], "known ahead");
         let first = Tick::untimed(vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
         assert_eq!(ledger.height(), Height::new(1), "one block");
