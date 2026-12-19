@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::num::NonZeroU64;
 
+use crate::state::medium::Swept;
+use crate::state::{Forgot, Noted, Versions};
 use crate::version::Version;
 
 /// When the keys with versions to forget are due: the horizon at which
@@ -135,6 +137,42 @@ impl Forgetting {
     /// Whether a key due at `due` is to be visited now.
     pub(in crate::state) fn reaches(self, due: Option<Version>) -> bool {
         due.is_some_and(|due| due <= self.lax)
+    }
+
+    /// Forgets what `history` holds behind the horizon, if it reaches it.
+    pub(in crate::state) fn forget(self, history: &mut Versions) {
+        if self.reaches(history.due()) {
+            let _forgot = history.forget(self.horizon);
+        }
+    }
+
+    /// Forgets what `history`, the versions of `key`, holds behind the
+    /// horizon, if it reaches it, telling `noted` of `key` if that changes
+    /// it: says whether the key stays, and when what stays is due (see
+    /// [`Due`]).
+    pub(in crate::state) fn sweep(
+        self,
+        key: &[u8],
+        history: &mut Versions,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> (Swept, Option<Version>) {
+        if !self.reaches(history.due()) {
+            return (Swept::Same, history.due());
+        }
+        let forgot = history.forget(self.horizon);
+        let swept = if history.is_gone(self.horizon) {
+            Swept::Gone
+        } else if forgot == Forgot::Some {
+            Swept::Changed
+        } else {
+            return (Swept::Same, history.due());
+        };
+        noted(Noted::Key(key));
+        let due = match swept {
+            Swept::Gone => None,
+            Swept::Same | Swept::Changed => history.due(),
+        };
+        (swept, due)
     }
 }
 

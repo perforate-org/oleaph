@@ -432,28 +432,42 @@ impl<M: Keys> KvStateOn<M> {
             noted(Noted::Moment(marked));
         });
         for op in writes.into_ops() {
-            let (key, value) = match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => {
-                    let stored = Stored::new(&value, lifetime).encode();
-                    (key, Some(stored))
-                }
-                KvOp::Delete { key } => (key, None),
+            let Some((key, value)) = self.written(op)? else {
+                continue;
             };
             noted(Noted::Key(&key));
             let due = &mut self.due;
             self.keys.write(&key, version, |history| {
                 let before = history.due();
                 history.write(version, value);
-                forget_reached(history, forgetting);
+                forgetting.forget(history);
                 due.moved(&key, before, history.due());
             })?;
         }
         self.forget_due(forgetting, noted)?;
         Ok(Outcome::Committed(version))
+    }
+
+    /// The key `op` writes and the value it records there, if it writes
+    /// one: a removal of a key every read already sees removed changes no
+    /// read, and a transaction that read the key stays as valid, so it
+    /// writes nothing, and leaves no history to keep, prove and forget.
+    fn written(&self, op: KvOp) -> Result<Option<Recorded>, M::Error>
+    where
+        M: Medium,
+    {
+        match op {
+            KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
+            KvOp::Delete { key } => {
+                let history = self.keys.versions(&key, self.version)?;
+                let holds = history.is_some_and(|history| history.at(history.newest()).is_some());
+                Ok(holds.then_some((key, None)))
+            }
+        }
     }
 
     /// Forgets the versions behind the horizon of the keys `forgetting`
@@ -475,7 +489,7 @@ impl<M: Keys> KvStateOn<M> {
             Reached::Unknown => {
                 let mut due = Due::none();
                 self.keys.sweep(self.version, |key, history| {
-                    let (swept, next) = sweeping(key, history, forgetting, noted);
+                    let (swept, next) = forgetting.sweep(key, history, noted);
                     due.add(key.to_vec(), next);
                     swept
                 })?;
@@ -507,7 +521,7 @@ impl<M: Keys> KvStateOn<M> {
             &key,
             self.version,
             |history| forgetting.reaches(history.due()),
-            |key, history| sweeping(key, history, forgetting, noted),
+            |key, history| forgetting.sweep(key, history, noted),
         )?;
         if let Some(due) = next {
             self.due.add(key, due);
@@ -1939,52 +1953,8 @@ fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
     }
 }
 
-/// Forgets what `history` holds behind the horizon, if `forgetting` reaches it.
-fn forget_reached(history: &mut Versions, forgetting: Forgetting) {
-    if forgetting.reaches(history.due()) {
-        let _forgot = history.forget(forgetting.horizon());
-    }
-}
-
-/// Forgets what `history` holds behind the horizon as [`keeps`] does, if
-/// `forgetting` reaches it, and says when what stays is due: see [`Due`].
-fn sweeping(
-    key: &[u8],
-    history: &mut Versions,
-    forgetting: Forgetting,
-    noted: &mut impl FnMut(Noted<'_>),
-) -> (Swept, Option<Version>) {
-    if !forgetting.reaches(history.due()) {
-        return (Swept::Same, history.due());
-    }
-    let horizon = forgetting.horizon();
-    let swept = keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)));
-    let due = match swept {
-        Swept::Gone => None,
-        Swept::Same | Swept::Changed => history.due(),
-    };
-    (swept, due)
-}
-
-/// Forgets what `history` holds behind `horizon`, telling `noted` of
-/// `key` if that changes it, and says whether the key stays.
-fn keeps(
-    key: &[u8],
-    history: &mut Versions,
-    horizon: Version,
-    noted: &mut impl FnMut(&[u8]),
-) -> Swept {
-    let forgot = history.forget(horizon);
-    if history.is_gone(horizon) {
-        noted(key);
-        Swept::Gone
-    } else if forgot == Forgot::Some {
-        noted(key);
-        Swept::Changed
-    } else {
-        Swept::Same
-    }
-}
+/// A key and what a write records there: its value, or none for a removal.
+type Recorded = (Vec<u8>, Option<Vec<u8>>);
 
 #[cfg(test)]
 mod tests;

@@ -37,6 +37,7 @@ mod tree;
 mod witness;
 
 use std::fmt;
+use std::sync::LazyLock;
 
 pub use tree::{Batch, Sealed, Tree};
 pub use witness::{Invalid, Witness};
@@ -56,7 +57,7 @@ impl Digest {
     #[must_use]
     pub fn of(content: &[u8]) -> Self {
         Self(
-            *blake3::Hasher::new_derive_key(CONTENT)
+            *hasher(&CONTENT_HASHER)
                 .update(content)
                 .finalize()
                 .as_bytes(),
@@ -89,6 +90,21 @@ const FORK: &str = "oleaph-crypto 2026-11 merkle fork";
 /// The context of the empty tree's root.
 const EMPTY: &str = "oleaph-crypto 2026-11 merkle empty";
 
+/// A hasher in the context of each: deriving a context's key costs a
+/// compression, more than hashing a branch's own bytes, so each is
+/// derived once and the hasher copied after.
+static CONTENT_HASHER: LazyLock<blake3::Hasher> =
+    LazyLock::new(|| blake3::Hasher::new_derive_key(CONTENT));
+static LEAF_HASHER: LazyLock<blake3::Hasher> =
+    LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF));
+static FORK_HASHER: LazyLock<blake3::Hasher> =
+    LazyLock::new(|| blake3::Hasher::new_derive_key(FORK));
+
+/// A fresh hasher in the context `derived` holds.
+fn hasher(derived: &LazyLock<blake3::Hasher>) -> blake3::Hasher {
+    blake3::Hasher::clone(derived)
+}
+
 /// The root of a tree that holds nothing.
 fn empty() -> Digest {
     Digest(*blake3::Hasher::new_derive_key(EMPTY).finalize().as_bytes())
@@ -96,7 +112,7 @@ fn empty() -> Digest {
 
 /// The hash of a leaf: its key and its digest.
 fn leaf(key: &[u8], digest: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::new_derive_key(LEAF);
+    let mut hasher = hasher(&LEAF_HASHER);
     let _hasher = hasher
         .update(&u64::try_from(key.len()).unwrap_or(u64::MAX).to_le_bytes())
         .update(key)
@@ -106,7 +122,7 @@ fn leaf(key: &[u8], digest: Digest) -> Digest {
 
 /// The hash of a branch at `at` between `left` and `right`.
 fn fork(at: bits::Position, left: Digest, right: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::new_derive_key(FORK);
+    let mut hasher = hasher(&FORK_HASHER);
     let _hasher = hasher
         .update(&at.byte().to_le_bytes())
         .update(&[at.bit()])
@@ -117,7 +133,48 @@ fn fork(at: bits::Position, left: Digest, right: Digest) -> Digest {
 
 #[cfg(test)]
 mod tests {
-    use super::Digest;
+    use super::{CONTENT, Digest, FORK, LEAF, bits, fork, leaf};
+
+    /// The hash of `parts` in the key derived from `context`, as BLAKE3
+    /// defines it.
+    fn derived(context: &str, parts: &[&[u8]]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new_derive_key(context);
+        for part in parts {
+            let _hasher = hasher.update(part);
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    #[test]
+    fn each_hash_is_in_the_key_derived_from_its_context() {
+        let content = Digest::of(b"content");
+        assert_eq!(
+            content.as_bytes(),
+            &derived(CONTENT, &[b"content"]),
+            "content"
+        );
+        let key = b"key";
+        assert_eq!(
+            leaf(key, content).as_bytes(),
+            &derived(LEAF, &[&3_u64.to_le_bytes(), key, content.as_bytes()]),
+            "leaf"
+        );
+        let at = bits::split(b"a", b"b").unwrap();
+        let right = Digest::new([7; 32]);
+        assert_eq!(
+            fork(at, content, right).as_bytes(),
+            &derived(
+                FORK,
+                &[
+                    &at.byte().to_le_bytes(),
+                    &[at.bit()],
+                    content.as_bytes(),
+                    right.as_bytes()
+                ]
+            ),
+            "fork"
+        );
+    }
 
     #[test]
     fn a_digest_shows_its_first_bytes() {
