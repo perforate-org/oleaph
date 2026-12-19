@@ -233,10 +233,17 @@ jobs:
           OLEAPH_SIM_SEEDS: 200
 
   byzantine:
-    name: Byzantine simulation, 200 seeds
+    name: Byzantine simulation, 200 seeds (${{ matrix.shard }}/2)
     if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Each job runs the seeds that leave its shard divided by two: one job
+    # of all 200 took 23 to 26 minutes on main and ran out its 30 on some
+    # pull requests.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -247,6 +254,7 @@ jobs:
       - run: cargo test -p oleaph-sim --release --locked --test byzantine
         env:
           OLEAPH_SIM_SEEDS: 200
+          OLEAPH_SIM_SHARD: ${{ matrix.shard }}/2
 
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
