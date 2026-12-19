@@ -41,7 +41,18 @@ enum Node {
         first: Index,
         /// The leaf with the subtree's largest key.
         last: Index,
+        /// Whether `hash`, `first` and `last` hold for the children now.
+        state: State,
     },
+}
+
+/// Whether a branch's hash and ends are up to date with its children: a
+/// [`Batch`] marks the branches its changes pass, and brings them up to
+/// date together as it drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Settled,
+    Stale,
 }
 
 impl Node {
@@ -187,10 +198,7 @@ impl Tree {
     /// date once, as the [`Batch`] drops, so that a branch many of them
     /// pass is hashed once rather than once for each.
     pub const fn batch(&mut self) -> Batch<'_> {
-        Batch {
-            tree: self,
-            stale: Vec::new(),
-        }
+        Batch { tree: self }
     }
 
     /// The tree cut down to what shows every key it holds in `range` and
@@ -400,11 +408,10 @@ impl Tree {
         }
     }
 
-    /// Brings the `stale` branches up to date, each after those below it.
+    /// Brings the stale branches up to date, each after those below it.
     /// Every branch above a stale one is stale too, so a walk from the
-    /// root that goes only into stale branches meets them all. `stale`
-    /// is sorted.
-    fn settle(&mut self, stale: &[Index]) {
+    /// root that goes only into stale branches meets them all.
+    fn settle(&mut self) {
         let mut walk: Vec<(Index, Visit)> = self
             .root
             .map(|root| (root, Visit::Enter))
@@ -413,7 +420,7 @@ impl Tree {
         while let Some((index, visit)) = walk.pop() {
             match visit {
                 Visit::Leave => self.refresh(index),
-                Visit::Enter if stale.binary_search(&index).is_ok() => {
+                Visit::Enter if self.is_stale(index) => {
                     walk.push((index, Visit::Leave));
                     let below = self
                         .child(index, Side::Left)
@@ -423,6 +430,24 @@ impl Tree {
                 }
                 Visit::Enter => {}
             }
+        }
+    }
+
+    fn is_stale(&self, index: Index) -> bool {
+        matches!(
+            self.node(index),
+            Some(Node::Fork {
+                state: State::Stale,
+                ..
+            })
+        )
+    }
+
+    /// Marks the branch at `index` out of date: one no seal names, as
+    /// every branch on a write's path is once the write owns it.
+    fn spoil(&mut self, index: Index) {
+        if let Some(Node::Fork { state, .. }) = self.slot(index) {
+            *state = State::Stale;
         }
     }
 
@@ -443,6 +468,7 @@ impl Tree {
                 hash,
                 first,
                 last,
+                state,
                 ..
             }),
             Some((left_hash, right_hash)),
@@ -452,6 +478,7 @@ impl Tree {
             *hash = fork(*at, left_hash, right_hash);
             *first = low;
             *last = high;
+            *state = State::Settled;
         }
     }
 
@@ -495,9 +522,6 @@ impl Tree {
 #[derive(Debug)]
 pub struct Batch<'tree> {
     tree: &'tree mut Tree,
-    /// The branches whose hashes the changes made out of date: with each,
-    /// every branch above it, each as often as a change met it.
-    stale: Vec<Index>,
 }
 
 impl Batch<'_> {
@@ -558,8 +582,8 @@ impl Batch<'_> {
             hash: digest,
             first: left,
             last: right,
+            state: State::Stale,
         });
-        self.stale.push(branch);
         self.tree.link(path.last().copied(), branch);
         self.mark(&path);
         self.tree.len = self.tree.len.saturating_add(1);
@@ -592,15 +616,15 @@ impl Batch<'_> {
 
     /// Marks the branches on `path` out of date.
     fn mark(&mut self, path: &[(Index, Side)]) {
-        self.stale.extend(path.iter().map(|(index, _)| *index));
+        for (index, _) in path {
+            self.tree.spoil(*index);
+        }
     }
 }
 
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
-        self.stale.sort_unstable();
-        self.stale.dedup();
-        self.tree.settle(&self.stale);
+        self.tree.settle();
     }
 }
 

@@ -78,6 +78,60 @@ fn sealed(held: &mut Tree, seals: &mut VecDeque<Sealed>, keys: u64, round: u64) 
     root
 }
 
+/// A height as a replica applies one under load: `writes` keys spread at
+/// random over the `keys` it holds, written in order in one batch, then
+/// sealed as [`sealed`] does.
+fn height(
+    held: &mut Tree,
+    seals: &mut VecDeque<Sealed>,
+    (keys, writes): (u64, u64),
+    round: u64,
+) -> Digest {
+    let mut chosen: Vec<[u8; 16]> = (0..writes)
+        .map(|write| {
+            let index = round
+                .wrapping_mul(writes)
+                .wrapping_add(write)
+                .wrapping_mul(0xd6e8_feb8_6659_fd93)
+                .checked_rem(keys)
+                .unwrap_or(0);
+            key(index)
+        })
+        .collect();
+    chosen.sort_unstable();
+    let mut batch = held.batch();
+    for written in &chosen {
+        let _old = batch.insert(written, Digest::of(&round.to_le_bytes()));
+    }
+    drop(batch);
+    let root = held.root();
+    seals.push_back(held.seal());
+    if seals.len() > 16 {
+        let _oldest: Option<Sealed> = seals.pop_front();
+    }
+    if let Some(first) = seals.front() {
+        held.release(first);
+    }
+    root
+}
+
+/// [`height`] at the size a loaded replica met: 3400 writes into 434,000
+/// keys.
+fn heights(c: &mut Criterion) {
+    let mut group = c.benchmark_group("merkle");
+    let keys = 434_000_u64;
+    let mut held = tree(keys);
+    let mut seals: VecDeque<Sealed> = VecDeque::new();
+    let _: &mut _ = group.bench_function("height of 3400 spread writes, sealed", |bench| {
+        let mut round = 0_u64;
+        bench.iter(|| {
+            round = round.wrapping_add(1);
+            black_box(height(&mut held, &mut seals, (keys, 3400), round))
+        });
+    });
+    group.finish();
+}
+
 fn trees(c: &mut Criterion) {
     let mut group = c.benchmark_group("merkle");
     for keys in [10_000_u64, 100_000, 1_000_000] {
@@ -130,6 +184,6 @@ fn trees(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(10);
-    targets = trees
+    targets = trees, heights
 }
 criterion_main!(benches);
