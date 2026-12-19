@@ -63,8 +63,10 @@ pub use command::install::{
 };
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::library::{Library, Registered, Writes};
+pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{
-    Fetched, Header, Method, Outcall, OutcallId, Outcalled, Response, Sent, Unanswered,
+    Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
+    Sent, Unanswered,
 };
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,

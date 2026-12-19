@@ -457,7 +457,7 @@ fn an_app_calls_out_and_takes_the_answer_once() {
     };
     assert_eq!(*id, OutcallId::new(Version::new(2), 0));
     assert_eq!(sent.app(), &shop);
-    let outcall = sent.outcall();
+    let outcall = sent.outcall().request().expect("a request to the web");
     assert_eq!(
         (outcall.method(), outcall.url(), outcall.limit()),
         (Method::Get, "https://example.com/price", 1024)

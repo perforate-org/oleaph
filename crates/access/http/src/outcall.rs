@@ -18,7 +18,8 @@ use hyper::header::{HOST, HeaderName, HeaderValue};
 use hyper::{Method as Verb, Request, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_storage::{
-    Destination, Destinations, Fetched, Header, Method, Outcall, OutcallId, Response, Unanswered,
+    Destination, Destinations, Fetched, Header, Method, OutcallId, Request as Asked, Response,
+    Unanswered,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -79,13 +80,13 @@ impl Sender {
     /// [`Unanswered::TimedOut`], [`Unanswered::TooLarge`] when the body
     /// is longer than the outcall's limit, and [`Unanswered::Failed`]
     /// otherwise.
-    pub async fn send(&self, id: OutcallId, outcall: &Outcall, allowed: &Destinations) -> Fetched {
+    pub async fn send(&self, id: OutcallId, outcall: &Asked, allowed: &Destinations) -> Fetched {
         tokio::time::timeout(self.patience, self.fetch(id, outcall, allowed))
             .await
             .unwrap_or(Err(Unanswered::TimedOut))
     }
 
-    async fn fetch(&self, id: OutcallId, outcall: &Outcall, allowed: &Destinations) -> Fetched {
+    async fn fetch(&self, id: OutcallId, outcall: &Asked, allowed: &Destinations) -> Fetched {
         let uri: Uri = outcall.url().parse().map_err(|_| Unanswered::Failed)?;
         let secure = Secure::of(&uri).ok_or(Unanswered::Failed)?;
         let host = uri.host().ok_or(Unanswered::Failed)?;
@@ -198,11 +199,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 /// The request `outcall` asks for, to `uri`.
-fn request(
-    id: OutcallId,
-    outcall: &Outcall,
-    uri: &Uri,
-) -> Result<Request<Full<Bytes>>, Unanswered> {
+fn request(id: OutcallId, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Bytes>>, Unanswered> {
     let failed = |_| Unanswered::Failed;
     let target = uri.path_and_query().map_or("/", |target| target.as_str());
     let authority = uri.authority().ok_or(Unanswered::Failed)?.as_str();

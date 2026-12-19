@@ -16,7 +16,7 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Destinations, Outcall, OutcallId, Outcalled};
+use oleaph_storage::{Command, Destinations, OutcallId, Outcalled, Request};
 use tokio::time::Interval;
 
 /// How often a leader looks at its shards' outboxes.
@@ -56,9 +56,9 @@ impl Sending {
         for replica in replicas {
             let (destinations, awaited) = replica.read_local(|state| {
                 let kv = state.kv();
-                let awaited: Vec<(OutcallId, Outcall)> = kv
+                let awaited: Vec<(OutcallId, Request)> = kv
                     .outbox()
-                    .map(|(id, sent)| (id, sent.outcall().clone()))
+                    .filter_map(|(id, sent)| Some((id, sent.outcall().request()?.clone())))
                     .collect();
                 (kv.destinations().clone(), awaited)
             });
@@ -81,7 +81,7 @@ impl Sending {
     }
 
     /// Sends `outcall`, then proposes its answer on `replica`.
-    fn fly(&self, replica: Arc<Replica>, id: OutcallId, outcall: Outcall, allowed: Destinations) {
+    fn fly(&self, replica: Arc<Replica>, id: OutcallId, outcall: Request, allowed: Destinations) {
         let sender = self.sender.clone();
         let flying = Arc::clone(&self.flying);
         drop(tokio::spawn(async move {

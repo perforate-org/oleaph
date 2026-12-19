@@ -3,10 +3,12 @@
 use oleaph_codec::Reader;
 
 use super::{apply, called, interpreting};
+use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Target};
 use crate::command::install::{AppName, Install, Writers};
+use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::script::{Lives, Op, Script, When};
 use crate::command::txn::{ReadSet, Transaction};
 use crate::group;
@@ -137,9 +139,9 @@ fn a_call_of_an_app_names_it_and_round_trips() {
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, no shared prefixes, no body, a script,
-    // which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // No keys, no arguments, no shared prefixes, no delivery, no body, a
+    // script, which may write.
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)
@@ -417,5 +419,49 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
         prepare(&mut state, 8, own(b"d"), Some(digest)),
         Outcome::Aborted(Abort::Uninstalled),
         "no longer installed"
+    );
+}
+
+#[test]
+fn a_message_is_taken_once_and_never_after_its_moment() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("set n v"));
+    let at = |on: &mut KvState, version: u64, moment: u64, call: Call| {
+        on.apply_noting(
+            Version::new(version),
+            Deadline::new(moment),
+            Command::Call(call),
+            |_| {},
+        )
+        .unwrap_or_else(|never| match never {})
+    };
+    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(100));
+    let first = of_shop().delivering(delivery(1));
+    assert_eq!(at(&mut state, 2, 10, first.clone()), called(2, ""));
+    let _new = install(&mut state, 3, version("set n w"));
+    assert_eq!(
+        at(&mut state, 4, 20, first.clone()),
+        called(2, ""),
+        "taken before: the first reply, and nothing runs"
+    );
+    assert_eq!(
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
+        Some(b"v".as_slice())
+    );
+    assert_eq!(
+        at(&mut state, 5, 30, of_shop().delivering(delivery(2))),
+        called(5, ""),
+        "another message runs"
+    );
+    assert_eq!(
+        at(&mut state, 6, 101, first),
+        Outcome::Aborted(Abort::Expired),
+        "past its moment, though taken"
+    );
+    assert_eq!(
+        at(&mut state, 7, 102, of_shop().delivering(delivery(3))),
+        Outcome::Aborted(Abort::Expired),
+        "past its moment, never taken"
     );
 }

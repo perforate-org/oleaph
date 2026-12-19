@@ -12,8 +12,8 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall, Unread,
-    When,
+    Access, Answer, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall,
+    Recipient, Unread, When,
 };
 
 use crate::host::{Asked, Refusal, Request, Unsent};
@@ -174,14 +174,14 @@ pub(crate) fn send(
         .map(|(name, value)| (name.into_boxed_str(), value))
         .collect();
     session.call_out(
-        Outcall::new(
-            method,
-            &request.url,
-            request.limit,
+        Outcall::to(
+            Recipient::Web(
+                oleaph_storage::Request::new(method, &request.url, request.limit)
+                    .with_headers(headers)
+                    .with_body(request.body),
+            ),
             request.handler.as_bytes(),
         )
-        .with_headers(headers)
-        .with_body(request.body)
         .with_prefixes(request.prefixes)
         .with_context(request.context),
     );

@@ -24,6 +24,7 @@ use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
 use super::install::{AppName, Fuel};
 use super::library::Library;
+use super::outcall::message::{Delivery, Message};
 use super::outcall::{Outcall, Outcalled, Sent};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
@@ -89,9 +90,9 @@ pub enum Target {
 pub struct Call {
     target: Target,
     keys: Vec<Vec<u8>>,
-    /// For a call of an app, the prefixes of the keys outside its space it
-    /// declares, as they are: the namespace must grant them to the app.
-    shared: Vec<Vec<u8>>,
+    /// What a call of an app declares besides its keys in the app's
+    /// space, if anything: boxed, as few calls do.
+    beyond: Option<Box<Beyond>>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
     callee: Callee,
@@ -99,6 +100,16 @@ pub struct Call {
     /// The first key it may touch and where they end: what
     /// [`Call::reach`] tells, kept as it borrows.
     reach: Option<(Vec<u8>, End)>,
+}
+
+/// What a call of an app declares besides its keys in the app's space.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Beyond {
+    /// The prefixes of the keys outside its space it declares, as they
+    /// are: the namespace must grant them to the app.
+    shared: Vec<Vec<u8>>,
+    /// Which message it delivers, and until when, if it delivers one.
+    delivery: Option<Delivery>,
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -117,7 +128,7 @@ impl Call {
         let mut call = Self {
             target,
             keys,
-            shared: Vec::new(),
+            beyond: None,
             args,
             body: None,
             callee: Callee::Script,
@@ -205,16 +216,48 @@ impl Call {
     #[must_use]
     pub fn with_shared(mut self, prefixes: Vec<Vec<u8>>) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.shared = prefixes;
+            self.beyond.get_or_insert_default().shared = prefixes;
+            self.beyond = self
+                .beyond
+                .take()
+                .filter(|beyond| **beyond != Beyond::default());
             self.reach = self.reached();
         }
         self
     }
 
+    /// The call delivering a message, as [`Delivery`] tells: a call by
+    /// digest delivers none, and is as it was.
+    #[must_use]
+    pub fn delivering(mut self, delivery: Delivery) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().delivery = Some(delivery);
+        }
+        self
+    }
+
+    /// The call that delivers `message`, once a shard stamped it for its
+    /// delivery: of the procedure it names, on the prefixes it declares,
+    /// with its arguments.
+    #[must_use]
+    pub fn delivered(message: &Message) -> Option<Self> {
+        let delivery = message.delivery()?;
+        let (app, procedure, prefixes, args) = message.parts();
+        Some(Self::app(app, procedure, prefixes, args).delivering(delivery))
+    }
+
+    /// The message it delivers, if it delivers one.
+    #[must_use]
+    pub fn delivery(&self) -> Option<Delivery> {
+        self.beyond.as_ref().and_then(|beyond| beyond.delivery)
+    }
+
     /// The prefixes of the keys outside its app's space it declares.
     #[must_use]
     pub fn shared(&self) -> &[Vec<u8>] {
-        &self.shared
+        self.beyond
+            .as_ref()
+            .map_or(&[], |beyond| beyond.shared.as_slice())
     }
 
     /// The call of the handler `sent` names, given nothing: where the
@@ -403,7 +446,7 @@ impl Call {
             })
             .chain(whole)
             .chain(
-                self.shared
+                self.shared()
                     .iter()
                     .map(|prefix| (prefix.clone(), End::past_prefix(prefix))),
             )
@@ -553,7 +596,8 @@ impl Call {
 
     /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `count u32 | shared prefix*`, then `0`,
+    /// call of an app `count u32 | shared prefix*` and the delivery as
+    /// [`Delivery`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -578,11 +622,13 @@ impl Call {
             }
         }
         if matches!(self.target, Target::App(_)) {
-            let count = u32::try_from(self.shared.len()).map_err(|_| Error::BatchTooLarge)?;
+            let shared = self.shared();
+            let count = u32::try_from(shared.len()).map_err(|_| Error::BatchTooLarge)?;
             out.extend_from_slice(&count.to_le_bytes());
-            for prefix in &self.shared {
+            for prefix in shared {
                 put_bytes(out, prefix).map_err(Error::too_large)?;
             }
+            Delivery::put(self.delivery(), out);
         }
         match &self.body {
             None => out.push(WITHOUT_BODY),
@@ -623,12 +669,17 @@ impl Call {
             }
         }
         let [keys, args] = lists;
-        let mut shared = Vec::new();
-        if matches!(target, Target::App(_)) {
+        let beyond = if matches!(target, Target::App(_)) {
+            let mut shared = Vec::new();
             for _ in 0..reader.read::<u32>()? {
                 shared.push(reader.bytes()?.to_vec());
             }
-        }
+            let delivery = Delivery::read(reader)?;
+            (!shared.is_empty() || delivery.is_some())
+                .then(|| Box::new(Beyond { shared, delivery }))
+        } else {
+            None
+        };
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
             WITH_BODY => Some(reader.bytes()?.into()),
@@ -649,7 +700,7 @@ impl Call {
             return Err(DecodeError::Invalid);
         }
         let mut call = Self {
-            shared,
+            beyond,
             body,
             callee,
             access,

@@ -16,8 +16,13 @@ use std::fmt;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub(crate) mod message;
+
+use self::message::Message;
+use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
+use crate::outcome::Interpreted;
 use crate::version::Version;
 
 /// What an outcall asks the server to do.
@@ -90,35 +95,27 @@ impl fmt::Display for Method {
 /// A header's name and value.
 pub type Header = (Box<str>, Vec<u8>);
 
-/// An HTTP request an app asks for, and the procedure of the app that
-/// takes its answer.
+/// An HTTP request an app asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcall {
+pub struct Request {
     method: Method,
     url: Box<str>,
     headers: Vec<Header>,
     body: Vec<u8>,
     limit: u32,
-    handler: Box<[u8]>,
-    prefixes: Vec<Vec<u8>>,
-    context: Vec<u8>,
 }
 
-impl Outcall {
+impl Request {
     /// `method` to `url`, with no headers or body, whose answer may hold
-    /// up to `limit` bytes and goes to the procedure `handler`, which
-    /// declares no keys and is given no context.
+    /// up to `limit` bytes.
     #[must_use]
-    pub fn new(method: Method, url: &str, limit: u32, handler: &[u8]) -> Self {
+    pub fn new(method: Method, url: &str, limit: u32) -> Self {
         Self {
             method,
             url: url.into(),
             headers: Vec::new(),
             body: Vec::new(),
             limit,
-            handler: handler.into(),
-            prefixes: Vec::new(),
-            context: Vec::new(),
         }
     }
 
@@ -133,20 +130,6 @@ impl Outcall {
     #[must_use]
     pub fn with_body(mut self, body: Vec<u8>) -> Self {
         self.body = body;
-        self
-    }
-
-    /// Its handler declaring the key prefixes `prefixes`.
-    #[must_use]
-    pub fn with_prefixes(mut self, prefixes: Vec<Vec<u8>>) -> Self {
-        self.prefixes = prefixes;
-        self
-    }
-
-    /// Its handler given `context` along with the answer.
-    #[must_use]
-    pub fn with_context(mut self, context: Vec<u8>) -> Self {
-        self.context = context;
         self
     }
 
@@ -181,14 +164,143 @@ impl Outcall {
     }
 
     /// Appends `method u8 | url | count u32 | (name | value)* | body |
-    /// limit u32 | handler | count u32 | prefix* | context`, each name,
-    /// value, url, body, handler, prefix and context length prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    /// limit u32`, the url, each name and value, and the body length
+    /// prefixed.
+    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.push(self.method.tag());
         put_bytes(out, self.url.as_bytes()).map_err(Error::too_large)?;
         put_headers(out, &self.headers)?;
         put_bytes(out, &self.body).map_err(Error::too_large)?;
         out.extend_from_slice(&self.limit.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads what [`Request::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            method: Method::of(reader.read()?)?,
+            url: text(reader.bytes()?)?,
+            headers: read_headers(reader)?,
+            body: reader.bytes()?.to_vec(),
+            limit: reader.read()?,
+        })
+    }
+}
+
+/// Where an outcall goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Recipient {
+    /// A server on the web, which the shard's leader sends an HTTP
+    /// request.
+    Web(Request),
+    /// An app of the same namespace, whose procedure the shard's leader
+    /// calls.
+    App(Message),
+}
+
+/// The tag of [`Recipient::Web`].
+const TO_WEB: u8 = 0;
+/// The tag of [`Recipient::App`].
+const TO_APP: u8 = 1;
+
+/// What an app asks to reach outside the call that asks, and the
+/// procedure of the app that takes the answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcall {
+    to: Recipient,
+    handler: Box<[u8]>,
+    prefixes: Vec<Vec<u8>>,
+    context: Vec<u8>,
+}
+
+impl Outcall {
+    /// `method` to `url`, with no headers or body, whose answer may hold
+    /// up to `limit` bytes and goes to the procedure `handler`, which
+    /// declares no keys and is given no context.
+    #[must_use]
+    pub fn new(method: Method, url: &str, limit: u32, handler: &[u8]) -> Self {
+        Self::to(Recipient::Web(Request::new(method, url, limit)), handler)
+    }
+
+    /// What reaches `to`, whose answer goes to the procedure `handler`,
+    /// which declares no keys and is given no context.
+    #[must_use]
+    pub fn to(to: Recipient, handler: &[u8]) -> Self {
+        Self {
+            to,
+            handler: handler.into(),
+            prefixes: Vec::new(),
+            context: Vec::new(),
+        }
+    }
+
+    /// Its handler declaring the key prefixes `prefixes`.
+    #[must_use]
+    pub fn with_prefixes(mut self, prefixes: Vec<Vec<u8>>) -> Self {
+        self.prefixes = prefixes;
+        self
+    }
+
+    /// Its handler given `context` along with the answer.
+    #[must_use]
+    pub fn with_context(mut self, context: Vec<u8>) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// The HTTP request it is, if it goes to the web.
+    #[must_use]
+    pub const fn request(&self) -> Option<&Request> {
+        match &self.to {
+            Recipient::Web(request) => Some(request),
+            Recipient::App(_) => None,
+        }
+    }
+
+    /// The message it is, if it goes to an app.
+    #[must_use]
+    pub const fn message(&self) -> Option<&Message> {
+        match &self.to {
+            Recipient::App(message) => Some(message),
+            Recipient::Web(_) => None,
+        }
+    }
+
+    /// The call of its handler, of `app`, given what `args` makes of its
+    /// context.
+    fn handed(self, app: AppName, args: impl FnOnce(&[u8]) -> Vec<Vec<u8>>) -> Handing {
+        let args = args(&self.context);
+        (app, self.handler.into_vec(), self.prefixes, args)
+    }
+
+    /// It stamped, if it is a message, as the call whose first key is
+    /// `home` applies at `at` on the shard's clock `now`, as its `index`th
+    /// outcall: see [`Message`].
+    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
+        match self.to {
+            Recipient::App(message) => Self {
+                to: Recipient::App(message.stamped(home, at, now)),
+                ..self
+            },
+            Recipient::Web(_) => self,
+        }
+    }
+
+    /// Appends `0 | request` or `1 | message`, then `handler | count u32
+    /// | prefix* | context`, each handler, prefix and context length
+    /// prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        match &self.to {
+            Recipient::Web(request) => {
+                out.push(TO_WEB);
+                request.encode(out)?;
+            }
+            Recipient::App(message) => {
+                out.push(TO_APP);
+                message.encode(out)?;
+            }
+        }
         put_bytes(out, &self.handler).map_err(Error::too_large)?;
         let count = u32::try_from(self.prefixes.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -200,11 +312,11 @@ impl Outcall {
 
     /// Reads what [`Outcall::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let method = Method::of(reader.read()?)?;
-        let url = text(reader.bytes()?)?;
-        let headers = read_headers(reader)?;
-        let body = reader.bytes()?.to_vec();
-        let limit = reader.read()?;
+        let to = match reader.read::<u8>()? {
+            TO_WEB => Recipient::Web(Request::decode(reader)?),
+            TO_APP => Recipient::App(Message::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         let handler = reader.bytes()?.into();
         let mut prefixes = Vec::new();
         for _ in 0..reader.read::<u32>()? {
@@ -212,11 +324,7 @@ impl Outcall {
         }
         let context = reader.bytes()?.to_vec();
         Ok(Self {
-            method,
-            url,
-            headers,
-            body,
-            limit,
+            to,
             handler,
             prefixes,
             context,
@@ -294,14 +402,21 @@ pub enum Unanswered {
     TooLarge,
     /// The request could not be sent, or its answer read.
     Failed,
+    /// The app called would not take the message: it is not installed,
+    /// or the keys the message declares are not its to touch.
+    Refused,
+    /// The message was not delivered before its moment passed.
+    Expired,
 }
 
 impl Unanswered {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 6] = [
         Self::TimedOut,
         Self::Forbidden,
         Self::TooLarge,
         Self::Failed,
+        Self::Refused,
+        Self::Expired,
     ];
 
     /// Its tag, from 1: tag 0 is an answer.
@@ -311,6 +426,8 @@ impl Unanswered {
             Self::Forbidden => 2,
             Self::TooLarge => 3,
             Self::Failed => 4,
+            Self::Refused => 5,
+            Self::Expired => 6,
         }
     }
 
@@ -326,8 +443,19 @@ impl Unanswered {
 /// arguments.
 pub(crate) type Handing = (AppName, Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>);
 
-/// What an outcall came to.
+/// What an HTTP request came to.
 pub type Fetched = std::result::Result<Response, Unanswered>;
+
+/// What a message came to: what the procedure it called replied.
+pub type Replied = std::result::Result<Interpreted, Unanswered>;
+
+/// What came back to an outcall: a server's answer, or a procedure's
+/// reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Returned {
+    Response(Response),
+    Reply(Interpreted),
+}
 
 /// How an answer reaches its handler, as the arguments of its call.
 trait Args {
@@ -337,11 +465,19 @@ trait Args {
     fn args(&self, context: &[u8]) -> Vec<Vec<u8>>;
 }
 
-impl Args for Fetched {
+impl Args for std::result::Result<Returned, Unanswered> {
     fn args(&self, context: &[u8]) -> Vec<Vec<u8>> {
         let mut args = vec![context.to_vec()];
         match self {
-            Ok(response) => {
+            Ok(Returned::Reply(Interpreted::Replied(reply))) => {
+                args.push(vec![REPLIED]);
+                args.push(reply.clone());
+            }
+            Ok(Returned::Reply(Interpreted::Failed(reply))) => {
+                args.push(vec![FAILED]);
+                args.push(reply.clone());
+            }
+            Ok(Returned::Response(response)) => {
                 let [high, low] = response.status.to_be_bytes();
                 args.push(vec![ANSWERED, high, low]);
                 args.push(response.body.clone());
@@ -358,19 +494,35 @@ impl Args for Fetched {
 
 /// The tag of an answer.
 const ANSWERED: u8 = 0;
+/// The tag of a reply of a procedure that ended well.
+const REPLIED: u8 = 7;
+/// The tag of a reply of a procedure that failed.
+const FAILED: u8 = 8;
 
 /// The answer to an outcall, as its shard's leader brings it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcalled {
     id: OutcallId,
-    answer: Fetched,
+    answer: std::result::Result<Returned, Unanswered>,
 }
 
 impl Outcalled {
-    /// `answer`, to the outcall `id`.
+    /// `answer`, to the HTTP request `id`.
     #[must_use]
-    pub const fn new(id: OutcallId, answer: Fetched) -> Self {
-        Self { id, answer }
+    pub fn new(id: OutcallId, answer: Fetched) -> Self {
+        Self {
+            id,
+            answer: answer.map(Returned::Response),
+        }
+    }
+
+    /// `reply`, to the message `id`.
+    #[must_use]
+    pub fn replied(id: OutcallId, reply: Replied) -> Self {
+        Self {
+            id,
+            answer: reply.map(Returned::Reply),
+        }
     }
 
     /// The outcall it answers.
@@ -384,16 +536,25 @@ impl Outcalled {
     /// declares, with the answer's arguments.
     pub(crate) fn handing(&self, sent: Sent) -> Handing {
         let Sent { app, outcall } = sent;
-        let args = self.answer.args(&outcall.context);
-        (app, outcall.handler.into_vec(), outcall.prefixes, args)
+        outcall.handed(app, |context| self.answer.args(context))
     }
 
     /// Appends `id | 0 | status u16 | count u32 | (name | value)* | body`
-    /// for an answer, or `id | tag u8` for why there was none.
+    /// for an answer, `id | 7 | reply` or `id | 8 | reply` for a reply
+    /// of a procedure that ended well or failed, or `id | tag u8` for why
+    /// there was none.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.id.encode(out);
         match &self.answer {
-            Ok(response) => {
+            Ok(Returned::Reply(Interpreted::Replied(reply))) => {
+                out.push(REPLIED);
+                put_bytes(out, reply).map_err(Error::too_large)
+            }
+            Ok(Returned::Reply(Interpreted::Failed(reply))) => {
+                out.push(FAILED);
+                put_bytes(out, reply).map_err(Error::too_large)
+            }
+            Ok(Returned::Response(response)) => {
                 out.push(ANSWERED);
                 out.extend_from_slice(&response.status.to_le_bytes());
                 put_headers(out, &response.headers)?;
@@ -410,11 +571,17 @@ impl Outcalled {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = OutcallId::decode(reader)?;
         let answer = match reader.read::<u8>()? {
-            ANSWERED => Ok(Response::new(
+            ANSWERED => Ok(Returned::Response(Response::new(
                 reader.read()?,
                 read_headers(reader)?,
                 reader.bytes()?.to_vec(),
-            )),
+            ))),
+            REPLIED => Ok(Returned::Reply(Interpreted::Replied(
+                reader.bytes()?.to_vec(),
+            ))),
+            FAILED => Ok(Returned::Reply(Interpreted::Failed(
+                reader.bytes()?.to_vec(),
+            ))),
             tag => Err(Unanswered::of(tag)?),
         };
         Ok(Self { id, answer })
@@ -449,12 +616,9 @@ impl Sent {
     /// What a call of its handler is, given nothing: its app, the
     /// handler and the prefixes it declares.
     pub(crate) fn handing(&self) -> Handing {
-        (
-            self.app.clone(),
-            self.outcall.handler.to_vec(),
-            self.outcall.prefixes.clone(),
-            Vec::new(),
-        )
+        self.outcall
+            .clone()
+            .handed(self.app.clone(), |_| Vec::new())
     }
 
     /// Appends the app, then the outcall.
