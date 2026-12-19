@@ -1346,6 +1346,16 @@ fn a_client_knows_the_version_and_fuel_of_each_app_installed() {
         None,
         "unknown namespace"
     );
+    let shared = std::sync::Arc::new(client);
+    assert_eq!(
+        <std::sync::Arc<_> as crate::shards::Shards>::installed(
+            &shared,
+            NamespaceId::DEFAULT,
+            &shop
+        ),
+        Some((digest, fuel)),
+        "shared, as the HTTP entry holds it"
+    );
 }
 
 #[test]
