@@ -74,7 +74,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
         }
     );
     assert_eq!(
-        state.procedure(Digest::of(b"echo")),
+        state.procedure(Digest::of(b"echo")).as_deref(),
         Some(b"echo".as_slice())
     );
     assert_eq!(

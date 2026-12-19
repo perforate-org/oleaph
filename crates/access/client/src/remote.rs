@@ -1551,7 +1551,7 @@ fn unwritten_call<M: Medium>(
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
-    Ok(match call.run(moment.max(kv.now()), &mut holding, kept)? {
+    Ok(match call.run(moment.max(kv.now()), &mut holding, &kept)? {
         Ok(ran) => {
             let keeps = ran.keeps().is_some();
             match ran.into_parts() {

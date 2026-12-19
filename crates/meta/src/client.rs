@@ -314,7 +314,7 @@ async fn try_install(
     if namespace.assurance() != Assurance::Cft {
         return Ok(Installing::Uninstalled(namespace));
     }
-    apps::record(&mut txn, namespace.id(), install)?;
+    apps::record(&mut txn, namespace.id(), install);
     let _version = txn.commit().await?;
     Ok(Installing::Installed(namespace))
 }

@@ -497,7 +497,8 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         b"fetch".to_vec(),
         vec![b"p".to_vec()],
         vec![b"https://example.com".to_vec()],
-    );
+    )
+    .with_body(GUEST.to_vec());
     assert_eq!(
         command(&mut state, 7, Command::Call(by_digest)),
         Outcome::Aborted(Abort::Unanswerable),

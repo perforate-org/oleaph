@@ -442,7 +442,10 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
         "no body yet"
     );
     assert_eq!(apply(&mut state, 2, call), called(2, "karg"));
-    assert_eq!(state.procedure(component()), Some(b"echo".as_slice()));
+    assert_eq!(
+        state.procedure(component()).as_deref(),
+        Some(b"echo".as_slice())
+    );
     assert!(
         state.is_empty().unwrap_or_else(|never| match never {}),
         "no key holds it"
@@ -460,7 +463,7 @@ fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
     let mut failed = KvState::default();
     let _failed = apply(&mut failed, 1, procedure(Some("fail")));
     assert_eq!(
-        failed.procedure(Digest::of(b"fail")),
+        failed.procedure(Digest::of(b"fail")).as_deref(),
         Some(b"fail".as_slice())
     );
     let mut strayed = KvState::default();
@@ -469,7 +472,7 @@ fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
         Outcome::Aborted(Abort::Undeclared(b"plain".to_vec()))
     );
     assert_eq!(
-        strayed.procedure(Digest::of(b"stray")),
+        strayed.procedure(Digest::of(b"stray")).as_deref(),
         None,
         "an aborted call keeps nothing"
     );
@@ -485,20 +488,26 @@ fn kept_bodies_outlive_encoding_reopening_and_splits() {
         .encode(&mut out)
         .unwrap_or_else(|error| panic!("{error}"));
     let decoded = KvState::decode(&mut Reader::new(&out)).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(decoded.procedure(component()), Some(b"echo".as_slice()));
+    assert_eq!(
+        decoded.procedure(component()).as_deref(),
+        Some(b"echo".as_slice())
+    );
     let mut head = Vec::new();
     state
         .encode_head(&mut head)
         .unwrap_or_else(|error| panic!("{error}"));
     let reopened = KvState::reopen(&mut Reader::new(&head), crate::state::Memory::default())
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(reopened.procedure(component()), Some(b"echo".as_slice()));
+    assert_eq!(
+        reopened.procedure(component()).as_deref(),
+        Some(b"echo".as_slice())
+    );
     let right = state
         .split_off(b"m", crate::state::Memory::default())
         .unwrap_or_else(|never| match never {});
     for half in [&state, &right] {
         assert_eq!(
-            half.procedure(component()),
+            half.procedure(component()).as_deref(),
             Some(b"echo".as_slice()),
             "both halves"
         );
@@ -515,7 +524,7 @@ fn a_procedure_whose_body_is_not_of_its_digest_runs_and_keeps_nothing() {
         apply(&mut state, 1, lying),
         Outcome::Aborted(Abort::Misdigested)
     );
-    assert_eq!(state.procedure(component()), None);
+    assert_eq!(state.procedure(component()).as_deref(), None);
     assert!(
         state.is_empty().unwrap_or_else(|never| match never {}),
         "nothing ran"

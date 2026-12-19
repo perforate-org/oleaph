@@ -208,6 +208,34 @@ pub(crate) const fn speak_wasm() -> Result<(), NodeError> {
     Ok(())
 }
 
+/// How long a replica that lacks the body of an app waits before it looks
+/// in the meta shard's records again.
+const MODULE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Fetches the bodies of the apps this process lacks from its replica of
+/// the meta shard, which keeps every body once recorded.
+#[derive(Debug)]
+struct FromMeta(oleaph_net::Inbox);
+
+impl oleaph_storage::Modules for FromMeta {
+    /// Waits until the meta shard's replica here has the body: a replica
+    /// runs no call of an app before it has its body, as every other
+    /// replica of its shard does.
+    fn fetch(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
+        loop {
+            let recorded = self.0.replica(ShardId::META).and_then(|meta| {
+                meta.read_local(|state| oleaph_meta::module(state.kv(), digest))
+                    .ok()
+                    .flatten()
+            });
+            if let Some(body) = recorded {
+                return Some(body.into());
+            }
+            std::thread::sleep(MODULE_WAIT);
+        }
+    }
+}
+
 /// Keeps each replica `store` holds as its namespace's records say: how
 /// it syncs and protects its log, and the apps its shard installs. What is
 /// left as it was is kept on the next round.
@@ -755,6 +783,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         oleaph_raft::Settings::default().awaiting(settings.waiting()),
         endpoint.transport(),
     )?;
+    let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
     let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;

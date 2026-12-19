@@ -61,6 +61,7 @@ pub use command::install::{
     AppName, BadAppName, BadDestination, BadFuel, BadGrant, BadSearchable, BadWriters, Destination,
     Destinations, Fuel, Grant, Grants, Install, Searchable, Writers, is_label,
 };
+pub use command::kept::modules::{Modules, fetch_modules_with};
 pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Response, Sent, Unanswered,

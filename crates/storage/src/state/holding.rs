@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
@@ -68,7 +69,7 @@ impl<M> KvStateOn<M> {
     /// [`Abort::Uninstalled`] when it calls an app not installed here,
     /// and [`Abort::Misdigested`] when it calls an app and carries a
     /// body.
-    pub fn resolve(&self, call: &Call) -> Result<Kept<'_>, Abort> {
+    pub fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         self.procedures.resolve(call)
     }
 
@@ -91,9 +92,9 @@ impl<M> KvStateOn<M> {
     }
 
     /// The body of the Wasm component of `digest`, if a call that ran here
-    /// carried it or an app installed it.
+    /// carried it or this process has it as an app's.
     #[must_use]
-    pub fn procedure(&self, digest: Digest) -> Option<&[u8]> {
+    pub fn procedure(&self, digest: Digest) -> Option<Arc<[u8]>> {
         self.procedures.get(digest)
     }
 
@@ -186,17 +187,15 @@ impl<M: Medium> KvStateOn<M> {
         call: &Call,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let by_app = call.app_name().cloned();
         let kept = match self.procedures.resolve(call) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
-        let ran = match call.run(self.clock.now(), &mut holding, kept)? {
+        let ran = match call.run(self.clock.now(), &mut holding, &kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let keeps = ran.keeps().map(Box::<[u8]>::from);
         let (reply, writes, outcalls, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -204,21 +203,8 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if self.procedures.oversteps(call, &writes) {
-            return Ok(Outcome::Aborted(Abort::Ungranted));
-        }
-        // A call of an app writes only its own space: it declares no
-        // other key.
-        if by_app.is_none() && self.procedures.guards(&writes) {
-            return Ok(Outcome::Aborted(Abort::Guarded));
-        }
-        match (by_app, outcalls.is_empty()) {
-            (_, true) => {}
-            (Some(app), false) => self.procedures.send(version, &app, outcalls),
-            (None, false) => return Ok(Outcome::Aborted(Abort::Unanswerable)),
-        }
-        if let (Some(body), Some(digest)) = (keeps, call.digest()) {
-            self.procedures.keep(digest, &body);
+        if let Err(abort) = self.procedures.ran(version, call, &writes, outcalls) {
+            return Ok(Outcome::Aborted(abort));
         }
         if !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;
