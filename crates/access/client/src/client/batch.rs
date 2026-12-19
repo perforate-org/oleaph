@@ -357,6 +357,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_with_nothing_left_to_sign_or_land_is_forgotten() {
+        let batching = Batching::default();
+        let shard = ShardId::FIRST;
+        let _first = batching.join(shard, b"a".to_vec());
+        let (lead, flight, _none) = batching.lead(shard, 1);
+        drop(lead);
+        assert!(!batching.shards.lock().is_empty(), "a batch flies");
+        drop(flight);
+        assert!(batching.shards.lock().is_empty(), "all landed");
+    }
+
+    #[test]
     fn a_write_given_up_hands_its_turn_on() {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
