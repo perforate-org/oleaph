@@ -335,6 +335,28 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_that_lands_while_another_signs_leaves_the_queue_to_it() {
+        let batching = Batching::default();
+        let shard = ShardId::FIRST;
+        let _first = batching.join(shard, b"a".to_vec());
+        let (lead, flight, _none) = batching.lead(shard, 1);
+        drop(lead);
+        assert!(matches!(
+            batching.join(shard, b"b".to_vec()),
+            Joined::Lead(_)
+        ));
+        // The first batch lands while the second signs: the queue holds
+        // the writes that come meanwhile for it.
+        drop(flight);
+        let mut c = waits(batching.join(shard, b"c".to_vec()));
+        assert!(c.try_recv().unwrap().is_none(), "c waits for b");
+        let (second, _flight, taken) = batching.lead(shard, 1);
+        let commands: Vec<&[u8]> = taken.iter().map(super::Waiter::command).collect();
+        assert_eq!(commands, [b"c"], "b signs c with it");
+        drop(second);
+    }
+
+    #[test]
     fn a_write_given_up_hands_its_turn_on() {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
