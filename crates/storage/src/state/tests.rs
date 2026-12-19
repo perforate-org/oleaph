@@ -565,15 +565,23 @@ impl Model {
             .any(|(_, _, written)| written.iter().copied().any(&read))
     }
 
+    /// Commits `writes` at `version`: a removal of a key the state does
+    /// not hold then writes nothing.
     fn commit(&mut self, version: u64, writes: &[(u8, Option<u8>)]) {
         let mut state = self.at(version);
+        let mut written = BTreeSet::new();
         for (key, value) in writes {
-            match value {
-                Some(value) => drop(state.insert(*key, *value)),
-                None => drop(state.remove(key)),
+            let wrote = match value {
+                Some(value) => {
+                    drop(state.insert(*key, *value));
+                    true
+                }
+                None => state.remove(key).is_some(),
+            };
+            if wrote {
+                let _new = written.insert(*key);
             }
         }
-        let written = writes.iter().map(|(key, _)| *key).collect();
         self.versions.push((version, state, written));
     }
 }

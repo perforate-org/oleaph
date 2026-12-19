@@ -441,7 +441,17 @@ impl<M: Keys> KvStateOn<M> {
                     let stored = Stored::new(&value, lifetime).encode();
                     (key, Some(stored))
                 }
-                KvOp::Delete { key } => (key, None),
+                KvOp::Delete { key } => {
+                    // A removal of a key every read already sees removed
+                    // changes no read, and a transaction that read the
+                    // key stays as valid: it writes nothing, so that
+                    // removing what is not there leaves no history to
+                    // keep, prove and forget.
+                    if !self.holds(&key)? {
+                        continue;
+                    }
+                    (key, None)
+                }
             };
             noted(Noted::Key(&key));
             let due = &mut self.due;
@@ -454,6 +464,15 @@ impl<M: Keys> KvStateOn<M> {
         }
         self.forget_due(forgetting, noted)?;
         Ok(Outcome::Committed(version))
+    }
+
+    /// Whether the newest version of `key` holds a value.
+    fn holds(&self, key: &[u8]) -> Result<bool, M::Error>
+    where
+        M: Medium,
+    {
+        let history = self.keys.versions(key, self.version)?;
+        Ok(history.is_some_and(|history| history.at(history.newest()).is_some()))
     }
 
     /// Forgets the versions behind the horizon of the keys `forgetting`
