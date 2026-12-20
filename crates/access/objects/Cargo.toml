@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-md-5.workspace = true
+md5.workspace = true
 oleaph-codec.workspace = true
 thiserror.workspace = true
 
