@@ -52,7 +52,6 @@ mod version;
 
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
-pub use command::call::web::Incoming;
 pub use command::call::{
     Body, Call, Callee, Calling, Digest, Interpret, Kept, Language, Target, Uncatalogued, Unread,
     Unregistered, catalog, interpret_with, register,
@@ -66,6 +65,7 @@ pub use command::install::{
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};
+pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,

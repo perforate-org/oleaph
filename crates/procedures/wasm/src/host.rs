@@ -40,6 +40,11 @@ impl Host {
         }
     }
 
+    /// The moment the call runs at.
+    pub(crate) const fn moment(&self) -> Deadline {
+        self.now
+    }
+
     /// What limits the store's memory.
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
         &mut self.limits

@@ -4,10 +4,10 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::{apply, interpreting};
 use crate::command::Command;
-use crate::command::call::web::Incoming;
 use crate::command::call::{Call, Callee, Digest, Language};
 use crate::command::card::Access;
 use crate::command::install::{AppName, Install};
+use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Interpreted, Outcome};
 use crate::state::KvState;
@@ -18,9 +18,12 @@ fn shop() -> AppName {
 }
 
 fn incoming(method: Method) -> Incoming {
-    Incoming::new(method, "/carts/7?full=1")
-        .with_headers(vec![("accept".into(), b"text/plain".to_vec())])
-        .with_body(b"body".to_vec())
+    Incoming::new(
+        method,
+        "/carts/7?full=1",
+        vec![("accept".into(), b"text/plain".to_vec())],
+        b"body".to_vec(),
+    )
 }
 
 #[test]
@@ -28,13 +31,14 @@ fn a_request_round_trips_and_nothing_follows_it() {
     let asked = incoming(Method::Post);
     let bytes = asked.to_bytes().unwrap();
     assert_eq!(Incoming::from_bytes(&bytes).unwrap(), asked);
-    assert_eq!(asked.method(), Method::Post);
-    assert_eq!(asked.target(), "/carts/7?full=1");
-    assert_eq!(asked.headers().len(), 1);
-    assert_eq!(asked.body(), b"body");
     let longer = [bytes.as_slice(), &[0]].concat();
     assert!(Incoming::from_bytes(&longer).is_err(), "trailing bytes");
     assert!(Incoming::from_bytes(&[6]).is_err(), "no such method");
+    let (method, target, headers, body) = asked.into_parts();
+    assert_eq!(method, Method::Post);
+    assert_eq!(&*target, "/carts/7?full=1");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(body, b"body");
 }
 
 #[test]
@@ -42,9 +46,10 @@ fn a_response_round_trips_and_nothing_follows_it() {
     let response = Response::new(201, vec![("etag".into(), b"x".to_vec())], b"made".to_vec());
     let bytes = response.to_bytes().unwrap();
     assert_eq!(Response::from_bytes(&bytes).unwrap(), response);
-    assert_eq!(response.status(), 201);
-    assert_eq!(response.headers(), [("etag".into(), b"x".to_vec())]);
-    assert_eq!(response.body(), b"made");
+    assert_eq!(
+        response.into_parts(),
+        (201, vec![("etag".into(), b"x".to_vec())], b"made".to_vec())
+    );
     let longer = [bytes.as_slice(), &[0]].concat();
     assert!(Response::from_bytes(&longer).is_err(), "trailing bytes");
 }
@@ -110,8 +115,8 @@ fn only_an_app_has_a_handler() {
     assert_eq!(Call::decode(&mut reader), Err(DecodeError::Invalid));
 }
 
-#[test]
-fn a_handler_runs_the_version_installed_with_the_request() {
+/// A shard that installed `body` as the app `shop`.
+fn installed(body: &str) -> KvState {
     interpreting();
     let mut state = KvState::default();
     let installed = state
@@ -119,19 +124,59 @@ fn a_handler_runs_the_version_installed_with_the_request() {
             Version::new(1),
             Command::Install(Install::App {
                 app: shop(),
-                body: b"echo".to_vec(),
+                body: body.as_bytes().to_vec(),
             }),
         )
         .unwrap_or_else(|never| match never {});
     assert_eq!(installed, Outcome::Committed(Version::new(1)));
-    let asked = incoming(Method::Get);
-    let call = Call::web(shop(), &asked).unwrap();
+    state
+}
+
+#[test]
+fn a_handler_runs_the_version_installed_with_the_request() {
+    let mut state = installed("echo");
+    let call = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply),
+        ..
+    } = apply(&mut state, 2, call)
+    else {
+        panic!("no response");
+    };
+    assert_eq!(
+        Response::from_bytes(&reply).unwrap(),
+        Response::new(
+            200,
+            vec![("accept".into(), b"text/plain".to_vec())],
+            b"/carts/7?full=1body".to_vec()
+        ),
+        "the handler is given the request"
+    );
+}
+
+#[test]
+fn a_handler_that_gives_no_response_fails() {
+    let mut state = installed("fail");
+    let call = Call::web(shop(), &incoming(Method::Post)).unwrap();
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
             at: Version::new(2),
-            reply: Interpreted::Replied(asked.to_bytes().unwrap()),
-        },
-        "the handler is given the request"
+            reply: Interpreted::Failed(b"failed".to_vec()),
+        }
+    );
+}
+
+#[test]
+fn a_call_of_a_handler_with_no_request_fails() {
+    let mut state = installed("echo");
+    let mut call = Call::app(shop(), Vec::new(), Vec::new(), vec![b"junk".to_vec()]);
+    call.callee = Callee::Web;
+    assert_eq!(
+        apply(&mut state, 2, call),
+        Outcome::Called {
+            at: Version::new(2),
+            reply: Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec()),
+        }
     );
 }

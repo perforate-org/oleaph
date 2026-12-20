@@ -11,9 +11,15 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
 oleaph-storage.workspace = true
+rand.workspace = true
 thiserror.workspace = true
 wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
 oleaph-data.workspace = true

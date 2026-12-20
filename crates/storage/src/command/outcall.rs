@@ -17,6 +17,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub(crate) mod inbound;
 pub(crate) mod message;
 
 use self::message::Message;
@@ -67,7 +68,7 @@ impl Method {
     }
 
     /// Its tag: its place in [`Method::ALL`].
-    pub(crate) const fn tag(self) -> u8 {
+    const fn tag(self) -> u8 {
         match self {
             Self::Get => 0,
             Self::Head => 1,
@@ -78,7 +79,7 @@ impl Method {
         }
     }
 
-    pub(crate) fn of(tag: u8) -> Result<Self, DecodeError> {
+    fn of(tag: u8) -> Result<Self, DecodeError> {
         Self::ALL
             .get(usize::from(tag))
             .copied()
@@ -412,22 +413,10 @@ impl Response {
         }
     }
 
-    /// Its status code.
+    /// Its status code, headers and body.
     #[must_use]
-    pub const fn status(&self) -> u16 {
-        self.status
-    }
-
-    /// Its headers, in order.
-    #[must_use]
-    pub fn headers(&self) -> &[Header] {
-        &self.headers
-    }
-
-    /// Its body.
-    #[must_use]
-    pub fn body(&self) -> &[u8] {
-        &self.body
+    pub fn into_parts(self) -> (u16, Vec<Header>, Vec<u8>) {
+        (self.status, self.headers, self.body)
     }
 
     /// Appends `status u16 | count u32 | (name | value)* | body`.
@@ -442,13 +431,13 @@ impl Response {
     /// # Errors
     ///
     /// When a part is too long to encode.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         self.encode(&mut out)?;
         Ok(out)
     }
 
-    /// The response a handler replied, as [`Response::to_bytes`] wrote it.
+    /// The response a handler replied, as the call wrote it into its reply.
     ///
     /// # Errors
     ///
@@ -731,7 +720,7 @@ impl Sent {
 }
 
 /// Appends `count u32 | (name | value)*`.
-pub(crate) fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
+fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
     let count = u32::try_from(headers.len()).map_err(|_| Error::BatchTooLarge)?;
     out.extend_from_slice(&count.to_le_bytes());
     for (name, value) in headers {
@@ -742,7 +731,7 @@ pub(crate) fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
 }
 
 /// Reads what [`put_headers`] wrote off the front of `reader`.
-pub(crate) fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, DecodeError> {
+fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, DecodeError> {
     let mut headers = Vec::new();
     for _ in 0..reader.read::<u32>()? {
         headers.push((text(reader.bytes()?)?, reader.bytes()?.to_vec()));
@@ -751,7 +740,7 @@ pub(crate) fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, Decod
 }
 
 /// `bytes` as text.
-pub(crate) fn text(bytes: &[u8]) -> Result<Box<str>, DecodeError> {
+fn text(bytes: &[u8]) -> Result<Box<str>, DecodeError> {
     std::str::from_utf8(bytes)
         .map(Into::into)
         .map_err(|_| DecodeError::Invalid)

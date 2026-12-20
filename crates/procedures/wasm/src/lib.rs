@@ -2,7 +2,7 @@
 //! run as a shard applies a call, alike on every replica.
 //!
 //! A call names a procedure of a component
-//! ([`Callee::Wasm`](oleaph_storage::Callee::Wasm)) and the prefixes of
+//! ([`oleaph_storage::Callee::Wasm`]) and the prefixes of
 //! the keys it touches. Each call runs in a new instance, so a
 //! procedure keeps nothing between calls but what it writes, and every
 //! replica comes to the same:
@@ -24,6 +24,7 @@ mod limits;
 mod mailbox;
 mod serve;
 mod slots;
+mod web;
 
 pub use limits::Limits;
 
@@ -31,13 +32,16 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use oleaph_storage::{Body, Call, Calling, Card, Deadline, Interpret, Interpreted, Library};
+use oleaph_storage::{
+    Body, Call, Calling, Card, Deadline, Incoming, Interpret, Interpreted, Library, Response,
+};
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::Mailbox;
 use crate::slots::Slots;
+use crate::web::Visitor;
 
 /// The interpreter of Wasm procedures: give it to the process with
 /// [`oleaph_storage::interpret_with`] for [`oleaph_storage::Language::Wasm`].
@@ -80,10 +84,14 @@ impl Wasm {
 
     /// The cards `body` gives of its procedures, read within its fuel.
     fn cards(&self, body: Body<'_>) -> Result<Vec<Card>, Refused> {
-        let procedures = self
+        let linked = self
             .components
             .get(body.digest(), body.bytes())
             .map_err(|_| Refused::NotAComponent)?;
+        // A handler alone has no procedures to say.
+        let Some(procedures) = linked.procedures() else {
+            return Ok(Vec::new());
+        };
         let _slot = self.slots.take();
         // Its cards depend on no moment and no key: a body that asks the
         // host for one while it says them stalls.
@@ -108,8 +116,11 @@ impl Wasm {
 
     /// Runs the procedure `name` of `body`, as `call` asks, on `session`.
     fn run(&self, body: Body<'_>, name: &str, call: &Call, session: &mut Calling<'_, '_>) -> Ran {
-        let Ok(procedures) = self.components.get(body.digest(), body.bytes()) else {
+        let Ok(linked) = self.components.get(body.digest(), body.bytes()) else {
             return Ran::Refused(Refused::NotAComponent);
+        };
+        let Some(procedures) = linked.procedures() else {
+            return Ran::Refused(Refused::NoProcedures);
         };
         let _slot = self.slots.take();
         let mailbox = Mailbox::default();
@@ -121,11 +132,45 @@ impl Wasm {
         if store.set_fuel(body.fuel().get()).is_err() {
             return Ran::Refused(Refused::Unmetered);
         }
-        let ran = drive(&mut store, (&procedures, name, call), (&mailbox, session));
+        let ran = drive(&mut store, (procedures, name, call), (&mailbox, session));
         // What ran burned, whatever it came to: fuel only goes down.
         let left = store.get_fuel().unwrap_or(0);
         session.burn(body.fuel().get().saturating_sub(left));
         ran
+    }
+
+    /// Runs the HTTP handler of `body` with `incoming`, the request `call`
+    /// carries, on `session`: the response it gives, or what the call
+    /// came to instead.
+    fn serve(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        incoming: Incoming,
+        session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Ran> {
+        let Ok(linked) = self.components.get(body.digest(), body.bytes()) else {
+            return Err(Ran::Refused(Refused::NotAComponent));
+        };
+        let Some(handler) = linked.web() else {
+            return Err(Ran::Refused(Refused::NoHandler));
+        };
+        let Some(request) = web::request(incoming) else {
+            return Err(Ran::Refused(Refused::Unasked));
+        };
+        let _slot = self.slots.take();
+        let mailbox = Mailbox::default();
+        let host = Host::new(mailbox.clone(), session.now(), &self.limits);
+        let mut store = Store::new(&self.engine, Visitor::new(host, call));
+        store.limiter(Visitor::limits);
+        if store.set_fuel(body.fuel().get()).is_err() {
+            return Err(Ran::Refused(Refused::Unmetered));
+        }
+        let served = web::serve(&mut store, handler, request, (&mailbox, call, session));
+        // What ran burned, whatever it came to: fuel only goes down.
+        let left = store.get_fuel().unwrap_or(0);
+        session.burn(body.fuel().get().saturating_sub(left));
+        served
     }
 }
 
@@ -178,6 +223,16 @@ impl Interpret for Wasm {
         self.cards(body)
             .map_err(|refused| refused.says().to_owned())
     }
+
+    fn visit(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        incoming: Incoming,
+        session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        self.serve(body, call, incoming, session).map_err(Ran::said)
+    }
 }
 
 /// What a call came to.
@@ -209,6 +264,21 @@ enum Refused {
     Unread,
     /// The component trapped, or ran out of fuel, as it said its cards.
     Unsaid,
+    /// The component exports no procedures, only an HTTP handler.
+    NoProcedures,
+    /// The component exports no HTTP handler.
+    NoHandler,
+    /// The call's argument is no HTTP request, or one the handler cannot
+    /// be given.
+    Unasked,
+    /// The handler waited on the clock, which stands still while a call
+    /// runs.
+    Waited,
+    /// The handler ended without a response, or with one it could not
+    /// finish.
+    Unanswered,
+    /// The response's body held more than [`web::MOST_BODY`] bytes.
+    TooLarge,
 }
 
 impl Refused {
@@ -222,6 +292,23 @@ impl Refused {
             Self::Stalled => "ERR the procedure waited on nothing",
             Self::Unread => "ERR the shard could not read a key",
             Self::Unsaid => "ERR the component could not say its procedures' cards",
+            Self::NoProcedures => "ERR the component exports no procedures",
+            Self::NoHandler => "ERR the component exports no HTTP handler",
+            Self::Unasked => "ERR the call holds no HTTP request the handler can take",
+            Self::Waited => "ERR the handler waited on the clock, which stands still in a call",
+            Self::Unanswered => "ERR the handler gave no whole response",
+            Self::TooLarge => "ERR the handler's response is too large",
+        }
+    }
+}
+
+impl Ran {
+    /// What it said: the reply, or why it failed.
+    fn said(self) -> Vec<u8> {
+        match self {
+            Self::Replied(said) | Self::Failed(said) => said,
+            Self::Trapped(error) => trapped(&error).into_bytes(),
+            Self::Refused(refused) => refused.says().as_bytes().to_vec(),
         }
     }
 }
@@ -230,9 +317,9 @@ impl From<Ran> for Interpreted {
     fn from(ran: Ran) -> Self {
         match ran {
             Ran::Replied(reply) => Self::Replied(reply),
-            Ran::Failed(reason) => Self::Failed(reason),
-            Ran::Trapped(error) => Self::Failed(trapped(&error).into_bytes()),
-            Ran::Refused(refused) => Self::Failed(refused.says().as_bytes().to_vec()),
+            failed @ (Ran::Failed(_) | Ran::Trapped(_) | Ran::Refused(_)) => {
+                Self::Failed(failed.said())
+            }
         }
     }
 }

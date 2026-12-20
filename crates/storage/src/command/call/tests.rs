@@ -5,7 +5,8 @@ use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, interpret_with,
+    Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Response,
+    interpret_with,
 };
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
@@ -68,6 +69,26 @@ impl Interpret for Lines {
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("ERR no libraries".to_owned())
+    }
+
+    /// Answers with the request's headers, and its target and body as
+    /// the body: `fail` gives no response.
+    fn visit(
+        &self,
+        body: Body<'_>,
+        _call: &Call,
+        incoming: Incoming,
+        _session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        if body.bytes() == b"fail" {
+            return Err(b"failed".to_vec());
+        }
+        let (_, target, headers, sent) = incoming.into_parts();
+        Ok(Response::new(
+            200,
+            headers,
+            [target.as_bytes(), &sent].concat(),
+        ))
     }
 }
 

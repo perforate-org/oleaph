@@ -232,3 +232,21 @@ world procedures {
   /// none.
   export catalog: func() -> list<card>;
 }
+
+/// What an app's HTTP handler imports besides the `wasi:http/proxy`
+/// world: a component that exports `wasi:http/incoming-handler` takes
+/// every request to its app's mount, `/<namespace>/<app>/`, its path from
+/// the `/` after the app's name. It runs as a procedure does, on every
+/// replica alike, a `GET` or `HEAD` as a query and the rest as updates,
+/// and reaches the whole of the app's space. Its clocks read the moment
+/// the call runs at and do not move, `wasi:random` is seeded from the
+/// call, it sends no HTTP requests of its own (it asks for outcalls), and
+/// what it prints goes nowhere. It may also export `call` and `catalog`,
+/// as procedures do, for the handlers of its outcalls, messages and
+/// timers.
+world handler {
+  import keys;
+  import shared;
+  import clock;
+  import outcalls;
+}

@@ -20,13 +20,13 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use self::web::Incoming;
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
 use super::install::{AppName, Fuel};
 use super::library::Library;
+use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
-use super::outcall::{Method, Outcall, Outcalled, Sent};
+use super::outcall::{Method, Outcall, Outcalled, Response, Sent};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -112,8 +112,6 @@ struct Beyond {
     /// Which message it delivers, and until when, if it delivers one.
     delivery: Option<Delivery>,
 }
-
-pub(crate) mod web;
 
 /// Where a call's body lies among its slot's own keys.
 const BODY: &[u8] = b"script:";
@@ -582,8 +580,20 @@ impl Call {
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = Session::new(now, keys);
-        let interpreted =
-            language.interpret(Body::new(digest, &script, kept.fuel()), self, &mut session);
+        let running = Body::new(digest, &script, kept.fuel());
+        let interpreted = match self.callee {
+            Callee::Web => match self.args.first().map(|bytes| Incoming::from_bytes(bytes)) {
+                Some(Ok(incoming)) => {
+                    replied(language.visit(running, self, incoming, &mut session))
+                }
+                Some(Err(_)) | None => {
+                    Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())
+                }
+            },
+            Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
+                language.interpret(running, self, &mut session)
+            }
+        };
         let burned = session.burned();
         let (batch, mut outcalls) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
@@ -893,6 +903,35 @@ pub trait Interpret: Send + Sync {
     /// say: what went wrong.
     fn catalog(&self, _body: Body<'_>) -> Result<Vec<Card>, String> {
         Ok(Vec::new())
+    }
+
+    /// Runs the HTTP handler of `body`, which `call` names, with
+    /// `incoming` on `session`, as [`Interpret::interpret`] runs a
+    /// procedure: the response it gives, or why it gave none, which the
+    /// call replies as it failed. A language with no handlers gives none.
+    ///
+    /// # Errors
+    ///
+    /// When the handler gave no response: what went wrong.
+    fn visit(
+        &self,
+        _body: Body<'_>,
+        _call: &Call,
+        _incoming: Incoming,
+        _session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        Err(b"ERR the language has no HTTP handlers".to_vec())
+    }
+}
+
+/// What a call of an HTTP handler replies, as the handler `visited`:
+/// the response it gave, as [`Response::from_bytes`] reads it, or why it
+/// gave none.
+fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
+    match visited.map(|response| response.to_bytes()) {
+        Ok(Ok(reply)) => Interpreted::Replied(reply),
+        Ok(Err(_)) => Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        Err(reason) => Interpreted::Failed(reason),
     }
 }
 
