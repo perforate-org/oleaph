@@ -205,6 +205,10 @@ exclude_re = [
     # The election seed only spreads the replicas' timeouts; any seed
     # elects a leader.
     "replace \\^ with [|&] in Replica<C>::open",
+    # A block that never stops waiting once the DAG took it in is taken
+    # again by every pass, so settling never ends: a timeout, not a
+    # failure.
+    "replace Waiting::remove -> Option<\\(Block, Header\\)> with None",
     # A change that waits while it leads until it settles and it no longer
     # leads never ends: a timeout, not a failure.
     "replace \\|\\| with && in Replica<C>::edit",
