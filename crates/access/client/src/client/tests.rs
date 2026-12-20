@@ -339,15 +339,28 @@ impl Reach for Nodes {
     }
 }
 
-/// A clock stopped at 10 ms that counts its pauses.
+/// A clock stopped at 10 ms, unless a test moves it on, that counts its
+/// pauses.
 #[derive(Debug, Default)]
 struct Stopped {
     pauses: Mutex<u32>,
+    moved: Mutex<u64>,
+}
+
+#[cfg(feature = "bft")]
+impl Stopped {
+    /// Moves the clock on by `length`.
+    fn move_on(&self, length: Duration) {
+        let mut moved = self.moved.lock();
+        *moved = moved
+            .checked_add(u64::try_from(length.as_millis()).unwrap())
+            .unwrap();
+    }
 }
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
-        Deadline::new(10)
+        Deadline::new(self.moved.lock().checked_add(10).unwrap())
     }
 
     async fn pause(&self, _length: Duration) {
@@ -944,6 +957,41 @@ fn writes_take_turns_at_the_members_that_carry_them() {
         handed,
         [1, 2, 3, 4],
         "each write goes to one member, the next in turn"
+    );
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Down),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed)),
+    ]);
+    let handed = |of: &Client<Nodes, Stopped>| -> Vec<u64> {
+        of.reach
+            .asked
+            .lock()
+            .iter()
+            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+            .map(|(id, _)| id.get())
+            .collect()
+    };
+    for _ in 0..4 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(handed(&client), [1, 3, 2, 3, 4], "replaced on its turn");
+    client.time.move_on(Duration::from_secs(3));
+    client.reach.asked.lock().clear();
+    for _ in 0..8 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(
+        handed(&client),
+        [1, 3, 2, 3, 4, 2, 2, 3, 4],
+        "asked once to see whether it is back, then passed over"
     );
 }
 
