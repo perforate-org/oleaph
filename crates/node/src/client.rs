@@ -347,7 +347,7 @@ impl Chunks {
 }
 
 /// How often a node sweeps the chunks no catalog names any more.
-pub const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const TIDY_EVERY: Duration = Duration::from_secs(3600);
 
 /// Sweeps the chunks a node keeps that no catalog names, now and then,
 /// as [`Chunks::tidy`] says. It stops when dropped.
