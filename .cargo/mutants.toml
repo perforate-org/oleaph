@@ -218,6 +218,10 @@ exclude_re = [
     # costs time, never a different answer.
     "procedures/wasm/src/web.rs:.*replace && with \\|\\| in serve$",
     "replace Woken::taken -> bool with true",
+    # A compilation apart that never says it is done leaves every call of
+    # its component waiting for it: the tests that call one hang until
+    # they time out, which is a timeout, not a failure.
+    "replace Components::done with \\(\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
