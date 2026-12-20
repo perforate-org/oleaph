@@ -151,7 +151,7 @@ impl Received {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{MEMORY, Received};
+    use super::Received;
     use crate::across::Deadline;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::outcome::{Abort, Interpreted};
@@ -212,14 +212,15 @@ mod tests {
             high.admit(delivery(3), Deadline::new(10)),
             Err(Abort::Expired)
         );
-        let last = Deadline::new(9 + MEMORY);
+        // An hour past its moment, written out so that the hour is checked.
+        let last = Deadline::new(9 + 3_600_000);
         assert_eq!(
             high.admit(delivery(2), last),
             taken,
             "until its memory passes"
         );
         assert_eq!(high.admit(delivery(3), last), Err(Abort::Expired));
-        let past = Deadline::new(10 + MEMORY);
+        let past = Deadline::new(10 + 3_600_000);
         assert_eq!(high.admit(delivery(3), past), Err(Abort::Unrecalled));
         assert_eq!(
             high.admit(delivery(2), past),
