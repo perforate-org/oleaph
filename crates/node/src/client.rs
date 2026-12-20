@@ -17,6 +17,8 @@ use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Hearing, Inbox, Near, Publisher, Quic, Wall};
+use oleaph_objects::Keys;
+use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
@@ -225,7 +227,7 @@ impl Web {
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = oleaph_http::serve(listener, apps) => {}
-                () = looks.look() => {}
+                () = look(&looks.client) => {}
             }
         });
         Ok(Self { task, addr })
@@ -241,6 +243,73 @@ impl Web {
 impl Drop for Web {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// Answers S3 requests for the buckets of namespaces, from inside a
+/// node, as [`oleaph_objects::s3`] says. It stops when dropped.
+#[derive(Debug)]
+pub struct Buckets {
+    task: tokio::task::JoinHandle<()>,
+    addr: SocketAddr,
+}
+
+impl Buckets {
+    /// Starts answering the S3 requests of the connections to `listener`
+    /// through `client`, signed by the keys of `keyring`.
+    ///
+    /// # Errors
+    ///
+    /// When the listener has no address.
+    pub fn start(
+        listener: TcpListener,
+        client: Client<Near, Wall>,
+        keyring: Keyring,
+    ) -> std::io::Result<Self> {
+        let addr = listener.local_addr()?;
+        let gate = Arc::new(Keyholder { client, keyring });
+        let looks = Arc::clone(&gate);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = oleaph_objects::s3::serve(listener, gate) => {}
+                () = look(&looks.client) => {}
+            }
+        });
+        Ok(Self { task, addr })
+    }
+
+    /// Where it listens.
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for Buckets {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The namespaces a node's client reaches, opened by the access keys of
+/// a keyring.
+struct Keyholder {
+    client: Client<Near, Wall>,
+    keyring: Keyring,
+}
+
+impl Gate for Keyholder {
+    type Store<'gate> = Keys<'gate, Client<Near, Wall>>;
+
+    async fn access(&self, id: &str) -> Option<Access> {
+        let keyed = self.keyring.get(id)?;
+        named(&self.client, keyed.namespace())
+            .await
+            .map(|namespace| keyed.opens(namespace))
+    }
+
+    fn store(&self, namespace: NamespaceId) -> Self::Store<'_> {
+        Keys::of(&self.client, namespace)
     }
 }
 
@@ -263,17 +332,28 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
         }
     }
+}
 
-    /// Learns the namespaces and where their shards are again every
-    /// [`LOOK_EVERY`], for good.
-    async fn look(&self) {
-        let mut every = tokio::time::interval(LOOK_EVERY);
-        loop {
-            let _at = every.tick().await;
-            // A look that learned nothing new routes as before.
-            let _learned = self.client.learn().await;
-        }
+/// Has `client` learn the namespaces and where their shards are again
+/// every [`LOOK_EVERY`], for good.
+async fn look(client: &Client<Near, Wall>) {
+    let mut every = tokio::time::interval(LOOK_EVERY);
+    loop {
+        let _at = every.tick().await;
+        // A look that learned nothing new routes as before.
+        let _learned = client.learn().await;
     }
+}
+
+/// The namespace `client` knows by `name`, looking again if it knows
+/// none, as one made since it last looked.
+async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
+    let name: NamespaceName = name.parse().ok()?;
+    if let Some(id) = client.namespace(&name) {
+        return Some(id);
+    }
+    let _learned = client.learn().await;
+    client.namespace(&name)
 }
 
 impl oleaph_http::Apps for Apps {
@@ -282,13 +362,7 @@ impl oleaph_http::Apps for Apps {
     }
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
-        let name: NamespaceName = name.parse().ok()?;
-        if let Some(id) = self.client.namespace(&name) {
-            return Some(id);
-        }
-        // A namespace made since the client last looked.
-        let _learned = self.client.learn().await;
-        self.client.namespace(&name)
+        named(&self.client, name).await
     }
 
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
@@ -721,7 +795,7 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Inside, Web, local, origin, seen, stays};
+    use super::{Buckets, Inside, Web, local, origin, seen, stays};
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -830,6 +904,17 @@ mod tests {
         let web = Web { task, addr };
         assert_eq!(web.addr(), addr, "where it listens");
         drop(web);
+        assert!(refused_once(addr, let_go).await, "stopped");
+    }
+
+    #[tokio::test]
+    async fn answering_s3_stops_once_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (task, let_go) = holding(listener);
+        let buckets = Buckets { task, addr };
+        assert_eq!(buckets.addr(), addr, "where it listens");
+        drop(buckets);
         assert!(refused_once(addr, let_go).await, "stopped");
     }
 

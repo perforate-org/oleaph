@@ -2521,6 +2521,7 @@ name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
  "getrandom 0.4.3",
+ "hmac",
  "mimalloc",
  "oleaph-bft",
  "oleaph-client",
@@ -2535,6 +2536,7 @@ dependencies = [
  "oleaph-mcp",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-objects",
  "oleaph-raft",
  "oleaph-resp",
  "oleaph-route",
@@ -2542,6 +2544,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-wal",
  "oleaph-wasm",
+ "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2551,9 +2554,21 @@ dependencies = [
 name = "oleaph-objects"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "md-5",
+ "oleaph-client",
  "oleaph-codec",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
  "proptest",
+ "sha2 0.11.2",
  "thiserror",
  "tokio",
 ]

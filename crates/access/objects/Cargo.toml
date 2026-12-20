@@ -11,11 +11,24 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
+hmac.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 md5.workspace = true
+oleaph-client.workspace = true
 oleaph-codec.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
+oleaph-raft.workspace = true
+oleaph-sim.workspace = true
+openraft-rt-sim.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

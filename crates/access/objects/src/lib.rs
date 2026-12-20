@@ -22,12 +22,15 @@
 
 mod catalog;
 mod entry;
+mod keys;
 mod name;
+pub mod s3;
 
 pub use catalog::{
     Catalog, Failed, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store, When,
 };
 pub use entry::{Body, Bucket, ETag, Entry, MOST_INLINE, MOST_METADATA, Moment, Upload};
+pub use keys::Keys;
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
 
 #[cfg(test)]

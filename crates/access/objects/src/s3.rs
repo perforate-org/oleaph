@@ -1,0 +1,186 @@
+//! An S3-compatible entry point: path-style requests (`/<bucket>/<key>`)
+//! signed with AWS Signature Version 4, each on the namespace its
+//! access key opens.
+//!
+//! | Request | Operation |
+//! |---------|-----------|
+//! | `GET /` | `ListBuckets` |
+//! | `PUT`, `HEAD`, `DELETE /<bucket>` | `CreateBucket`, `HeadBucket`, `DeleteBucket` |
+//! | `GET /<bucket>?list-type=2&prefix=…&delimiter=…&max-keys=…&start-after=…&continuation-token=…` | `ListObjectsV2` |
+//! | `PUT /<bucket>/<key>` | `PutObject` (`If-None-Match: *`, `Content-Type`, `x-amz-meta-*`), or `CopyObject` with `x-amz-copy-source` |
+//! | `GET`, `HEAD /<bucket>/<key>` | `GetObject` (`Range: bytes=…`), `HeadObject` |
+//! | `DELETE /<bucket>/<key>` | `DeleteObject` |
+//!
+//! A body may be signed by its SHA-256, unsigned, or sent unsigned in
+//! `aws-chunked` chunks with trailing checksums, as the AWS SDKs send it
+//! by default. A request whose signature does not check out, or that is
+//! dated more than 15 minutes from now, answers `403`.
+
+mod fault;
+mod keyring;
+mod reply;
+mod request;
+mod sigv4;
+mod text;
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use http_body_util::{BodyExt as _, Limited};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use oleaph_shard::NamespaceId;
+use tokio::net::TcpListener;
+
+use crate::catalog::{Catalog, Store};
+use crate::entry::MOST_INLINE;
+use crate::s3::fault::Fault;
+pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
+use crate::s3::reply::Reply;
+use crate::s3::request::Asked;
+use crate::s3::sigv4::Signed;
+
+/// The most bytes a request's body may hold as it is sent: a body the
+/// catalog keeps, and room for the chunks it may come in.
+const MOST_SENT: usize = MOST_INLINE.saturating_mul(2).saturating_add(64 << 10);
+
+/// How long the entry point pauses after it fails to accept a connection.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+
+/// What an access key opens: the namespace whose buckets it reaches,
+/// and the secret it signs with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    namespace: NamespaceId,
+    secret: String,
+}
+
+impl Access {
+    /// A key whose `secret` opens `namespace`.
+    #[must_use]
+    pub const fn new(namespace: NamespaceId, secret: String) -> Self {
+        Self { namespace, secret }
+    }
+}
+
+/// The access keys an entry point takes, and the namespaces they open.
+pub trait Gate: Send + Sync + 'static {
+    /// The keys of a namespace, as a catalog's store.
+    type Store<'gate>: Store
+    where
+        Self: 'gate;
+
+    /// What the access key `id` opens, if the entry point knows it.
+    fn access(&self, id: &str) -> impl Future<Output = Option<Access>> + Send;
+
+    /// The keys of `namespace`.
+    fn store(&self, namespace: NamespaceId) -> Self::Store<'_>;
+
+    /// The moment it is, which a request must be signed near.
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Answers the S3 requests of every connection to `listener` through
+/// `gate`, until the task that runs it is dropped.
+pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_PAUSE).await;
+            continue;
+        };
+        let gate = Arc::clone(&gate);
+        let service = service_fn(move |request| {
+            let gate = Arc::clone(&gate);
+            async move { Ok::<_, Infallible>(answer(gate.as_ref(), request).await) }
+        });
+        drop(tokio::spawn(async move {
+            // A connection that breaks ends; the others go on.
+            let _ended = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        }));
+    }
+}
+
+/// The response to `request`.
+async fn answer<G: Gate>(gate: &G, request: Request<Incoming>) -> Reply {
+    let (parts, body) = request.into_parts();
+    let Ok(body) = Limited::new(body, MOST_SENT).collect().await else {
+        return reply::fault(&Fault::EntityTooLarge);
+    };
+    let sent = body.to_bytes().to_vec();
+    match respond(gate, &parts, sent).await {
+        Ok(reply) => reply,
+        Err(fault) => reply::fault(&fault),
+    }
+}
+
+/// The response to a request of `parts` with the body `sent`, once its
+/// signature checks out.
+async fn respond<G: Gate>(
+    gate: &G,
+    parts: &hyper::http::request::Parts,
+    sent: Vec<u8>,
+) -> Result<Reply, Fault> {
+    let signed = Signed::of(&parts.headers)?;
+    let access = gate
+        .access(signed.key())
+        .await
+        .ok_or(Fault::InvalidAccessKeyId)?;
+    let request = (&parts.method, &parts.uri, &parts.headers);
+    let body = signed
+        .check(&access.secret, request, gate.now())?
+        .body(sent)?;
+    let asked = Asked::new(&parts.method, &parts.uri, &parts.headers, body)?;
+    let catalog = Catalog::new(gate.store(access.namespace));
+    run(&catalog, asked, gate.now()).await
+}
+
+/// Runs `asked` on `catalog`, at `now`.
+async fn run<S: Store>(
+    catalog: &Catalog<S>,
+    asked: Asked,
+    now: SystemTime,
+) -> Result<Reply, Fault> {
+    Ok(match asked {
+        Asked::ListBuckets => reply::buckets(&catalog.buckets().await?),
+        Asked::CreateBucket(bucket) => {
+            catalog.create(&bucket, now).await?;
+            reply::empty(StatusCode::OK)
+        }
+        Asked::DeleteBucket(bucket) => {
+            catalog.remove(&bucket).await?;
+            reply::empty(StatusCode::NO_CONTENT)
+        }
+        Asked::HeadBucket(bucket) => {
+            let _bucket = catalog.bucket(&bucket).await?;
+            reply::empty(StatusCode::OK)
+        }
+        Asked::ListObjects(bucket, listing, shown) => {
+            reply::listed(&bucket, &shown, &catalog.list(&bucket, listing).await?)
+        }
+        Asked::PutObject((bucket, key), upload, when) => {
+            reply::put(&catalog.put((&bucket, &key), upload, when, now).await?)
+        }
+        Asked::CopyObject((from_bucket, from_key), (to_bucket, to_key)) => {
+            let from = (&from_bucket, &from_key);
+            reply::copied(&catalog.copy(from, (&to_bucket, &to_key), now).await?)
+        }
+        Asked::GetObject((bucket, key), read, range) => {
+            reply::object(&catalog.get(&bucket, &key).await?, read, range)?
+        }
+        Asked::DeleteObject((bucket, key)) => {
+            catalog.delete(&bucket, &key).await?;
+            reply::empty(StatusCode::NO_CONTENT)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

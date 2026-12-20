@@ -12,6 +12,8 @@ use std::time::Duration;
 
 #[path = "console/apps.rs"]
 mod apps;
+#[path = "console/objects.rs"]
+mod objects;
 #[path = "console/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]

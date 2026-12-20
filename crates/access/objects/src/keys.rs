@@ -1,0 +1,83 @@
+//! A namespace's keys, reached through a client, as a catalog's store.
+
+use oleaph_client::{Direct, Error, Shards};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{Abort, Failure, Op, Script, When as Writing};
+
+use crate::catalog::{Failed, Found, Put, Store, When};
+
+/// The keys of one namespace that a client reaches.
+#[derive(Debug)]
+pub struct Keys<'shards, S> {
+    direct: Direct<'shards, S>,
+    namespace: NamespaceId,
+}
+
+impl<'shards, S: Shards> Keys<'shards, S> {
+    /// The keys of `namespace` that `shards` reaches.
+    #[must_use]
+    pub const fn of(shards: &'shards S, namespace: NamespaceId) -> Self {
+        Self {
+            direct: Direct::new(shards),
+            namespace,
+        }
+    }
+}
+
+impl<S: Shards + Sync> Store for Keys<'_, S> {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        self.direct
+            .get(self.namespace, key)
+            .await
+            .map_err(|error| failed(&error))
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        let mut found = Found::new();
+        let mut from = start.to_vec();
+        while found.len() < most && from.as_slice() < end {
+            let page = self.direct.page(self.namespace, &from).await;
+            let (entries, next) = page.map_err(|error| failed(&error))?.into_parts();
+            let room = most.saturating_sub(found.len());
+            found.extend(
+                entries
+                    .into_iter()
+                    .take_while(|(key, _)| key.as_slice() < end)
+                    .take(room),
+            );
+            match next {
+                Some(next) if next > from => from = next,
+                Some(_) | None => break,
+            }
+        }
+        Ok(found)
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        let script = match when {
+            When::Always => Script::default(),
+            When::Absent => Script::default().then(Op::Refuse { key: key.clone() }),
+        };
+        let script = script.put(key, value, Writing::Always);
+        match self.direct.run(self.namespace, script).await {
+            Ok(_answers) => Ok(Put::Stored),
+            Err(Error::Refused(Abort::Failed(Failure::Taken(_)))) => Ok(Put::Present),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
+    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
+        let script = Script::default().take(key);
+        let _answers = self
+            .direct
+            .run(self.namespace, script)
+            .await
+            .map_err(|error| failed(&error))?;
+        Ok(())
+    }
+}
+
+/// The failure that `error` of the client is.
+fn failed(error: &Error) -> Failed {
+    Failed::new(error.to_string())
+}

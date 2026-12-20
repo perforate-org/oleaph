@@ -23,6 +23,9 @@ exclude_re = [
     # A digest's high nibble is shifted past the low one's four bits, so
     # or-ing and xor-ing the two are the same.
     "replace \\| with \\^ in <impl FromStr for Digest>::from_str",
+    # A percent escape's high digit is shifted past the low one's four
+    # bits, so or-ing and xor-ing them are the same.
+    "replace \\| with \\^ in percent_decode",
     # When the index merges its segments changes what it costs, not what
     # it finds: merging at the limit or one past it finds the same.
     "replace > with (==|>=) in Lexical::push",
@@ -99,6 +102,10 @@ exclude_re = [
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.
     "<impl Drop for GroupCommit>::drop",
+    # A node's S3 entry point that is not aborted on drop goes on serving
+    # until the runtime ends, so a test that drops it waits on it: a
+    # timeout, not a failure.
+    "<impl Drop for Buckets>::drop",
     # The snapshot writer is flushed through `BufWriter`, which also flushes
     # on drop; only a failing disk could tell the difference.
     "Checksummed<W>>::flush",
@@ -209,6 +216,14 @@ exclude_re = [
     # then retry until they run out the clock, a timeout, not a failure.
     "replace <impl oleaph_storage::Modules for FromMeta>::fetch -> Option<Arc<\\[u8\\]>> with ",
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # A catalog's store reads a namespace's keys a page at a time, and a
+    # shard's page always ends past where it began: reading on past `most`
+    # keys or past `end`, or a cursor that did not move, would take only
+    # what the scan already filters out, and only a faulty shard stalls.
+    "replace && with \\|\\| in <impl Store for Keys<'_, S>>::scan",
+    "replace match guard next > from with true in <impl Store for Keys<'_, S>>::scan",
+    "replace > with >= in <impl Store for Keys<'_, S>>::scan",
+    "replace < with <= in <impl Store for Keys<'_, S>>::scan",
     # A handler may wake itself MOST_WAKES times in a row only to stop one
     # that never ends: stopping it a wake later stalls it the same, and
     # reaching a million wakes takes a guest that spins on purpose.
