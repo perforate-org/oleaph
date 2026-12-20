@@ -843,16 +843,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         command: Vec<u8>,
     ) -> Option<Reply> {
         let shard = target.id();
-        let mine = match self.batching.join(shard, command) {
-            Joined::Lead(mine) => mine,
+        // From here on the signing, once this write's, goes on to the next
+        // write however this one ends: `lead` gives it back when dropped.
+        let (mine, lead) = match self.batching.join(shard, command) {
+            Joined::Lead(mine, lead) => (mine, lead),
             Joined::Wait(turn) => match turn.await.ok()? {
-                Turn::Lead(mine) => mine,
+                Turn::Lead(mine, lead) => (mine, lead),
                 Turn::Told(reply) => return reply,
             },
         };
         // The writes ready at the same moment join it first.
         yielded().await;
-        let (lead, flight, others) = self.batching.lead(shard, oleaph_bft::SignedBatch::MAX - 1);
+        let (flight, others) = self.batching.lead(&lead, oleaph_bft::SignedBatch::MAX - 1);
         let commands = std::iter::once(mine)
             .chain(others.iter().map(|other| other.command().to_vec()))
             .collect();
