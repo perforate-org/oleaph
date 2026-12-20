@@ -299,6 +299,9 @@ static CHECKED: Mutex<Checked> = Mutex::new(Checked {
     held: BTreeSet::new(),
 });
 
+/// What the digests of [`Checked`] are derived in.
+const CHECKED_CONTEXT: &str = "oleaph 2026-12 checked signature";
+
 /// Good signatures, by the digest of what each signed with which key,
 /// oldest first in `order`.
 struct Checked {
@@ -310,12 +313,14 @@ impl Checked {
     /// What names `signature` by `key`, of `algorithm`, over `message`:
     /// each length-prefixed, so that no two triples run together alike.
     fn digest(algorithm: Algorithm, key: &[u8], message: &[u8], signature: &[u8]) -> [u8; 32] {
-        let mut hash = sha2::Sha256::new();
-        sha2::Digest::update(&mut hash, [algorithm.id()]);
+        // BLAKE3: the key and the signature are kilobytes, and the
+        // digest is taken for every signature checked, remembered or not.
+        let mut hash = blake3::Hasher::new_derive_key(CHECKED_CONTEXT);
+        let _algorithm = hash.update(&[algorithm.id()]);
         for part in [key, message, signature] {
             let length = u64::try_from(part.len()).unwrap_or(u64::MAX);
-            sha2::Digest::update(&mut hash, length.to_le_bytes());
-            sha2::Digest::update(&mut hash, part);
+            let _length = hash.update(&length.to_le_bytes());
+            let _part = hash.update(part);
         }
         hash.finalize().into()
     }
