@@ -514,6 +514,24 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(unfit.ends_with("the body is not Wasm"), "{unfit}");
     drop(ask_for(
         &mut console,
+        "sizes default body 1000 code 1000 functions 10 globals 10",
+        1,
+        "ok: ",
+    ));
+    let large = ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "error: ",
+    );
+    assert!(
+        large.contains("default takes no such app: the body holds")
+            && large.ends_with("more than 1000"),
+        "{large}"
+    );
+    drop(ask_for(&mut console, "sizes default default", 1, "ok: "));
+    drop(ask_for(
+        &mut console,
         &format!("install default site {WEB_GUEST}"),
         1,
         "ok: default's shards install it",

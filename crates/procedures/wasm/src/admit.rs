@@ -1,65 +1,58 @@
-//! The limits each core module of an app's component keeps, as the
-//! Internet Computer sets them for a canister's module.
+//! Whether each core module of an app's component is within the sizes
+//! its namespace sets, as the Internet Computer bounds a canister's
+//! module.
 
+use oleaph_storage::{Measure, Sizes, Unadmitted};
 use wasmparser::{Parser, Payload};
 
-/// The most bytes of code one module may hold.
-const MOST_CODE: u64 = 12 << 20;
-
-/// The most functions one module may declare, besides those it imports.
-const MOST_FUNCTIONS: u32 = 50_000;
-
-/// The most globals one module may declare, besides those it imports.
-const MOST_GLOBALS: u32 = 1_000;
-
-/// Which limit a component breaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Unfit {
-    /// It is no Wasm a parser reads.
-    #[error("the body is not Wasm")]
-    Malformed,
-    /// A module holds this many bytes of code.
-    #[error("a module holds {0} bytes of code, more than {MOST_CODE}")]
-    Code(u64),
-    /// A module declares this many functions.
-    #[error("a module declares {0} functions, more than {MOST_FUNCTIONS}")]
-    Functions(u32),
-    /// A module declares this many globals.
-    #[error("a module declares {0} globals, more than {MOST_GLOBALS}")]
-    Globals(u32),
-}
-
-/// Whether every module `body` holds keeps the limits.
+/// Whether every module `body` holds is within `sizes`.
 ///
 /// # Errors
 ///
-/// The first limit one breaks, or [`Unfit::Malformed`].
-pub(crate) fn admitted(body: &[u8]) -> Result<(), Unfit> {
+/// [`Unadmitted::Exceeds`] for the first size one is past, or
+/// [`Unadmitted::Unfit`] when `body` is not Wasm.
+pub(crate) fn admitted(body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
     for payload in Parser::new(0).parse_all(body) {
-        if let Some(unfit) = broken(&payload.map_err(|_| Unfit::Malformed)?) {
-            return Err(unfit);
+        let payload = payload.map_err(|_| Unadmitted::Unfit("the body is not Wasm".to_owned()))?;
+        if let Some(measured) = measure(&payload) {
+            sizes.admit(measured)?;
         }
     }
     Ok(())
 }
 
-/// The limit `payload`, a section of a module, breaks, if any.
-fn broken(payload: &Payload<'_>) -> Option<Unfit> {
+/// What `payload`, a section of a module, measures, if it is one that is
+/// bounded.
+fn measure(payload: &Payload<'_>) -> Option<Measure> {
     if let Payload::CodeSectionStart { size, .. } = payload {
-        return (u64::from(*size) > MOST_CODE).then(|| Unfit::Code(u64::from(*size)));
+        return Some(Measure::Code(u64::from(*size)));
     }
     if let Payload::FunctionSection(functions) = payload {
-        return (functions.count() > MOST_FUNCTIONS).then(|| Unfit::Functions(functions.count()));
+        return Some(Measure::Functions(u64::from(functions.count())));
     }
     if let Payload::GlobalSection(globals) = payload {
-        return (globals.count() > MOST_GLOBALS).then(|| Unfit::Globals(globals.count()));
+        return Some(Measure::Globals(u64::from(globals.count())));
     }
     None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MOST_CODE, MOST_FUNCTIONS, MOST_GLOBALS, Unfit, admitted};
+    use oleaph_storage::{Sizes, Unadmitted};
+
+    use super::admitted;
+
+    /// Sizes small enough to build modules at and past them.
+    fn small() -> Sizes {
+        "body 1000000 code 100 functions 3 globals 2"
+            .parse()
+            .unwrap()
+    }
+
+    /// Whether `body` is within [`small`] sizes, and what it says if not.
+    fn judged(body: &[u8]) -> Result<(), String> {
+        admitted(body, &small()).map_err(|unadmitted| unadmitted.to_string())
+    }
 
     /// A core module of `functions` functions, each `body` bytes of code
     /// long, and of `globals` globals.
@@ -98,30 +91,37 @@ mod tests {
     }
 
     #[test]
-    fn a_module_within_every_limit_is_admitted() {
-        assert_eq!(admitted(&module(MOST_FUNCTIONS, 4, MOST_GLOBALS)), Ok(()));
-        assert_eq!(admitted(include_bytes!("../tests/guest.wasm")), Ok(()));
-        assert_eq!(admitted(include_bytes!("../tests/web-guest.wasm")), Ok(()));
+    fn a_module_within_every_size_is_admitted() {
+        assert_eq!(judged(&module(3, 4, 2)), Ok(()));
+        let sizes = Sizes::DEFAULT;
+        for guest in [
+            &include_bytes!("../tests/guest.wasm")[..],
+            include_bytes!("../tests/web-guest.wasm"),
+        ] {
+            assert_eq!(admitted(guest, &sizes), Ok(()));
+        }
     }
 
     #[test]
-    fn a_module_past_a_limit_is_not() {
+    fn a_module_past_a_size_is_not() {
         assert_eq!(
-            admitted(&module(MOST_FUNCTIONS + 1, 4, 0)),
-            Err(Unfit::Functions(MOST_FUNCTIONS + 1))
+            judged(&module(4, 4, 0)),
+            Err("a module declares 4 functions, more than 3".to_owned())
         );
         assert_eq!(
-            admitted(&module(1, 4, MOST_GLOBALS + 1)),
-            Err(Unfit::Globals(MOST_GLOBALS + 1))
+            judged(&module(1, 4, 3)),
+            Err("a module declares 3 globals, more than 2".to_owned())
         );
-        // One function of `body` bytes makes a code section 4 bytes
-        // longer, with the count of functions and the function's length.
-        let body = u32::try_from(MOST_CODE - 4).unwrap();
-        assert_eq!(admitted(&module(1, body, 0)), Ok(()), "code at the limit");
+        // One function `module` makes of `body` bytes makes a code
+        // section a byte longer, with the count of functions.
+        assert_eq!(judged(&module(1, 99, 0)), Ok(()), "code at the size");
         assert_eq!(
-            admitted(&module(1, body + 1, 0)),
-            Err(Unfit::Code(MOST_CODE + 1))
+            judged(&module(1, 100, 0)),
+            Err("a module holds 101 bytes of code, more than 100".to_owned())
         );
-        assert_eq!(admitted(b"not wasm"), Err(Unfit::Malformed));
+        assert!(matches!(
+            admitted(b"not wasm", &small()),
+            Err(Unadmitted::Unfit(_))
+        ));
     }
 }

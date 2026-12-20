@@ -388,7 +388,11 @@ fn a_wasm_interpreter_keeps_what_it_compiles_where_it_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let wasm = Wasm::new(Limits::default()).unwrap();
     wasm.keep_compiled_in(dir.path());
-    assert_eq!(oleaph_storage::Interpret::admit(&wasm, GUEST), Ok(()));
+    let sizes = oleaph_storage::Sizes::DEFAULT;
+    assert_eq!(
+        oleaph_storage::Interpret::admit(&wasm, GUEST, &sizes),
+        Ok(())
+    );
     let kept: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(kept.len(), 1, "the guest, compiled: {kept:?}");
 }
@@ -894,19 +898,23 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
 mod web;
 
 #[test]
-fn only_a_component_within_the_limits_is_admitted() {
+fn only_a_component_within_its_namespaces_sizes_is_admitted() {
     interpreting();
-    assert_eq!(oleaph_storage::admit(Language::Wasm, GUEST), Ok(()));
+    let sizes = oleaph_storage::Sizes::DEFAULT;
+    assert_eq!(oleaph_storage::admit(Language::Wasm, GUEST, &sizes), Ok(()));
     assert!(
         matches!(
-            oleaph_storage::admit(Language::Wasm, b"\0asm\x01\0\0\0"),
+            oleaph_storage::admit(Language::Wasm, b"\0asm\x01\0\0\0", &sizes),
             Err(oleaph_storage::Unadmitted::Unfit(_))
         ),
         "a core module is no component"
     );
-    let large = vec![0; oleaph_storage::MOST_BODY + 1];
-    assert_eq!(
-        oleaph_storage::admit(Language::Wasm, &large),
-        Err(oleaph_storage::Unadmitted::TooLarge(large.len()))
+    let small: oleaph_storage::Sizes = "body 1000 code 100 functions 3 globals 2".parse().unwrap();
+    assert!(
+        matches!(
+            oleaph_storage::admit(Language::Wasm, GUEST, &small),
+            Err(oleaph_storage::Unadmitted::Exceeds(_))
+        ),
+        "the guest is larger than a kilobyte"
     );
 }
