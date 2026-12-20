@@ -275,6 +275,23 @@ proptest! {
     }
 
     #[test]
+    fn a_body_in_more_chunks_than_a_body_takes_does_not_decode(extra in 0..3_usize) {
+        let most_chunks = MOST_BODY.div_ceil(MOST_CHUNK);
+        let recorded = |count: usize| {
+            let names = (0..count).map(|_| ChunkName::of(b"x")).collect();
+            let size = u64::try_from(count.saturating_mul(MOST_CHUNK)).unwrap_or(u64::MAX);
+            let measured = (size, ETag::of(b""));
+            Upload::of(Vec::new()).recorded(Moment::of(moment(0)), measured, Body::Chunks(names))
+        };
+        let most = recorded(most_chunks.saturating_sub(extra));
+        let encoded = most.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(Entry::decode(&encoded), Ok(most));
+        let past = recorded(most_chunks.saturating_add(1).saturating_add(extra));
+        let too_many = past.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&too_many).is_err());
+    }
+
+    #[test]
     fn a_body_in_no_chunks_does_not_decode(millis in 0..1_u64 << 50) {
         let empty = Upload::of(Vec::new()).chunked(Moment::of(moment(millis)), Vec::new());
         let encoded = empty.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
@@ -359,6 +376,12 @@ async fn a_put_is_refused_what_the_catalog_does_not_keep() {
     let catalog = catalog_with(&["notes"]).await;
     let at = (&bucket("notes"), &key("a"));
     let now = moment(NOW);
+    let most = Upload::of(vec![0; MOST_BODY]);
+    let kept = catalog.put(at, most, When::Always, now).await;
+    assert_eq!(
+        kept.map(|entry| entry.size()),
+        Ok(u64::try_from(MOST_BODY).unwrap_or(0))
+    );
     let longer = Upload::of(vec![0; MOST_BODY.saturating_add(1)]);
     assert_eq!(
         catalog.put(at, longer, When::Always, now).await,
