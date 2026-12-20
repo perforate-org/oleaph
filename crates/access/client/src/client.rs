@@ -21,6 +21,8 @@ use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
+use self::absent::Absent;
+#[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Turn, yielded};
 #[cfg(feature = "bft")]
 use self::budget::Budget;
@@ -47,6 +49,8 @@ use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::Span;
 
+#[cfg(feature = "bft")]
+mod absent;
 #[cfg(feature = "bft")]
 mod batch;
 #[cfg(feature = "bft")]
@@ -130,6 +134,9 @@ pub struct Client<R, T> {
     /// more member.
     #[cfg(feature = "bft")]
     hands: Budget,
+    /// The members it could not reach lately.
+    #[cfg(feature = "bft")]
+    absent: Absent,
     /// Its writes to each Byzantine fault tolerant shard that wait to be
     /// signed.
     #[cfg(feature = "bft")]
@@ -233,6 +240,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             turns: AtomicU64::new(0),
             #[cfg(feature = "bft")]
             hands: Budget::default(),
+            #[cfg(feature = "bft")]
+            absent: Absent::default(),
             #[cfg(feature = "bft")]
             batching: Batching::default(),
             #[cfg(feature = "bft")]
@@ -957,10 +966,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     ) -> Vec<(NodeId, Vec<usize>, Result<Reply, Missed>)> {
         let watching = watch(unheard.iter().filter_map(|slot| write.asks().get(*slot)));
         let steps = usize::try_from(round).unwrap_or_default();
+        let present = self.present(committee);
         let watchers = committee
             .iter()
             .cycle()
             .skip(write.first().saturating_add(steps))
+            .take(committee.len())
+            .filter(|id| present(id))
             .take(write.wanted())
             .filter_map(|id| self.reached(*id));
         let mut asked: Vec<_> = watching
@@ -982,8 +994,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         let again = committee
             .iter()
             .cycle()
-            .nth(write.first().saturating_add(handed))
+            .skip(write.first().saturating_add(handed))
+            .take(committee.len())
             .filter(|_| round > 0 && round.checked_rem(HAND_AGAIN) == Some(0))
+            .find(|id| present(id))
             .filter(|_| self.hands.spend())
             .and_then(|id| self.reached(*id));
         if let Some((id, peer)) = again {
@@ -1000,11 +1014,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// one that is slow is not.
     #[cfg(feature = "bft")]
     async fn hand_in(&self, committee: &BTreeSet<NodeId>, write: Write<'_>, hearing: &mut Hearing) {
+        let present = self.present(committee);
         let mut members = committee
             .iter()
             .cycle()
             .skip(write.first())
             .take(committee.len())
+            .filter(|id| present(id))
             .filter_map(|id| self.reached(*id));
         let handing = Request::Shard(write.shard(), write.submit().clone());
         let mut heard = FuturesUnordered::new();
@@ -1045,7 +1061,22 @@ impl<R: Reach, T: Time> Client<R, T> {
         request: Request,
         slots: Vec<usize>,
     ) -> (NodeId, Vec<usize>, Result<Reply, Missed>) {
-        (id, slots, self.ask_once(id, peer, &request).await)
+        let answer = self.ask_once(id, peer, &request).await;
+        match &answer {
+            Ok(_) => self.absent.answered(id),
+            Err(_) => self.absent.missed(id, self.time.now()),
+        }
+        (id, slots, answer)
+    }
+
+    /// Whether to hand a write to, or ask after one, each member of
+    /// `committee` now: all but those the client counts away, unless it
+    /// counts them all away, when it asks each as before.
+    #[cfg(feature = "bft")]
+    fn present(&self, committee: &BTreeSet<NodeId>) -> impl Fn(&NodeId) -> bool + use<'_, R, T> {
+        let now = self.time.now();
+        let everyone = self.absent.all_away(committee, now);
+        move |id| everyone || self.absent.asks(*id, now)
     }
 
     /// The committee of the Byzantine fault tolerant shard `shard`, if
