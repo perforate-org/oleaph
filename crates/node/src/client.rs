@@ -880,7 +880,7 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Buckets, Inside, Web, local, origin, seen, stays};
+    use super::{Buckets, Duration, Inside, Tidying, Web, local, origin, seen, stays};
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -1001,6 +1001,22 @@ mod tests {
         assert_eq!(buckets.addr(), addr, "where it listens");
         drop(buckets);
         assert!(refused_once(addr, let_go).await, "stopped");
+    }
+
+    #[tokio::test]
+    async fn tidying_stops_once_dropped() {
+        let (held, let_go) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        drop(Tidying { task });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), let_go)
+                .await
+                .is_ok_and(|ended| ended.is_err()),
+            "stopped"
+        );
     }
 
     #[test]
