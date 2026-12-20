@@ -99,6 +99,10 @@ exclude_re = [
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.
     "<impl Drop for GroupCommit>::drop",
+    # A node's S3 entry point that is not aborted on drop goes on serving
+    # until the runtime ends, so a test that drops it waits on it: a
+    # timeout, not a failure.
+    "<impl Drop for Buckets>::drop",
     # The snapshot writer is flushed through `BufWriter`, which also flushes
     # on drop; only a failing disk could tell the difference.
     "Checksummed<W>>::flush",

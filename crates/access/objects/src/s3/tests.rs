@@ -205,6 +205,7 @@ fn the_example_of_aws_is_signed_by_its_key() {
         "20130524T00000Z",
         "20130524T240000Z",
         "20130524T006000Z",
+        "20130524T000000Z0",
     ] {
         let mut dated = headers.clone();
         if let Ok(value) = HeaderValue::from_str(stamp) {
