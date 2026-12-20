@@ -15,6 +15,7 @@ blake3.workspace = true
 oleaph-tree.workspace = true
 oleaph-wal.workspace = true
 oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
 oleaph-pages.workspace = true
 parking_lot.workspace = true
 sha1_smol.workspace = true
@@ -25,7 +26,6 @@ vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
-oleaph-crypto.workspace = true
 oleaph-itf.workspace = true
 proptest.workspace = true
 

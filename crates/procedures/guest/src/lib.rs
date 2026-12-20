@@ -82,6 +82,7 @@
 //!   run a procedure of the app.
 
 mod call;
+mod caller;
 mod card;
 mod error;
 mod outcall;
@@ -107,6 +108,7 @@ pub mod __bindings {
 }
 
 pub use call::{Call, Query, Update, handling};
+pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};

@@ -2,8 +2,8 @@
 //! axum.
 
 use oleaph_storage::{
-    AppName, Body, Call, Command, Deadline, Digest, Face, Fuel, Incoming, Install, Interpreted,
-    KvState, Language, Method, Outcome, Response, Version,
+    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
+    Interpreted, KvState, Language, Method, Outcome, Response, Version,
 };
 
 use super::interpreting;
@@ -73,6 +73,26 @@ fn a_handler_answers_its_routes() {
     assert_eq!(get(&mut state, 3, "/nowhere").0, 404);
     let echoed = visit(&mut state, (4, 1_000), (Method::Post, "/echo", "posted"));
     assert_eq!(answered(&echoed), (200, "posted".to_owned()));
+}
+
+#[test]
+fn a_handler_reads_who_called() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/caller"), (200, "Anonymous".to_owned()));
+    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+    let call = Call::web(web(), &incoming).unwrap().by(Caller::Shard);
+    let outcome = state
+        .apply_noting(
+            Version::new(3),
+            Deadline::new(1_000),
+            Command::Call(call),
+            |_| {},
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(answered(&reply), (200, "Shard".to_owned()));
 }
 
 #[test]

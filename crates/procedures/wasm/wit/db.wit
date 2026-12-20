@@ -70,6 +70,23 @@ interface clock {
   now: func() -> u64;
 }
 
+/// Who made the call, as the node that took it in was told.
+interface caller {
+  variant caller {
+    /// No one proved who they are.
+    anonymous,
+    /// The principal whose key, or chain of delegations, signed the
+    /// request: its bytes, at most 29, as the Internet Computer's.
+    principal(list<u8>),
+    /// The shard itself: the call that takes an outcall's answer, a
+    /// message's reply, a timer, or delivers a message.
+    shard,
+  }
+
+  /// Who made the call: the same on every replica.
+  get: func() -> caller;
+}
+
 /// Calls out of the shard, to HTTP servers.
 ///
 /// A call never waits on the world outside: it asks for a request, which
@@ -221,6 +238,7 @@ world procedures {
   import keys;
   import shared;
   import clock;
+  import caller;
   import outcalls;
   use cards.{card};
 
@@ -240,13 +258,12 @@ world procedures {
 /// replica alike, a `GET` or `HEAD` as a query and the rest as updates,
 /// and reaches the whole of the app's space. Its clocks read the moment
 /// the call runs at and do not move, `wasi:random` is seeded from the
-/// call, it sends no HTTP requests of its own (it asks for outcalls), and
-/// what it prints goes nowhere. It may also export `call` and `catalog`,
-/// as procedures do, for the handlers of its outcalls, messages and
-/// timers.
+/// call, it sends no HTTP requests of its own, and what it prints goes
+/// nowhere. It reads who called as procedures do.
 world handler {
   import keys;
   import shared;
   import clock;
+  import caller;
   import outcalls;
 }

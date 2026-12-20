@@ -38,6 +38,7 @@ fn main() -> Router {
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),
         )
         .route("/add", get(|| async { counted() }))
+        .route("/caller", get(|| async { format!("{:?}", handling().caller()) }))
         .route(
             "/now",
             get(|| async {

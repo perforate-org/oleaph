@@ -1,7 +1,7 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
-use oleaph_storage::Deadline;
+use oleaph_storage::{Caller, Deadline};
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
 use crate::limits::Limits;
@@ -24,16 +24,22 @@ pub(crate) use oleaph::db::outcalls::{
 pub(crate) struct Host {
     mailbox: Mailbox,
     now: Deadline,
+    caller: Caller,
     limits: StoreLimits,
 }
 
 impl Host {
-    /// A call's store data: its mailbox, the moment it runs at, and how
-    /// much memory it may hold.
-    pub(crate) fn new(mailbox: Mailbox, now: Deadline, limits: &Limits) -> Self {
+    /// A call's store data: its mailbox, the moment it runs at and who
+    /// made it, and how much memory it may hold.
+    pub(crate) fn new(
+        mailbox: Mailbox,
+        (now, caller): (Deadline, Caller),
+        limits: &Limits,
+    ) -> Self {
         Self {
             mailbox,
             now,
+            caller,
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.memory())
                 .build(),
@@ -173,5 +179,18 @@ impl oleaph::db::outcalls::Host for Host {
 impl oleaph::db::clock::Host for Host {
     async fn now(&mut self) -> u64 {
         self.now.millis()
+    }
+}
+
+impl oleaph::db::caller::Host for Host {
+    async fn get(&mut self) -> oleaph::db::caller::Caller {
+        use oleaph::db::caller::Caller as Told;
+        match self.caller {
+            Caller::Principal(principal) => Told::Principal(principal.as_bytes().to_vec()),
+            Caller::Shard => Told::Shard,
+            // No one, or a caller of a kind this host does not know: either
+            // proved nothing.
+            Caller::Anonymous | _ => Told::Anonymous,
+        }
     }
 }

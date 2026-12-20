@@ -2700,6 +2700,7 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
+ "oleaph-crypto",
  "oleaph-data",
  "oleaph-storage",
  "rand 0.10.4",

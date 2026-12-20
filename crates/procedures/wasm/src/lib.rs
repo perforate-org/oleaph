@@ -34,8 +34,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use oleaph_storage::{
-    Body, Call, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted, Library,
-    Response,
+    Body, Call, Caller, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted,
+    Library, Response,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -99,7 +99,11 @@ impl Wasm {
         // host for one while it says them stalls.
         let mut store = Store::new(
             &self.engine,
-            Host::new(Mailbox::default(), Deadline::new(0), &self.limits),
+            Host::new(
+                Mailbox::default(),
+                (Deadline::new(0), Caller::Anonymous),
+                &self.limits,
+            ),
         );
         store.limiter(Host::limits);
         store
@@ -128,7 +132,11 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let mut store = Store::new(
             &self.engine,
-            Host::new(mailbox.clone(), session.now(), &self.limits),
+            Host::new(
+                mailbox.clone(),
+                (session.now(), call.caller()),
+                &self.limits,
+            ),
         );
         store.limiter(Host::limits);
         if store.set_fuel(body.fuel().get()).is_err() {
@@ -162,7 +170,11 @@ impl Wasm {
         };
         let _slot = self.slots.take();
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), session.now(), &self.limits);
+        let host = Host::new(
+            mailbox.clone(),
+            (session.now(), call.caller()),
+            &self.limits,
+        );
         let mut store = Store::new(&self.engine, Visitor::new(host, call));
         store.limiter(Visitor::limits);
         if store.set_fuel(body.fuel().get()).is_err() {

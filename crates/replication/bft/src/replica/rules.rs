@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Command, Encoded, KvState};
+use oleaph_storage::{Caller, Command, Encoded, KvState};
 
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
@@ -70,11 +70,20 @@ impl Commands {
     ) -> Result<Command, Unread> {
         match self {
             Self::KeyValue => Encoded::decode(command)
-                .map(Encoded::into_command)
+                .map(|encoded| signed_by(encoded.into_command(), sender))
                 .map_err(|_| Unread::Garbled),
             Self::Ruled(rules) => rules.read(kv, sender, &command).map_err(Unread::Disallowed),
         }
     }
+}
+
+/// `command` as `sender` signed it: a call of an app is made by the
+/// sender, whoever the command names, as no replica may speak for one.
+fn signed_by(command: Command, sender: Principal) -> Command {
+    let Command::Call(call) = command else {
+        return command;
+    };
+    Command::Call(call.by(Caller::Principal(sender)))
 }
 
 /// Alike when both read commands as their own, or by the same rules.
@@ -91,3 +100,39 @@ impl PartialEq for Commands {
 }
 
 impl Eq for Commands {}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::Principal;
+    use oleaph_storage::{AppName, Call, Caller, Command, KvState};
+
+    use super::{Commands, Unread};
+
+    #[test]
+    fn an_app_is_called_by_the_sender_whoever_the_command_names() {
+        let shop: AppName = "shop".parse().unwrap();
+        let sender = Principal::from_bytes(b"sender").unwrap();
+        let named = Principal::from_bytes(b"someone else").unwrap();
+        let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
+        let read = |command: Command| {
+            let bytes = command.encode().unwrap().payload().to_vec();
+            match Commands::KeyValue.read(&KvState::default(), sender, bytes) {
+                Ok(read) => read,
+                Err(Unread::Garbled | Unread::Disallowed(_)) => panic!("unread"),
+            }
+        };
+        for caller in [Caller::Anonymous, Caller::Principal(named), Caller::Shard] {
+            assert_eq!(
+                read(Command::Call(call.clone().by(caller))),
+                Command::Call(call.clone().by(Caller::Principal(sender))),
+                "named {caller:?}"
+            );
+        }
+        let script = Call::new(oleaph_storage::Digest::of(b"x"), Vec::new(), Vec::new());
+        assert_eq!(
+            read(Command::Call(script.clone())),
+            Command::Call(script),
+            "a call by digest is made by no one"
+        );
+    }
+}
