@@ -274,6 +274,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "oleaph-procedure",
+ "wasip2",
  "wstd",
  "wstd-axum",
 ]

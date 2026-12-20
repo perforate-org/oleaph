@@ -147,6 +147,21 @@ fn a_handler_that_waits_on_the_clock_fails() {
             b"ERR the handler waited on the clock, which stands still in a call".to_vec()
         )
     );
+    assert_eq!(
+        get(&mut state, 3, "/wait-now"),
+        (200, "waited".to_owned()),
+        "a wait for the moment that stands, or for no time, is over at once"
+    );
+}
+
+#[test]
+fn a_handler_reads_the_resolution_of_its_clocks() {
+    let mut state = installed();
+    assert_eq!(
+        get(&mut state, 2, "/resolution"),
+        (200, "0.001000000 1000000".to_owned()),
+        "a millisecond, as the shard's clock reads"
+    );
 }
 
 #[test]

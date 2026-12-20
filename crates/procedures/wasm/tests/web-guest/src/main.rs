@@ -61,6 +61,22 @@ fn main() -> Router {
                 "slept"
             }),
         )
+        .route(
+            "/wait-now",
+            get(|| async {
+                wstd::task::sleep_until(wstd::time::Instant::now()).await;
+                wstd::task::sleep(Duration::ZERO.into()).await;
+                "waited"
+            }),
+        )
+        .route(
+            "/resolution",
+            get(|| async {
+                let wall = wasip2::clocks::wall_clock::resolution();
+                let monotonic = wasip2::clocks::monotonic_clock::resolution();
+                format!("{}.{:09} {monotonic}", wall.seconds, wall.nanoseconds)
+            }),
+        )
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
 }
