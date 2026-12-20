@@ -478,3 +478,29 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
         "never taken, and so long after"
     );
 }
+
+#[test]
+fn an_app_is_prepared_as_it_installs_and_once() {
+    interpreting();
+    let body = "echo\n# prepared once";
+    let digest = Digest::of(body.as_bytes());
+    assert!(!super::prepared(digest), "not installed yet");
+    let mut state = KvState::default();
+    assert_eq!(
+        install(&mut state, 1, version(body)),
+        Outcome::Committed(Version::new(1))
+    );
+    assert!(super::prepared(digest), "prepared as it installs");
+    let mut other = KvState::default();
+    assert_eq!(
+        install(&mut other, 1, version(body)),
+        Outcome::Committed(Version::new(1))
+    );
+    let times = super::PREPARED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|&&prepared| prepared == digest)
+        .count();
+    assert_eq!(times, 1, "a body the process has is prepared no more");
+}

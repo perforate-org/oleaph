@@ -933,6 +933,15 @@ pub trait Interpret: Send + Sync {
         Ok(())
     }
 
+    /// Starts to make `body`, of `digest`, ready to run, apart from the
+    /// caller, unless it is: how ready it is. A call of it waits on no
+    /// more than what is left. Ready at once unless the language says.
+    ///
+    /// It must not change what any call of `body` comes to, only when.
+    fn prepare(&self, _digest: Digest, _body: Arc<[u8]>) -> Readiness {
+        Readiness::Ready
+    }
+
     /// How `body` meets the web: by its procedures, unless it exports an
     /// HTTP handler. A language with no handlers meets it by procedures.
     fn face(&self, _body: Body<'_>) -> Face {
@@ -1030,6 +1039,30 @@ pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalo
         .ok_or(Uncatalogued::Uninterpreted)?
         .catalog(body)
         .map_err(Uncatalogued::Unread)
+}
+
+/// How ready an app's body is to run in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Readiness {
+    /// Its calls run at once.
+    Ready,
+    /// It is being made ready: a call of it now waits until it is.
+    Preparing,
+    /// It cannot run: every call of it fails.
+    Unfit,
+}
+
+/// Has the process prepare `body`, of `digest`: how ready it is.
+///
+/// The process's interpreter of apps' components prepares it, as
+/// [`Interpret::prepare`] says. A process with no such interpreter runs
+/// no app, so has nothing to prepare.
+#[must_use = "a body not ready may be left for later"]
+pub fn prepare(digest: Digest, body: Arc<[u8]>) -> Readiness {
+    interpreter(Language::Wasm).map_or(Readiness::Ready, |interpreter| {
+        interpreter.prepare(digest, body)
+    })
 }
 
 /// How `body`, of `language`, meets the web, as the process's

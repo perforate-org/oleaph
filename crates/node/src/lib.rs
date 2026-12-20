@@ -188,15 +188,17 @@ pub(crate) fn speak_lua() {
 pub(crate) const fn speak_lua() {}
 
 /// Runs Wasm procedures in this process's states from now on, when the
-/// node is built with them, within the default limits; a process that
-/// runs them already goes on so.
+/// node is built with them, within the default limits, keeping what it
+/// compiles under `dir`; a process that runs them already goes on so.
 ///
 /// # Errors
 ///
 /// When the engine cannot be made.
 #[cfg(feature = "wasm")]
-pub(crate) fn speak_wasm() -> Result<(), NodeError> {
-    let wasm = Arc::new(oleaph_wasm::Wasm::new(oleaph_wasm::Limits::default())?);
+pub(crate) fn speak_wasm(dir: &Path) -> Result<(), NodeError> {
+    let wasm = oleaph_wasm::Wasm::new(oleaph_wasm::Limits::default())?;
+    wasm.keep_compiled_in(dir.join("compiled"));
+    let wasm = Arc::new(wasm);
     let _already = oleaph_storage::interpret_with(oleaph_storage::Language::Wasm, wasm);
     Ok(())
 }
@@ -204,7 +206,7 @@ pub(crate) fn speak_wasm() -> Result<(), NodeError> {
 /// Leaves this process's states without Wasm: the node is built without
 /// it.
 #[cfg(not(feature = "wasm"))]
-pub(crate) const fn speak_wasm() -> Result<(), NodeError> {
+pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
     Ok(())
 }
 
@@ -747,7 +749,7 @@ struct Opened {
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
     speak_lua();
-    speak_wasm()?;
+    speak_wasm(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let bootstrap: BTreeMap<_, _> = settings
         .peers()

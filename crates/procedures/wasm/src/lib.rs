@@ -18,6 +18,7 @@
 //! resumes it.
 
 mod admit;
+mod cache;
 mod cards;
 mod components;
 mod host;
@@ -31,11 +32,12 @@ pub use limits::Limits;
 
 use std::future::Future as _;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use oleaph_storage::{
     Body, Call, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted, Library,
-    Response,
+    Readiness, Response,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -49,7 +51,7 @@ use crate::web::Visitor;
 /// [`oleaph_storage::interpret_with`] for [`oleaph_storage::Language::Wasm`].
 pub struct Wasm {
     engine: Engine,
-    components: Components,
+    components: Arc<Components>,
     slots: Slots,
     limits: Limits,
 }
@@ -77,11 +79,18 @@ impl Wasm {
     pub fn new(limits: Limits) -> Result<Self, Unmade> {
         let engine = Engine::new(&limits.config()).map_err(Unmade)?;
         Ok(Self {
-            components: Components::new(&engine),
+            components: Arc::new(Components::new(&engine)),
             slots: Slots::new(limits.instances()),
             engine,
             limits,
         })
+    }
+
+    /// Keeps the components it compiles in `dir` from now on, and reads
+    /// them back from there, so a process that starts again compiles
+    /// each one once: unless it keeps them somewhere already.
+    pub fn keep_compiled_in(&self, dir: impl Into<std::path::PathBuf>) {
+        self.components.keep_in(dir.into());
     }
 
     /// The cards `body` gives of its procedures, read within its fuel.
@@ -242,6 +251,10 @@ impl Interpret for Wasm {
             .get(Digest::of(body), body)
             .map(drop)
             .map_err(|_| Refused::NotAComponent.says().to_owned())
+    }
+
+    fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {
+        self.components.prepare(digest, body)
     }
 
     fn face(&self, body: Body<'_>) -> Face {

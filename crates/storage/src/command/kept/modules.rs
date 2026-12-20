@@ -8,11 +8,15 @@
 //! the bodies, so it fetches each one it lacks from the source
 //! [`fetch_modules_with`] gives, which waits until it has the body: every
 //! replica runs the same body, never a different outcome.
+//!
+//! A body kept here is handed to the interpreter to prepare at once, apart
+//! from the shard that applied it, so a call of the app rarely waits on
+//! its compilation: see [`Interpret::prepare`](crate::Interpret::prepare).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::command::call::Digest;
+use crate::command::call::{self, Digest};
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -38,9 +42,38 @@ pub fn fetch_modules_with(source: Arc<dyn Modules>) -> Result<(), Arc<dyn Module
     SOURCE.set(source)
 }
 
-/// Keeps `body` as the body of `digest`.
+/// Keeps `body` as the body of `digest`, and has it prepared when it is
+/// new here.
 pub(crate) fn keep(digest: Digest, body: Arc<[u8]>) {
-    let _kept = bodies().entry(digest).or_insert(body);
+    let mut bodies = bodies();
+    if bodies.contains_key(&digest) {
+        return;
+    }
+    let _new = bodies.insert(digest, Arc::clone(&body));
+    drop(bodies);
+    let _readiness = call::prepare(digest, body);
+}
+
+/// Has the bodies of `digests` this process lacks fetched, apart from the
+/// caller, and each prepared as it comes: a replica that starts from a
+/// snapshot then rarely waits on them in its apps' first calls.
+pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
+    let lacking: Vec<Digest> = digests
+        .into_iter()
+        .filter(|&digest| had(digest).is_none())
+        .collect();
+    if lacking.is_empty() || SOURCE.get().is_none() {
+        return;
+    }
+    // A process that cannot start the thread fetches each body when a
+    // call first needs it, as before.
+    let _fetching = std::thread::Builder::new()
+        .name("oleaph-fetch".to_owned())
+        .spawn(move || {
+            for digest in lacking {
+                let _fetched = body(digest);
+            }
+        });
 }
 
 /// The body of the app's component of `digest`: the one this process

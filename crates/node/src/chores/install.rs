@@ -10,16 +10,23 @@
 //! [`Install`] for each difference: every replica of the shard then
 //! switches at the same place in its log. A proposal that does not apply
 //! is made again on the next round.
+//!
+//! A new version of an app is proposed only once this node has compiled
+//! it, so the shard runs the version before until then rather than wait
+//! on the compilation in its log; one that does not compile is never
+//! proposed. Each node with a replica that does not lead starts to
+//! compile the new version as soon as it sees it recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{Day, Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    AppName, Command, Curb, Destinations, Digest, Fuel, Grants, Install, Outcome, Searchable,
-    Writers,
+    AppName, Command, Curb, Destinations, Digest, Fuel, Grants, Install, Outcome, Readiness,
+    Searchable, Writers,
 };
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
@@ -30,15 +37,22 @@ use oleaph_storage::{
 pub async fn install(store: &Store) -> Option<usize> {
     let meta = store.inbox().replica(ShardId::META)?;
     let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
+    // The body of each version recorded, once it is ready to run here.
     let body = |digest| {
-        meta.read_local(|state| module(state.kv(), digest))
+        let body = meta
+            .read_local(|state| module(state.kv(), digest))
             .ok()
-            .flatten()
+            .flatten()?;
+        let readiness = oleaph_storage::prepare(digest, Arc::from(body.as_slice()));
+        (readiness == Readiness::Ready).then_some(body)
     };
     let mut applied = 0_usize;
     for replica in store.replicas() {
         if led(&replica) {
             applied = applied.saturating_add(install_on(&replica, &registry, body).await);
+        } else if followed(&replica) {
+            // What it would propose, read only to prepare the versions.
+            drop(wanted(&replica, &registry, body));
         }
     }
     Some(applied)
@@ -50,6 +64,11 @@ fn led(replica: &Replica) -> bool {
     replica.shard_id() != ShardId::META && replica.is_initialized() && replica.duty() == Duty::Mine
 }
 
+/// Whether this node follows `replica`, of a shard that installs apps.
+fn followed(replica: &Replica) -> bool {
+    replica.shard_id() != ShardId::META && replica.is_initialized() && replica.duty() != Duty::Mine
+}
+
 /// Proposes on `replica`, which this node leads, what makes its shard
 /// as `registry` records its namespace: how many changes applied.
 async fn install_on(
@@ -57,6 +76,22 @@ async fn install_on(
     registry: &Registry,
     body: impl Fn(Digest) -> Option<Vec<u8>>,
 ) -> usize {
+    let mut applied = 0_usize;
+    for change in wanted(replica, registry, body) {
+        if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
+            applied = applied.saturating_add(1);
+        }
+    }
+    applied
+}
+
+/// What makes the shard of `replica` as `registry` records its
+/// namespace, with the bodies `body` finds ready.
+fn wanted(
+    replica: &Replica,
+    registry: &Registry,
+    body: impl Fn(Digest) -> Option<Vec<u8>>,
+) -> Vec<Install> {
     let (namespace, installed) = replica.read_local(|state| {
         let kv = state.kv();
         let installed = Shape {
@@ -94,13 +129,7 @@ async fn install_on(
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
     };
-    let mut applied = 0_usize;
-    for change in changes(recorded, &installed, body) {
-        if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
-            applied = applied.saturating_add(1);
-        }
-    }
-    applied
+    changes(recorded, &installed, body)
 }
 
 /// What a shard has installed, or what its namespace's records say it

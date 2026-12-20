@@ -1,14 +1,15 @@
 //! Components compiled once, kept by their digest.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use oleaph_storage::Digest;
+use oleaph_storage::{Digest, Readiness};
 use wasmtime::Engine;
 use wasmtime::component::{Component, HasSelf, Linker};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
+use crate::cache::Cache;
 use crate::host::{Host, Procedures, ProceduresPre};
 use crate::web::{self, Visitor};
 
@@ -80,6 +81,25 @@ impl<T: Clone> Kept<T> {
     }
 }
 
+/// How a compilation apart from any call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// The component is kept: or, when no thread could compile it, a
+    /// call compiles it.
+    Compiled,
+    /// It did not compile.
+    Unfit,
+}
+
+/// The components compiled apart from any call.
+#[derive(Debug, Default)]
+struct Apart {
+    /// Those being compiled.
+    running: HashSet<Digest>,
+    /// Those that did not compile.
+    unfit: HashSet<Digest>,
+}
+
 /// A component linked to the host as each world it may be: of
 /// procedures, and of an HTTP handler.
 #[derive(Clone)]
@@ -107,6 +127,12 @@ pub(crate) struct Components {
     visitors: Linker<Visitor>,
     kept: Mutex<Kept<Linked>>,
     most: usize,
+    /// The components compiled apart from any call, by digest.
+    apart: Mutex<Apart>,
+    /// Woken as each of them is done.
+    compiled: Condvar,
+    /// Where compiled components are kept on disk, once given.
+    cache: OnceLock<Cache>,
 }
 
 impl Components {
@@ -122,20 +148,90 @@ impl Components {
             visitors: web::linker(engine),
             kept: Mutex::new(Kept::default()),
             most: KEPT,
+            apart: Mutex::default(),
+            compiled: Condvar::new(),
+            cache: OnceLock::new(),
         }
     }
 
-    /// The component of `digest`, compiled from `body` unless kept.
+    /// The component of `digest`, compiled from `body` unless kept. When
+    /// it is being compiled apart, it waits for that first.
     ///
     /// # Errors
     ///
     /// When `body` is not a component of either world.
     pub(crate) fn get(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
+        let mut apart = self.apart();
+        while apart.running.contains(&digest) {
+            apart = self
+                .compiled
+                .wait(apart)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(apart);
         let found = self.kept().get(digest);
         if let Some(kept) = found {
             return Ok(kept);
         }
-        let component = Component::new(&self.engine, body)?;
+        self.compile(digest, body)
+    }
+
+    /// Keeps the components it compiles in `dir` from now on, and reads
+    /// them back from there: unless it keeps them somewhere already.
+    pub(crate) fn keep_in(&self, dir: std::path::PathBuf) {
+        let _kept = self.cache.set(Cache::new(dir, &self.engine));
+    }
+
+    /// Starts to compile `body`, of `digest`, on a thread of its own,
+    /// unless it is kept or compiled apart already: how ready it is.
+    pub(crate) fn prepare(self: &Arc<Self>, digest: Digest, body: Arc<[u8]>) -> Readiness {
+        if self.kept().get(digest).is_some() {
+            return Readiness::Ready;
+        }
+        let mut apart = self.apart();
+        if apart.running.contains(&digest) {
+            return Readiness::Preparing;
+        }
+        if apart.unfit.contains(&digest) {
+            return Readiness::Unfit;
+        }
+        let _new = apart.running.insert(digest);
+        drop(apart);
+        let components = Arc::clone(self);
+        let started = std::thread::Builder::new()
+            .name("oleaph-compile".to_owned())
+            .spawn(move || {
+                let compiled = components.compile(digest, &body);
+                components.done(
+                    digest,
+                    if compiled.is_ok() {
+                        Ended::Compiled
+                    } else {
+                        Ended::Unfit
+                    },
+                );
+            });
+        if started.is_err() {
+            // A call compiles it instead.
+            self.done(digest, Ended::Compiled);
+            return Readiness::Ready;
+        }
+        Readiness::Preparing
+    }
+
+    /// `body`, of `digest`, compiled, linked and kept.
+    fn compile(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
+        let cache = self.cache.get();
+        let kept = cache.and_then(|cache| cache.load(&self.engine, digest));
+        let component = if let Some(component) = kept {
+            component
+        } else {
+            let component = Component::new(&self.engine, body)?;
+            if let Some(cache) = cache {
+                cache.store(digest, &component);
+            }
+            component
+        };
         let image = component.image_range();
         let bytes = image.end.addr().saturating_sub(image.start.addr());
         let procedures = self
@@ -157,14 +253,31 @@ impl Components {
         Ok(linked)
     }
 
-    fn kept(&self) -> std::sync::MutexGuard<'_, Kept<Linked>> {
+    /// Ends the compilation of `digest` apart as it `ended`, waking the calls that wait on it.
+    fn done(&self, digest: Digest, ended: Ended) {
+        let mut apart = self.apart();
+        let _was = apart.running.remove(&digest);
+        if ended == Ended::Unfit {
+            let _new = apart.unfit.insert(digest);
+        }
+        drop(apart);
+        self.compiled.notify_all();
+    }
+
+    fn apart(&self) -> MutexGuard<'_, Apart> {
+        self.apart.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept<Linked>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Digest;
+    use std::sync::Arc;
+
+    use oleaph_storage::{Digest, Readiness};
 
     use super::{Components, Kept};
     use crate::limits::Limits;
@@ -235,5 +348,38 @@ mod tests {
         kept.keep(digest(3), 3, 2, 5);
         assert_eq!(kept.get(digest(1)), None, "the one used longest ago");
         assert_eq!(kept.bytes, 3, "the bytes of those left");
+    }
+
+    #[test]
+    fn a_component_prepared_apart_is_waited_on_then_kept() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Arc::new(Components::new(&engine));
+        let digest = Digest::new([40; 20]);
+        assert_eq!(
+            components.prepare(digest, Arc::from(GUEST)),
+            Readiness::Preparing
+        );
+        assert!(
+            components.get(digest, b"not the body").is_ok(),
+            "a call waits for the compilation under way, not compiling what it carries"
+        );
+        assert_eq!(
+            components.prepare(digest, Arc::from(GUEST)),
+            Readiness::Ready
+        );
+    }
+
+    #[test]
+    fn a_body_that_does_not_compile_is_unfit() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Arc::new(Components::new(&engine));
+        let digest = Digest::new([41; 20]);
+        let bad: Arc<[u8]> = Arc::from(&b"not a component"[..]);
+        assert_eq!(
+            components.prepare(digest, Arc::clone(&bad)),
+            Readiness::Preparing
+        );
+        assert!(components.get(digest, &bad).is_err(), "its calls fail");
+        assert_eq!(components.prepare(digest, bad), Readiness::Unfit);
     }
 }
