@@ -130,7 +130,7 @@ async fn run_plan(client: &SimClient<'_>, committee: &Committee, steps: Vec<Step
             }
         }
     }
-    (seen, fate(txn.commit().await))
+    (seen, fate(Box::pin(txn.commit()).await))
 }
 
 /// A few transactions at once.

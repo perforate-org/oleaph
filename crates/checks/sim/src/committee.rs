@@ -661,7 +661,7 @@ mod tests {
     async fn write(client: &Client<&Committee, SimClock>, key: &[u8]) -> bool {
         let mut txn = Coordinator::new(client).begin(NAMESPACE);
         txn.put(key, "v").await.unwrap();
-        let ended = SimRuntime::timeout(Duration::from_secs(60), txn.commit()).await;
+        let ended = SimRuntime::timeout(Duration::from_secs(60), Box::pin(txn.commit())).await;
         matches!(ended, Ok(Transacted::Committed(_)))
     }
 
