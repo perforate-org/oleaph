@@ -12,7 +12,12 @@
 //! that a delegation made for it checks out here too.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::sync::{Mutex, PoisonError};
+
+#[cfg(feature = "ic")]
+use oleaph_codec::put_bytes;
+use oleaph_codec::{DecodeError, Reader};
 
 use sha2::{Digest as _, Sha256};
 
@@ -367,6 +372,91 @@ impl Chain {
                 live(delegation, now, place)
             })
     }
+
+    /// Appends it: a tag, then the root (`0 | key`, or `1 |` a canister's
+    /// key in DER, its delegation and the canister's signature), then the
+    /// count of the other delegations as a `u32` and each one, its key,
+    /// its end as a `u64` and its signature.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, a list is too long for its count, or the root is
+    /// of a kind this build does not encode.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match &self.root {
+            Root::Key(key) => {
+                out.write_all(&[ROOT_KEY])?;
+                key.encode(out)?;
+            }
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => {
+                out.write_all(&[ROOT_CANISTER])?;
+                put_bytes(out, &root.key.to_der())?;
+                put_delegation(out, &root.delegation)?;
+                put_bytes(out, &root.signature)?;
+            }
+        }
+        let count =
+            u32::try_from(self.delegations.len()).map_err(|_| io::Error::other(Broken::TooLong))?;
+        out.write_all(&count.to_le_bytes())?;
+        self.delegations.iter().try_for_each(|signed| {
+            put_delegation(out, &signed.delegation)?;
+            signed.signature.encode(out)
+        })
+    }
+
+    /// Reads a chain [`Chain::encode`] wrote, of at most
+    /// [`Chain::MAX_DELEGATIONS`] delegations.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes do not spell one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let root = match tag {
+            ROOT_KEY => Root::Key(VerifyingKey::decode(reader)?),
+            #[cfg(feature = "ic")]
+            ROOT_CANISTER => {
+                let key = CanisterKey::from_der(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+                let delegation = read_delegation(reader)?;
+                let signature = reader.bytes()?.to_vec();
+                Root::Canister(CanisterRoot::new(key, delegation, signature))
+            }
+            _ => return Err(DecodeError::Tag(tag)),
+        };
+        let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
+        if count > Self::MAX_DELEGATIONS {
+            return Err(DecodeError::Invalid);
+        }
+        let mut delegations = Vec::with_capacity(count);
+        for _ in 0..count {
+            let delegation = read_delegation(reader)?;
+            delegations.push(SignedDelegation::new(
+                delegation,
+                Signature::decode(reader)?,
+            ));
+        }
+        Ok(Self::from_root(root, delegations))
+    }
+}
+
+/// The tag of a chain that starts at a key.
+const ROOT_KEY: u8 = 0;
+
+/// The tag of a chain that starts at a canister's key.
+#[cfg(feature = "ic")]
+const ROOT_CANISTER: u8 = 1;
+
+/// Appends `delegation`: its key, then its end as a `u64`.
+fn put_delegation(out: &mut dyn Write, delegation: &Delegation) -> io::Result<()> {
+    delegation.key.encode(out)?;
+    out.write_all(&delegation.expiration.to_le_bytes())
+}
+
+/// Reads a delegation written by [`put_delegation`].
+fn read_delegation(reader: &mut Reader<'_>) -> Result<Delegation, DecodeError> {
+    let key = VerifyingKey::decode(reader)?;
+    Ok(Delegation::new(key, reader.read()?))
 }
 
 /// How many delegations [`checked`] remembers checking.
@@ -518,6 +608,40 @@ mod tests {
 
     fn key(algorithm: Algorithm, seed: u8) -> SigningKey {
         SigningKey::from_seed(algorithm, [seed; 32])
+    }
+
+    #[test]
+    fn a_chain_round_trips_and_holds_at_most_its_delegations() {
+        let root = key(Algorithm::MlDsa65, 1);
+        let session = key(Algorithm::Ed25519, 2);
+        let delegation = Delegation::new(session.verifying_key(), 99);
+        let chain = Chain::new(
+            root.verifying_key(),
+            vec![SignedDelegation::sign(&root, delegation)],
+        );
+        for chain in [Chain::direct(root.verifying_key()), chain] {
+            let mut out = Vec::new();
+            chain.encode(&mut out).unwrap();
+            let mut reader = oleaph_codec::Reader::new(&out);
+            assert_eq!(Chain::decode(&mut reader).unwrap(), chain);
+            assert!(reader.finish().is_ok());
+            assert!(
+                Chain::decode(&mut oleaph_codec::Reader::new(&out[..out.len() - 1])).is_err(),
+                "cut short"
+            );
+        }
+        let mut long = vec![0];
+        root.verifying_key().encode(&mut long).unwrap();
+        let too_many = u32::try_from(Chain::MAX_DELEGATIONS + 1).unwrap();
+        long.extend_from_slice(&too_many.to_le_bytes());
+        assert_eq!(
+            Chain::decode(&mut oleaph_codec::Reader::new(&long)),
+            Err(oleaph_codec::DecodeError::Invalid)
+        );
+        assert_eq!(
+            Chain::decode(&mut oleaph_codec::Reader::new(&[9])),
+            Err(oleaph_codec::DecodeError::Tag(9))
+        );
     }
 
     #[test]
