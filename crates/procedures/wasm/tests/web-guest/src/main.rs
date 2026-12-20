@@ -77,6 +77,14 @@ fn main() -> Router {
                 format!("{}.{:09} {monotonic}", wall.seconds, wall.nanoseconds)
             }),
         )
+        .route(
+            "/panic",
+            get(|| async {
+                panic!("the handler gave up");
+                #[expect(unreachable_code, reason = "a route must answer something")]
+                ""
+            }),
+        )
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
 }

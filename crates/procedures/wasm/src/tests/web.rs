@@ -155,6 +155,18 @@ fn a_handler_that_waits_on_the_clock_fails() {
 }
 
 #[test]
+fn a_handler_that_traps_fails_and_says_it_trapped() {
+    let mut state = installed();
+    let Interpreted::Failed(said) = visit(&mut state, (2, 1_000), (Method::Get, "/panic", ""))
+    else {
+        panic!("the handler trapped");
+    };
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.starts_with("ERR "), "{said}");
+    assert!(!said.contains("clock"), "not a wait: {said}");
+}
+
+#[test]
 fn a_handler_reads_the_resolution_of_its_clocks() {
     let mut state = installed();
     assert_eq!(
