@@ -94,6 +94,7 @@ fn main() -> Router {
                 axum::body::Body::from_stream(futures_lite::stream::iter(parts))
             }),
         )
+        .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
 }

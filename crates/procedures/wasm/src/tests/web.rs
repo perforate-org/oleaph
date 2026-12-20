@@ -192,6 +192,13 @@ fn a_handler_writes_a_long_response_in_many_parts() {
 }
 
 #[test]
+fn a_response_at_the_limit_is_answered() {
+    let mut state = installed();
+    let (status, body) = get(&mut state, 2, "/full");
+    assert_eq!((status, body.len()), (200, 1 << 20), "a mebibyte, the most");
+}
+
+#[test]
 fn a_response_too_large_fails() {
     let mut state = installed();
     assert_eq!(
