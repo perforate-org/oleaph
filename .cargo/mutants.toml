@@ -209,6 +209,13 @@ exclude_re = [
     # then retry until they run out the clock, a timeout, not a failure.
     "replace <impl oleaph_storage::Modules for FromMeta>::fetch -> Option<Arc<\\[u8\\]>> with ",
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # A catalog's store reads a namespace's keys a page at a time, and a
+    # shard's page always ends past where it began: reading on past `most`
+    # keys or past `end`, or a cursor that did not move, would take only
+    # what the scan already filters out, and only a faulty shard stalls.
+    "replace && with \\|\\| in <impl Store for Keys<'_, S>>::scan",
+    "replace match guard next > from with true in <impl Store for Keys<'_, S>>::scan",
+    "replace > with >= in <impl Store for Keys<'_, S>>::scan",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

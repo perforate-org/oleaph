@@ -203,6 +203,23 @@ fn the_example_of_aws_is_signed_by_its_key() {
         });
         assert_eq!(check, Err(Fault::AccessDenied), "{stamp}");
     }
+    // The last hour and minute of a day are dated, though not as signed.
+    for (stamp, seconds) in [
+        ("20130524T005900Z", 59 * 60),
+        ("20130524T230000Z", 23 * 3600),
+    ] {
+        let mut dated = headers.clone();
+        if let Ok(value) = HeaderValue::from_str(stamp) {
+            let _earlier = dated.insert("x-amz-date", value);
+        }
+        let check = Signed::of(&dated).and_then(|redated| {
+            let asked_for = (&Method::GET, &uri("/test.txt"), &dated);
+            redated
+                .check(SECRET, asked_for, moment(SIGNED_AT + seconds))
+                .cloned()
+        });
+        assert_eq!(check, Err(Fault::SignatureDoesNotMatch), "{stamp}");
+    }
 }
 
 #[test]
@@ -436,6 +453,51 @@ async fn objects_and_buckets_are_deleted() {
     assert!(removed.says("NoSuchBucket"), "{}", removed.text);
     let none = ran(&catalog, (Method::GET, "/"), &[], b"").await;
     assert!(none.says("<Buckets></Buckets>"), "{}", none.text);
+}
+
+#[tokio::test]
+async fn a_listing_starts_after_a_key_under_a_prefix() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    for key in ["/notes/a/1", "/notes/b/1", "/notes/b/2"] {
+        let _put = ran(&catalog, (Method::PUT, key), &[], b"x").await;
+    }
+    let listed = ran(
+        &catalog,
+        (
+            Method::GET,
+            "/notes?list-type=2&prefix=b%2F&start-after=b%2F1&delimiter=",
+        ),
+        &[],
+        b"",
+    )
+    .await;
+    assert!(listed.says("<Prefix>b/</Prefix>"), "{}", listed.text);
+    assert!(
+        listed.says("<StartAfter>b/1</StartAfter>"),
+        "{}",
+        listed.text
+    );
+    assert!(!listed.says("<Delimiter>"), "{}", listed.text);
+    assert!(listed.says("<KeyCount>1</KeyCount>"), "{}", listed.text);
+    assert!(listed.says("<Key>b/2</Key>"), "{}", listed.text);
+    let missing = ran(&catalog, (Method::GET, "/notes/c"), &[], b"").await;
+    assert!(
+        missing.says("<Message>no such key</Message>"),
+        "{}",
+        missing.text
+    );
+    let unsigned = reply::fault(&Fault::AccessDenied);
+    let (_, sent) = unsigned.into_parts();
+    let bytes = sent
+        .collect()
+        .await
+        .map(Collected::to_bytes)
+        .unwrap_or_default();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("<Message>AccessDenied</Message>"),
+        "{bytes:?}"
+    );
 }
 
 #[tokio::test]
