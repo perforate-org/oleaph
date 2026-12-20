@@ -96,7 +96,7 @@ impl Depot {
     ///
     /// # Errors
     ///
-    /// When it could not read it, or remove a file gone bad.
+    /// When it could not read it.
     pub fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> io::Result<Option<Chunk>> {
         let path = self.path(namespace, name);
         let bytes = match fs::read(&path) {
@@ -110,10 +110,9 @@ impl Depot {
                 .looking
                 .lock()
                 .map_err(|_| io::Error::other("a hold panicked"))?;
-            match fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                Ok(()) | Err(_) => {}
-            }
+            // A file that could not be removed is found bad, and removed,
+            // on the next read.
+            let _gone = fs::remove_file(&path);
         }
         Ok(held)
     }
