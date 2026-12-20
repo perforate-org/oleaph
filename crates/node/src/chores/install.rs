@@ -47,26 +47,26 @@ pub async fn install(store: &Store) -> Option<usize> {
         (readiness == Readiness::Ready).then_some(body)
     };
     let mut applied = 0_usize;
-    for replica in store.replicas() {
-        if led(&replica) {
+    for replica in store
+        .replicas()
+        .into_iter()
+        .filter(|replica| installs(replica))
+    {
+        if replica.duty() == Duty::Mine {
             applied = applied.saturating_add(install_on(&replica, &registry, body).await);
-        } else if followed(&replica) {
-            // What it would propose, read only to prepare the versions.
+        } else {
+            // What its leader would propose, read only to prepare the
+            // versions here too.
             drop(wanted(&replica, &registry, body));
         }
     }
     Some(applied)
 }
 
-/// Whether this node leads `replica`, of a shard that is not the meta
-/// shard, which installs no apps.
-fn led(replica: &Replica) -> bool {
-    replica.shard_id() != ShardId::META && replica.is_initialized() && replica.duty() == Duty::Mine
-}
-
-/// Whether this node follows `replica`, of a shard that installs apps.
-fn followed(replica: &Replica) -> bool {
-    replica.shard_id() != ShardId::META && replica.is_initialized() && replica.duty() != Duty::Mine
+/// Whether `replica` is of a shard that installs apps: any shard but the
+/// meta shard, once it started.
+fn installs(replica: &Replica) -> bool {
+    replica.shard_id() != ShardId::META && replica.is_initialized()
 }
 
 /// Proposes on `replica`, which this node leads, what makes its shard
