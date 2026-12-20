@@ -5,7 +5,8 @@ use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Digest, Interpret, Interpreted, Language, interpret_with,
+    Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Response,
+    Unadmitted, admit, interpret_with,
 };
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
@@ -68,6 +69,26 @@ impl Interpret for Lines {
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("ERR no libraries".to_owned())
+    }
+
+    /// Answers with the request's headers, and its target and body as
+    /// the body: `fail` gives no response.
+    fn visit(
+        &self,
+        body: Body<'_>,
+        _call: &Call,
+        incoming: Incoming,
+        _session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        if body.bytes() == b"fail" {
+            return Err(b"failed".to_vec());
+        }
+        let (_, target, headers, sent) = incoming.into_parts();
+        Ok(Response::new(
+            200,
+            headers,
+            [target.as_bytes(), &sent].concat(),
+        ))
     }
 }
 
@@ -583,3 +604,16 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 }
 
 mod apps;
+mod web;
+
+#[test]
+fn a_body_of_up_to_32_mib_is_admitted() {
+    interpreting();
+    let most = 32 << 20;
+    assert_eq!(admit(Language::Wasm, &vec![0; most]), Ok(()), "the most");
+    assert_eq!(
+        admit(Language::Wasm, &vec![0; most + 1]),
+        Err(Unadmitted::TooLarge(most + 1)),
+        "a byte past it"
+    );
+}

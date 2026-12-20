@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-wasm-web-guest"
+description = "An HTTP handler the tests of oleaph-wasm call: built to tests/web-guest.wasm by tests/web-guest/build.sh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Built for wasm32-wasip2 on its own, apart from the workspace.
+[workspace]
+
+[[bin]]
+name = "oleaph-wasm-web-guest"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.6", default-features = false }
+futures-lite = "1.13"
+oleaph-procedure = { path = "../../../guest" }
+wasip2 = "1.0.4"
+wstd = "=0.6.8"
+wstd-axum = "=0.6.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

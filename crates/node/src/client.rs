@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Across, Client, Coordinator, Direct, Signer, Transacted};
+use oleaph_client::{Across, Client, Coordinator, Direct, Shards as _, Signer, Transacted};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
@@ -22,6 +22,7 @@ use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
+use oleaph_storage::{AppName, Body, Digest, Face, Language};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -221,7 +222,7 @@ impl Web {
         trust: oleaph_crypto::Trust,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps { client, trust });
+        let apps = Arc::new(Apps::new(client, trust));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -317,6 +318,20 @@ impl Gate for Keyholder {
 struct Apps {
     client: Client<Near, Wall>,
     trust: oleaph_crypto::Trust,
+    /// How the body of each digest meets the web, once read: a body never
+    /// changes, so neither does its face.
+    faces: Mutex<BTreeMap<Digest, Face>>,
+}
+
+impl Apps {
+    /// The apps `client` reaches, whose callers' chains `trust` checks.
+    const fn new(client: Client<Near, Wall>, trust: oleaph_crypto::Trust) -> Self {
+        Self {
+            client,
+            trust,
+            faces: Mutex::new(BTreeMap::new()),
+        }
+    }
 }
 
 /// Has `client` learn the namespaces and where their shards are again
@@ -348,6 +363,40 @@ impl oleaph_http::Apps for Apps {
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         named(&self.client, name).await
+    }
+
+    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
+        let Some((digest, fuel)) = self.client.installed(namespace, app) else {
+            return Face::Procedures;
+        };
+        let known = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&digest)
+            .copied();
+        if let Some(face) = known {
+            return face;
+        }
+        // Fetching the body, and compiling it, may take a while.
+        let read = tokio::task::spawn_blocking(move || {
+            let body = oleaph_storage::module(digest)?;
+            Some(oleaph_storage::face(
+                Language::Wasm,
+                Body::new(digest, &body, fuel),
+            ))
+        })
+        .await;
+        // A body not to be had yet is read again by the next request.
+        let Ok(Some(face)) = read else {
+            return Face::Procedures;
+        };
+        let _first = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(digest, face);
+        face
     }
 
     async fn call(

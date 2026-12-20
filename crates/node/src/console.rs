@@ -121,8 +121,8 @@ use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    AppName, Curb, Destinations, Fuel, Grants, Install, KvState, Limits, Outcome, Searchable,
-    Spent, WriteBatch, Writers,
+    AppName, Curb, Destinations, Fuel, Grants, Install, KvState, Language, Limits, Outcome,
+    Searchable, Spent, WriteBatch, Writers,
 };
 
 use crate::amendment::{AmendmentFile, peer_lines};
@@ -1142,7 +1142,10 @@ async fn install(
     };
     let install = match installation {
         Installation::App(app, file) => match std::fs::read(&file) {
-            Ok(body) => Install::App { app, body },
+            Ok(body) => match oleaph_storage::admit(Language::Wasm, &body) {
+                Ok(()) => Install::App { app, body },
+                Err(unadmitted) => return format!("error: {}: {unadmitted}", file.display()),
+            },
             Err(error) => return format!("error: {}: {error}", file.display()),
         },
         Installation::Removal(app) => Install::Removal(app),

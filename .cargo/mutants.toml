@@ -217,6 +217,15 @@ exclude_re = [
     "replace match guard next > from with true in <impl Store for Keys<'_, S>>::scan",
     "replace > with >= in <impl Store for Keys<'_, S>>::scan",
     "replace < with <= in <impl Store for Keys<'_, S>>::scan",
+    # A handler may wake itself MOST_WAKES times in a row only to stop one
+    # that never ends: stopping it a wake later stalls it the same, and
+    # reaching a million wakes takes a guest that spins on purpose.
+    "procedures/wasm/src/web.rs:.*replace < with <= in serve$",
+    # A handler that is not woken and asks the host nothing is stalled
+    # either at once or, spinning, once MOST_WAKES pass: polling it again
+    # costs time, never a different answer.
+    "procedures/wasm/src/web.rs:.*replace && with \\|\\| in serve$",
+    "replace Woken::taken -> bool with true",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

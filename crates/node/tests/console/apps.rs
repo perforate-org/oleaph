@@ -13,6 +13,13 @@ const GUEST: &str = concat!(
     "/../procedures/wasm/tests/guest.wasm"
 );
 
+/// The test handler of `oleaph-wasm`, written with axum: `/` says hello,
+/// and `/count` reads or adds to a count.
+const WEB_GUEST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../procedures/wasm/tests/web-guest.wasm"
+);
+
 /// Sends `method` to `target` at `addr`, with `body`: the whole response.
 pub(super) fn http(addr: &str, method: &str, target: &str, body: &str) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
@@ -472,5 +479,61 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
         }),
         "{taken}"
     );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn an_app_with_a_handler_answers_every_request_under_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    let bogus = dir.path().join("bogus.wasm");
+    std::fs::write(&bogus, b"not wasm").unwrap();
+    let unfit = ask_for(
+        &mut console,
+        &format!("install default site {}", bogus.display()),
+        1,
+        "error: ",
+    );
+    assert!(unfit.ends_with("the body is not Wasm"), "{unfit}");
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let hello = http_until(
+        &mut console,
+        (addr, "GET", "/default/site/"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    let added = http(addr, "POST", "/default/site/count", "");
+    assert!(added.ends_with("\r\n\r\n1"), "{added}");
+    let counted = http(addr, "GET", "/default/site/count", "");
+    assert!(counted.ends_with("\r\n\r\n1"), "{counted}");
+    let refused = http(addr, "GET", "/default/site/add", "");
+    assert!(
+        refused.starts_with("HTTP/1.1 403 "),
+        "a GET only reads: {refused}"
+    );
+    let unrouted = http(addr, "GET", "/default/site/nowhere", "");
+    assert!(unrouted.starts_with("HTTP/1.1 404 "), "{unrouted}");
     assert!(console.quit().is_empty(), "nothing more");
 }
