@@ -426,29 +426,6 @@ impl Response {
         put_bytes(out, &self.body).map_err(Error::too_large)
     }
 
-    /// What [`Response::from_bytes`] reads: what a handler replies.
-    ///
-    /// # Errors
-    ///
-    /// When a part is too long to encode.
-    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.encode(&mut out)?;
-        Ok(out)
-    }
-
-    /// The response a handler replied, as the call wrote it into its reply.
-    ///
-    /// # Errors
-    ///
-    /// When `bytes` holds anything else.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let response = Self::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(response)
-    }
-
     /// Reads what [`Response::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(
@@ -456,6 +433,36 @@ impl Response {
             read_headers(reader)?,
             reader.bytes()?.to_vec(),
         ))
+    }
+}
+
+/// What a handler replies: the response, as `Response::try_from` reads
+/// it back.
+impl TryFrom<&Response> for Vec<u8> {
+    type Error = Error;
+
+    /// # Errors
+    ///
+    /// When a part is too long to encode.
+    fn try_from(response: &Response) -> Result<Self> {
+        let mut out = Self::new();
+        response.encode(&mut out)?;
+        Ok(out)
+    }
+}
+
+/// The response a handler replied, as `Vec::try_from` wrote it.
+impl TryFrom<&[u8]> for Response {
+    type Error = DecodeError;
+
+    /// # Errors
+    ///
+    /// When `bytes` holds anything else.
+    fn try_from(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let response = Self::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(response)
     }
 }
 

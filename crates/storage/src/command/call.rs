@@ -922,13 +922,29 @@ pub trait Interpret: Send + Sync {
     ) -> Result<Response, Vec<u8>> {
         Err(b"ERR the language has no HTTP handlers".to_vec())
     }
+
+    /// How `body` meets the web: by its procedures, unless it exports an
+    /// HTTP handler. A language with no handlers meets it by procedures.
+    fn face(&self, _body: Body<'_>) -> Face {
+        Face::Procedures
+    }
+}
+
+/// How an app meets the web, at `/<namespace>/<app>/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Face {
+    /// A request names one of its procedures: `/<namespace>/<app>/<procedure>`.
+    Procedures,
+    /// Its HTTP handler answers every request under the app's path.
+    Handler,
 }
 
 /// What a call of an HTTP handler replies, as the handler `visited`:
-/// the response it gave, as [`Response::from_bytes`] reads it, or why it
+/// the response it gave, as `Response::try_from` reads it, or why it
 /// gave none.
 fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
-    match visited.map(|response| response.to_bytes()) {
+    match visited.map(|response| Vec::try_from(&response)) {
         Ok(Ok(reply)) => Interpreted::Replied(reply),
         Ok(Err(_)) => Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
         Err(reason) => Interpreted::Failed(reason),
@@ -1004,6 +1020,14 @@ pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalo
         .ok_or(Uncatalogued::Uninterpreted)?
         .catalog(body)
         .map_err(Uncatalogued::Unread)
+}
+
+/// How `body`, of `language`, meets the web, as the process's
+/// interpreter of the language reads it: by its procedures when the
+/// process has no interpreter of `language`.
+#[must_use]
+pub fn face(language: Language, body: Body<'_>) -> Face {
+    interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
 }
 
 /// Why the cards of a body could not be read.

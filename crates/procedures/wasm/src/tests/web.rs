@@ -2,8 +2,8 @@
 //! axum.
 
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Incoming, Install, Interpreted, KvState, Method, Outcome,
-    Response, Version,
+    AppName, Body, Call, Command, Deadline, Digest, Face, Fuel, Incoming, Install, Interpreted,
+    KvState, Language, Method, Outcome, Response, Version,
 };
 
 use super::interpreting;
@@ -58,7 +58,7 @@ fn answered(reply: &Interpreted) -> (u16, String) {
     let Interpreted::Replied(bytes) = reply else {
         panic!("no response: {reply:?}");
     };
-    let (status, _, body) = Response::from_bytes(bytes).unwrap().into_parts();
+    let (status, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
@@ -136,4 +136,18 @@ fn a_response_too_large_fails() {
         visit(&mut state, (2, 1_000), (Method::Get, "/big", "")),
         Interpreted::Failed(b"ERR the handler's response is too large".to_vec())
     );
+}
+
+#[test]
+fn a_handler_meets_the_web_as_one_and_procedures_by_name() {
+    interpreting();
+    let face = |bytes: &[u8]| {
+        oleaph_storage::face(
+            Language::Wasm,
+            Body::new(Digest::of(bytes), bytes, Fuel::DEFAULT),
+        )
+    };
+    assert_eq!(face(WEB_GUEST), Face::Handler);
+    assert_eq!(face(super::GUEST), Face::Procedures);
+    assert_eq!(face(b"not a component"), Face::Procedures);
 }

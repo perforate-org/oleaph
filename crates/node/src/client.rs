@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Across, Client, Coordinator, Direct, Signer, Transacted};
+use oleaph_client::{Across, Client, Coordinator, Direct, Shards as _, Signer, Transacted};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
@@ -20,6 +20,7 @@ use oleaph_net::{Endpoint, Hearing, Inbox, Near, Publisher, Quic, Wall};
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
+use oleaph_storage::{AppName, Body, Digest, Face, Language};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -214,7 +215,7 @@ impl Web {
     /// When the listener has no address.
     pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps(client));
+        let apps = Arc::new(Apps::new(client));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -239,9 +240,22 @@ impl Drop for Web {
 }
 
 /// The apps a node's client reaches, by the names of their namespaces.
-struct Apps(Client<Near, Wall>);
+struct Apps {
+    client: Client<Near, Wall>,
+    /// How the body of each digest meets the web, once read: a body never
+    /// changes, so neither does its face.
+    faces: Mutex<BTreeMap<Digest, Face>>,
+}
 
 impl Apps {
+    /// The apps `client` reaches.
+    fn new(client: Client<Near, Wall>) -> Self {
+        Self {
+            client,
+            faces: Mutex::default(),
+        }
+    }
+
     /// Learns the namespaces and where their shards are again every
     /// [`LOOK_EVERY`], for good.
     async fn look(&self) {
@@ -249,7 +263,7 @@ impl Apps {
         loop {
             let _at = every.tick().await;
             // A look that learned nothing new routes as before.
-            let _learned = self.0.learn().await;
+            let _learned = self.client.learn().await;
         }
     }
 }
@@ -257,12 +271,46 @@ impl Apps {
 impl oleaph_http::Apps for Apps {
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         let name: NamespaceName = name.parse().ok()?;
-        if let Some(id) = self.0.namespace(&name) {
+        if let Some(id) = self.client.namespace(&name) {
             return Some(id);
         }
         // A namespace made since the client last looked.
-        let _learned = self.0.learn().await;
-        self.0.namespace(&name)
+        let _learned = self.client.learn().await;
+        self.client.namespace(&name)
+    }
+
+    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
+        let Some((digest, fuel)) = self.client.installed(namespace, app) else {
+            return Face::Procedures;
+        };
+        let known = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&digest)
+            .copied();
+        if let Some(face) = known {
+            return face;
+        }
+        // Fetching the body, and compiling it, may take a while.
+        let read = tokio::task::spawn_blocking(move || {
+            let body = oleaph_storage::module(digest)?;
+            Some(oleaph_storage::face(
+                Language::Wasm,
+                Body::new(digest, &body, fuel),
+            ))
+        })
+        .await;
+        // A body not to be had yet is read again by the next request.
+        let Ok(Some(face)) = read else {
+            return Face::Procedures;
+        };
+        let _first = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(digest, face);
+        face
     }
 
     async fn call(
@@ -270,7 +318,7 @@ impl oleaph_http::Apps for Apps {
         namespace: NamespaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.0).run_call(namespace, &call).await
+        Direct::new(&self.client).run_call(namespace, &call).await
     }
 
     async fn search(
@@ -279,7 +327,7 @@ impl oleaph_http::Apps for Apps {
         search: oleaph_client::Search,
         quality: oleaph_client::Quality,
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
-        Direct::new(&self.0)
+        Direct::new(&self.client)
             .search(namespace, &search, quality)
             .await
     }
@@ -290,7 +338,7 @@ impl oleaph_http::Apps for Apps {
         question: String,
         quality: oleaph_client::Quality,
     ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
-        Direct::new(&self.0)
+        Direct::new(&self.client)
             .ask(namespace, &question, quality)
             .await
     }

@@ -44,14 +44,17 @@ fn a_request_round_trips_and_nothing_follows_it() {
 #[test]
 fn a_response_round_trips_and_nothing_follows_it() {
     let response = Response::new(201, vec![("etag".into(), b"x".to_vec())], b"made".to_vec());
-    let bytes = response.to_bytes().unwrap();
-    assert_eq!(Response::from_bytes(&bytes).unwrap(), response);
+    let bytes = Vec::try_from(&response).unwrap();
+    assert_eq!(Response::try_from(bytes.as_slice()).unwrap(), response);
     assert_eq!(
         response.into_parts(),
         (201, vec![("etag".into(), b"x".to_vec())], b"made".to_vec())
     );
     let longer = [bytes.as_slice(), &[0]].concat();
-    assert!(Response::from_bytes(&longer).is_err(), "trailing bytes");
+    assert!(
+        Response::try_from(longer.as_slice()).is_err(),
+        "trailing bytes"
+    );
 }
 
 #[test]
@@ -144,7 +147,7 @@ fn a_handler_runs_the_version_installed_with_the_request() {
         panic!("no response");
     };
     assert_eq!(
-        Response::from_bytes(&reply).unwrap(),
+        Response::try_from(reply.as_slice()).unwrap(),
         Response::new(
             200,
             vec![("accept".into(), b"text/plain".to_vec())],

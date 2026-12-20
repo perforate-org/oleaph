@@ -3,10 +3,10 @@
 
 use http_body_util::Full;
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
-use oleaph_storage::{Abort, Interpreted};
+use oleaph_storage::{Abort, Header, Interpreted};
 
 use crate::MOST_BODY;
 use crate::asked::Unasked;
@@ -27,7 +27,22 @@ enum Body {
     Found(serde_json::Value),
     /// Why there is no reply, for a person to read.
     Why(String),
+    /// What an app's HTTP handler responded: its headers, and its body.
+    Visited(Vec<Header>, Vec<u8>),
 }
+
+/// The headers of a handler's response that the server leaves out: those
+/// of one connection, which it writes itself.
+const HOP_BY_HOP: [&str; 8] = [
+    "connection",
+    "content-length",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
 
 impl Answer {
     /// The answer to a call that came to `called`.
@@ -35,6 +50,42 @@ impl Answer {
         match called {
             Ok(Interpreted::Replied(reply)) => Self::reply(StatusCode::OK, reply),
             Ok(Interpreted::Failed(reply)) => Self::reply(StatusCode::UNPROCESSABLE_ENTITY, reply),
+            Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
+            Err(error) => Self::why(status(&error), error.to_string()),
+        }
+    }
+
+    /// The answer to a call of an app's HTTP handler that came to
+    /// `called`: the response it gave, or why there is none.
+    pub(crate) fn visited(called: Result<Interpreted, Error>) -> Self {
+        match called {
+            Ok(Interpreted::Replied(reply)) => {
+                let Ok((status, headers, body)) =
+                    oleaph_storage::Response::try_from(reply.as_slice())
+                        .map(oleaph_storage::Response::into_parts)
+                else {
+                    return Self::why(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the handler's response could not be read".to_owned(),
+                    );
+                };
+                StatusCode::from_u16(status).map_or_else(
+                    |_| {
+                        Self::why(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("the handler responded with status {status}"),
+                        )
+                    },
+                    |status| Self {
+                        status,
+                        body: Body::Visited(headers, body),
+                    },
+                )
+            }
+            // The handler trapped, or gave no whole response.
+            Ok(Interpreted::Failed(reason)) => {
+                Self::reply(StatusCode::INTERNAL_SERVER_ERROR, reason)
+            }
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
             Err(error) => Self::why(status(&error), error.to_string()),
         }
@@ -105,6 +156,7 @@ impl Answer {
             Body::Reply(reply) => ("application/octet-stream", reply),
             Body::Found(found) => ("application/json", found.to_string().into_bytes()),
             Body::Why(why) => ("text/plain; charset=utf-8", why.into_bytes()),
+            Body::Visited(headers, body) => return responded(self.status, headers, body),
         };
         let mut response = Response::new(Full::new(Bytes::from(body)));
         *response.status_mut() = self.status;
@@ -129,7 +181,24 @@ impl Answer {
     }
 }
 
-/// `hits` as JSON objects.
+/// The response of `status` with `headers` and `body` that an app's
+/// handler gave, but for the headers of its connection and those HTTP
+/// does not allow.
+fn responded(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(&value),
+        ) && !HOP_BY_HOP.contains(&name.as_str())
+        {
+            let _appended = response.headers_mut().append(name, value);
+        }
+    }
+    response
+}
+
 /// The status of a call the database could not run, for `error`.
 const fn status(error: &Error) -> StatusCode {
     match error {

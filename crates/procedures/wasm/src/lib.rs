@@ -33,7 +33,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use oleaph_storage::{
-    Body, Call, Calling, Card, Deadline, Incoming, Interpret, Interpreted, Library, Response,
+    Body, Call, Calling, Card, Deadline, Face, Incoming, Interpret, Interpreted, Library, Response,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -232,6 +232,13 @@ impl Interpret for Wasm {
         session: &mut Calling<'_, '_>,
     ) -> Result<Response, Vec<u8>> {
         self.serve(body, call, incoming, session).map_err(Ran::said)
+    }
+
+    fn face(&self, body: Body<'_>) -> Face {
+        match self.components.get(body.digest(), body.bytes()) {
+            Ok(linked) if linked.web().is_some() => Face::Handler,
+            Ok(_) | Err(_) => Face::Procedures,
+        }
     }
 }
 
