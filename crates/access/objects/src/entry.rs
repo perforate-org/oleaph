@@ -1,0 +1,312 @@
+//! What the catalog holds for an object, and for a bucket.
+
+use std::fmt;
+use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use md5::{Digest as _, Md5};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+/// The most bytes an object's body may hold to lie in the catalog
+/// itself, beside what the catalog says of it.
+pub const MOST_INLINE: usize = 16 << 10;
+
+/// The most bytes the user's metadata of an object may hold, names and
+/// values together, as S3 lets it.
+pub const MOST_METADATA: usize = 2 << 10;
+
+/// The byte an entry's encoding starts with: the version of its format.
+const FORMAT: u8 = 1;
+
+/// The tag of a body that lies in the entry itself.
+const INLINE: u8 = 0;
+
+/// A moment, in milliseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Moment(u64);
+
+impl Moment {
+    /// The moment `time` is, or the epoch for a time before it.
+    #[must_use]
+    pub fn of(time: SystemTime) -> Self {
+        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// The milliseconds since the Unix epoch.
+    #[must_use]
+    pub const fn millis(self) -> u64 {
+        self.0
+    }
+}
+
+/// The MD5 of an object's body, as S3 names one in its `ETag`.
+///
+/// Tools that copy objects (rclone and the S3 SDKs) compare it with the
+/// MD5 of what they sent, so it is MD5 here too; it names the body, it
+/// does not guard it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ETag([u8; 16]);
+
+impl ETag {
+    /// The tag of `body`.
+    #[must_use]
+    pub fn of(body: &[u8]) -> Self {
+        Self(Md5::digest(body).into())
+    }
+}
+
+/// Written as S3 writes it: the hex digits, in double quotes.
+impl fmt::Display for ETag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"")?;
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str("\"")
+    }
+}
+
+/// Where an object's body lies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Body {
+    /// In the catalog's entry itself, at most [`MOST_INLINE`] bytes.
+    Inline(Vec<u8>),
+}
+
+/// What is put in a bucket: a body, its type and the user's metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    content_type: String,
+    metadata: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Upload {
+    /// An upload of `body`, of type `application/octet-stream` and with no
+    /// metadata.
+    #[must_use]
+    pub fn of(body: Vec<u8>) -> Self {
+        Self {
+            content_type: "application/octet-stream".to_owned(),
+            metadata: Vec::new(),
+            body,
+        }
+    }
+
+    /// The same upload, of type `content_type`.
+    #[must_use]
+    pub fn typed(self, content_type: impl Into<String>) -> Self {
+        Self {
+            content_type: content_type.into(),
+            ..self
+        }
+    }
+
+    /// The same upload, with `name` (lowercase, as S3 keeps it) set to
+    /// `value` in its metadata.
+    #[must_use]
+    pub fn noting(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.metadata.push((name.to_lowercase(), value.into()));
+        self
+    }
+
+    /// Whether its metadata holds more than [`MOST_METADATA`] bytes.
+    pub(crate) fn overnoted(&self) -> Overnoted {
+        let bytes = self
+            .metadata
+            .iter()
+            .map(|(name, value)| name.len().saturating_add(value.len()))
+            .fold(0_usize, usize::saturating_add);
+        if bytes > MOST_METADATA {
+            Overnoted::Over
+        } else {
+            Overnoted::Within
+        }
+    }
+
+    /// The body's length.
+    pub(crate) const fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    /// The entry that records it, as put at `created`.
+    pub(crate) fn entry(self, created: Moment) -> Entry {
+        let mut metadata = self.metadata;
+        metadata.sort();
+        Entry {
+            size: u64::try_from(self.body.len()).unwrap_or(u64::MAX),
+            content_type: self.content_type,
+            etag: ETag::of(&self.body),
+            metadata,
+            created,
+            body: Body::Inline(self.body),
+        }
+    }
+}
+
+/// Whether an upload's metadata fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overnoted {
+    /// It holds at most [`MOST_METADATA`] bytes.
+    Within,
+    /// It holds more.
+    Over,
+}
+
+/// What the catalog records of an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    size: u64,
+    content_type: String,
+    etag: ETag,
+    metadata: Vec<(String, String)>,
+    created: Moment,
+    body: Body,
+}
+
+impl Entry {
+    /// How many bytes the body holds.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The body's media type.
+    #[must_use]
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+
+    /// The MD5 of the body.
+    #[must_use]
+    pub const fn etag(&self) -> ETag {
+        self.etag
+    }
+
+    /// The user's metadata, by name.
+    #[must_use]
+    pub fn metadata(&self) -> &[(String, String)] {
+        &self.metadata
+    }
+
+    /// When it was put.
+    #[must_use]
+    pub const fn created(&self) -> Moment {
+        self.created
+    }
+
+    /// Where the body lies.
+    #[must_use]
+    pub const fn body(&self) -> &Body {
+        &self.body
+    }
+
+    /// The same entry, put again at `created`, as a copy is.
+    pub(crate) fn copied(self, created: Moment) -> Self {
+        Self { created, ..self }
+    }
+
+    /// The entry's bytes in the catalog.
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = vec![FORMAT];
+        out.extend_from_slice(&self.size.to_le_bytes());
+        put_bytes(&mut out, self.content_type.as_bytes())?;
+        out.extend_from_slice(&self.etag.0);
+        let count = u32::try_from(self.metadata.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&count.to_le_bytes());
+        for (name, value) in &self.metadata {
+            put_bytes(&mut out, name.as_bytes())?;
+            put_bytes(&mut out, value.as_bytes())?;
+        }
+        out.extend_from_slice(&self.created.0.to_le_bytes());
+        match &self.body {
+            Body::Inline(body) => {
+                out.push(INLINE);
+                put_bytes(&mut out, body)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entry [`Entry::encode`] wrote as `bytes`.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let format = reader.read::<u8>()?;
+        if format != FORMAT {
+            return Err(DecodeError::Version(format));
+        }
+        let size = reader.read::<u64>()?;
+        let content_type = text(reader.bytes()?)?;
+        let etag = ETag(
+            reader
+                .take(16)?
+                .try_into()
+                .map_err(|_| DecodeError::Truncated)?,
+        );
+        let count = reader.read::<u32>()?;
+        let mut metadata = Vec::new();
+        for _ in 0..count {
+            let name = text(reader.bytes()?)?;
+            metadata.push((name, text(reader.bytes()?)?));
+        }
+        let created = Moment(reader.read::<u64>()?);
+        let body = match reader.read::<u8>()? {
+            INLINE => Body::Inline(reader.bytes()?.to_vec()),
+            tag => return Err(DecodeError::Tag(tag)),
+        };
+        reader.finish()?;
+        Ok(Self {
+            size,
+            content_type,
+            etag,
+            metadata,
+            created,
+            body,
+        })
+    }
+}
+
+/// What the catalog records of a bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bucket {
+    created: Moment,
+}
+
+impl Bucket {
+    /// A bucket made at `created`.
+    pub(crate) const fn new(created: Moment) -> Self {
+        Self { created }
+    }
+
+    /// When it was made.
+    #[must_use]
+    pub const fn created(&self) -> Moment {
+        self.created
+    }
+
+    /// The bucket's bytes in the catalog.
+    pub(crate) fn encode(self) -> Vec<u8> {
+        let mut out = vec![FORMAT];
+        out.extend_from_slice(&self.created.0.to_le_bytes());
+        out
+    }
+
+    /// The bucket [`Bucket::encode`] wrote as `bytes`.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let format = reader.read::<u8>()?;
+        if format != FORMAT {
+            return Err(DecodeError::Version(format));
+        }
+        let created = Moment(reader.read::<u64>()?);
+        reader.finish()?;
+        Ok(Self { created })
+    }
+}
+
+/// `bytes` as UTF-8 text.
+fn text(bytes: &[u8]) -> Result<String, DecodeError> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| DecodeError::Invalid)
+}
