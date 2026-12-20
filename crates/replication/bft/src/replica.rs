@@ -4,8 +4,8 @@
 //! listings and imports the ledger runs by. The DAG member
 //! ([`crate::dag::Member`]) drives it.
 
-pub(crate) use self::receipts::Receipts;
-pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
+pub use self::receipts::{KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
+pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
 pub(crate) use self::catchup::Catchup;

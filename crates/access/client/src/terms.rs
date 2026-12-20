@@ -2,7 +2,7 @@
 //! is told: the claim whose proof answers a call, and what a client is
 //! told of an ingress, as a member knows it.
 
-use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled};
+use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled, Time};
 use oleaph_shard::Applied;
 use oleaph_storage::{End, Span};
 
@@ -14,7 +14,9 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Begin => Claim::State,
         Call::Get { key, at } => Claim::KeysAt(one(key)?, *at),
         Call::Scan { span, at } => Claim::KeysAt(span.clone(), *at),
-        Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
+        Call::Status { ingress, expiry } => {
+            Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
+        }
         Call::Txn(id) => Claim::Txn(*id),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
@@ -101,7 +103,8 @@ pub(crate) fn told(settled: Settled) -> Status {
 #[cfg(test)]
 mod tests {
     use oleaph_bft::{
-        Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Ungrounded, Unimported,
+        Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Time, Ungrounded,
+        Unimported,
     };
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
@@ -136,7 +139,7 @@ mod tests {
         let ingress = [7; 32];
         assert_eq!(
             claim(&Call::Status { ingress, expiry: 9 }),
-            Some(Claim::Receipt(IngressId::new(ingress))),
+            Some(Claim::Receipt(IngressId::new(ingress), Time::new(9))),
             "status"
         );
         let id = TxnId::new(5);
