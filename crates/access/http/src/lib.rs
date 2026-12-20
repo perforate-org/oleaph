@@ -59,9 +59,11 @@
 //! | 405 | another method |
 //! | 409 | other writes came first, every time it tried |
 //! | 413 | the body is longer than [`MOST_BODY`] |
+//! | 429 | the app burned the fuel its namespace gives it for the day |
 //! | 500 | the shard failed |
 //! | 503 | no leader answered: the call did not apply |
 //! | 504 | no leader answered once it was sent: the call may or may not have applied |
+//! | 507 | the app stores more than its namespace lets it, and the call writes |
 
 mod answer;
 mod asked;

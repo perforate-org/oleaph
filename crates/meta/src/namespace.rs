@@ -7,6 +7,9 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::NamespaceId;
+
+pub(crate) mod durability;
+pub(crate) mod mix;
 pub(crate) use oleaph_storage::is_label;
 
 /// The name of [`NamespaceId::DEFAULT`].

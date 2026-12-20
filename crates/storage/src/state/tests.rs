@@ -465,8 +465,9 @@ fn malformed_states_are_rejected() {
         out.extend_from_slice(&[0; 25]);
         out.extend_from_slice(&100_000_000_u64.to_le_bytes());
         // No destinations an app may call, not searchable, no outcalls
-        // awaited, no grants, no messages taken, and nothing spent.
-        out.extend_from_slice(&[0; 21]);
+        // awaited, no grants, no messages taken, nothing spent, and no app
+        // curbed.
+        out.extend_from_slice(&[0; 25]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");

@@ -29,7 +29,7 @@ use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::card::Access;
 use crate::command::install::{
-    AppName, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
+    AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::{Abort, Interpreted};
@@ -51,6 +51,9 @@ pub(crate) struct Procedures {
     received: Received,
     /// What each app spent here.
     usage: Usage,
+    /// How the apps that do not keep within what their namespace lets
+    /// them spend stand.
+    curbs: BTreeMap<AppName, Curb>,
 }
 
 impl Procedures {
@@ -64,6 +67,7 @@ impl Procedures {
         grants: BTreeMap::new(),
         received: Received::EMPTY,
         usage: Usage::EMPTY,
+        curbs: BTreeMap::new(),
     };
 
     /// `call` as it runs here, with the body it runs if the shard keeps
@@ -74,14 +78,18 @@ impl Procedures {
     ///
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
     /// installed, [`Abort::Misdigested`] when it calls an app and carries
-    /// a body, and [`Abort::Ungranted`] when it declares keys outside the
-    /// app's space that the app is not granted.
+    /// a body, [`Abort::Ungranted`] when it declares keys outside the
+    /// app's space that the app is not granted, and [`Abort::Exhausted`]
+    /// when the app burned the fuel its namespace gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
             return Ok(Kept::installed(carried, self.fuel(), digest));
         };
+        if self.curb(app) == Curb::Exhausted {
+            return Err(Abort::Exhausted);
+        }
         let grants = self.granted(app);
         if !call
             .shared()
@@ -101,9 +109,11 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Ungranted`] when a call of an app writes a key outside
-    /// its space that no grant lets it write, [`Abort::Guarded`] when
-    /// another call writes an app's space, and [`Abort::Unanswerable`]
-    /// when a call of no app asks for outcalls. Nothing changes then.
+    /// its space that no grant lets it write, [`Abort::Full`] when it
+    /// writes while its space stores more than its namespace lets it,
+    /// [`Abort::Guarded`] when another call writes an app's space, and
+    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls.
+    /// Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
@@ -115,6 +125,9 @@ impl Procedures {
             return Err(Abort::Ungranted);
         }
         let by_app = call.app_name();
+        if let Some(app) = by_app {
+            self.admits(app, writes)?;
+        }
         // A call of an app writes only its own space and what its grants
         // open: it declares no other key.
         if by_app.is_none() && self.guards(writes) {
@@ -162,9 +175,10 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
-    /// [`Abort::Reinstalled`] when it is at another version, and
+    /// [`Abort::Reinstalled`] when it is at another version,
     /// [`Abort::Ungranted`] when `writes` holds a key outside its space
-    /// that its grants do not open.
+    /// that its grants do not open, and [`Abort::Full`] or
+    /// [`Abort::Exhausted`] when it spent more than its namespace lets it.
     pub(crate) fn written_by(
         &self,
         app: &AppName,
@@ -175,8 +189,34 @@ impl Procedures {
             None => Err(Abort::Uninstalled),
             Some(installed) if *installed != digest => Err(Abort::Reinstalled),
             Some(_) if self.steps_out(app, writes) => Err(Abort::Ungranted),
-            Some(_) => Ok(()),
+            Some(_) => self.admits(app, writes),
         }
+    }
+
+    /// Whether `app`, as it stands, may write `writes`.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Exhausted`] when it burned the fuel of the period, and
+    /// [`Abort::Full`] when it stores more than it may and writes.
+    fn admits(&self, app: &AppName, writes: &WriteBatch) -> Result<(), Abort> {
+        match self.curb(app) {
+            Curb::Free => Ok(()),
+            Curb::Full if writes.ops().is_empty() => Ok(()),
+            Curb::Full => Err(Abort::Full),
+            Curb::Exhausted => Err(Abort::Exhausted),
+        }
+    }
+
+    /// What curbs `app`, for what it spent beyond what its namespace lets it.
+    fn curb(&self, app: &AppName) -> Curb {
+        self.curbs.get(app).copied().unwrap_or_default()
+    }
+
+    /// The apps that spent more than their namespace lets them, each with
+    /// what curbs it.
+    pub(crate) fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
+        self.curbs.iter().map(|(app, curb)| (app, *curb))
     }
 
     /// How many instructions a call may run.
@@ -242,6 +282,16 @@ impl Procedures {
             Install::Removal(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
+                let _stood = self.curbs.remove(&app);
+            }
+            Install::Curb {
+                app,
+                curb: Curb::Free,
+            } => {
+                let _was = self.curbs.remove(&app);
+            }
+            Install::Curb { app, curb } => {
+                let _was = self.curbs.insert(app, curb);
             }
             Install::Grants { app, grants } if grants == Grants::NONE => {
                 let _was = self.grants.remove(&app);
@@ -249,6 +299,9 @@ impl Procedures {
             Install::Grants { app, grants } => {
                 let _was = self.grants.insert(app, grants);
             }
+            // The meta shard judges by an app's limits; a shard takes no
+            // notice.
+            Install::Limits { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Destinations(_)
@@ -357,7 +410,8 @@ impl Procedures {
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
     /// messages taken and what each app spent, as [`Received`] and
-    /// [`Usage`] encode them.
+    /// [`Usage`] encode them, and `count u32 | curb*` in app name
+    /// order, each as the [`Install::Curb`] that made it.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -395,6 +449,15 @@ impl Procedures {
         }
         self.received.encode(&mut buffer)?;
         self.usage.encode(&mut buffer)?;
+        let curbed = u32::try_from(self.curbs.len()).map_err(io::Error::other)?;
+        buffer.extend_from_slice(&curbed.to_le_bytes());
+        for (app, curb) in &self.curbs {
+            let install = Install::Curb {
+                app: app.clone(),
+                curb: *curb,
+            };
+            install.encode(&mut buffer).map_err(io::Error::other)?;
+        }
         out.write_all(&buffer)
     }
 
@@ -457,14 +520,30 @@ impl Procedures {
             }
             let _new = grants.insert(app, granted);
         }
+        let received = Received::decode(reader)?;
+        let usage = Usage::decode(reader)?;
+        let mut curbs: BTreeMap<AppName, Curb> = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let Install::Curb { app, curb } = Install::decode(reader)? else {
+                return Err(DecodeError::Invalid);
+            };
+            let in_order = curbs
+                .last_key_value()
+                .is_none_or(|(before, _)| *before < app);
+            if !in_order || curb == Curb::Free {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = curbs.insert(app, curb);
+        }
         Ok(Self {
             bodies,
             apps,
             settings,
             outbox,
             grants,
-            received: Received::decode(reader)?,
-            usage: Usage::decode(reader)?,
+            received,
+            usage,
+            curbs,
         })
     }
 }

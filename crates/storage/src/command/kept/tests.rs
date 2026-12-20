@@ -5,7 +5,7 @@ use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::call::Digest;
-use crate::command::install::{AppName, Fuel, Install, Searchable};
+use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::Abort;
 use crate::version::Version;
@@ -243,11 +243,11 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    // The grants, then no messages taken and nothing spent.
-    let head = out.len() - 4 - granted.len() - 8;
+    // The grants, then no messages taken, nothing spent and none curbed.
+    let head = out.len() - 4 - granted.len() - 12;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 8]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 12]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -297,4 +297,66 @@ fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let fired = procedures.answered(id, Deadline::new(50)).unwrap();
     assert_eq!(fired.outcall().due(), Some(Deadline::new(50)), "due then");
     assert_eq!(procedures.outbox().count(), 0);
+}
+
+#[test]
+fn curbs_decode_once_each_in_order_and_never_free() {
+    let curbing = |app: &str, curb: Curb| Install::Curb {
+        app: app.parse().unwrap(),
+        curb,
+    };
+    let mut procedures = Procedures::EMPTY;
+    procedures.install(curbing("shop", Curb::Full));
+    procedures.install(curbing("cart", Curb::Exhausted));
+    procedures.install(curbing("cart", Curb::Free));
+    assert_eq!(
+        procedures.curbs().collect::<Vec<_>>(),
+        [(&"shop".parse().unwrap(), Curb::Full)],
+        "freed"
+    );
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    assert_eq!(
+        Procedures::decode(&mut Reader::new(&out)),
+        Ok(procedures.clone())
+    );
+    let entry = |install: Install| {
+        let mut entry = Vec::new();
+        install.encode(&mut entry).unwrap();
+        entry
+    };
+    let full = entry(curbing("shop", Curb::Full));
+    let head = out.len() - 4 - full.len();
+    let with = |entries: &[Vec<u8>]| {
+        let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
+        [&out[..head], &count, &entries.concat()].concat()
+    };
+    let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
+    let cart = entry(curbing("cart", Curb::Exhausted));
+    assert!(
+        read(with(&[cart.clone(), full.clone()])).is_ok(),
+        "in order"
+    );
+    assert_eq!(
+        read(with(&[full.clone(), cart])),
+        Err(DecodeError::Invalid),
+        "out of order"
+    );
+    assert_eq!(
+        read(with(&[full.clone(), full])),
+        Err(DecodeError::Invalid),
+        "one app twice"
+    );
+    assert_eq!(
+        read(with(&[entry(curbing("shop", Curb::Free))])),
+        Err(DecodeError::Invalid),
+        "curbed by nothing"
+    );
+    assert_eq!(
+        read(with(&[entry(Install::Removal("shop".parse().unwrap()))])),
+        Err(DecodeError::Invalid),
+        "not a curb"
+    );
+    procedures.install(Install::Removal("shop".parse().unwrap()));
+    assert_eq!(procedures.curbs().count(), 0, "gone with the app");
 }

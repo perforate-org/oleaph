@@ -60,10 +60,8 @@
 mod announcement;
 mod apps;
 mod client;
-mod durability;
 #[cfg(feature = "bft")]
 pub mod global;
-mod mix;
 mod moving;
 mod namespace;
 mod placement;
@@ -73,19 +71,19 @@ mod signing;
 
 pub use announcement::Announcement;
 pub use announcement::{Gateway, JudgeNode, Model};
-pub use apps::{Installing, module};
+pub use apps::{Day, Installing, Spending, module};
 pub use client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
-    protect, registry, report,
+    protect, registry, report, spend,
 };
-pub use durability::{BadDurability, Durability, Period};
-pub use mix::Mix;
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
     Advance, Advanced, After, BadMedium, Cadence, Deletes, Destination, Flow, Flushed, Flushing,
     Mark, Medium, Moves, Note, Noted, Order, Ordered, Pick, Stage, Unordered, advance, moves, note,
     operate, order,
 };
+pub use namespace::durability::{BadDurability, Durability, Period};
+pub use namespace::mix::Mix;
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use oleaph_wal::Protection;
 pub use placement::{Placement, Reported};

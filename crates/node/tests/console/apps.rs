@@ -118,6 +118,58 @@ pub(super) fn an_ai_calls_a_procedure_over_mcp(console: &mut Console, dir: &str,
     assert!(called.contains(r#""reply":"0""#), "{called}");
 }
 
+/// The shard's leader reports what the app spent there on its next beat:
+/// the fuel its calls burned, and the bytes its keys hold.
+fn the_leader_reports_what_the_app_spent(console: &mut Console) {
+    let mut spent = String::new();
+    assert!(
+        console.rounds_until("beat", |console| {
+            spent = console.ask("apps", 1);
+            spent.contains(" burned ")
+                && !spent.contains(" burned 0 ")
+                && !spent.contains(" stores 0")
+        }),
+        "spending: {spent}"
+    );
+}
+
+/// The operator lets the app store a byte: the meta shard judges it full
+/// once its shard's leader reports, and its shard refuses its writes once
+/// it installs that, until the operator lifts the limit.
+fn an_app_that_stores_too_much_writes_no_more(console: &mut Console, addr: &str) {
+    drop(ask_for(
+        console,
+        "limit default shop stores 1 burns none",
+        1,
+        "ok",
+    ));
+    let mut curbed = String::new();
+    assert!(
+        console.rounds_until("beat", |console| {
+            curbed = console.ask("apps", 1);
+            curbed.contains(" limits stores 1 burns none curbed full")
+        }),
+        "curbed: {curbed}"
+    );
+    let full = http_until(
+        console,
+        (addr, "POST", "/default/shop/set-get?key=k"),
+        "HTTP/1.1 507 ",
+    );
+    assert!(full.contains("stores more"), "{full}");
+    let echoed = http(addr, "GET", "/default/shop/echo?arg=a", "");
+    assert!(
+        echoed.starts_with("HTTP/1.1 200 "),
+        "reads still run: {echoed}"
+    );
+    drop(ask_for(console, "limit default shop none", 1, "ok"));
+    drop(http_until(
+        console,
+        (addr, "POST", "/default/shop/set-get?key=k"),
+        "HTTP/1.1 200 ",
+    ));
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -168,6 +220,8 @@ fn an_app_the_operator_installs_answers_http_requests() {
         apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
         "{apps}"
     );
+    the_leader_reports_what_the_app_spent(&mut console);
+    an_app_that_stores_too_much_writes_no_more(&mut console, addr);
     // The operator has the namespace indexed for search, and then not.
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);

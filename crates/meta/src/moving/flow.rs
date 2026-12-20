@@ -20,8 +20,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{KvStateOn, Medium, ParcelDigest, Span};
 
 use crate::Unread;
-use crate::durability::Period;
 use crate::namespace::NamespaceName;
+use crate::namespace::durability::Period;
 
 /// The prefix of every flush's progress.
 const FLUSHED: &[u8] = b"flushed/";
@@ -582,7 +582,7 @@ mod tests {
             prop_oneof![
                 Just(Cadence::Manual),
                 (1..u64::MAX).prop_map(|millis| Cadence::Every(
-                    crate::durability::Period::from_millis(millis).unwrap()
+                    crate::namespace::durability::Period::from_millis(millis).unwrap()
                 )),
                 (1..u64::MAX)
                     .prop_map(|bytes| Cadence::Above(std::num::NonZeroU64::new(bytes).unwrap())),

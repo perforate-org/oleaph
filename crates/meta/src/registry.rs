@@ -8,17 +8,18 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{
-    AppName, Destinations, Digest, Fuel, Grants, KvStateOn, Medium, Searchable, Writers,
+    AppName, Curb, Destinations, Digest, Fuel, Grants, KvStateOn, Limits, Medium, Searchable,
+    Spent, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
 use crate::Unread;
-use crate::apps::Apps;
+use crate::apps::{Apps, Day};
 
 use crate::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::announcement::{JUDGES, JUDGES_END, JudgeNode};
-use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
-use crate::mix::{MIXES, MIXES_END, Mix};
+use crate::namespace::durability::{DURABILITIES, DURABILITIES_END, Durability};
+use crate::namespace::mix::{MIXES, MIXES_END, Mix};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::Placement;
 use crate::signing::{self, SIGNED, SIGNED_END};
@@ -383,6 +384,28 @@ impl Registry {
         self.apps.grants(namespace)
     }
 
+    /// What each app of `namespace` that spent anything spent on all its
+    /// shards together, as their leaders last reported, by name.
+    pub fn spent(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Spent)> {
+        self.apps.spent(namespace)
+    }
+
+    /// What each app of `namespace` with limits may spend, by name.
+    pub fn limits(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Limits)> {
+        self.apps.limits(namespace)
+    }
+
+    /// What curbs each app of `namespace` that spent more than its
+    /// limits let it, its fuel counted from the start of `today`, by
+    /// name: the leader of each of the namespace's shards installs it.
+    pub fn curbs(
+        &self,
+        namespace: NamespaceId,
+        today: Day,
+    ) -> impl Iterator<Item = (&AppName, Curb)> {
+        self.apps.curbs(namespace, today)
+    }
+
     /// The namespace called `name`, if there is one.
     #[must_use]
     pub fn namespace(&self, name: &NamespaceName) -> Option<&Namespace> {
@@ -621,8 +644,8 @@ mod tests {
     use crate::Unread;
     use crate::announcement::Gateway;
     use crate::announcement::{JudgeNode, Model, judge_key};
-    use crate::durability::{Durability, Period};
-    use crate::mix::Mix;
+    use crate::namespace::durability::{Durability, Period};
+    use crate::namespace::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
     use crate::signing;
@@ -775,13 +798,13 @@ mod tests {
         );
         let mut twice = wire(&[("ledger", 3)]);
         // Everything after the namespaces: the mixes, and nothing else.
-        let at = twice.len().saturating_sub(40);
+        let at = twice.len().saturating_sub(48);
         twice.truncate(at);
         twice.extend_from_slice(&2_u32.to_le_bytes());
         for _ in 0..2 {
             mix.encode(&mut twice);
         }
-        twice.extend_from_slice(&[0; 36]);
+        twice.extend_from_slice(&[0; 44]);
         assert_eq!(
             Registry::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
@@ -850,14 +873,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(40);
+            let at = listed.len().saturating_sub(48);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 36]);
+            listed.extend_from_slice(&[0; 44]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -942,14 +965,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(36);
+            let at = listed.len().saturating_sub(44);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 32]);
+            listed.extend_from_slice(&[0; 40]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1077,8 +1100,9 @@ mod tests {
         // No pairs mix, every namespace syncs, none signs, none has apps,
         // anyone writes each, every call burns the default fuel, no app
         // calls out, none is searchable, no app is granted keys outside its
-        // space, no node serves Redis clients, and none runs a judge.
-        out.extend_from_slice(&[0; 44]);
+        // space or spent anything, no node serves Redis clients, and none
+        // runs a judge.
+        out.extend_from_slice(&[0; 52]);
         out
     }
 

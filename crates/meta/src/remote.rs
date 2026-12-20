@@ -17,7 +17,7 @@
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
 //!        | 13 protect bytes(name) protection | 14 announce gateway
-//!        | 15 install bytes(name) install
+//!        | 15 install bytes(name) install | 16 spend spending
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -52,8 +52,9 @@
 //! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
 //! [`Flushed::encode`] and the registry's gateways (`node u64 addr`)
-//! write them, and `install` as [`Install::encode`] does. An announce is
-//! answered as a report is.
+//! write them, `install` as [`Install::encode`] does and `spending` as
+//! [`Spending::encode`] does. An announce and a spend are answered as a
+//! report is.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -67,18 +68,19 @@ use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
 use crate::apps::Installing;
+use crate::apps::Spending;
 use crate::client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
-    registry, report,
+    registry, report, spend,
 };
-use crate::durability::Durability;
-use crate::mix::Mix;
 #[cfg(doc)]
 use crate::moving::Flushed;
 use crate::moving::operator::{Handover, Operating};
 use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
+use crate::namespace::durability::Durability;
+use crate::namespace::mix::Mix;
 use crate::namespace::{Namespace, NamespaceName};
 use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
@@ -100,6 +102,7 @@ const NOTE: u8 = 12;
 const PROTECT: u8 = 13;
 const ANNOUNCE: u8 = 14;
 const INSTALL: u8 = 15;
+const SPEND: u8 = 16;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -178,6 +181,8 @@ pub enum Call {
     Protect(NamespaceName, Protection),
     /// [`announce`] what a node serves.
     Announce(Announcement),
+    /// Record what a shard's apps [`spend`].
+    Spend(Spending),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -441,6 +446,10 @@ impl Call {
                 out.push(ANNOUNCE);
                 announcement.encode(&mut out);
             }
+            Self::Spend(spending) => {
+                out.push(SPEND);
+                spending.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -480,6 +489,7 @@ impl Call {
             ADVANCE => Self::Advance(Advance::decode(&mut reader)?),
             NOTE => Self::Note(Note::decode(&mut reader)?),
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
+            SPEND => Self::Spend(Spending::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -691,6 +701,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
             .await
             .map(Answer::Protecting),
         Call::Announce(announcement) => announce(meta, announcement).await.map(Answer::Reported),
+        Call::Spend(spending) => spend(meta, spending).await.map(Answer::Reported),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -749,6 +760,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// As [`report`], and as [`Meta::call`].
     pub async fn report(&self, placement: &Placement) -> Result<Reported> {
         let answer = self.call(Call::Report(placement.clone())).await?;
+        let Answer::Reported(reported) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(reported)
+    }
+
+    /// [`spend`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`spend`], and as [`Meta::call`].
+    pub async fn spend(&self, spending: Spending) -> Result<Reported> {
+        let answer = self.call(Call::Spend(spending)).await?;
         let Answer::Reported(reported) = answer else {
             return Err(unanswered(answer));
         };
@@ -1012,14 +1036,14 @@ mod tests {
     use oleaph_shard::NamespaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
-    use oleaph_storage::{AppName, Install, ParcelDigest, Span, Writers};
+    use oleaph_storage::{AppName, Install, ParcelDigest, Span, Spent, Writers};
+
+    use crate::apps::{Day, Spending};
 
     use crate::announcement::tests::announcements;
     use crate::announcement::tests::gateways;
     use crate::apps::Installing;
     use crate::client::{Created, Keeping, Mixing, Protecting};
-    use crate::durability::tests::durabilities;
-    use crate::mix::tests::mixes;
     use crate::moving::operator::tests::{operator, signer};
     use crate::moving::operator::{Handover, Operating, Unhanded};
     use crate::moving::tests::stages;
@@ -1027,6 +1051,8 @@ mod tests {
         Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
         Ordered, Unordered,
     };
+    use crate::namespace::durability::tests::durabilities;
+    use crate::namespace::mix::tests::mixes;
     use crate::namespace::tests::{names, namespaces};
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
@@ -1057,9 +1083,9 @@ mod tests {
             put_bytes(&mut out, &encoded).unwrap();
         }
         // No namespaces, mixes, durabilities, signers, apps, guarded
-        // namespaces, fuels, destinations, searchable namespaces or
-        // grants.
-        out.extend_from_slice(&[0; 40]);
+        // namespaces, fuels, destinations, searchable namespaces, grants
+        // or spending.
+        out.extend_from_slice(&[0; 48]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);
@@ -1110,6 +1136,29 @@ mod tests {
         ]
     }
 
+    fn spendings() -> impl Strategy<Value = Spending> {
+        (
+            any::<u32>(),
+            any::<u64>(),
+            any::<u64>(),
+            proptest::collection::vec(("[a-z]{1,8}", any::<u64>(), any::<u64>()), 0..4),
+        )
+            .prop_map(|(namespace, shard, day, apps)| {
+                let apps = apps
+                    .into_iter()
+                    .map(|(name, fuel, stored)| {
+                        let app = name.parse::<AppName>().expect("a name");
+                        (app, Spent::new(fuel, stored))
+                    })
+                    .collect::<Vec<_>>();
+                Spending::new(
+                    (NamespaceId::new(namespace), ShardId::new(shard)),
+                    Day::new(day),
+                    apps,
+                )
+            })
+    }
+
     fn calls() -> impl Strategy<Value = Call> {
         prop_oneof![
             Just(Call::Allocate),
@@ -1127,6 +1176,7 @@ mod tests {
             orders().prop_map(Call::Order),
             Just(Call::Moves),
             announcements().prop_map(Call::Announce),
+            spendings().prop_map(Call::Spend),
             (any::<u64>(), stages())
                 .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
             (
@@ -1266,7 +1316,7 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[16]), Err(DecodeError::Tag(16)), "call");
+        assert_eq!(Call::decode(&[17]), Err(DecodeError::Tag(17)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),

@@ -2,8 +2,8 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadFuel, BadWriters, Fuel, Grant, Grants, Install, Searchable, Writers,
-    is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
+    Searchable, Writers, is_label,
 };
 use crate::command::card::Access;
 
@@ -37,7 +37,33 @@ fn installs() -> impl Strategy<Value = Install> {
                     Grant::new(prefix, if write { Access::Write } else { Access::Read })
                 })),
             }),
+        (
+            names(),
+            prop_oneof![Just(Curb::Free), Just(Curb::Full), Just(Curb::Exhausted)]
+        )
+            .prop_map(|(app, curb)| Install::Curb { app, curb }),
+        (
+            names(),
+            prop::option::of(0..u64::MAX),
+            prop::option::of(0..u64::MAX)
+        )
+            .prop_map(|(app, stored, burned)| {
+                let shown =
+                    |limit: Option<u64>| limit.map_or_else(|| "none".to_owned(), |n| n.to_string());
+                let limits: Limits = format!("stores {} burns {}", shown(stored), shown(burned))
+                    .parse()
+                    .unwrap();
+                Install::Limits { app, limits }
+            }),
     ]
+}
+
+#[test]
+fn curbs_read_as_they_show() {
+    for curb in [Curb::Free, Curb::Full, Curb::Exhausted] {
+        assert_eq!(curb.to_string().parse(), Ok(curb));
+    }
+    assert_eq!("within".parse::<Curb>(), Err(BadCurb));
 }
 
 #[test]

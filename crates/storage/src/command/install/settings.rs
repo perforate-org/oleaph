@@ -54,7 +54,11 @@ impl Settings {
             Install::Fuel(fuel) => self.fuel = fuel,
             Install::Destinations(destinations) => self.destinations = destinations,
             Install::Searchable(searchable) => self.searchable = searchable,
-            Install::App { .. } | Install::Removal(_) | Install::Grants { .. } => {}
+            Install::App { .. }
+            | Install::Removal(_)
+            | Install::Grants { .. }
+            | Install::Curb { .. }
+            | Install::Limits { .. } => {}
         }
     }
 
