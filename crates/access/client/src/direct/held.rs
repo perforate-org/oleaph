@@ -61,7 +61,9 @@ impl<S: Shards> Direct<'_, S> {
     /// The chunk named `name` that the replicas of the shard that holds
     /// `key` of `namespace` keep, from the first that holds it, or `None`
     /// when every one that answered holds none. A replica that answers
-    /// with other bytes than the name's is passed over.
+    /// with other bytes than the name's is passed over. The replicas
+    /// asked before it that lacked it are handed it again, so a replica
+    /// that missed it, or lost it, holds it once more.
     ///
     /// # Errors
     ///
@@ -75,21 +77,33 @@ impl<S: Shards> Direct<'_, S> {
     ) -> Result<Option<Chunk>, Error> {
         let shard = self.locate(namespace, key)?;
         let holders = self.holders(namespace, shard).await?;
-        let mut answered = false;
+        let mut lacking = Vec::new();
         for node in holders {
             match self.shards.call_on(shard, node, Call::Chunk(name)).await {
                 Some(Reply::Chunk(Some(chunk))) if chunk.name() == name => {
+                    self.repair(shard, &lacking, &chunk).await;
                     return Ok(Some(chunk));
                 }
-                Some(Reply::Chunk(_)) => answered = true,
+                Some(Reply::Chunk(_)) => lacking.push(node),
                 Some(_) | None => {}
             }
         }
-        if answered {
-            Ok(None)
-        } else {
+        if lacking.is_empty() {
             Err(Error::Unanswered)
+        } else {
+            Ok(None)
         }
+    }
+
+    /// Hands `chunk` to the replicas of `shard` on `lacking`, which
+    /// answered they hold none; a replica that does not take it is left
+    /// as it is, for the next read to find.
+    async fn repair(self, shard: ShardId, lacking: &[NodeId], chunk: &Chunk) {
+        let handed: FuturesUnordered<_> = lacking
+            .iter()
+            .map(|node| self.shards.call_on(shard, *node, Call::Hold(chunk.clone())))
+            .collect();
+        let _replies: Vec<Option<Reply>> = handed.collect().await;
     }
 
     /// The nodes that hold a replica of `shard`, of `namespace`: as the

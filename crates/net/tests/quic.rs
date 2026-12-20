@@ -19,7 +19,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
 use oleaph_net::{
-    Endpoint, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
+    Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
 };
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
@@ -770,6 +770,22 @@ async fn nodes_keep_chunks_once_given_a_place(
             .unwrap()
             .contains_key(&(NamespaceId::DEFAULT, chunk.name())),
         "kept under the shard's namespace"
+    );
+    // A replica that lost what it held is handed it again once a read
+    // finds it lacking.
+    first.0.lock().unwrap().clear();
+    assert_eq!(
+        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        Ok(Some(chunk.clone())),
+        "fetched from another"
+    );
+    assert_eq!(
+        first
+            .chunk(NamespaceId::DEFAULT, chunk.name())
+            .ok()
+            .flatten(),
+        Some(chunk),
+        "held again"
     );
 }
 
