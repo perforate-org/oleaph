@@ -1,12 +1,12 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Response,
-    Unadmitted, admit, interpret_with,
+    Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Readiness,
+    Response, Unadmitted, admit, interpret_with,
 };
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
@@ -16,6 +16,17 @@ use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::{End, Span};
 use crate::state::KvState;
 use crate::version::Version;
+
+/// The bodies Lines were asked to prepare, in order.
+static PREPARED: Mutex<Vec<Digest>> = Mutex::new(Vec::new());
+
+/// Whether Lines were asked to prepare the body of `digest`.
+fn prepared(digest: Digest) -> bool {
+    PREPARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&digest)
+}
 
 /// A script language of lines: `set NAME VALUE`, `get NAME`, `fail` and
 /// `stray`, each on a name's key `group::key(NAME, b"")`.
@@ -69,6 +80,14 @@ impl Interpret for Lines {
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("ERR no libraries".to_owned())
+    }
+
+    fn prepare(&self, digest: Digest, _body: Arc<[u8]>) -> Readiness {
+        PREPARED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(digest);
+        Readiness::Ready
     }
 
     /// Answers with the request's headers, and its target and body as

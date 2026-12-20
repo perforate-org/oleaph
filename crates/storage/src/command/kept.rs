@@ -491,6 +491,9 @@ impl Procedures {
             }
             let _new = apps.insert(app, digest);
         }
+        // A head read back from a snapshot names apps whose bodies this
+        // process may lack: fetch them ahead of their first calls.
+        modules::expect(apps.values().copied());
         let settings = Settings::decode(reader)?;
         let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {

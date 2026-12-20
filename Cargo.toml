@@ -154,7 +154,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 webpki-roots = "1.0.12"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: oleaph-wasm reads back the components it compiled,
+# which wasmtime can only do unsafely, in the one place that expects it.
+unsafe_code = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
 unreachable_pub = "deny"

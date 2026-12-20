@@ -8,11 +8,15 @@
 //! the bodies, so it fetches each one it lacks from the source
 //! [`fetch_modules_with`] gives, which waits until it has the body: every
 //! replica runs the same body, never a different outcome.
+//!
+//! A body kept here is handed to the interpreter to prepare at once, apart
+//! from the shard that applied it, so a call of the app rarely waits on
+//! its compilation: see [`Interpret::prepare`](crate::Interpret::prepare).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::command::call::Digest;
+use crate::command::call::{self, Digest};
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -38,9 +42,40 @@ pub fn fetch_modules_with(source: Arc<dyn Modules>) -> Result<(), Arc<dyn Module
     SOURCE.set(source)
 }
 
-/// Keeps `body` as the body of `digest`.
+/// Keeps `body` as the body of `digest`, and has it prepared when it is
+/// new here.
 pub(crate) fn keep(digest: Digest, body: Arc<[u8]>) {
-    let _kept = bodies().entry(digest).or_insert(body);
+    let mut bodies = bodies();
+    if bodies.contains_key(&digest) {
+        return;
+    }
+    let _new = bodies.insert(digest, Arc::clone(&body));
+    drop(bodies);
+    let _readiness = call::prepare(digest, body);
+}
+
+/// Has the bodies of `digests` this process lacks fetched, apart from the
+/// caller, and each prepared as it comes: a replica that starts from a
+/// snapshot then rarely waits on them in its apps' first calls.
+pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
+    let lacking: Vec<Digest> = digests
+        .into_iter()
+        .filter(|&digest| had(digest).is_none())
+        .collect();
+    // A process with no source fetches nothing, and the thread ends at
+    // once.
+    if lacking.is_empty() {
+        return;
+    }
+    // A process that cannot start the thread fetches each body when a
+    // call first needs it, as before.
+    let _fetching = std::thread::Builder::new()
+        .name("oleaph-fetch".to_owned())
+        .spawn(move || {
+            for digest in lacking {
+                let _fetched = body(digest);
+            }
+        });
 }
 
 /// The body of the app's component of `digest`: the one this process
@@ -77,11 +112,12 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Modules, body, fetch_modules_with, keep};
+    use super::{Modules, body, expect, fetch_modules_with, had, keep};
     use crate::command::call::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";
+    const EXPECTED: &[u8] = b"a body a head names before a call needs it";
 
     /// Has FETCHED by its digest, and FORGED where another body should be.
     struct Source;
@@ -90,6 +126,8 @@ mod tests {
         fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
             if digest == Digest::of(FETCHED) {
                 Some(Arc::from(FETCHED))
+            } else if digest == Digest::of(EXPECTED) {
+                Some(Arc::from(EXPECTED))
             } else if digest == forged() {
                 Some(Arc::from(FORGED))
             } else {
@@ -120,5 +158,15 @@ mod tests {
         assert_eq!(body(Digest::of(FETCHED)), Some(Arc::from(FETCHED)));
         assert_eq!(body(forged()), None, "another body than its digest's");
         assert_eq!(body(Digest::of(b"a body none has")), None);
+
+        // A body expected is fetched apart, before anything asks for it.
+        let expected = Digest::of(EXPECTED);
+        assert_eq!(had(expected), None);
+        expect([expected]);
+        let fetched = (0..50_000_000).any(|_| {
+            std::thread::yield_now();
+            had(expected).is_some()
+        });
+        assert!(fetched, "fetched while this thread yielded");
     }
 }

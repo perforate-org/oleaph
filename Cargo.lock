@@ -2729,6 +2729,7 @@ dependencies = [
 name = "oleaph-wasm"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "criterion",
  "http",
  "http-body-util",
@@ -2737,6 +2738,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-storage",
  "rand 0.10.4",
+ "tempfile",
  "thiserror",
  "wasm-encoder 0.263.0",
  "wasmparser 0.263.0",
