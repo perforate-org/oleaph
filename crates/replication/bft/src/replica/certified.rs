@@ -15,8 +15,10 @@
 //!   version judges deadlines at the moment of the last of them at or
 //!   before it, so a proof of keys shows that one, and that no other
 //!   comes between;
-//! - each receipt the ledger keeps, under `r` and the ingress id, with the
-//!   ingress's expiry, `u64`, and the receipt as it encodes;
+//! - each page of receipts the ledger keeps, under `r`, the slot, `u64`
+//!   big-endian, and the two bytes the page's ingress ids start with:
+//!   the count of receipts, `u32`, then for each, in order of id, the
+//!   ingress id, its expiry, `u64`, and the receipt as it encodes;
 //! - each transaction across shards the state knows of, under `t` and
 //!   the transaction's id, `u128` big-endian, with its [`Standing`] as it
 //!   encodes: so that another shard can tell how far it came here;
@@ -49,7 +51,7 @@ use crate::checkpoint::Milestone;
 use crate::committee::Vouchers;
 use crate::order::IngressId;
 use crate::rejection::Rejection;
-use crate::replica::{Lookup, Receipt, Receipts};
+use crate::replica::{Lookup, Page, Receipt, Receipts};
 use crate::view::{Height, Time};
 
 /// What a key's label starts with.
@@ -93,9 +95,14 @@ fn marked(kv: &KvState, label: &[u8]) -> Option<Vec<u8>> {
     Some(moment_content(kv.moment_of(version)?))
 }
 
-/// The label of the receipt of ingress `id` in the tree.
-fn receipt_label(id: IngressId) -> Vec<u8> {
-    [&[RECEIPT][..], id.as_bytes()].concat()
+/// The label of `page` of receipts in the tree.
+fn page_label(page: Page) -> Vec<u8> {
+    [
+        &[RECEIPT][..],
+        &page.slot().get().to_be_bytes(),
+        &page.prefix(),
+    ]
+    .concat()
 }
 
 /// The label of the transaction across shards `id` in the tree.
@@ -127,12 +134,39 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     (Bound::Included(key_label(span.start())), end)
 }
 
-/// The content of a receipt's leaf.
-fn receipt_content(expiry: Time, receipt: &Receipt) -> Vec<u8> {
-    let mut content = expiry.get().to_le_bytes().to_vec();
-    // A receipt that did not encode could not have been decoded or kept.
-    let _encoded = receipt.encode(&mut content);
-    content
+/// The content of `page`'s leaf, unless it holds no receipt.
+fn page_content(receipts: &Receipts, page: Page) -> Option<Vec<u8>> {
+    let mut count: u32 = 0;
+    let mut content = vec![0; 4];
+    for (id, expiry, receipt) in receipts.page(page) {
+        count = count.saturating_add(1);
+        content.extend_from_slice(id.as_bytes());
+        content.extend_from_slice(&expiry.get().to_le_bytes());
+        // A receipt that did not encode could not have been decoded or
+        // kept.
+        let _encoded = receipt.encode(&mut content);
+    }
+    let head = content.get_mut(..4)?;
+    head.copy_from_slice(&count.to_le_bytes());
+    (count > 0).then_some(content)
+}
+
+/// The receipt of ingress `id` in `content`, a page's leaf, if it is
+/// there.
+fn on_page(content: &[u8], id: IngressId) -> Result<Option<Receipt>, DecodeError> {
+    let mut reader = Reader::new(content);
+    let count: u32 = reader.read()?;
+    let mut found = None;
+    for _ in 0..count {
+        let listed = IngressId::new(reader.read()?);
+        let _expiry: u64 = reader.read()?;
+        let receipt = Receipt::decode(&mut reader)?;
+        if listed == id {
+            found = Some(receipt);
+        }
+    }
+    reader.finish()?;
+    Ok(found)
 }
 
 /// The content of a moment's leaf.
@@ -319,7 +353,7 @@ impl Outline {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
     keys: BTreeSet<Vec<u8>>,
-    receipts: BTreeSet<IngressId>,
+    pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
     moments: BTreeSet<Version>,
     imports: BTreeSet<ImportId>,
@@ -333,9 +367,9 @@ impl Touched {
         }
     }
 
-    /// The leaf of ingress `id`'s receipt.
-    pub(crate) fn receipt(&mut self, id: IngressId) {
-        let _new = self.receipts.insert(id);
+    /// The leaf of `page` of receipts.
+    pub(crate) fn page(&mut self, page: Page) {
+        let _new = self.pages.insert(page);
     }
 
     /// The leaf of the transaction across shards `id`.
@@ -392,11 +426,12 @@ impl StateTree {
         for (key, versions) in kv.all_versions().map(Sure::sure) {
             let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
-        for (id, expiry, receipt) in receipts.iter() {
-            let _new = batch.insert(
-                &receipt_label(id),
-                Digest::of(&receipt_content(expiry, receipt)),
-            );
+        let pages: BTreeSet<Page> = receipts
+            .iter()
+            .map(|(id, expiry, _)| Page::of(id, expiry))
+            .collect();
+        for page in pages {
+            set(&mut batch, &page_label(page), page_content(receipts, page));
         }
         for (id, standing) in kv.standings() {
             let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
@@ -498,7 +533,7 @@ impl StateTree {
     ) {
         let Touched {
             keys,
-            receipts: ids,
+            pages,
             txns,
             moments,
             imports: opened,
@@ -511,11 +546,8 @@ impl StateTree {
                 .map(|versions| versions_content(&versions));
             set(&mut batch, &key_label(&key), content);
         }
-        for id in ids {
-            let content = receipts
-                .get(id)
-                .map(|(expiry, receipt)| receipt_content(expiry, receipt));
-            set(&mut batch, &receipt_label(id), content);
+        for page in pages {
+            set(&mut batch, &page_label(page), page_content(receipts, page));
         }
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
@@ -623,18 +655,17 @@ impl StateTree {
         )
     }
 
-    /// A proof of what became of ingress `id`.
+    /// A proof of what became of ingress `id`, which expires at
+    /// `expiry`: the page it is on, or would be.
     pub(crate) fn prove_receipt(
         &self,
         summary: Summary,
         receipts: &Receipts,
-        id: IngressId,
+        (id, expiry): (IngressId, Time),
     ) -> Proof {
-        let label = receipt_label(id);
-        let content = |_: &[u8]| {
-            let (expiry, receipt) = receipts.get(id)?;
-            Some(receipt_content(expiry, receipt))
-        };
+        let page = Page::of(id, expiry);
+        let label = page_label(page);
+        let content = |_: &[u8]| page_content(receipts, page);
         self.prove(
             summary,
             (
@@ -857,16 +888,16 @@ impl Proof {
     /// [`Unproved`] when the proof is not of that state, or does not show
     /// the ingress's receipt or its absence.
     pub fn status(&self, root: Digest, id: IngressId, expiry: Time) -> Result<Lookup, Unproved> {
-        let label = receipt_label(id);
+        let label = page_label(Page::of(id, expiry));
         let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
-        let Some((_, content)) = leaves.first() else {
-            return Ok(Lookup::absent(expiry, self.summary.clock));
+        let found = match leaves.first() {
+            Some((_, content)) => on_page(content, id).map_err(|_| Unproved::Content)?,
+            None => None,
         };
-        let mut reader = Reader::new(content);
-        let _kept = Time::new(reader.read().map_err(|_| Unproved::Content)?);
-        let receipt = Receipt::decode(&mut reader).map_err(|_| Unproved::Content)?;
-        reader.finish().map_err(|_| Unproved::Content)?;
-        Ok(Lookup::Settled(receipt))
+        Ok(found.map_or_else(
+            || Lookup::absent(expiry, self.summary.clock),
+            Lookup::Settled,
+        ))
     }
 
     /// Where the transaction across shards `id` stood, as the state whose
@@ -944,8 +975,8 @@ pub enum Claim {
     Keys(Span),
     /// What the shard held in a span at a version.
     KeysAt(Span, Version),
-    /// What became of an ingress.
-    Receipt(IngressId),
+    /// What became of an ingress, which expires at the time given.
+    Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
     Txn(TxnId),
 }
@@ -1077,10 +1108,11 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::{Keys, Proof, RECENT, StateTree, Unproved, moment_label};
+    use super::{Keys, Proof, RECENT, StateTree, Unproved, moment_label, on_page, page_content};
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
+    use crate::order::IngressId;
     use crate::replica::imports::Imports;
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
     use crate::view::Time;
@@ -1346,6 +1378,57 @@ mod tests {
     }
 
     #[test]
+    fn a_page_s_leaf_lists_each_receipt_on_it() {
+        let id = |last: u8| {
+            let mut bytes = [4; 32];
+            bytes[31] = last;
+            IngressId::new(bytes)
+        };
+        let mut receipts = Receipts::new();
+        let page = receipts.keep(id(1), Time::new(5), Receipt::Unapplied);
+        let _same = receipts.keep(id(2), Time::new(6), Receipt::Forbidden);
+        let content = page_content(&receipts, page).unwrap();
+        assert_eq!(
+            on_page(&content, id(1)),
+            Ok(Some(Receipt::Unapplied)),
+            "one"
+        );
+        assert_eq!(
+            on_page(&content, id(2)),
+            Ok(Some(Receipt::Forbidden)),
+            "the other"
+        );
+        assert_eq!(on_page(&content, id(3)), Ok(None), "not on it");
+        assert!(
+            on_page(&content[..content.len() - 1], id(1)).is_err(),
+            "cut short"
+        );
+        assert!(
+            on_page(&[content.as_slice(), &[0]].concat(), id(1)).is_err(),
+            "too long"
+        );
+        assert_eq!(page_content(&Receipts::new(), page), None, "an empty page");
+    }
+
+    #[test]
+    fn pages_of_two_slots_are_two_leaves() {
+        let kv = ShardState::default();
+        let id = |first: u8| IngressId::new([first; 32]);
+        let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
+        let mut both = Receipts::new();
+        let _first = both.keep(id(4), Time::new(5), Receipt::Unapplied);
+        let _second = both.keep(id(4), later, Receipt::Forbidden);
+        let mut one = Receipts::new();
+        let _only = one.keep(id(4), later, Receipt::Forbidden);
+        let root = |receipts: &Receipts| {
+            StateTree::of(kv.kv(), receipts, &Imports::default())
+                .tree
+                .root()
+        };
+        assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
+    }
+
+    #[test]
     fn a_proof_tells_a_receipt_from_its_absence() {
         let ledger = ledger();
         let root = ledger.attested();
@@ -1358,14 +1441,14 @@ mod tests {
                 .payload()
                 .to_vec(),
         );
-        let proof = round_trip(&ledger.prove_receipt(applied.id()));
+        let proof = round_trip(&ledger.prove_receipt(applied.id(), applied.expiry()));
         let Ok(Lookup::Settled(Receipt::Data(_))) =
             proof.status(root, applied.id(), applied.expiry())
         else {
             panic!("settled");
         };
         let unknown = ingress(100, 77, Vec::new());
-        let absent = ledger.prove_receipt(unknown.id());
+        let absent = ledger.prove_receipt(unknown.id(), unknown.expiry());
         assert_eq!(
             absent.status(root, unknown.id(), Time::new(100)),
             Ok(Lookup::Pending),

@@ -4,20 +4,29 @@
 //! The ledger keeps a clock of its own: the latest time of the blocks it
 //! decided, which never runs back, however a faulty leader dates its
 //! block. An [`Ingress`](crate::Ingress) applies only while that clock is
-//! no later than its expiry, and no more than [`WINDOW`] before it. Its
-//! [`Receipt`] is kept until the clock is [`WINDOW`] past its expiry:
-//! until then, an ingress without a receipt whose expiry passed is known
-//! never to apply. The clock and the receipts are part of the ledger's
-//! state, so that every replica, and one that starts from a checkpoint,
-//! judges an ingress alike.
+//! no later than its expiry, and no more than [`WINDOW`] before it.
+//!
+//! Receipts are kept by [`Slot`]: the ingresses whose expiries fall in
+//! the same [`SLOT`] of time. A slot is kept until the clock is [`KEPT`]
+//! past the last expiry in it, and then forgotten whole: until then, an
+//! ingress without a receipt whose expiry passed is known never to
+//! apply. Within a slot, receipts are kept by [`Page`]: those whose ids
+//! start with the same two bytes, which the state tree holds as one leaf.
+//! However many ingresses a shard takes, a slot is never more than
+//! 65536 leaves, and forgetting it never more than as many changes. The
+//! clock and the receipts are part of the ledger's state, so that every
+//! replica, and one that starts from a checkpoint, judges an ingress
+//! alike.
 //!
 //! They encode as the clock, `u64`, the count of receipts, `u64`, then
-//! for each, in order of id, the id, the expiry, `u64`, and the receipt:
-//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], tag `2`, tag
-//! `3`, tag `4`, or tag `5` and why the import was refused.
+//! for each, in order of slot and then of id, the id, the expiry, `u64`,
+//! and the receipt: tag `0` and the [`Outcome`], tag `1` and the
+//! [`Shard`], tag `2`, tag `3`, tag `4`, tag `5` and why the import was
+//! refused, or tag `6` and the digest of the drafted part.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -28,14 +37,109 @@ use super::imports::Unimported;
 use crate::order::IngressId;
 use crate::view::Time;
 
-/// How long before its expiry an ingress may apply, and how long after it
-/// its receipt is kept: five minutes, as on the Internet Computer.
-pub const WINDOW: Duration = Duration::from_secs(5 * 60);
+/// How long before its expiry an ingress may apply.
+pub const WINDOW: Duration = Duration::from_secs(90);
 
-/// How long a submitter gives an ingress, from its own clock: a minute
-/// short of [`WINDOW`], so that a ledger whose clock is a little behind
-/// still takes it.
-pub const LIFETIME: Duration = Duration::from_secs(4 * 60);
+/// How long a submitter gives an ingress, from its own clock: half a
+/// minute short of [`WINDOW`], so that a ledger whose clock is a little
+/// behind still takes it.
+pub const LIFETIME: Duration = Duration::from_secs(60);
+
+/// How long past the last expiry in its slot a receipt is kept, so that
+/// a client that asks a little after its ingress expired still learns
+/// what became of it.
+pub const KEPT: Duration = Duration::from_secs(60);
+
+/// How much time of expiries one slot of receipts spans: they are
+/// forgotten a slot at a time.
+pub const SLOT: Duration = Duration::from_secs(10);
+
+/// [`SLOT`] in nanoseconds, the unit of [`Time`].
+const SLOT_NANOS: u64 = match SLOT.as_secs().checked_mul(1_000_000_000) {
+    Some(nanos) => nanos,
+    None => u64::MAX,
+};
+
+/// The ingresses whose expiries fall in the same [`SLOT`] of time,
+/// whose receipts are forgotten together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Slot(u64);
+
+impl Slot {
+    /// The slot of an ingress that expires at `expiry`.
+    pub(crate) const fn of(expiry: Time) -> Self {
+        match expiry.get().checked_div(SLOT_NANOS) {
+            Some(number) => Self(number),
+            None => Self(0),
+        }
+    }
+
+    /// Its number.
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The last expiry in it.
+    const fn last(self) -> Time {
+        Time::new(
+            self.0
+                .saturating_mul(SLOT_NANOS)
+                .saturating_add(SLOT_NANOS.saturating_sub(1)),
+        )
+    }
+
+    /// Whether the clock reading `now` still keeps its receipts.
+    fn kept_at(self, now: Time) -> bool {
+        self.last().after(KEPT) >= now
+    }
+}
+
+/// The receipts of a [`Slot`] whose ingresses' ids start with the same
+/// two bytes: one leaf of the state tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Page {
+    slot: Slot,
+    prefix: [u8; 2],
+}
+
+impl Page {
+    /// The page of ingress `id`, which expires at `expiry`.
+    pub(crate) const fn of(id: IngressId, expiry: Time) -> Self {
+        Self::of_slot(Slot::of(expiry), id)
+    }
+
+    /// The page of `slot` that ingress `id` is on.
+    const fn of_slot(slot: Slot, id: IngressId) -> Self {
+        let [first, second, ..] = *id.as_bytes();
+        Self {
+            slot,
+            prefix: [first, second],
+        }
+    }
+
+    /// Its slot.
+    pub(crate) const fn slot(self) -> Slot {
+        self.slot
+    }
+
+    /// What the ids on it start with.
+    pub(crate) const fn prefix(self) -> [u8; 2] {
+        self.prefix
+    }
+
+    /// The ids it may hold.
+    fn ids(self) -> RangeInclusive<IngressId> {
+        let [first, second] = self.prefix;
+        let mut low = [0; 32];
+        let mut high = [u8::MAX; 32];
+        for bound in [&mut low, &mut high] {
+            let [one, two, ..] = bound;
+            *one = first;
+            *two = second;
+        }
+        IngressId::new(low)..=IngressId::new(high)
+    }
+}
 
 const DATA: u8 = 0;
 const MISROUTED: u8 = 1;
@@ -149,7 +253,7 @@ impl Lookup {
     pub(crate) fn absent(expiry: Time, now: Time) -> Self {
         if expiry >= now {
             Self::Pending
-        } else if expiry.after(WINDOW) >= now {
+        } else if Slot::of(expiry).kept_at(now) {
             Self::Expired
         } else {
             Self::Forgotten
@@ -173,9 +277,8 @@ pub(crate) enum Admission {
 pub(crate) struct Receipts {
     /// The latest time of a decided block.
     now: Time,
-    by_id: BTreeMap<IngressId, (Time, Receipt)>,
-    /// The same ids, by expiry, to forget them in order.
-    by_expiry: BTreeSet<(Time, IngressId)>,
+    /// The receipts of each slot kept, by id, with the expiry of each.
+    slots: BTreeMap<Slot, BTreeMap<IngressId, (Time, Receipt)>>,
 }
 
 impl Receipts {
@@ -183,23 +286,27 @@ impl Receipts {
     pub(crate) const fn new() -> Self {
         Self {
             now: Time::ZERO,
-            by_id: BTreeMap::new(),
-            by_expiry: BTreeSet::new(),
+            slots: BTreeMap::new(),
         }
     }
 
     /// Moves the clock on to `time`, the time of a decided block, unless
-    /// it is earlier, and forgets the receipts whose expiry lies more than
-    /// [`WINDOW`] before the clock, telling `forgot` of each.
-    pub(crate) fn advance(&mut self, time: Time, mut forgot: impl FnMut(IngressId)) {
+    /// it is earlier, and forgets the slots it no longer keeps, telling
+    /// `forgot` of each page they held.
+    pub(crate) fn advance(&mut self, time: Time, mut forgot: impl FnMut(Page)) {
         self.now = self.now.max(time);
-        while let Some(&(expiry, id)) = self.by_expiry.first() {
-            if expiry.after(WINDOW) >= self.now {
+        while let Some(entry) = self.slots.first_entry() {
+            let slot = *entry.key();
+            if slot.kept_at(self.now) {
                 break;
             }
-            let _forgotten = self.by_expiry.pop_first();
-            let _receipt = self.by_id.remove(&id);
-            forgot(id);
+            let mut pages: Vec<Page> = entry
+                .remove()
+                .into_keys()
+                .map(|id| Page::of_slot(slot, id))
+                .collect();
+            pages.dedup();
+            pages.into_iter().for_each(&mut forgot);
         }
     }
 
@@ -208,23 +315,37 @@ impl Receipts {
         self.now
     }
 
-    /// The expiry and receipt of ingress `id`, if it is kept.
-    pub(crate) fn get(&self, id: IngressId) -> Option<(Time, &Receipt)> {
-        self.by_id
-            .get(&id)
-            .map(|(expiry, receipt)| (*expiry, receipt))
+    /// The receipts on `page`, with their ingresses and expiries, in
+    /// order of id.
+    pub(crate) fn page(&self, page: Page) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
+        self.slots
+            .get(&page.slot())
+            .into_iter()
+            .flat_map(move |kept| kept.range(page.ids()))
+            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
     }
 
-    /// Every receipt kept, with its ingress and expiry, in order of id.
+    /// Every receipt kept, with its ingress and expiry, in order of slot
+    /// and then of id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
-        self.by_id
-            .iter()
+        self.slots
+            .values()
+            .flatten()
             .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+    }
+
+    /// The receipt of ingress `id`, which expires at `expiry`, if it is
+    /// kept.
+    fn get(&self, id: IngressId, expiry: Time) -> Option<&Receipt> {
+        self.slots
+            .get(&Slot::of(expiry))?
+            .get(&id)
+            .map(|(_, receipt)| receipt)
     }
 
     /// Whether the ingress `id`, which expires at `expiry`, applies now.
     pub(crate) fn admit(&self, id: IngressId, expiry: Time) -> Admission {
-        if let Some((_, receipt)) = self.by_id.get(&id) {
+        if let Some(receipt) = self.get(id, expiry) {
             return Admission::Seen(receipt.clone());
         }
         if expiry < self.now || expiry > self.now.after(WINDOW) {
@@ -235,28 +356,33 @@ impl Receipts {
     }
 
     /// Keeps the receipt of the ingress `id`, which expires at `expiry`
-    /// and applied.
-    pub(crate) fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
-        let _new = self.by_expiry.insert((expiry, id));
-        let _before = self.by_id.insert(id, (expiry, receipt));
+    /// and applied: on the page it names.
+    pub(crate) fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) -> Page {
+        let _before = self
+            .slots
+            .entry(Slot::of(expiry))
+            .or_default()
+            .insert(id, (expiry, receipt));
+        Page::of(id, expiry)
     }
 
     /// What became of the ingress `id`, which expires at `expiry`. One
     /// whose expiry the clock reached but did not pass may still apply:
     /// the next block may be no later.
     pub(crate) fn lookup(&self, id: IngressId, expiry: Time) -> Lookup {
-        self.by_id.get(&id).map_or_else(
+        self.get(id, expiry).map_or_else(
             || Lookup::absent(expiry, self.now),
-            |(_, receipt)| Lookup::Settled(receipt.clone()),
+            |receipt| Lookup::Settled(receipt.clone()),
         )
     }
 
     /// Appends the encoding in the module docs.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.now.get().to_le_bytes());
-        let count = u64::try_from(self.by_id.len()).map_err(io::Error::other)?;
+        let count = self.slots.values().map(BTreeMap::len).sum::<usize>();
+        let count = u64::try_from(count).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
-        for (id, (expiry, receipt)) in &self.by_id {
+        for (id, expiry, receipt) in self.iter() {
             id.encode(out)?;
             out.extend_from_slice(&expiry.get().to_le_bytes());
             receipt.encode(out)?;
@@ -264,26 +390,25 @@ impl Receipts {
         Ok(())
     }
 
-    /// Reads what [`Receipts::encode`] wrote, which lists ids in order.
+    /// Reads what [`Receipts::encode`] wrote, which lists receipts in
+    /// order of slot and then of id.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut receipts = Self {
             now: Time::new(reader.read()?),
             ..Self::new()
         };
         let count: u64 = reader.read()?;
+        let mut last = None;
         for _ in 0..count {
             let id = IngressId::decode(reader)?;
             let expiry = Time::new(reader.read()?);
             let receipt = Receipt::decode(reader)?;
-            if receipts
-                .by_id
-                .last_key_value()
-                .is_some_and(|(last, _)| *last >= id)
-            {
+            let at = (Slot::of(expiry), id);
+            if last.is_some_and(|last| last >= at) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = receipts.by_expiry.insert((expiry, id));
-            let _before = receipts.by_id.insert(id, (expiry, receipt));
+            last = Some(at);
+            let _page = receipts.keep(id, expiry, receipt);
         }
         Ok(receipts)
     }
@@ -296,14 +421,24 @@ mod tests {
     use oleaph_storage::{Outcome, Version};
     use proptest::prelude::*;
 
-    use super::{Admission, LIFETIME, Lookup, Receipt, Receipts, WINDOW};
+    use super::{Admission, KEPT, LIFETIME, Lookup, Page, Receipt, Receipts, SLOT, WINDOW};
     use crate::fixture;
     use crate::order::Ingress;
+    use crate::order::IngressId;
     use crate::view::Time;
 
     /// [`WINDOW`] in nanoseconds.
     fn window() -> u64 {
-        u64::try_from(WINDOW.as_nanos()).unwrap()
+        nanos(WINDOW)
+    }
+
+    fn nanos(length: std::time::Duration) -> u64 {
+        u64::try_from(length.as_nanos()).unwrap()
+    }
+
+    /// The last expiry in the slot that starts at nanosecond 0.
+    fn slot_end() -> u64 {
+        nanos(SLOT).checked_sub(1).unwrap()
     }
 
     fn ingress(expiry: u64, nonce: u8) -> Ingress {
@@ -311,7 +446,7 @@ mod tests {
     }
 
     fn keep(receipts: &mut Receipts, ingress: &Ingress, receipt: Receipt) {
-        receipts.keep(ingress.id(), ingress.expiry(), receipt);
+        let _page = receipts.keep(ingress.id(), ingress.expiry(), receipt);
     }
 
     /// Receipts whose clock reads `now`.
@@ -351,11 +486,22 @@ mod tests {
     }
 
     #[test]
-    fn a_submitter_gives_a_minute_to_spare() {
+    fn a_submitter_gives_half_a_minute_to_spare() {
         assert_eq!(
             WINDOW.checked_sub(LIFETIME),
-            Some(std::time::Duration::from_secs(60)),
+            Some(std::time::Duration::from_secs(30)),
             "spare"
+        );
+    }
+
+    #[test]
+    fn a_receipt_is_kept_about_two_minutes() {
+        assert_eq!(
+            LIFETIME
+                .checked_add(KEPT)
+                .and_then(|kept| kept.checked_add(SLOT)),
+            Some(std::time::Duration::from_secs(130)),
+            "from its submitter's clock, at most"
         );
     }
 
@@ -393,24 +539,25 @@ mod tests {
             "the next block may be as early"
         );
         assert_eq!(lookup(ingress(10, 1), 11), Lookup::Expired, "never applies");
+        let kept = slot_end().checked_add(nanos(KEPT)).unwrap();
+        assert_eq!(lookup(ingress(10, 1), kept), Lookup::Expired, "still known");
         assert_eq!(
-            lookup(ingress(10, 1), 10 + window()),
-            Lookup::Expired,
-            "still known"
-        );
-        assert_eq!(
-            lookup(ingress(10, 1), 11 + window()),
+            lookup(ingress(10, 1), kept.checked_add(1).unwrap()),
             Lookup::Forgotten,
-            "forgotten"
+            "forgotten with its slot"
         );
     }
 
     #[test]
-    fn receipts_are_forgotten_a_window_past_their_expiry() {
+    fn receipts_are_forgotten_with_their_slot() {
         let mut receipts = at(0);
+        let next = nanos(SLOT);
         keep(&mut receipts, &ingress(10, 0), committed(1));
         keep(&mut receipts, &ingress(20, 0), committed(2));
-        receipts.advance(Time::new(10 + window()), |_| {});
+        keep(&mut receipts, &ingress(next, 0), committed(3));
+        let kept = slot_end().checked_add(nanos(KEPT)).unwrap();
+        let mut forgot = Vec::new();
+        receipts.advance(Time::new(kept), |page| forgot.push(page));
         let settled = |held: &Receipts, ingress: Ingress| {
             matches!(
                 held.lookup(ingress.id(), ingress.expiry()),
@@ -418,9 +565,19 @@ mod tests {
             )
         };
         assert!(settled(&receipts, ingress(10, 0)), "kept");
-        receipts.advance(Time::new(11 + window()), |_| {});
+        assert!(forgot.is_empty(), "nothing forgotten yet");
+        receipts.advance(Time::new(kept.checked_add(1).unwrap()), |page| {
+            forgot.push(page);
+        });
         assert!(!settled(&receipts, ingress(10, 0)), "forgotten");
-        assert!(settled(&receipts, ingress(20, 0)), "later kept");
+        assert!(!settled(&receipts, ingress(20, 0)), "with its slot");
+        assert!(settled(&receipts, ingress(next, 0)), "the next slot kept");
+        let mut pages = [ingress(10, 0), ingress(20, 0)]
+            .map(|forgotten| Page::of(forgotten.id(), forgotten.expiry()))
+            .to_vec();
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(forgot, pages, "each page of it told once");
         let mut empty = Receipts::default();
         empty.advance(Time::new(u64::MAX), |_| {});
         assert_eq!(empty, at(u64::MAX), "nothing to forget");
@@ -440,6 +597,33 @@ mod tests {
         for (applied, receipt) in cases {
             assert_eq!(Receipt::of(&applied), receipt, "{applied:?}");
         }
+    }
+
+    #[test]
+    fn a_page_holds_the_receipts_of_a_slot_whose_ids_start_alike() {
+        let id = |first: u8, last: u8| {
+            let mut bytes = [0; 32];
+            bytes[0] = 1;
+            bytes[1] = first;
+            bytes[31] = last;
+            IngressId::new(bytes)
+        };
+        let mut receipts = at(0);
+        let page = receipts.keep(id(2, 9), Time::new(5), committed(1));
+        let same = receipts.keep(id(2, 3), Time::new(6), committed(2));
+        let other_prefix = receipts.keep(id(3, 0), Time::new(5), committed(3));
+        let other_slot = receipts.keep(id(2, 1), Time::new(nanos(SLOT)), committed(4));
+        assert_eq!(page, same, "the same slot and prefix");
+        assert_ne!(page, other_prefix, "another prefix");
+        assert_ne!(page, other_slot, "another slot");
+        let held: Vec<_> = receipts.page(page).map(|(held, ..)| held).collect();
+        assert_eq!(held, [id(2, 3), id(2, 9)], "in order of id");
+        let all: Vec<_> = receipts.iter().map(|(each, ..)| each).collect();
+        assert_eq!(
+            all,
+            [id(2, 3), id(2, 9), id(3, 0), id(2, 1)],
+            "by slot, then id"
+        );
     }
 
     #[test]

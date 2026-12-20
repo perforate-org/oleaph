@@ -56,8 +56,8 @@ pub use committee::{
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Annals, Certified, Claim, Grounds, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
-    Receipt, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
+    Admit, Annals, Certified, Claim, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
+    Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Peers, Setting, Terms,
