@@ -7,7 +7,7 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::{Cadence, Config, Core, Event, Patience, Step, Wait};
+use super::{Cadence, Config, Core, Event, Patience, Standing, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
@@ -1897,4 +1897,34 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     }
     assert!(commits(&network.agreed()) > 6);
     assert!(!network.seats[0].core.waiting.contains(id), "let go");
+}
+
+#[test]
+fn a_member_sent_blocks_of_rounds_far_past_its_dag_is_behind_until_it_takes_them_in() {
+    let mut network = Network::new(Weather { seed: 5, lost: 0 }, &[4]);
+    network.run(40);
+    let mut blocks: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| seat.kept.iter().cloned())
+        .collect();
+    blocks.sort_by_key(|block| std::cmp::Reverse(block.header().round()));
+    let mut late = Core::new(config(4));
+    assert_eq!(late.standing(), Standing::Abreast);
+    // One member's block of a round far on may be a faulty member's.
+    let newest = &blocks[0];
+    let _one = late.handle(Event::Received(Box::new(newest.clone())));
+    assert_eq!(late.standing(), Standing::Abreast, "one says so");
+    // Two members' are one honest member's at least.
+    let other = blocks
+        .iter()
+        .find(|block| block.header().author() != newest.header().author())
+        .unwrap();
+    let _two = late.handle(Event::Received(Box::new(other.clone())));
+    assert_eq!(late.standing(), Standing::Behind, "two say so");
+    for block in &blocks {
+        let _each = late.handle(Event::Received(Box::new(block.clone())));
+    }
+    let _start = late.handle(Event::Start);
+    assert_eq!(late.standing(), Standing::Abreast, "it caught up");
 }

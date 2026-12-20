@@ -146,6 +146,23 @@ impl Default for Cadence {
 /// them.
 const BEHIND: u64 = 4;
 
+/// How many rounds past those its DAG takes in the blocks a member is
+/// sent are when it is [`Standing::Behind`]: it takes in those of long
+/// ago, as one that starts again does, and its blocks come too late to
+/// hold what it is given.
+const LAGGING: u64 = 32;
+
+/// Whether a member keeps up with the rounds the others make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standing {
+    /// Its blocks are of the rounds the others make.
+    Abreast,
+    /// It takes in the blocks of rounds long past, or a state: what it
+    /// is given now waits until it catches up.
+    Behind,
+}
+
 /// How many blocks a member makes in a step at most: with more to make
 /// it goes on in the next.
 const SPURT: usize = 64;
@@ -760,6 +777,22 @@ impl Core {
         let abreast = self.dag.quorate(self.config.tolerance());
         let own = self.round().get().saturating_add(BEHIND);
         abreast.is_some_and(|round| round.get() >= own)
+    }
+
+    /// Whether it keeps up with the rounds the others make: it is
+    /// behind while as many members as include one honest one sent
+    /// blocks [`LAGGING`] rounds or more past those its DAG takes in
+    /// ([`Dag::reach`]), which wait.
+    #[must_use]
+    pub fn standing(&self) -> Standing {
+        let far = Round::new(self.dag.reach().get().saturating_add(LAGGING));
+        // A faulty member may send a block of any round: it takes as
+        // many as one honest member does to say the others are that far.
+        if self.waiting.authors_from(far) >= self.config.tolerance().one_honest() {
+            Standing::Behind
+        } else {
+            Standing::Abreast
+        }
     }
 
     /// The round of its last block.
