@@ -259,6 +259,11 @@ exclude_re = [
     # Copying a body in parts on past its end reads nothing and never
     # moves on: a timeout, not a failure.
     "replace < with <= in Catalog<S>::refill",
+    # A node's rounds of sweeping its chunks remove only chunks last held
+    # a day before: no test waits that long. Marking and sweeping are
+    # tested together in oleaph-objects.
+    "replace Chunks::tidy_once with \\(\\)",
+    "replace Chunks::tidy -> Tidying with ",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

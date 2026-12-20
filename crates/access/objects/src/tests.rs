@@ -972,3 +972,30 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
     assert_eq!(marks.len(), 3, "{marks:?}");
     assert!(!marks.is_empty());
 }
+
+#[tokio::test]
+async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
+    let catalog = catalog_with(&["notes"]).await;
+    let kept = varied(MOST_INLINE + 1);
+    let gone: Vec<u8> = kept.iter().map(|byte| byte.wrapping_add(1)).collect();
+    let _kept = put(&catalog, ("notes", "kept"), &kept).await;
+    let _gone = put(&catalog, ("notes", "gone"), &gone).await;
+    catalog
+        .delete(&bucket("notes"), &key("gone"))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let depot = crate::Depot::open(dir.path()).unwrap();
+    let notes = oleaph_shard::NamespaceId::new(3);
+    for body in [&kept, &gone] {
+        depot
+            .hold(notes, &Chunk::new(body.clone()).unwrap())
+            .unwrap();
+    }
+
+    let marks = Marking::of(&catalog).mark(moment(NOW)).await.unwrap();
+    let ages_hence = moment(NOW.saturating_mul(2));
+    assert_eq!(depot.sweep(notes, &marks, ages_hence).unwrap(), 1);
+    assert!(depot.chunk(notes, ChunkName::of(&kept)).unwrap().is_some());
+    assert_eq!(depot.chunk(notes, ChunkName::of(&gone)).unwrap(), None);
+}
