@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -60,7 +60,10 @@
 //! only one a node of a Redis Cluster serves, as in Redis Cluster.
 //!
 //! `--http` answers HTTP requests that call the apps namespaces
-//! installed, from inside the node: see [`oleaph_http`].
+//! installed, from inside the node: see [`oleaph_http`]. A request that
+//! names its caller checks out only when every key of the caller's chain
+//! stands against a quantum computer, unless `--http-callers classical`
+//! lets classical keys sign too, as the P-256 keys of most passkeys do.
 //!
 //! `--embedder` embeds the passages of searchable namespaces, and the
 //! queries that search them, with the model at `<path>`, once its bytes
@@ -90,7 +93,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
+use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_judge::Launch;
 use oleaph_meta::NamespaceName;
@@ -294,6 +297,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<SocketAddr>,
+    http_callers: Callers,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
@@ -420,6 +424,13 @@ impl Settings {
         self.http
     }
 
+    /// Which algorithms the keys of the callers that sign HTTP requests
+    /// may be of.
+    #[must_use]
+    pub const fn http_callers(&self) -> Callers {
+        self.http_callers
+    }
+
     /// The model that embeds passages and queries for search, if any.
     #[must_use]
     pub const fn embedder(&self) -> Option<&ModelFile> {
@@ -532,6 +543,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut metrics = None;
     let mut redis = None;
     let mut http = None;
+    let mut http_callers = None;
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
@@ -568,6 +580,10 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
             "--http" => http = Some(read("--http", &value("--http")?, addr)?),
+            "--http-callers" => {
+                let option = "--http-callers";
+                http_callers = Some(read(option, &value(option)?, callers)?);
+            }
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
@@ -582,6 +598,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         other if numbered == Numbered::default() => other,
         Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
     };
+    if http_callers.is_some() && http.is_none() {
+        return Err(UsageError::Without("--http-callers", "--http"));
+    }
     let judge = match (judge, judge_server) {
         (Some(model), server) => Some(Launch::new(
             server.unwrap_or_else(|| PathBuf::from(JUDGE_SERVER)),
@@ -601,11 +620,17 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         metrics,
         redis,
         http,
+        http_callers: http_callers.unwrap_or_default(),
         embedder,
         judge,
         waiting,
         start,
     })
+}
+
+/// The algorithms `text` lets callers' keys be of: `classical` lets any.
+fn callers(text: &str) -> Option<Callers> {
+    (text == "classical").then_some(Callers::AnyAlgorithm)
 }
 
 /// The program that serves a judge unless `--judge-server` names
@@ -967,6 +992,28 @@ mod tests {
             panic!("parses");
         };
         assert_eq!(without.http(), None, "none unless asked");
+        assert_eq!(settings.http_callers(), oleaph_crypto::Callers::PostQuantum);
+        let Ok(Invocation::Run(classical)) = parse(args(
+            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-callers classical",
+        )) else {
+            panic!("parses");
+        };
+        assert_eq!(
+            classical.http_callers(),
+            oleaph_crypto::Callers::AnyAlgorithm
+        );
+        assert_eq!(
+            parse(args(
+                "run --id 4 --dir d --listen [::1]:1 --http-callers classical"
+            )),
+            Err(UsageError::Without("--http-callers", "--http"))
+        );
+        assert!(matches!(
+            parse(args(
+                "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-callers any"
+            )),
+            Err(UsageError::Value { .. })
+        ));
         assert!(matches!(
             parse(args("run --id 4 --dir d --listen [::1]:1 --http here")),
             Err(UsageError::Value { .. })

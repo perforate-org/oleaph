@@ -10,6 +10,7 @@ use oleaph_storage::{Abort, Header, Interpreted};
 
 use crate::MOST_BODY;
 use crate::asked::Unasked;
+use crate::signed::Forged;
 
 /// What a request is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +135,12 @@ impl Answer {
         }
     }
 
+    /// The answer to a request that names its caller, as `forged` says it
+    /// does not check out.
+    pub(crate) fn forged(forged: Forged) -> Self {
+        Self::why(StatusCode::UNAUTHORIZED, forged.to_string())
+    }
+
     /// The answer to a request whose body is longer than [`MOST_BODY`].
     pub(crate) fn too_long() -> Self {
         Self::why(
@@ -222,6 +229,7 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
         Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
         Abort::Exhausted => StatusCode::TOO_MANY_REQUESTS,
+        Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
             StatusCode::CONFLICT
         }
@@ -309,6 +317,7 @@ mod tests {
                 Error::Refused(Abort::Exhausted),
                 StatusCode::TOO_MANY_REQUESTS,
             ),
+            (Error::Refused(Abort::Expired), StatusCode::UNAUTHORIZED),
             (
                 Error::Refused(Abort::Uninterpreted),
                 StatusCode::INTERNAL_SERVER_ERROR,

@@ -167,11 +167,16 @@ impl Inner {
         }
         // A state taken from the others does not say what ran on the
         // way to it, and the blocks of an epoch that ended run no more.
-        if done.leapt().is_some() || done.succeeded().is_some() {
+        let moved = done.leapt().is_some() || done.succeeded().is_some();
+        if moved {
             self.waiting.clear();
         }
-        // Few watch, and only a client that lost its submission: each
-        // step looks again for all of them.
+        // What became of an ingress changes only as the ledger moves: a
+        // step that applied nothing tells no watcher anything new.
+        if done.settled().is_empty() && !moved {
+            return;
+        }
+        // Each step that moved the ledger looks again for all who watch.
         let member = &self.member;
         self.watching.retain_mut(|watcher| watcher.waits(member));
     }

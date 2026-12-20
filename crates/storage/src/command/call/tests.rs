@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 use super::{
     Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Readiness,
-    Response, interpret_with,
+    Response, Unadmitted, admit, interpret_with,
 };
 use crate::command::Command;
 use crate::command::library::{Library, Registered, Writes};
@@ -624,3 +624,15 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod apps;
 mod web;
+
+#[test]
+fn a_body_of_up_to_32_mib_is_admitted() {
+    interpreting();
+    let most = 32 << 20;
+    assert_eq!(admit(Language::Wasm, &vec![0; most]), Ok(()), "the most");
+    assert_eq!(
+        admit(Language::Wasm, &vec![0; most + 1]),
+        Err(Unadmitted::TooLarge(most + 1)),
+        "a byte past it"
+    );
+}

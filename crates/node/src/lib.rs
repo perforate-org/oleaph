@@ -660,7 +660,8 @@ async fn http(
         entry,
         client::origin()?,
     );
-    Ok(Some(client::Web::start(listener, client)?))
+    let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
+    Ok(Some(client::Web::start(listener, client, trust)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`

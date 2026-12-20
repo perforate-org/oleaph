@@ -562,13 +562,27 @@ fn whoever_waits_at_a_replica_that_took_the_state_of_the_others_learns_it_knows_
     cluster.cut(&[4]);
     // The block that holds the command reaches nobody.
     let mut lost = cluster.put(4, put(100, "z", b"1"));
+    // Whoever watches there for an ingress the others run learns of it
+    // from the state it takes.
+    let first = put(1, "1", b"1").ingress().id();
+    let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+        Box::pin(cluster.replica(4).watch(first, Time::new(EXPIRY)));
     without_the_fourth(&cluster, 1, 9);
     assert!(poll(&mut lost).is_none(), "it waits on");
+    assert_eq!(watched(&mut watch), None, "it ran nothing yet");
     // The blocks it lacks, the others let go: it takes their state.
     cluster.cut(&[]);
+    let mut told = None;
     for _ in 0..6 {
         cluster.beat();
+        if told.is_none() {
+            told = watched(&mut watch);
+            // Told in the step it took the state in.
+            let caught_up = cluster.replica(4).height() == cluster.replica(1).height();
+            assert_eq!(told.is_some(), caught_up);
+        }
     }
+    assert!(matches!(told, Some(Lookup::Settled(_))), "{told:?}");
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
     assert_eq!(cluster.replica(4).epoch(), Epoch::FIRST);
     assert!(failed(&mut lost).contains("unknown"));

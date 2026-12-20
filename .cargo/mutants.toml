@@ -34,6 +34,11 @@ exclude_re = [
     # (Forgetting::sweep), and the key is due at or behind the lax
     # horizon, so it forgets the same versions and notes the same key.
     "replace Forgetting::forget with \\(\\)",
+    # A member that takes the others' state runs the heights past it in
+    # the same step, so a step that took a state also settled heights and
+    # looks at every watcher either way: only a step that ran nothing and
+    # took nothing skips them.
+    "delete ! in Inner::tell",
     # Keeping the undo log of a run that ended well only keeps it longer:
     # the next run starts a new one, and nothing reads it in between.
     "replace Overlay<'held, H>::keep with \\(\\)",
@@ -204,6 +209,15 @@ exclude_re = [
     # then retry until they run out the clock, a timeout, not a failure.
     "replace <impl oleaph_storage::Modules for FromMeta>::fetch -> Option<Arc<\\[u8\\]>> with ",
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # A handler may wake itself MOST_WAKES times in a row only to stop one
+    # that never ends: stopping it a wake later stalls it the same, and
+    # reaching a million wakes takes a guest that spins on purpose.
+    "procedures/wasm/src/web.rs:.*replace < with <= in serve$",
+    # A handler that is not woken and asks the host nothing is stalled
+    # either at once or, spinning, once MOST_WAKES pass: polling it again
+    # costs time, never a different answer.
+    "procedures/wasm/src/web.rs:.*replace && with \\|\\| in serve$",
+    "replace Woken::taken -> bool with true",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

@@ -67,6 +67,8 @@ fn main() -> Router {
             get(|| async {
                 wstd::task::sleep_until(wstd::time::Instant::now()).await;
                 wstd::task::sleep(Duration::ZERO.into()).await;
+                let past = wasip2::clocks::monotonic_clock::now().saturating_sub(1);
+                wasip2::clocks::monotonic_clock::subscribe_instant(past).block();
                 "waited"
             }),
         )
@@ -86,6 +88,15 @@ fn main() -> Router {
                 ""
             }),
         )
+        .route(
+            "/long",
+            get(|| async {
+                let part = axum::body::Bytes::from(vec![b'x'; 100 << 10]);
+                let parts = (0..9).map(move |_| Ok::<_, std::convert::Infallible>(part.clone()));
+                axum::body::Body::from_stream(futures_lite::stream::iter(parts))
+            }),
+        )
+        .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
 }

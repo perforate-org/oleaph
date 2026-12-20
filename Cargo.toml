@@ -110,6 +110,8 @@ parking_lot = "0.12"
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.17", default-features = false, features = ["tokio"] }
 http-body-util = "0.1.3"
+# The headers of a signed HTTP request, in base64url.
+base64 = "0.22"
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
 wasmtime = { version = "51.0.2", default-features = false, features = ["async", "component-model", "cranelift", "pooling-allocator", "runtime", "std"] }
 wasm-encoder = { version = "0.263.0", default-features = false }

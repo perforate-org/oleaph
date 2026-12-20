@@ -1425,8 +1425,9 @@ mod tests {
         }
     }
 
-    /// The heights of the states the member at `seat` keeps, in order.
-    fn kept(table: &Table, seat: usize) -> Vec<u64> {
+    /// The heights of the states the member at `seat` keeps, once on disk.
+    fn kept(table: &mut Table, seat: usize) -> Vec<u64> {
+        table.members[seat].depot.wait();
         let states = table.dirs[seat].path().join("states");
         let files = std::fs::read_dir(states).unwrap();
         let named = files.map(|file| file.unwrap().file_name().into_string().unwrap());
@@ -1460,7 +1461,7 @@ mod tests {
             .collect();
         assert_eq!(ran, [5], "what its state lacks");
         assert_eq!(table.ledger(2), table.ledger(0));
-        assert_eq!(kept(&table, 2), [2, 4], "that at four may not be whole");
+        assert_eq!(kept(&mut table, 2), [2, 4], "that at four may not be whole");
         // Its ledgers say the same of the states kept as the others'.
         for nonce in 6..=7 {
             table.submit(2, put(nonce, &nonce.to_string(), b"1"));
@@ -1469,7 +1470,7 @@ mod tests {
         assert_eq!(table.ledger(0).0, Height::new(7));
         for seat in 0..4 {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-            assert_eq!(kept(&table, seat), [4, 6], "seat {seat}");
+            assert_eq!(kept(&mut table, seat), [4, 6], "seat {seat}");
         }
         // The state holds where the consensus starts again at its
         // height, the same for each.
@@ -1514,7 +1515,7 @@ mod tests {
         assert_eq!(table.ledger(0).0, Height::new(9));
         // That at six is written: they start again there, and keep no
         // block two floors under the leader block that committed it.
-        assert_eq!(kept(&table, 2), [6, 8]);
+        assert_eq!(kept(&mut table, 2), [6, 8]);
         assert!((0..4).all(|seat| early(&table, seat) == 0));
         table.settled[2].clear();
         table.restart(2, |_| keeping());
@@ -1533,7 +1534,7 @@ mod tests {
         assert_eq!(table.ledger(0).0, Height::new(13));
         for seat in 0..4 {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-            assert_eq!(kept(&table, seat), [10, 12], "seat {seat}");
+            assert_eq!(kept(&mut table, seat), [10, 12], "seat {seat}");
         }
     }
 
@@ -1550,7 +1551,7 @@ mod tests {
         // is cut off share a height.
         let before = table.ledger(0).0.get();
         assert!(before >= 6, "{before}");
-        let whole = kept(&table, 0)[0];
+        let whole = kept(&mut table, 0)[0];
         assert!(whole >= 4, "{whole}");
         assert!((0..3).all(|seat| early(&table, seat) == 0));
         assert_eq!(table.ledger(3).0, Height::ZERO);
@@ -1592,7 +1593,7 @@ mod tests {
         assert!(table.ledger(0).0.get() >= top.saturating_add(4));
         for seat in 0..4 {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-            assert_eq!(kept(&table, seat), kept(&table, 0), "seat {seat}");
+            assert_eq!(kept(&mut table, seat), kept(&mut table, 0), "seat {seat}");
         }
         table.restart(3, |_| keeping());
         table.carry();
