@@ -1,0 +1,10 @@
+{
+  "name": "oleaph-wasm-js-guest",
+  "private": true,
+  "description": "A JS app the tests of oleaph-wasm call: built to tests/js-guest.wasm by build.sh",
+  "type": "module",
+  "dependencies": {
+    "@oleaph/app": "file:../../../js",
+    "hono": "^5"
+  }
+}

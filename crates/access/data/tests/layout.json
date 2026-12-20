@@ -1,0 +1,228 @@
+{
+ "keys": [
+  {
+   "kind": "u8",
+   "value": "200",
+   "hex": "c8"
+  },
+  {
+   "kind": "u16",
+   "value": "513",
+   "hex": "0201"
+  },
+  {
+   "kind": "u32",
+   "value": "7",
+   "hex": "00000007"
+  },
+  {
+   "kind": "u64",
+   "value": "18446744073709551615",
+   "hex": "ffffffffffffffff"
+  },
+  {
+   "kind": "i8",
+   "value": "-1",
+   "hex": "7f"
+  },
+  {
+   "kind": "i16",
+   "value": "-300",
+   "hex": "7ed4"
+  },
+  {
+   "kind": "i32",
+   "value": "-2147483648",
+   "hex": "00000000"
+  },
+  {
+   "kind": "i64",
+   "value": "-5",
+   "hex": "7ffffffffffffffb"
+  },
+  {
+   "kind": "i64",
+   "value": "9223372036854775807",
+   "hex": "ffffffffffffffff"
+  },
+  {
+   "kind": "text",
+   "value": "a\u0000b",
+   "hex": "6100ff620001"
+  },
+  {
+   "kind": "text",
+   "value": "名前",
+   "hex": "e5908de5898d0001"
+  },
+  {
+   "kind": "bytes",
+   "value": "00ff00",
+   "hex": "00ffff00ff0001"
+  },
+  {
+   "kind": "bool",
+   "value": true,
+   "hex": "01"
+  },
+  {
+   "kind": "bool",
+   "value": false,
+   "hex": "00"
+  },
+  {
+   "kind": [
+    "text",
+    "u64"
+   ],
+   "value": [
+    "alice",
+    "42"
+   ],
+   "hex": "616c6963650001000000000000002a"
+  },
+  {
+   "kind": [
+    "i32",
+    "bytes",
+    "bool"
+   ],
+   "value": [
+    "-1",
+    "0001",
+    true
+   ],
+   "hex": "7fffffff00ff01000101"
+  }
+ ],
+ "values": [
+  {
+   "kind": "i64",
+   "value": "-5",
+   "hex": "2d35"
+  },
+  {
+   "kind": "i64",
+   "value": "9223372036854775807",
+   "hex": "39323233333732303336383534373735383037"
+  },
+  {
+   "kind": "u64",
+   "value": "18446744073709551615",
+   "hex": "3138343436373434303733373039353531363135"
+  },
+  {
+   "kind": "text",
+   "value": "名前",
+   "hex": "e5908de5898d"
+  },
+  {
+   "kind": "bool",
+   "value": true,
+   "hex": "31"
+  },
+  {
+   "kind": "bool",
+   "value": false,
+   "hex": "30"
+  },
+  {
+   "kind": "bytes",
+   "value": "00ff",
+   "hex": "00ff"
+  }
+ ],
+ "maps": [
+  {
+   "map": {
+    "named": "users"
+   },
+   "key": {
+    "kind": "u32",
+    "value": "1"
+   },
+   "hex": "7573657273000100000001"
+  },
+  {
+   "map": {
+    "named": ""
+   },
+   "key": {
+    "kind": "text",
+    "value": "x"
+   },
+   "hex": "0001780001"
+  },
+  {
+   "map": {
+    "named": "a\u0000"
+   },
+   "key": {
+    "kind": "u64",
+    "value": "3"
+   },
+   "hex": "6100ff00010000000000000003"
+  },
+  {
+   "map": {},
+   "key": {
+    "kind": "text",
+    "value": "k"
+   },
+   "hex": "6b0001"
+  },
+  {
+   "map": {
+    "named": "posts",
+    "plot": {
+     "kind": "text",
+     "value": "alice"
+    }
+   },
+   "key": {
+    "kind": "u64",
+    "value": "9"
+   },
+   "hex": "ff616c69636500ff010001706f73747300010000000000000009"
+  },
+  {
+   "map": {
+    "plot": {
+     "kind": "u32",
+     "value": "1"
+    }
+   },
+   "key": {
+    "kind": "u8",
+    "value": "2"
+   },
+   "hex": "ff00ff00ff00ff01000102"
+  }
+ ],
+ "malformed": [
+  {
+   "kind": "text",
+   "hex": "6100"
+  },
+  {
+   "kind": "text",
+   "hex": "610002"
+  },
+  {
+   "kind": "text",
+   "hex": "ff0001"
+  },
+  {
+   "kind": "bool",
+   "hex": "02"
+  },
+  {
+   "kind": "u32",
+   "hex": "000000"
+  },
+  {
+   "kind": "u8",
+   "hex": "0102"
+  }
+ ]
+}

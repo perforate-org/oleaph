@@ -1,0 +1,162 @@
+/**
+ * What a handler or a procedure reads and writes, and what it sends: the
+ * imports of the `oleaph:db` world, typed by maps.
+ *
+ * A handler's `GET` and `HEAD` and a query only read: a write refuses.
+ */
+
+import * as callers from "oleaph:db/caller@0.1.0";
+import * as clock from "oleaph:db/clock@0.1.0";
+import * as outcalls from "oleaph:db/outcalls@0.1.0";
+import * as own from "oleaph:db/keys@0.1.0";
+import * as granted from "oleaph:db/shared@0.1.0";
+
+import type { Map, Bounds } from "./map.ts";
+import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
+
+/** Why the host refused a read or a write. */
+export type Refusal = "undeclared" | "read-only" | "not-an-integer" | "overflow" | "misnamed";
+
+/** A read or a write the host refused. */
+export class Refused extends Error {
+  readonly refusal: Refusal;
+
+  constructor(refusal: Refusal) {
+    super(`refused: ${refusal}`);
+    this.name = "Refused";
+    this.refusal = refusal;
+  }
+}
+
+/** The host's refusal `error` carries, thrown as a `Refused`. */
+function refused(error: unknown): never {
+  const payload =
+    typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
+  if (typeof payload === "string") {
+    throw new Refused(payload as Refusal);
+  }
+  throw error;
+}
+
+function asking<T>(ask: () => T): T {
+  try {
+    return ask();
+  } catch (error) {
+    return refused(error);
+  }
+}
+
+/** Keys outside the app's space, which its namespace grants it. */
+export class Shared<K, V> {
+  readonly map: Map<K, V>;
+
+  constructor(map: Map<K, V>) {
+    this.map = map;
+  }
+}
+
+/** `map`, among the keys the namespace grants the app. */
+export function shared<K, V>(map: Map<K, V>): Shared<K, V> {
+  return new Shared(map);
+}
+
+/** A map in the app's space, or one the namespace grants it. */
+export type Placed<K, V> = Map<K, V> | Shared<K, V>;
+
+function place<K, V>(placed: Placed<K, V>): [Map<K, V>, typeof own] {
+  return placed instanceof Shared ? [placed.map, granted] : [placed, own];
+}
+
+/** Who made a call. */
+export type Caller =
+  | { kind: "anonymous" }
+  | { kind: "principal"; principal: Uint8Array }
+  | { kind: "shard" };
+
+/** The value `key` of `map` holds. */
+export function get<K, V>(map: Placed<K, V>, key: K): V | undefined {
+  const [typed, keys] = place(map);
+  const held = asking(() => keys.get(typed.key(key)));
+  return held === undefined ? undefined : typed.value.fromBytes(held);
+}
+
+/** Sets `key` of `map` to `value`: the value it held. */
+export function put<K, V>(map: Placed<K, V>, key: K, value: V): V | undefined {
+  const [typed, keys] = place(map);
+  const held = asking(() => keys.put(typed.key(key), typed.value.toBytes(value)));
+  return held === undefined ? undefined : typed.value.fromBytes(held);
+}
+
+/** Removes `key` of `map`: the value it held. */
+export function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
+  const [typed, keys] = place(map);
+  const held = asking(() => keys.take(typed.key(key)));
+  return held === undefined ? undefined : typed.value.fromBytes(held);
+}
+
+/** Adds `by` to the counter `key` of `map`: the sum. */
+export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
+  const [typed, keys] = place(map);
+  return asking(() => keys.add(typed.key(key), by));
+}
+
+/** The entries of `map` within `bounds`, in key order, at most `limit`. */
+export function range<K, V>(map: Placed<K, V>, bounds: Bounds<K>, limit: number): Array<[K, V]> {
+  const [typed, keys] = place(map);
+  const range = typed.range(bounds);
+  if (range === undefined) {
+    return [];
+  }
+  const entries = asking(() => keys.entries(range.start, range.end, limit));
+  return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
+}
+
+/** The moment the call runs at, in milliseconds since the Unix epoch. */
+export function now(): bigint {
+  return clock.now();
+}
+
+/** Who made the call. */
+export function caller(): Caller {
+  const said = callers.get();
+  switch (said.tag) {
+    case "principal":
+      return { kind: "principal", principal: said.val };
+    case "shard":
+      return { kind: "shard" };
+    default:
+      return { kind: "anonymous" };
+  }
+}
+
+/** Sends `request` once the call applies: its answer goes to its handler. */
+export function callOut(request: Request): void {
+  asking(() =>
+    outcalls.send({
+      ...handled(request),
+      method: request.method,
+      url: request.url,
+      headers: request.headers ?? [],
+      body: request.body ?? new Uint8Array(),
+      limit: request.limit,
+    }),
+  );
+}
+
+/** Sends `message` once the call applies: its reply goes to its handler. */
+export function sendMessage(message: Message): void {
+  asking(() =>
+    outcalls.sendMessage({
+      ...handled(message),
+      app: message.app,
+      procedure: message.procedure,
+      keys: message.keys ?? [],
+      args: message.args ?? [],
+    }),
+  );
+}
+
+/** Sets `timer` once the call applies. */
+export function schedule(timer: Timer): void {
+  asking(() => outcalls.schedule({ ...handled(timer), at: timer.at }));
+}

@@ -155,6 +155,11 @@ ael.Component("procedure") {
     statement = "Write Wasm procedures with the typed maps clients use: queries read, updates also write, and the component exports one entry."
 }
 
+ael.Component("js") {
+    title = "Apps in JavaScript"
+    statement = "Write an app's HTTP handler (Hono) and procedures in JavaScript with the typed maps of the data layout, built into a component of the same worlds a Rust app exports by ComponentizeJS."
+}
+
 ael.Component("sdk") {
     title = "Typed data API"
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
@@ -269,6 +274,7 @@ impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")]
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
+impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }

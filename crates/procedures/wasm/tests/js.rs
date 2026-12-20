@@ -1,0 +1,226 @@
+//! An app written in JS, `tests/js-guest/app.ts`: a Hono handler and the
+//! procedures that take what it sends, built by `tests/js-guest/build.sh`.
+#![cfg(feature = "js-guest")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::missing_assert_message,
+    clippy::shadow_unrelated,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use oleaph_storage::{
+    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
+    Interpreted, KvState, Language, Method, OutcallId, Outcalled, Outcome, Response, Version,
+};
+use oleaph_wasm::{Limits, Wasm};
+
+/// The app `tests/js-guest/build.sh` built.
+fn js_guest() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-guest.wasm")).unwrap()
+}
+
+fn interpreting() {
+    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(4).unwrap())).unwrap();
+    let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(wasm));
+}
+
+fn js() -> AppName {
+    "js".parse().unwrap()
+}
+
+/// A shard that installed the JS app as `js`.
+fn installed() -> KvState {
+    interpreting();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: js(),
+        body: js_guest(),
+    };
+    let outcome = state
+        .apply(Version::new(1), Command::Install(install))
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(outcome, Outcome::Committed(Version::new(1)));
+    state
+}
+
+fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Interpreted {
+    let outcome = state
+        .apply_at(
+            Version::new(version),
+            Deadline::new(moment),
+            Command::Call(call),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    reply
+}
+
+/// The status and body `method` on `target` with `body` answers.
+fn visit(
+    state: &mut KvState,
+    (version, moment): (u64, u64),
+    (method, target, body): (Method, &str, &str),
+) -> (u16, String) {
+    let incoming = Incoming::new(method, target, Vec::new(), body.as_bytes().to_vec());
+    let reply = called(
+        state,
+        (version, moment),
+        Call::web(js(), &incoming).unwrap(),
+    );
+    let Interpreted::Replied(bytes) = reply else {
+        panic!(
+            "no response: {}",
+            match &reply {
+                Interpreted::Failed(said) | Interpreted::Replied(said) =>
+                    String::from_utf8_lossy(said).into_owned(),
+                other => format!("{other:?}"),
+            }
+        );
+    };
+    let (status, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
+    visit(state, (version, 1_000), (Method::Get, target, ""))
+}
+
+#[test]
+fn a_hono_app_answers_its_routes() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/"), (200, "hello".to_owned()));
+    assert_eq!(
+        get(&mut state, 3, "/users/42?q=x"),
+        (200, r#"{"id":"42","q":"x"}"#.to_owned())
+    );
+    assert_eq!(get(&mut state, 4, "/nowhere").0, 404);
+    let echoed = visit(&mut state, (5, 1_000), (Method::Post, "/echo", "posted"));
+    assert_eq!(echoed, (200, "posted".to_owned()));
+}
+
+#[test]
+fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
+    let mut state = installed();
+    let post =
+        |shard: &mut KvState, version| visit(shard, (version, 1_000), (Method::Post, "/count", ""));
+    assert_eq!(post(&mut state, 2), (200, "1".to_owned()));
+    assert_eq!(post(&mut state, 3), (200, "2".to_owned()));
+    assert_eq!(get(&mut state, 4, "/count"), (200, "2".to_owned()));
+    assert_eq!(
+        state
+            .get(b"app/js/counts\x00\x01count\x00\x01")
+            .unwrap()
+            .as_deref(),
+        Some(b"2".as_slice()),
+        "in the app's space, as oleaph-data lays the map out"
+    );
+    assert_eq!(
+        get(&mut state, 5, "/add"),
+        (403, "Refused: refused: read-only".to_owned()),
+        "a GET may not write"
+    );
+}
+
+#[test]
+fn a_hono_app_reads_who_called_and_the_calls_moment() {
+    let mut state = installed();
+    assert_eq!(
+        get(&mut state, 2, "/caller"),
+        (200, r#"{"kind":"anonymous"}"#.to_owned())
+    );
+    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+    let shard = Call::web(js(), &incoming).unwrap().by(Caller::Shard);
+    let Interpreted::Replied(bytes) = called(&mut state, (3, 1_000), shard) else {
+        panic!("no response");
+    };
+    let (_, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+    assert_eq!(body, br#"{"kind":"shard"}"#);
+    assert_eq!(
+        visit(&mut state, (4, 1_234_567), (Method::Get, "/now", "")),
+        (200, "1234567 1234567".to_owned()),
+        "Date.now and the host's clock read the moment"
+    );
+}
+
+#[test]
+fn a_hono_apps_randomness_is_the_same_on_every_replica() {
+    let random = |moment| {
+        let mut state = installed();
+        visit(&mut state, (2, moment), (Method::Get, "/random", ""))
+    };
+    assert_eq!(random(1_000), random(1_000));
+    assert_ne!(random(1_000), random(2_000));
+}
+
+#[test]
+fn a_hono_app_may_not_fetch() {
+    let mut state = installed();
+    let (status, body) = get(&mut state, 2, "/fetch");
+    assert_eq!(status, 502, "{body}");
+}
+
+#[test]
+fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
+    let mut state = installed();
+    assert_eq!(
+        visit(&mut state, (2, 1_000), (Method::Post, "/later", "5000")),
+        (200, "set".to_owned())
+    );
+    let id = OutcallId::new(Version::new(2), 0);
+    let outcome = state
+        .apply_at(
+            Version::new(3),
+            Deadline::new(5_000),
+            Command::Outcalled(Outcalled::fired(id)),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(reply, Interpreted::Replied(b"later 10".to_vec()));
+    assert_eq!(get(&mut state, 4, "/count"), (200, "10".to_owned()));
+}
+
+#[test]
+fn a_procedure_that_throws_fails_with_what_it_threw() {
+    let mut state = installed();
+    let fail = Call::app(js(), b"fail".to_vec(), Vec::new(), Vec::new());
+    assert_eq!(
+        called(&mut state, (2, 1_000), fail),
+        Interpreted::Failed(b"no".to_vec())
+    );
+    let none = Call::app(js(), b"none".to_vec(), Vec::new(), Vec::new());
+    assert_eq!(
+        called(&mut state, (3, 1_000), none),
+        Interpreted::Failed(b"no such procedure".to_vec())
+    );
+}
+
+#[test]
+fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
+    interpreting();
+    let bytes = js_guest();
+    let body = Body::new(Digest::of(&bytes), &bytes, Fuel::DEFAULT);
+    assert_eq!(oleaph_storage::face(Language::Wasm, body), Face::Handler);
+    let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
+    let names: Vec<_> = cards.iter().map(oleaph_storage::Card::name).collect();
+    assert_eq!(names, ["rang"]);
+}
+
+#[test]
+fn each_call_burns_the_same_fuel() {
+    let burned = || {
+        let mut state = installed();
+        let _said = get(&mut state, 2, "/users/1");
+        state.usage().map(|(_, spent)| spent.fuel()).sum::<u64>()
+    };
+    let first = burned();
+    assert!(first > 0);
+    assert_eq!(first, burned(), "the same on every replica");
+}

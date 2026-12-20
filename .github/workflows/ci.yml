@@ -46,6 +46,31 @@ jobs:
       - name: Unused dependencies
         run: cargo machete
 
+  js:
+    name: JS SDK + a JS app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The SDK's types and tests
+        working-directory: crates/procedures/js
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          npm test
+      - name: Build the JS app the tests call
+        run: crates/procedures/wasm/tests/js-guest/build.sh
+      - run: cargo clippy -p oleaph-wasm --all-targets --features js-guest --locked
+      - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
+
   deslop:
     name: deslop-please
     if: github.event_name != 'merge_group'
@@ -314,6 +339,7 @@ jobs:
     if: always()
     needs:
       - check
+      - js
       - deslop
       - qlty
       - ael

@@ -1,0 +1,55 @@
+// An app written in JS that the tests of oleaph-wasm call: a Hono handler
+// and the procedures that take what it sends. Built to
+// tests/js-guest.wasm by build.sh.
+
+import { Hono } from "hono";
+import { Card, Failed, Map, db, fired, keys, procedures, values } from "@oleaph/app";
+import { serve } from "@oleaph/app/hono";
+
+/** The count, under the key `count` of the app's space. */
+const counts = Map.named("counts", keys.text, values.i64);
+
+const app = new Hono();
+app.get("/", (c) => c.text("hello"));
+app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
+app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));
+app.get("/add", (c) => {
+  try {
+    return c.text(String(db.add(counts, "count", 1n)));
+  } catch (error) {
+    return c.text(String(error), 403);
+  }
+});
+app.get("/caller", (c) => c.json(db.caller()));
+app.get("/now", (c) => c.text(`${Date.now()} ${db.now()}`));
+app.get("/random", (c) => c.text(String(Math.random())));
+app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q") ?? null }));
+app.post("/echo", async (c) => c.text(await c.req.text()));
+app.post("/later", async (c) => {
+  db.schedule({ at: BigInt(await c.req.text()), handler: "rang", context: new TextEncoder().encode("later") });
+  return c.text("set");
+});
+app.get("/fetch", async (c) => {
+  try {
+    return c.text(await (await fetch("https://example.com/")).text());
+  } catch (error) {
+    return c.text(`refused: ${error}`, 502);
+  }
+});
+
+serve(app, ["/"]);
+export { incomingHandler } from "@oleaph/app/hono";
+
+export const { call, catalog } = procedures(
+  {
+    rang(call) {
+      const { context } = fired(call.args);
+      const sum = db.add(counts, "count", 10n);
+      return `${new TextDecoder().decode(context)} ${sum}`;
+    },
+    fail() {
+      throw new Failed("no");
+    },
+  },
+  [Card.update("rang", "Takes a timer's firing: adds ten to the count.").reads(counts)],
+);
