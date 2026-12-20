@@ -868,6 +868,17 @@ mod tests {
     }
 
     #[test]
+    fn a_passkey_signs_in_to_the_hash_of_what_a_delegating_key_signs() {
+        let delegation = Delegation::new(key(Algorithm::Ed25519, 6).verifying_key(), 99);
+        // SHA-256 of the domain separator and the Internet Computer's
+        // hash of {pubkey, expiration}, worked out apart from this crate.
+        assert_eq!(
+            super::Assertion::challenge(&delegation).to_vec(),
+            from_hex("5e79907632c15bb6c24b15ec33689808b8de7af6076818348621a6e3edb0c99f").unwrap()
+        );
+    }
+
+    #[test]
     fn a_passkey_signature_with_the_high_s_checks_out_too() {
         use super::{Assertion, PasskeyRoot, Root};
         let passkey = key(Algorithm::EcdsaP256, 3);
