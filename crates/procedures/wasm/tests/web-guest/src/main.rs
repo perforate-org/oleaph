@@ -67,6 +67,8 @@ fn main() -> Router {
             get(|| async {
                 wstd::task::sleep_until(wstd::time::Instant::now()).await;
                 wstd::task::sleep(Duration::ZERO.into()).await;
+                let past = wasip2::clocks::monotonic_clock::now().saturating_sub(1);
+                wasip2::clocks::monotonic_clock::subscribe_instant(past).block();
                 "waited"
             }),
         )
