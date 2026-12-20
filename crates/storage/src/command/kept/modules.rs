@@ -163,10 +163,10 @@ mod tests {
         let expected = Digest::of(EXPECTED);
         assert_eq!(had(expected), None);
         expect([expected]);
-        let fetched = (0..500).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let fetched = (0..50_000_000).any(|_| {
+            std::thread::yield_now();
             had(expected).is_some()
         });
-        assert!(fetched, "fetched within five seconds");
+        assert!(fetched, "fetched while this thread yielded");
     }
 }
