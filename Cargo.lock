@@ -2401,7 +2401,13 @@ name = "oleaph-objects"
 version = "0.0.1"
 dependencies = [
  "md-5",
+ "oleaph-client",
  "oleaph-codec",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
  "proptest",
  "thiserror",
  "tokio",
