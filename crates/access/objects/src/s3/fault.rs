@@ -31,6 +31,10 @@ pub(crate) enum Fault {
     NotImplemented,
     /// The body is longer than the entry point takes.
     EntityTooLarge,
+    /// The body broke off before it ended.
+    IncompleteBody,
+    /// The XML document of the body does not read as the request's.
+    MalformedXml,
     /// The catalog refused.
     Refused(Refused),
 }
@@ -51,6 +55,8 @@ impl Fault {
             Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed"),
             Self::NotImplemented => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
             Self::EntityTooLarge => (StatusCode::BAD_REQUEST, "EntityTooLarge"),
+            Self::IncompleteBody => (StatusCode::BAD_REQUEST, "IncompleteBody"),
+            Self::MalformedXml => (StatusCode::BAD_REQUEST, "MalformedXML"),
             Self::Refused(refused) => match refused {
                 Refused::NoSuchBucket => (StatusCode::NOT_FOUND, "NoSuchBucket"),
                 Refused::BucketExists => (StatusCode::CONFLICT, "BucketAlreadyOwnedByYou"),
@@ -59,7 +65,12 @@ impl Fault {
                 Refused::TooLarge => (StatusCode::BAD_REQUEST, "EntityTooLarge"),
                 Refused::MetadataTooLarge => (StatusCode::BAD_REQUEST, "MetadataTooLarge"),
                 Refused::Precondition => (StatusCode::PRECONDITION_FAILED, "PreconditionFailed"),
-                Refused::Corrupt | Refused::Store(_) => {
+                Refused::Outside => (StatusCode::RANGE_NOT_SATISFIABLE, "InvalidRange"),
+                Refused::NoSuchUpload => (StatusCode::NOT_FOUND, "NoSuchUpload"),
+                Refused::InvalidPart => (StatusCode::BAD_REQUEST, "InvalidPart"),
+                Refused::InvalidPartOrder => (StatusCode::BAD_REQUEST, "InvalidPartOrder"),
+                Refused::EntityTooSmall => (StatusCode::BAD_REQUEST, "EntityTooSmall"),
+                Refused::Corrupt | Refused::Lost | Refused::Store(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
                 }
             },
@@ -81,7 +92,9 @@ impl Fault {
             | Self::InvalidRange
             | Self::MethodNotAllowed
             | Self::NotImplemented
-            | Self::EntityTooLarge => self.status_code().1.to_owned(),
+            | Self::EntityTooLarge
+            | Self::IncompleteBody
+            | Self::MalformedXml => self.status_code().1.to_owned(),
         }
     }
 }

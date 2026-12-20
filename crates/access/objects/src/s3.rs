@@ -10,6 +10,10 @@
 //! | `PUT /<bucket>/<key>` | `PutObject` (`If-None-Match: *`, `Content-Type`, `x-amz-meta-*`), or `CopyObject` with `x-amz-copy-source` |
 //! | `GET`, `HEAD /<bucket>/<key>` | `GetObject` (`Range: bytes=…`), `HeadObject` |
 //! | `DELETE /<bucket>/<key>` | `DeleteObject` |
+//! | `POST /<bucket>/<key>?uploads` | `CreateMultipartUpload` |
+//! | `PUT /<bucket>/<key>?partNumber=…&uploadId=…` | `UploadPart` |
+//! | `POST /<bucket>/<key>?uploadId=…` | `CompleteMultipartUpload` |
+//! | `DELETE /<bucket>/<key>?uploadId=…` | `AbortMultipartUpload` |
 //!
 //! A body may be signed by its SHA-256, unsigned, or sent unsigned in
 //! `aws-chunked` chunks with trailing checksums, as the AWS SDKs send it
@@ -18,35 +22,40 @@
 
 mod fault;
 mod keyring;
+mod opening;
 mod reply;
 mod request;
 mod sigv4;
 mod text;
+mod uploading;
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use http_body_util::{BodyExt as _, Limited};
-use hyper::body::Incoming;
+use http_body_util::BodyExt as _;
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
 use tokio::net::TcpListener;
 
-use crate::catalog::{Catalog, Store};
-use crate::entry::MOST_INLINE;
+use crate::catalog::{Catalog, Filling, Store};
+use crate::multipart::Uploads;
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
-use crate::s3::reply::Reply;
-use crate::s3::request::Asked;
+use crate::s3::opening::Opening;
+use crate::s3::reply::{Carried, Reply};
+use crate::s3::request::{Asked, At, Read};
 use crate::s3::sigv4::Signed;
+use crate::s3::uploading::{MOST_COMPLETION, Uploading, completion};
 
-/// The most bytes a request's body may hold as it is sent: a body the
-/// catalog keeps, and room for the chunks it may come in.
-const MOST_SENT: usize = MOST_INLINE.saturating_mul(2).saturating_add(64 << 10);
+/// The most bytes the body of a request that puts no object may hold as
+/// it is sent; an object's body is taken as it comes, up to
+/// [`MOST_BODY`](crate::MOST_BODY).
+const MOST_ASIDE: usize = 64 << 10;
 
 /// How long the entry point pauses after it fails to accept a connection.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
@@ -111,22 +120,18 @@ pub async fn serve<G: Gate>(listener: TcpListener, gate: Arc<G>) {
 /// The response to `request`.
 async fn answer<G: Gate>(gate: &G, request: Request<Incoming>) -> Reply {
     let (parts, body) = request.into_parts();
-    let Ok(body) = Limited::new(body, MOST_SENT).collect().await else {
-        return reply::fault(&Fault::EntityTooLarge);
-    };
-    let sent = body.to_bytes().to_vec();
-    match respond(gate, &parts, sent).await {
+    match respond(gate, &parts, body).await {
         Ok(reply) => reply,
         Err(fault) => reply::fault(&fault),
     }
 }
 
-/// The response to a request of `parts` with the body `sent`, once its
+/// The response to a request of `parts` with the body `body`, once its
 /// signature checks out.
 async fn respond<G: Gate>(
     gate: &G,
     parts: &hyper::http::request::Parts,
-    sent: Vec<u8>,
+    body: Incoming,
 ) -> Result<Reply, Fault> {
     let signed = Signed::of(&parts.headers)?;
     let access = gate
@@ -134,20 +139,90 @@ async fn respond<G: Gate>(
         .await
         .ok_or(Fault::InvalidAccessKeyId)?;
     let request = (&parts.method, &parts.uri, &parts.headers);
-    let body = signed
-        .check(&access.secret, request, gate.now())?
-        .body(sent)?;
-    let asked = Asked::new(&parts.method, &parts.uri, &parts.headers, body)?;
+    let opening = signed.check(&access.secret, request, gate.now())?.opening();
+    let asked = Asked::new(&parts.method, &parts.uri, &parts.headers)?;
     let catalog = Catalog::new(gate.store(access.namespace));
-    run(&catalog, asked, gate.now()).await
+    run(&catalog, asked, Sent::new(body, opening), gate.now()).await
 }
 
-/// Runs `asked` on `catalog`, at `now`.
-async fn run<S: Store>(
+/// The body of a request as it arrives, and how to open it.
+struct Sent<B> {
+    body: B,
+    /// How to open it, until it ended.
+    opening: Option<Opening>,
+}
+
+impl<B: Body<Data = Bytes> + Unpin> Sent<B> {
+    /// The body `body`, opened as `opening` says.
+    const fn new(body: B, opening: Opening) -> Self {
+        Self {
+            body,
+            opening: Some(opening),
+        }
+    }
+
+    /// The next bytes of the body, opened, or `None` once it ended whole.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, Fault> {
+        while let Some(opening) = self.opening.as_mut() {
+            let data = match self.body.frame().await {
+                Some(Ok(frame)) => frame.into_data().unwrap_or_default(),
+                Some(Err(_)) => return Err(Fault::IncompleteBody),
+                None => break,
+            };
+            if !data.is_empty() {
+                return opening.take(&data).map(Some);
+            }
+        }
+        self.opening.take().map_or(Ok(()), Opening::finish)?;
+        Ok(None)
+    }
+
+    /// Takes the rest of the body, which only its checks need: at most
+    /// [`MOST_ASIDE`] bytes.
+    async fn drain(&mut self) -> Result<(), Fault> {
+        let _aside = self.gather(MOST_ASIDE).await?;
+        Ok(())
+    }
+
+    /// The rest of the body, of at most `most` bytes.
+    async fn gather(&mut self, most: usize) -> Result<Vec<u8>, Fault> {
+        let mut gathered = Vec::new();
+        while let Some(bytes) = self.next().await? {
+            if gathered.len().saturating_add(bytes.len()) > most {
+                return Err(Fault::EntityTooLarge);
+            }
+            gathered.extend_from_slice(&bytes);
+        }
+        Ok(gathered)
+    }
+
+    /// Fills `filling` with the rest of the body, as it comes.
+    async fn pour<S: Store>(
+        &mut self,
+        catalog: &Catalog<S>,
+        filling: &mut Filling,
+    ) -> Result<(), Fault> {
+        while let Some(bytes) = self.next().await? {
+            catalog.fill(filling, &bytes).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs `asked` on `catalog`, at `now`, with the body `sent`.
+async fn run<S: Store, B: Body<Data = Bytes> + Unpin>(
     catalog: &Catalog<S>,
     asked: Asked,
+    mut sent: Sent<B>,
     now: SystemTime,
 ) -> Result<Reply, Fault> {
+    let taken = matches!(
+        asked,
+        Asked::PutObject(..) | Asked::Upload(_, Uploading::Part(..) | Uploading::Complete(..))
+    );
+    if !taken {
+        sent.drain().await?;
+    }
     Ok(match asked {
         Asked::ListBuckets => reply::buckets(&catalog.buckets().await?),
         Asked::CreateBucket(bucket) => {
@@ -166,17 +241,65 @@ async fn run<S: Store>(
             reply::listed(&bucket, &shown, &catalog.list(&bucket, listing).await?)
         }
         Asked::PutObject((bucket, key), upload, when) => {
-            reply::put(&catalog.put((&bucket, &key), upload, when, now).await?)
+            let mut filling = catalog.filling((&bucket, &key)).await?;
+            sent.pour(catalog, &mut filling).await?;
+            reply::put(catalog.finish(filling, upload, when, now).await?.etag())
         }
         Asked::CopyObject((from_bucket, from_key), (to_bucket, to_key)) => {
             let from = (&from_bucket, &from_key);
             reply::copied(&catalog.copy(from, (&to_bucket, &to_key), now).await?)
         }
         Asked::GetObject((bucket, key), read, range) => {
-            reply::object(&catalog.get(&bucket, &key).await?, read, range)?
+            let entry = catalog.get(&bucket, &key).await?;
+            let within = range
+                .map(|range| range.of(entry.size()).ok_or(Fault::InvalidRange))
+                .transpose()?;
+            let part = match read {
+                Read::Get => {
+                    let (start, end) = within.unwrap_or_else(|| (0, entry.size()));
+                    let at = (&bucket, &key);
+                    Carried::Bytes(catalog.read(at, &entry, start..end).await?)
+                }
+                Read::Head => Carried::Nothing,
+            };
+            reply::object(&entry, part, within)
         }
         Asked::DeleteObject((bucket, key)) => {
             catalog.delete(&bucket, &key).await?;
+            reply::empty(StatusCode::NO_CONTENT)
+        }
+        Asked::Upload(at, uploading) => upload(catalog, (at, uploading), sent, now).await?,
+    })
+}
+
+/// Runs `uploading`, of an upload in parts to `at`, on `catalog`, at
+/// `now`, with the body `sent`.
+async fn upload<S: Store, B: Body<Data = Bytes> + Unpin>(
+    catalog: &Catalog<S>,
+    ((bucket, key), uploading): (At, Uploading),
+    mut sent: Sent<B>,
+    now: SystemTime,
+) -> Result<Reply, Fault> {
+    let uploads = Uploads::of(catalog);
+    Ok(match uploading {
+        Uploading::Begin(upload) => {
+            let id = uploads.begin((&bucket, &key), upload, now).await?;
+            reply::begun(&bucket, &key, id)
+        }
+        Uploading::Part(id, number) => {
+            let mut filling = uploads.part((&bucket, &key, id), number).await?;
+            sent.pour(catalog, &mut filling).await?;
+            reply::put(uploads.finish_part(filling, (id, number), now).await?)
+        }
+        Uploading::Complete(id, when) => {
+            let listed = completion(&sent.gather(MOST_COMPLETION).await?)?;
+            let entry = uploads
+                .complete((&bucket, &key, id), &listed, when, now)
+                .await?;
+            reply::completed(&bucket, &key, &entry)
+        }
+        Uploading::Abort(id) => {
+            uploads.abort((&bucket, &key, id)).await?;
             reply::empty(StatusCode::NO_CONTENT)
         }
     })

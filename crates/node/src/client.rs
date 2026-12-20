@@ -291,6 +291,35 @@ impl Drop for Buckets {
     }
 }
 
+/// The chunks a node keeps beside its replicas, in its directory.
+#[derive(Debug)]
+pub struct Chunks(oleaph_objects::Depot);
+
+impl Chunks {
+    /// The chunks kept under `dir`.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot make `dir`.
+    pub fn open(dir: &std::path::Path) -> std::io::Result<Self> {
+        oleaph_objects::Depot::open(dir).map(Self)
+    }
+}
+
+impl oleaph_net::Holding for Chunks {
+    fn hold(&self, namespace: NamespaceId, chunk: &oleaph_client::Chunk) -> std::io::Result<()> {
+        self.0.hold(namespace, chunk)
+    }
+
+    fn chunk(
+        &self,
+        namespace: NamespaceId,
+        name: oleaph_client::ChunkName,
+    ) -> std::io::Result<Option<oleaph_client::Chunk>> {
+        self.0.chunk(namespace, name)
+    }
+}
+
 /// The namespaces a node's client reaches, opened by the access keys of
 /// a keyring.
 struct Keyholder {

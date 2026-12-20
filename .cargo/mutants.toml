@@ -241,6 +241,24 @@ exclude_re = [
     # its component waiting for it: the tests that call one hang until
     # they time out, which is a timeout, not a failure.
     "replace Components::done with \\(\\)",
+    # An aws-chunked step that says it used no byte, or one while no
+    # input is left, never runs out of input: a timeout, not a failure.
+    "replace Unchunking::(step|line|crlf|keep) -> Result<Option<usize>, Fault> with Ok\\(Some\\([01]\\)\\)",
+    "replace Unchunking::data -> Option<usize> with Some\\([01]\\)",
+    # The default holders of a shard serve only shards that hold no
+    # chunks: the client that holds them names its own from the registry.
+    "replace Shards::holders -> Option<BTreeSet<NodeId>> with ",
+    # A body that yields empty pieces forever never ends: a timeout, not
+    # a failure.
+    "replace Sent<B>::next -> Result<Option<Vec<u8>>, Fault> with Ok\\(Some\\(vec!\\[\\]\\)\\)",
+    # A part that lies outside the range read, or only touches it,
+    # gives an empty slice of itself: reading it anyway costs its entry,
+    # never other bytes.
+    "replace && with \\|\\| in Catalog<S>::read_parts",
+    "replace < with <= in Catalog<S>::read_parts",
+    # Copying a body in parts on past its end reads nothing and never
+    # moves on: a timeout, not a failure.
+    "replace < with <= in Catalog<S>::refill",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

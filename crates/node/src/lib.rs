@@ -826,6 +826,9 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
+    server.hold_with(Arc::new(client::Chunks::open(
+        &settings.dir().join("chunks"),
+    )?));
     let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
     let http = http(settings, me.clone(), &server).await?;
     let s3 = s3(settings, me.clone(), &server).await?;

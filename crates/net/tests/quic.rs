@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call as ClientCall, Client, Collected, Collector, Coordinator, Hit, Reach as _, Reply,
-    Request as ClientRequest, Search, Transacted,
+    Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator, Direct,
+    Error as ClientError, Hit, Reach as _, Reply, Request as ClientRequest, Search, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
 use oleaph_net::{
-    Endpoint, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
+    Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
 };
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
@@ -679,6 +679,139 @@ async fn a_node_searches_with_what_it_was_given(client: &Quic, nodes: &BTreeMap<
     );
 }
 
+/// What nodes serve beside their replicas of the shards: searches and
+/// chunks.
+async fn beside_the_shards(
+    client: &Quic,
+    routed: &Client<Quic, Wall>,
+    nodes: &BTreeMap<u64, Node>,
+) {
+    a_node_searches_with_what_it_was_given(client, nodes).await;
+    nodes_keep_chunks_once_given_a_place(routed, nodes).await;
+}
+
+/// Chunks kept in memory, by namespace and name.
+#[derive(Debug, Default)]
+struct Kept(std::sync::Mutex<BTreeMap<(NamespaceId, ChunkName), Chunk>>);
+
+impl oleaph_net::Holding for Kept {
+    fn hold(&self, namespace: NamespaceId, chunk: &Chunk) -> std::io::Result<()> {
+        let mut kept = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))?;
+        drop(kept.insert((namespace, chunk.name()), chunk.clone()));
+        drop(kept);
+        Ok(())
+    }
+
+    fn chunk(&self, namespace: NamespaceId, name: ChunkName) -> std::io::Result<Option<Chunk>> {
+        let kept = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))?;
+        Ok(kept.get(&(namespace, name)).cloned())
+    }
+}
+
+/// A client hands a chunk to the replicas of the shard that holds a key,
+/// and it is held once a majority of them keep it; it fetches it back
+/// from any that does.
+async fn nodes_keep_chunks_once_given_a_place(
+    routed: &Client<Quic, Wall>,
+    nodes: &BTreeMap<u64, Node>,
+) {
+    // The client learns where the shard's replicas are once they report.
+    for node in nodes.values() {
+        let meta = node.store.opened(ShardId::META).await;
+        let reported = Meta::new(&meta, &node.quic)
+            .report(&Placement::of(&node.replica()))
+            .await;
+        assert!(reported.is_ok(), "reported: {reported:?}");
+    }
+    assert!(routed.learn().await, "learned the replicas");
+    let direct = Direct::new(routed);
+    let chunk = Chunk::new(vec![7; 3000]).unwrap();
+    assert_eq!(
+        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        Err(ClientError::Unheld { held: 0, needed: 2 }),
+        "no node keeps chunks yet"
+    );
+    let first = Arc::new(Kept::default());
+    let keeps = Arc::clone(&first);
+    nodes[&1].server.hold_with(keeps);
+    assert_eq!(
+        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        Err(ClientError::Unheld { held: 1, needed: 2 }),
+        "one of three"
+    );
+    nodes[&2].server.hold_with(Arc::new(Kept::default()));
+    assert_eq!(
+        direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
+        Ok(chunk.name()),
+        "two of three"
+    );
+    assert_eq!(
+        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        Ok(Some(chunk.clone())),
+        "fetched back"
+    );
+    assert_eq!(
+        direct
+            .chunk(NamespaceId::DEFAULT, b"k", ChunkName::of(b"never held"))
+            .await,
+        Ok(None),
+        "one never held"
+    );
+    assert!(
+        first
+            .0
+            .lock()
+            .unwrap()
+            .contains_key(&(NamespaceId::DEFAULT, chunk.name())),
+        "kept under the shard's namespace"
+    );
+    // A replica that lost what it held is handed it again once a read
+    // finds it lacking.
+    first.0.lock().unwrap().clear();
+    assert_eq!(
+        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        Ok(Some(chunk.clone())),
+        "fetched from another"
+    );
+    assert_eq!(
+        first
+            .chunk(NamespaceId::DEFAULT, chunk.name())
+            .ok()
+            .flatten(),
+        Some(chunk.clone()),
+        "held again"
+    );
+    // One that answers other bytes under the name is passed over, and
+    // handed the right ones.
+    let other = Chunk::new(vec![9; 10]).unwrap();
+    drop(
+        first
+            .0
+            .lock()
+            .unwrap()
+            .insert((NamespaceId::DEFAULT, chunk.name()), other),
+    );
+    assert_eq!(
+        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        Ok(Some(chunk.clone())),
+        "the bytes of the name"
+    );
+    assert_eq!(
+        first
+            .chunk(NamespaceId::DEFAULT, chunk.name())
+            .ok()
+            .flatten(),
+        Some(chunk),
+        "set right"
+    );
+}
+
 async fn client_requests() {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
@@ -764,9 +897,9 @@ async fn client_requests() {
         "no replica"
     );
 
+    beside_the_shards(&client, &routed, &nodes).await;
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
-    a_node_searches_with_what_it_was_given(&client, &nodes).await;
 
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);

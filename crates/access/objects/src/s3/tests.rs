@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,9 +20,12 @@ use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
 use super::text::{aws_encode, base64_decode, base64_encode, http_date, iso8601, percent_decode};
+use super::uploading::{Uploading, completion};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
+use oleaph_client::{Chunk, ChunkName};
+
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
-use crate::entry::Moment;
+use crate::entry::{ETag, Moment, Upload};
 
 /// Keys in memory, as a namespace would hold them.
 #[derive(Debug, Default)]
@@ -60,6 +64,24 @@ impl Store for Memory {
         drop(held);
         Ok(())
     }
+
+    /// Kept beside the keys, past every key of the catalog.
+    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
+        let _earlier = held.insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
+        drop(held);
+        Ok(())
+    }
+
+    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
+        Ok(held.get(&chunk_key(name)).cloned().and_then(Chunk::new))
+    }
+}
+
+/// Where [`Memory`] keeps the chunk named `name`.
+fn chunk_key(name: ChunkName) -> Vec<u8> {
+    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
 }
 
 fn moment(seconds: u64) -> SystemTime {
@@ -83,13 +105,8 @@ fn uri(text: &str) -> Uri {
 }
 
 /// What `request` (`method`, `target`, `headers`, `body`) asks.
-fn asked(
-    method: &Method,
-    target: &str,
-    pairs: &[(&str, &str)],
-    body: &[u8],
-) -> Result<Asked, Fault> {
-    Asked::new(method, &uri(target), &headers(pairs), body.to_vec())
+fn asked(method: &Method, target: &str, pairs: &[(&str, &str)]) -> Result<Asked, Fault> {
+    Asked::new(method, &uri(target), &headers(pairs))
 }
 
 /// What a request was answered: its status, headers and body as text.
@@ -97,9 +114,19 @@ struct Answer {
     status: StatusCode,
     headers: HeaderMap,
     text: String,
+    bytes: Vec<u8>,
 }
 
 impl Answer {
+    fn of(parts: hyper::http::response::Parts, bytes: &[u8]) -> Self {
+        Self {
+            status: parts.status,
+            headers: parts.headers,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
@@ -118,8 +145,14 @@ async fn ran(
     body: &[u8],
 ) -> Answer {
     let now = moment(1_800_000_000);
-    let reply = match asked(&method, target, pairs, body) {
-        Ok(asked) => super::run(catalog, asked, now).await,
+    let reply = match asked(&method, target, pairs) {
+        Ok(asked) => {
+            let sent = super::Sent::new(
+                Full::new(Bytes::copy_from_slice(body)),
+                Payload::Unsigned.opening(),
+            );
+            super::run(catalog, asked, sent, now).await
+        }
         Err(fault) => Err(fault),
     };
     let (parts, sent) = reply
@@ -130,11 +163,7 @@ async fn ran(
         .await
         .map(Collected::to_bytes)
         .unwrap_or_default();
-    Answer {
-        status: parts.status,
-        headers: parts.headers,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
+    Answer::of(parts, &bytes)
 }
 
 /// The example of AWS's documentation: `GET /test.txt` of
@@ -299,19 +328,54 @@ fn a_request_without_a_signature_is_denied() {
 #[test]
 fn a_body_is_what_its_payload_says() {
     let hashed = Payload::Hashed(Sha256::digest(b"abc").to_vec());
-    assert_eq!(hashed.body(b"abc".to_vec()), Ok(b"abc".to_vec()));
-    assert_eq!(hashed.body(b"abd".to_vec()), Err(Fault::ContentMismatch));
-    assert_eq!(Payload::Unsigned.body(b"abd".to_vec()), Ok(b"abd".to_vec()));
+    assert_eq!(hashed.body(b"abc"), Ok(b"abc".to_vec()));
+    assert_eq!(hashed.body(b"abd"), Err(Fault::ContentMismatch));
+    assert_eq!(Payload::Unsigned.body(b"abd"), Ok(b"abd".to_vec()));
     let chunked = b"5\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
     assert_eq!(
-        Payload::UnsignedChunks.body(chunked.to_vec()),
+        Payload::UnsignedChunks.body(chunked),
         Ok(b"hello world".to_vec())
     );
     let cut = b"5\r\nhel";
     assert_eq!(
-        Payload::UnsignedChunks.body(cut.to_vec()),
+        Payload::UnsignedChunks.body(cut),
         Err(Fault::InvalidArgument)
     );
+}
+
+#[test]
+fn a_chunked_body_opens_however_it_is_cut() {
+    let chunked = b"5;chunk-signature=x\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
+    for cut in 1..=chunked.len() {
+        let mut opening = Payload::UnsignedChunks.opening();
+        let mut body = Vec::new();
+        for piece in chunked.chunks(cut) {
+            body.extend(opening.take(piece).unwrap());
+        }
+        opening.finish().unwrap();
+        assert_eq!(body, b"hello world", "in pieces of {cut}");
+    }
+    let unended = b"5\r\nhelloXY0\r\n\r\n";
+    assert_eq!(
+        Payload::UnsignedChunks.body(unended),
+        Err(Fault::InvalidArgument),
+        "no line end"
+    );
+    let mut kept = Payload::UnsignedChunks.opening();
+    let longest = [b"1;".as_slice(), &[b'x'; 4094]].concat();
+    assert_eq!(kept.take(&longest), Ok(Vec::new()), "the longest line");
+    assert_eq!(kept.take(b"\r\nZ\r\n0\r\n\r\n"), Ok(b"Z".to_vec()));
+    assert_eq!(kept.finish(), Ok(()), "the longest line, ended");
+    let mut opening = Payload::UnsignedChunks.opening();
+    assert_eq!(
+        opening.take(&[b'1'; 4097]),
+        Err(Fault::InvalidArgument),
+        "a line too long"
+    );
+    let mut hashed = Payload::Hashed(Sha256::digest(b"abc").to_vec()).opening();
+    assert_eq!(hashed.take(b"ab"), Ok(b"ab".to_vec()));
+    assert_eq!(hashed.take(b"c"), Ok(b"c".to_vec()));
+    assert_eq!(hashed.finish(), Ok(()), "hashed as it came");
 }
 
 #[test]
@@ -334,50 +398,42 @@ fn moments_are_written_as_s3_writes_them() {
 
 #[test]
 fn a_request_is_read_as_the_operation_it_asks() {
-    assert_eq!(asked(&Method::GET, "/", &[], b""), Ok(Asked::ListBuckets));
+    assert_eq!(asked(&Method::GET, "/", &[]), Ok(Asked::ListBuckets));
+    assert_eq!(asked(&Method::PUT, "/", &[]), Err(Fault::MethodNotAllowed));
     assert_eq!(
-        asked(&Method::PUT, "/", &[], b""),
-        Err(Fault::MethodNotAllowed)
-    );
-    assert_eq!(
-        asked(&Method::PUT, "/Bad_Name", &[], b""),
+        asked(&Method::PUT, "/Bad_Name", &[]),
         Err(Fault::InvalidBucketName)
     );
     assert!(matches!(
-        asked(&Method::GET, "/notes/a%20b.txt", &[("range", "bytes=-3")], b""),
+        asked(&Method::GET, "/notes/a%20b.txt", &[("range", "bytes=-3")]),
         Ok(Asked::GetObject((_, key), Read::Get, Some(Range::Last(3)))) if key.as_str() == "a b.txt"
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[("x-amz-copy-source", "/other/a%2Fb")], b""),
+        asked(&Method::PUT, "/notes/b", &[("x-amz-copy-source", "/other/a%2Fb")]),
         Ok(Asked::CopyObject((from, key), _)) if from.to_string() == "other" && key.as_str() == "a/b"
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[("if-none-match", "*")], b""),
+        asked(&Method::PUT, "/notes/b", &[("if-none-match", "*")]),
         Ok(Asked::PutObject(_, _, When::Absent))
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[], b""),
+        asked(&Method::PUT, "/notes/b", &[]),
         Ok(Asked::PutObject(_, _, When::Always))
     ));
     assert_eq!(
-        asked(
-            &Method::PUT,
-            "/notes/b",
-            &[("if-none-match", "\"5eb6\"")],
-            b""
-        ),
+        asked(&Method::PUT, "/notes/b", &[("if-none-match", "\"5eb6\"")]),
         Err(Fault::NotImplemented)
     );
     assert_eq!(
-        asked(&Method::GET, "/notes?versions", &[], b""),
+        asked(&Method::GET, "/notes?versions", &[]),
         Err(Fault::NotImplemented)
     );
     assert!(matches!(
-        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")], b""),
+        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")]),
         Ok(Asked::GetObject(_, Read::Get, Some(Range::Within(5, 5))))
     ));
     assert_eq!(
-        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")], b""),
+        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")]),
         Err(Fault::InvalidRange)
     );
 }
@@ -595,7 +651,7 @@ async fn a_listing_starts_after_a_key_under_a_prefix() {
 async fn a_put_too_long_or_over_an_object_is_refused() {
     let catalog = Catalog::new(Memory::default());
     let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
-    let long = vec![0; crate::MOST_INLINE + 1];
+    let long = vec![0; crate::MOST_BODY + 1];
     let large = ran(&catalog, (Method::PUT, "/notes/a"), &[], &long).await;
     assert_eq!(large.status, StatusCode::BAD_REQUEST);
     assert!(large.says("EntityTooLarge"), "{}", large.text);
@@ -636,6 +692,14 @@ impl Store for &Memory {
 
     async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
         (**self).delete(key).await
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        (**self).hold(key, chunk).await
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        (**self).chunk(key, name).await
     }
 }
 
@@ -718,11 +782,7 @@ async fn sent(address: SocketAddr, request: hyper::Request<Full<Bytes>>) -> Answ
         .await
         .map(Collected::to_bytes)
         .unwrap_or_default();
-    Answer {
-        status: parts.status,
-        headers: parts.headers,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
+    Answer::of(parts, &bytes)
 }
 
 #[tokio::test]
@@ -798,13 +858,18 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
         "{}",
         checked.text
     );
-    let long = vec![0; super::MOST_SENT + 1];
-    let large = sent(
+    // An object's body is taken as it comes, a chunk at a time.
+    let long: Vec<u8> = (0..oleaph_client::MOST_CHUNK * 2 + 7)
+        .map(|at| u8::try_from(at % 253).unwrap_or(0))
+        .collect();
+    let put_long = sent(
         address,
-        signed((Method::PUT, "/notes/c.txt"), SECRET, &long),
+        signed((Method::PUT, "/notes/c.bin"), SECRET, &long),
     )
     .await;
-    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
+    assert_eq!(put_long.status, StatusCode::OK, "{}", put_long.text);
+    let got_long = sent(address, signed((Method::GET, "/notes/c.bin"), SECRET, b"")).await;
+    assert_eq!(got_long.bytes, long, "read back whole");
     let gone = sent(
         address,
         signed((Method::DELETE, "/notes/a.txt"), SECRET, b""),
@@ -845,5 +910,259 @@ fn a_keyring_reads_a_key_on_each_line() {
     assert_eq!(
         "A notes 0123456789abcdef\nA logs 0123456789abcdef".parse::<Keyring>(),
         Err(Unreadable::Twice(2))
+    );
+}
+
+#[tokio::test]
+async fn a_body_beside_the_request_is_taken_up_to_a_bound() {
+    let catalog = Catalog::new(Memory::default());
+    let short = b"<CreateBucketConfiguration/>";
+    let made = ran(&catalog, (Method::PUT, "/short"), &[], short).await;
+    assert_eq!(made.status, StatusCode::OK, "a short body: {}", made.text);
+    let mut configured = short.to_vec();
+    configured.resize(super::MOST_ASIDE, b' ');
+    let beside = ran(&catalog, (Method::PUT, "/other"), &[], &configured).await;
+    assert_eq!(
+        beside.status,
+        StatusCode::OK,
+        "the longest: {}",
+        beside.text
+    );
+    let aside = vec![0; super::MOST_ASIDE + 1];
+    let large = ran(&catalog, (Method::PUT, "/another"), &[], &aside).await;
+    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
+}
+
+#[tokio::test]
+async fn a_body_past_the_entry_is_read_back_from_its_chunks() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let body: Vec<u8> = (0..crate::MOST_INLINE + 3)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let put = ran(&catalog, (Method::PUT, "/notes/long"), &[], &body).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.text);
+    let got = ran(&catalog, (Method::GET, "/notes/long"), &[], b"").await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.bytes, body, "whole");
+    let tail = ran(
+        &catalog,
+        (Method::GET, "/notes/long"),
+        &[("range", "bytes=-3")],
+        b"",
+    )
+    .await;
+    assert_eq!(tail.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        tail.bytes,
+        body.get(crate::MOST_INLINE..).unwrap_or_default(),
+        "its tail"
+    );
+    let head = ran(&catalog, (Method::HEAD, "/notes/long"), &[], b"").await;
+    assert_eq!(
+        head.header("content-length"),
+        Some(body.len().to_string().as_str()),
+        "the length, without the body"
+    );
+    assert!(head.bytes.is_empty(), "no body");
+}
+
+/// The text between `<name>` and `</name>` in `text`.
+fn element<'a>(text: &'a str, name: &str) -> &'a str {
+    text.split_once(&format!("<{name}>"))
+        .and_then(|(_, after)| after.split_once(&format!("</{name}>")))
+        .map_or("", |(inner, _)| inner)
+}
+
+#[test]
+fn a_request_about_an_upload_in_parts_is_told_by_its_query() {
+    let id = "00112233445566778899aabbccddeeff";
+    assert!(matches!(
+        asked(&Method::POST, "/notes/v?uploads", &[("content-type", "video/mp4")]),
+        Ok(Asked::Upload(_, Uploading::Begin(upload))) if upload == Upload::of(Vec::new()).typed("video/mp4")
+    ));
+    assert!(matches!(
+        asked(&Method::PUT, &format!("/notes/v?partNumber=7&uploadId={id}"), &[]),
+        Ok(Asked::Upload(_, Uploading::Part(found, number))) if found.to_string() == id && number.get() == 7
+    ));
+    assert!(matches!(
+        asked(
+            &Method::POST,
+            &format!("/notes/v?uploadId={id}"),
+            &[("if-none-match", "*")]
+        ),
+        Ok(Asked::Upload(_, Uploading::Complete(_, When::Absent)))
+    ));
+    assert!(matches!(
+        asked(&Method::DELETE, &format!("/notes/v?uploadId={id}"), &[]),
+        Ok(Asked::Upload(_, Uploading::Abort(_)))
+    ));
+    assert_eq!(
+        asked(&Method::DELETE, "/notes/v?uploadId=nope", &[]),
+        Err(Fault::Refused(Refused::NoSuchUpload)),
+        "an id never given"
+    );
+    for number in ["0", "10001", "x"] {
+        assert_eq!(
+            asked(
+                &Method::PUT,
+                &format!("/notes/v?partNumber={number}&uploadId={id}"),
+                &[]
+            ),
+            Err(Fault::InvalidArgument),
+            "{number}"
+        );
+    }
+    let copy = [("x-amz-copy-source", "/notes/w")];
+    for (method, target, pairs) in [
+        (Method::GET, format!("/notes/v?uploadId={id}"), &[][..]),
+        (Method::GET, "/notes/v?partNumber=1".to_owned(), &[][..]),
+        (
+            Method::PUT,
+            format!("/notes/v?partNumber=1&uploadId={id}"),
+            &copy[..],
+        ),
+    ] {
+        assert_eq!(
+            asked(&method, &target, pairs),
+            Err(Fault::NotImplemented),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        asked(&Method::PUT, "/notes/v?uploads", &[]),
+        Err(Fault::MethodNotAllowed)
+    );
+}
+
+#[test]
+fn a_completion_lists_its_parts_with_their_tags() {
+    let tag = ETag::of(b"part");
+    let quoted = tag.to_string();
+    let bare = quoted.trim_matches('"');
+    let document = format!(
+        "<?xml version=\"1.0\"?><CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+         <Part><ETag>{quoted}</ETag><PartNumber>1</PartNumber></Part>\
+         <Part><PartNumber> 3 </PartNumber><ChecksumCRC32>AAAAAA==</ChecksumCRC32><ETag>&quot;{bare}&quot;</ETag></Part>\
+         <Part><ETag>{bare}</ETag><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>"
+    );
+    let number = |n: u16| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
+    assert_eq!(
+        completion(document.as_bytes()),
+        Ok(vec![(number(1), tag), (number(3), tag), (number(2), tag)]),
+        "as listed"
+    );
+    assert_eq!(ETag::read(&quoted), Some(tag));
+    let whole = ETag::of_parts(&[tag, tag]).unwrap_or(tag);
+    assert_eq!(
+        ETag::read(&whole.to_string()),
+        Some(whole),
+        "with its count"
+    );
+    for broken in [
+        "<CompleteMultipartUpload></CompleteMultipartUpload>",
+        "<Other><Part><ETag>x</ETag><PartNumber>1</PartNumber></Part></Other>",
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+        "<CompleteMultipartUpload><Part><ETag>x</ETag><PartNumber>0</PartNumber></Part></CompleteMultipartUpload>",
+        "<CompleteMultipartUpload><Part><ETag>x</ETag>",
+    ] {
+        assert_eq!(
+            completion(broken.as_bytes()),
+            Err(Fault::MalformedXml),
+            "{broken}"
+        );
+    }
+    let short = "<CompleteMultipartUpload><Part><ETag>\"abc\"</ETag><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>";
+    assert_eq!(
+        completion(short.as_bytes()),
+        Err(Fault::Refused(Refused::InvalidPart)),
+        "a tag no part has"
+    );
+}
+
+#[tokio::test]
+async fn an_object_is_put_in_parts_and_completed_or_aborted() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let typed = [("content-type", "video/mp4")];
+    let begun = ran(
+        &catalog,
+        (Method::POST, "/notes/v.mp4?uploads"),
+        &typed,
+        b"",
+    )
+    .await;
+    assert_eq!(begun.status, StatusCode::OK, "{}", begun.text);
+    assert_eq!(element(&begun.text, "Key"), "v.mp4");
+    let id = element(&begun.text, "UploadId").to_owned();
+    let first: Vec<u8> = (0..crate::LEAST_PART)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let mut tags = Vec::new();
+    for (number, body) in [(1, first.as_slice()), (2, b"the end".as_slice())] {
+        let target = format!("/notes/v.mp4?partNumber={number}&uploadId={id}");
+        let part = ran(&catalog, (Method::PUT, &target), &[], body).await;
+        assert_eq!(part.status, StatusCode::OK, "{}", part.text);
+        tags.push(part.header("etag").unwrap_or_default().to_owned());
+    }
+    assert_eq!(
+        tags.last().map(String::as_str),
+        Some(ETag::of(b"the end").to_string().as_str())
+    );
+    let listed = tags
+        .iter()
+        .zip(1..)
+        .fold(String::new(), |mut listed, (tag, number)| {
+            let _written = write!(
+                listed,
+                "<Part><PartNumber>{number}</PartNumber><ETag>{tag}</ETag></Part>"
+            );
+            listed
+        });
+    let document = format!("<CompleteMultipartUpload>{listed}</CompleteMultipartUpload>");
+    let target = format!("/notes/v.mp4?uploadId={id}");
+    let done = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    assert!(
+        element(&done.text, "ETag").ends_with("-2&quot;"),
+        "{}",
+        done.text
+    );
+    let got = ran(&catalog, (Method::GET, "/notes/v.mp4"), &[], b"").await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.bytes, [first.as_slice(), b"the end"].concat());
+    assert_eq!(got.header("content-type"), Some("video/mp4"));
+    let again = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    assert!(again.says("<Code>NoSuchUpload</Code>"), "{}", again.text);
+}
+
+#[tokio::test]
+async fn an_upload_is_aborted_or_refused_parts_too_small() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let other = ran(&catalog, (Method::POST, "/notes/w?uploads"), &[], b"").await;
+    let other = format!("/notes/w?uploadId={}", element(&other.text, "UploadId"));
+    let aborted = ran(&catalog, (Method::DELETE, &other), &[], b"").await;
+    assert_eq!(aborted.status, StatusCode::NO_CONTENT);
+    let gone = ran(&catalog, (Method::DELETE, &other), &[], b"").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    let small = ran(&catalog, (Method::POST, "/notes/x?uploads"), &[], b"").await;
+    let small = element(&small.text, "UploadId").to_owned();
+    for number in [1, 2] {
+        let target = format!("/notes/x?partNumber={number}&uploadId={small}");
+        let _part = ran(&catalog, (Method::PUT, &target), &[], b"tiny").await;
+    }
+    let tiny = ETag::of(b"tiny");
+    let document = format!(
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{tiny}</ETag></Part><Part><PartNumber>2</PartNumber><ETag>{tiny}</ETag></Part></CompleteMultipartUpload>"
+    );
+    let target = format!("/notes/x?uploadId={small}");
+    let refused = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.says("<Code>EntityTooSmall</Code>"),
+        "{}",
+        refused.text
     );
 }

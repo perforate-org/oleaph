@@ -7,7 +7,9 @@
 //! as the namespace is, crash or Byzantine, and an app's procedure can
 //! write it in the same transaction as the rest of its keys. An object's
 //! body of at most [`MOST_INLINE`] bytes lies in its entry; longer
-//! bodies lie apart, in chunks the catalog names by their hash (not yet).
+//! bodies, up to [`MOST_BODY`], lie apart, in chunks of 1 MiB that the
+//! replicas of the entry's shard hold beside it, which the entry names by
+//! their hash.
 //!
 //! ```
 //! use oleaph_objects::{BucketName, ObjectKey};
@@ -21,17 +23,24 @@
 //! ```
 
 mod catalog;
+mod depot;
 mod entry;
 mod keys;
+mod multipart;
 mod name;
 pub mod s3;
+mod upload;
 
 pub use catalog::{
-    Catalog, Failed, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store, When,
+    Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
+    When,
 };
-pub use entry::{Body, Bucket, ETag, Entry, MOST_INLINE, MOST_METADATA, Moment, Upload};
+pub use depot::Depot;
+pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};
 pub use keys::Keys;
+pub use multipart::Uploads;
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
+pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
 
 #[cfg(test)]
 mod tests;

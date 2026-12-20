@@ -25,6 +25,7 @@ bft = [
 json = ["dep:serde_json"]
 
 [dependencies]
+blake3.workspace = true
 futures-channel = { workspace = true, optional = true }
 futures-util.workspace = true
 oleaph-bft = { workspace = true, optional = true }

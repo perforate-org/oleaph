@@ -292,6 +292,8 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
+        | Call::Hold(_)
+        | Call::Chunk(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }

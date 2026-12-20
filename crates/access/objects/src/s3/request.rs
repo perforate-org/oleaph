@@ -11,6 +11,7 @@ use crate::entry::Upload;
 use crate::name::{BucketName, ObjectKey};
 use crate::s3::fault::Fault;
 use crate::s3::text::{base64_decode, percent_decode, query_pairs, xml};
+use crate::s3::uploading::{Named, Uploading, named};
 
 /// The header that names the object a `PUT` copies.
 const COPY_SOURCE: &str = "x-amz-copy-source";
@@ -75,6 +76,8 @@ pub(crate) enum Asked {
     GetObject(At, Read, Option<Range>),
     /// `DELETE /<bucket>/<key>`.
     DeleteObject(At),
+    /// A request about an upload in parts to an object.
+    Upload(At, Uploading),
 }
 
 /// What a listing echoes of its request.
@@ -114,14 +117,9 @@ impl Shown {
 }
 
 impl Asked {
-    /// What a request of `method` to `uri` with `headers` and `body`
-    /// asks.
-    pub(crate) fn new(
-        method: &Method,
-        uri: &Uri,
-        headers: &HeaderMap,
-        body: Vec<u8>,
-    ) -> Result<Self, Fault> {
+    /// What a request of `method` to `uri` with `headers` asks. An
+    /// object put is put with the body as it comes.
+    pub(crate) fn new(method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<Self, Fault> {
         let path = uri.path().strip_prefix('/').unwrap_or_default();
         let (bucket, key) = match path.split_once('/') {
             Some((bucket, key)) => (bucket, Some(key)),
@@ -145,13 +143,16 @@ impl Asked {
             .parse()
             .map_err(|_| Fault::KeyTooLong)?;
         let at = (bucket, key);
+        if let Some(uploading) = uploading(method, uri.query().unwrap_or_default(), headers)? {
+            return Ok(Self::Upload(at, uploading));
+        }
         match *method {
             Method::GET => Ok(Self::GetObject(at, Read::Get, range(headers)?)),
             Method::HEAD => Ok(Self::GetObject(at, Read::Head, range(headers)?)),
             Method::DELETE => Ok(Self::DeleteObject(at)),
             Method::PUT => match headers.get(COPY_SOURCE) {
                 Some(source) => Ok(Self::CopyObject(source_of(source.as_bytes())?, at)),
-                None => Ok(Self::PutObject(at, upload(headers, body)?, when(headers)?)),
+                None => Ok(Self::PutObject(at, upload(headers)?, when(headers)?)),
             },
             _ => Err(Fault::MethodNotAllowed),
         }
@@ -170,6 +171,32 @@ impl Asked {
             _ => Err(Fault::MethodNotAllowed),
         }
     }
+}
+
+/// What a request of `method` to an object, with `query` and `headers`,
+/// asks of an upload in parts, or `None` for a request about the object
+/// itself.
+fn uploading(
+    method: &Method,
+    query: &str,
+    headers: &HeaderMap,
+) -> Result<Option<Uploading>, Fault> {
+    Ok(Some(match (named(query)?, method.as_str()) {
+        (Named::Nothing, _) => return Ok(None),
+        (Named::Uploads, "POST") => Uploading::Begin(upload(headers)?),
+        (Named::Part(_, _), "PUT") if headers.contains_key(COPY_SOURCE) => {
+            // `UploadPartCopy`.
+            return Err(Fault::NotImplemented);
+        }
+        (Named::Part(id, number), "PUT") => Uploading::Part(id, number),
+        (Named::Upload(id), "POST") => Uploading::Complete(id, when(headers)?),
+        (Named::Upload(id), "DELETE") => Uploading::Abort(id),
+        // `ListParts`, `ListMultipartUploads` and a read of one part.
+        (Named::Upload(_) | Named::Part(..) | Named::Uploads, "GET" | "HEAD") => {
+            return Err(Fault::NotImplemented);
+        }
+        _ => return Err(Fault::MethodNotAllowed),
+    }))
 }
 
 /// The listing a query asks for, and what it echoes.
@@ -247,8 +274,8 @@ fn source_of(source: &[u8]) -> Result<At, Fault> {
 }
 
 /// What a `PUT` of an object uploads.
-fn upload(headers: &HeaderMap, body: Vec<u8>) -> Result<Upload, Fault> {
-    let mut upload = Upload::of(body);
+fn upload(headers: &HeaderMap) -> Result<Upload, Fault> {
+    let mut upload = Upload::of(Vec::new());
     if let Some(content_type) = headers.get(CONTENT_TYPE) {
         let content_type = content_type.to_str().map_err(|_| Fault::InvalidArgument)?;
         upload = upload.typed(content_type);

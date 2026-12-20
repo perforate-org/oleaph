@@ -10,7 +10,7 @@ use oleaph_client::{Reach, Reply, Request};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Message, NodeId, Peer, Refusal, Response};
-use oleaph_shard::ShardId;
+use oleaph_shard::{NamespaceId, ShardId};
 use quinn::crypto::rustls::QuicServerConfig;
 
 use crate::Inbox;
@@ -18,6 +18,7 @@ use crate::Inbox;
 use crate::bft::Replicas;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
+use crate::hold::Holding;
 use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
 use crate::route::Routing;
@@ -173,6 +174,7 @@ impl Endpoint {
             quic,
             hearing: Arc::default(),
             searching: Arc::default(),
+            holding: Arc::default(),
             judges: Arc::default(),
             routing: Arc::default(),
             #[cfg(feature = "bft")]
@@ -208,6 +210,13 @@ impl Server {
     /// Until it does, and after the first, a search finds no index here.
     pub fn search_with(&self, searching: Arc<dyn Searching>) {
         let _taken = self.serving.searching.set(searching);
+    }
+
+    /// Has `holding` keep the chunks clients hand this node. Until it
+    /// does, and after the first, this node answers that it holds no
+    /// replica to keep them beside.
+    pub fn hold_with(&self, holding: Arc<dyn Holding>) {
+        let _taken = self.serving.holding.set(holding);
     }
 
     /// Has `judges` order the passages of the judged searches clients ask
@@ -271,6 +280,8 @@ struct Serving {
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     /// What answers searches, once set.
     searching: Arc<OnceLock<Arc<dyn Searching>>>,
+    /// What keeps chunks, once set.
+    holding: Arc<OnceLock<Arc<dyn Holding>>>,
     /// What orders the passages of judged searches, once set.
     judges: Arc<OnceLock<Arc<dyn Judges>>>,
     /// What routes questions, once set.
@@ -538,6 +549,19 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
+        Request::Shard(shard, oleaph_client::Call::Hold(chunk)) => {
+            held(shard, serving, move |holding, namespace| {
+                let name = chunk.name();
+                holding.hold(namespace, &chunk).map(|()| Reply::Held(name))
+            })
+            .await
+        }
+        Request::Shard(shard, oleaph_client::Call::Chunk(name)) => {
+            held(shard, serving, move |holding, namespace| {
+                holding.chunk(namespace, name).map(Reply::Chunk)
+            })
+            .await
+        }
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
             let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
             routing(shard, serving, abstained, move |routing, replica| {
@@ -595,6 +619,40 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
         Ok(Err(Unsearched::Failed(why))) => Reply::Failed(why),
         Err(error) => Reply::Failed(format!("the search failed: {error}")),
     }
+}
+
+/// The answer to [`oleaph_client::Call::Hold`] or
+/// [`oleaph_client::Call::Chunk`] on `shard`, which `answer` gives from
+/// the chunks this node keeps of the shard's namespace, off the runtime's
+/// threads, as it reads or writes a file. A node that keeps no chunks, or
+/// holds no replica of the shard, answers [`Reply::NoReplica`].
+async fn held(
+    shard: ShardId,
+    serving: &Serving,
+    answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
+) -> Reply {
+    let (Some(namespace), Some(holding)) =
+        (namespace(shard, serving), serving.holding.get().cloned())
+    else {
+        return Reply::NoReplica;
+    };
+    match tokio::task::spawn_blocking(move || answer(holding.as_ref(), namespace)).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(error)) => Reply::Failed(format!("the chunk failed: {error}")),
+        Err(error) => Reply::Failed(format!("the chunk failed: {error}")),
+    }
+}
+
+/// The namespace of `shard`, if this node holds a replica of it.
+fn namespace(shard: ShardId, serving: &Serving) -> Option<NamespaceId> {
+    if let Some(replica) = serving.inbox.replica(shard) {
+        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).namespace());
+    }
+    #[cfg(feature = "bft")]
+    if let Some(replica) = serving.committees.get(shard) {
+        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).namespace());
+    }
+    None
 }
 
 /// The answer to [`oleaph_client::Call::Route`] or

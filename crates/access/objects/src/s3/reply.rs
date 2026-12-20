@@ -12,11 +12,12 @@ use hyper::header::{
 use hyper::{Response, StatusCode};
 
 use crate::catalog::Listed;
-use crate::entry::{Body, Bucket, Entry};
-use crate::name::BucketName;
+use crate::entry::{Bucket, ETag, Entry};
+use crate::name::{BucketName, ObjectKey};
 use crate::s3::fault::Fault;
-use crate::s3::request::{Range, Read, Shown};
+use crate::s3::request::Shown;
 use crate::s3::text::{base64_encode, http_date, iso8601, xml};
+use crate::upload::UploadId;
 
 /// The namespace S3's XML documents are in.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -117,11 +118,34 @@ pub(crate) fn listed(bucket: &BucketName, shown: &Shown, listed: &Listed) -> Rep
     document(StatusCode::OK, body)
 }
 
-/// The response to `PutObject`: its `ETag`.
-pub(crate) fn put(entry: &Entry) -> Reply {
+/// The response to `PutObject` or `UploadPart`: the `ETag` of what it
+/// put.
+pub(crate) fn put(etag: ETag) -> Reply {
     let mut reply = empty(StatusCode::OK);
-    set(&mut reply, ETAG, &entry.etag().to_string());
+    set(&mut reply, ETAG, &etag.to_string());
     reply
+}
+
+/// The response to `CreateMultipartUpload` of `key` in `bucket`: the
+/// upload's id.
+pub(crate) fn begun(bucket: &BucketName, key: &ObjectKey, id: UploadId) -> Reply {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<InitiateMultipartUploadResult xmlns=\"{XMLNS}\"><Bucket>{}</Bucket><Key>{}</Key><UploadId>{id}</UploadId></InitiateMultipartUploadResult>",
+        xml(&bucket.to_string()),
+        xml(key.as_str())
+    );
+    document(StatusCode::OK, body)
+}
+
+/// The response to `CompleteMultipartUpload` of `key` in `bucket`, whose
+/// entry is `entry`.
+pub(crate) fn completed(bucket: &BucketName, key: &ObjectKey, entry: &Entry) -> Reply {
+    let (bucket, key) = (xml(&bucket.to_string()), xml(key.as_str()));
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUploadResult xmlns=\"{XMLNS}\"><Location>/{bucket}/{key}</Location><Bucket>{bucket}</Bucket><Key>{key}</Key><ETag>{}</ETag></CompleteMultipartUploadResult>",
+        xml(&entry.etag().to_string())
+    );
+    document(StatusCode::OK, body)
 }
 
 /// The response to `CopyObject`.
@@ -134,28 +158,22 @@ pub(crate) fn copied(entry: &Entry) -> Reply {
     document(StatusCode::OK, body)
 }
 
-/// The response to `GetObject` or `HeadObject` of `entry`, of `range`
-/// of its body if asked.
-pub(crate) fn object(entry: &Entry, read: Read, range: Option<Range>) -> Result<Reply, Fault> {
-    let Body::Inline(body) = entry.body();
-    let (status, shown) = match range {
-        Some(range) => {
-            let (start, end) = range.of(entry.size()).ok_or(Fault::InvalidRange)?;
-            let start_at = usize::try_from(start).map_err(|_| Fault::InvalidRange)?;
-            let end_at = usize::try_from(end).map_err(|_| Fault::InvalidRange)?;
-            let part = body.get(start_at..end_at).ok_or(Fault::InvalidRange)?;
-            (StatusCode::PARTIAL_CONTENT, (part, Some((start, end))))
-        }
-        None => (StatusCode::OK, (body.as_slice(), None)),
+/// The response to `GetObject` or `HeadObject` of `entry`: `part`, the
+/// bytes `within` of its body if a range was asked, or all of it.
+pub(crate) fn object(entry: &Entry, part: Carried, within: Option<(u64, u64)>) -> Reply {
+    let length = within.map_or_else(|| entry.size(), |(start, end)| end.saturating_sub(start));
+    let status = if within.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
     };
-    let (part, within) = shown;
-    let mut reply = match read {
-        Read::Get => Response::new(Full::new(Bytes::copy_from_slice(part))),
-        Read::Head => Response::new(Full::new(Bytes::new())),
-    };
+    let mut reply = Response::new(Full::new(match part {
+        Carried::Bytes(bytes) => Bytes::from(bytes),
+        Carried::Nothing => Bytes::new(),
+    }));
     *reply.status_mut() = status;
     set(&mut reply, CONTENT_TYPE, entry.content_type());
-    set(&mut reply, CONTENT_LENGTH, &part.len().to_string());
+    set(&mut reply, CONTENT_LENGTH, &length.to_string());
     set(&mut reply, ETAG, &entry.etag().to_string());
     set(&mut reply, LAST_MODIFIED, &http_date(entry.created()));
     set(&mut reply, ACCEPT_RANGES, "bytes");
@@ -169,5 +187,14 @@ pub(crate) fn object(entry: &Entry, read: Read, range: Option<Range>) -> Result<
             set(&mut reply, name, value);
         }
     }
-    Ok(reply)
+    reply
+}
+
+/// What a response to a read of an object carries of its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Carried {
+    /// These bytes of it.
+    Bytes(Vec<u8>),
+    /// None: it only says what the body is.
+    Nothing,
 }

@@ -52,6 +52,12 @@ pub trait Shards: Sync {
         None
     }
 
+    /// The nodes that hold a replica of `shard`, as far as this client
+    /// knows: `None` when it does not know.
+    fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        None
+    }
+
     /// Makes `call` on the replica of `shard` on `node` alone, following
     /// no leader it names: its reply, or `None` when it did not answer in
     /// time.
@@ -249,6 +255,14 @@ pub enum Error {
     /// one.
     #[error("the script's keys lie on several shards")]
     Scattered,
+    /// Fewer replicas of the shard than it takes said they hold a chunk.
+    #[error("{held} replicas hold the chunk, and it takes {needed}")]
+    Unheld {
+        /// How many said they hold it.
+        held: usize,
+        /// How many it takes.
+        needed: usize,
+    },
 }
 
 impl Error {
@@ -269,6 +283,8 @@ impl Error {
             | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
+            | Reply::Held(_)
+            | Reply::Chunk(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

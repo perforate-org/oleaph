@@ -150,5 +150,25 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
         kept.contains("= Plan") && !kept.starts_with("error"),
         "{kept}"
     );
+    // A body longer than an entry keeps lies in chunks beside the shard,
+    // once the node has reported where its replica is.
+    let long = "typst ".repeat(4000);
+    let mut put_long = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            put_long = s3(addr, ("PUT", "/notes/long.typ"), SECRET, &long);
+            put_long.starts_with("HTTP/1.1 200 ")
+        }),
+        "{put_long}"
+    );
+    let got_long = s3(addr, ("GET", "/notes/long.typ"), SECRET, "");
+    assert!(
+        got_long.starts_with("HTTP/1.1 200 ") && got_long.ends_with(&long),
+        "{got_long:.200}"
+    );
+    assert!(
+        dir.path().join("node").join("chunks").join("0").is_dir(),
+        "kept in the node's directory"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }

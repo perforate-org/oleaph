@@ -52,6 +52,7 @@ use oleaph_storage::{
     Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Version, WriteBatch,
 };
 
+mod chunk;
 mod indexing;
 #[cfg(feature = "json")]
 pub mod json;
@@ -66,6 +67,7 @@ mod writers;
 static WRITERS: std::sync::LazyLock<writers::Writers> =
     std::sync::LazyLock::new(writers::Writers::default);
 
+pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK};
 pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
@@ -105,6 +107,8 @@ const SEARCH: u8 = 23;
 const WATCH: u8 = 24;
 const ROUTE: u8 = 25;
 const CARDS: u8 = 26;
+const HOLD: u8 = 27;
+const CHUNK: u8 = 28;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -136,6 +140,8 @@ const FOUND: u8 = 27;
 const ROUTED: u8 = 28;
 const PROCEDURES: u8 = 29;
 const JUDGED: u8 = 30;
+const HELD: u8 = 31;
+const CHUNKED: u8 = 32;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -335,6 +341,17 @@ pub enum Call {
     /// answers, outside the shard's history; a node that routes nothing
     /// answers none.
     Procedures,
+    /// Has the node keep `chunk` of the shard's namespace beside its
+    /// replica of the shard, outside the shard's history: a
+    /// [`Reply::Held`] once it holds it durably. A node that keeps no
+    /// chunks, or holds no replica of the shard, answers
+    /// [`Reply::NoReplica`].
+    Hold(Chunk),
+    /// The chunk of the shard's namespace named so, if the node keeps it
+    /// beside its replica of the shard: a [`Reply::Chunk`]. A node that
+    /// keeps no chunks, or holds no replica of the shard, answers
+    /// [`Reply::NoReplica`].
+    Chunk(ChunkName),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -460,6 +477,11 @@ pub enum Reply {
     Routed(Routed),
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
+    /// The answer to [`Call::Hold`]: the node holds the chunk so named.
+    Held(ChunkName),
+    /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
+    /// does not keep it.
+    Chunk(Option<Chunk>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -579,6 +601,8 @@ impl Call {
             | Self::Search(_)
             | Self::Route(_)
             | Self::Procedures
+            | Self::Hold(_)
+            | Self::Chunk(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -612,6 +636,8 @@ impl Call {
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
+            Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
+            Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
             Self::Propose(command) => {
                 out.push(PROPOSE);
@@ -710,6 +736,8 @@ impl Call {
             | Self::Search(_)
             | Self::Route(_)
             | Self::Procedures
+            | Self::Hold(_)
+            | Self::Chunk(_)
             | Self::Digests(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => false,
@@ -734,6 +762,8 @@ impl Call {
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
+            HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
+            CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -846,6 +876,8 @@ impl Reply {
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
+            | Self::Held(_)
+            | Self::Chunk(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
@@ -926,6 +958,11 @@ impl Reply {
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
+            Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
+            Self::Chunk(found) => {
+                out.push(CHUNKED);
+                chunk::put_found(&mut out, found.as_ref())?;
+            }
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
             Self::Vouchers(vouchers) => put_tagged(&mut out, VOUCHED, vouchers)?,
@@ -1009,6 +1046,8 @@ impl Reply {
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
+            HELD => Self::Held(ChunkName::decode(&mut reader)?),
+            CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
@@ -1374,8 +1413,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
-        // A replica keeps no index of its own: the node beside it does.
-        Call::Search(_) => Reply::NoReplica,
+        // A replica keeps no index of its own, nor chunks: the node
+        // beside it does.
+        Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),

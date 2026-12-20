@@ -71,7 +71,9 @@ impl Tally {
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)
-            | Reply::Procedures(_) => None,
+            | Reply::Procedures(_)
+            | Reply::Held(_)
+            | Reply::Chunk(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)
             | Reply::Value(_)

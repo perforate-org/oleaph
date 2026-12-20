@@ -10,6 +10,7 @@ use hyper::{Method, Uri};
 use sha2::{Digest as _, Sha256};
 
 use crate::s3::fault::Fault;
+use crate::s3::opening::{Opening, Unchunking};
 use crate::s3::text::{aws_encode, percent_decode};
 
 /// The algorithm a signature names.
@@ -37,20 +38,27 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
-    /// The body a request of this payload carries in `sent`: its chunks
-    /// put together, checked against the hash it was signed with.
-    pub(crate) fn body(&self, sent: Vec<u8>) -> Result<Vec<u8>, Fault> {
+    /// A body of this payload, to open as it arrives.
+    pub(crate) fn opening(&self) -> Opening {
         match self {
-            Self::Hashed(hash) => {
-                if Sha256::digest(&sent).as_slice() == hash.as_slice() {
-                    Ok(sent)
-                } else {
-                    Err(Fault::ContentMismatch)
-                }
-            }
-            Self::Unsigned => Ok(sent),
-            Self::UnsignedChunks => unchunk(&sent),
+            Self::Hashed(hash) => Opening::Hashed {
+                hash: hash.clone(),
+                hashing: Sha256::new(),
+            },
+            Self::Unsigned => Opening::Unsigned,
+            Self::UnsignedChunks => Opening::Chunked(Unchunking::default()),
         }
+    }
+
+    /// The body a request of this payload carries in `sent`, all of it:
+    /// its chunks put together, checked against the hash it was signed
+    /// with.
+    #[cfg(test)]
+    pub(crate) fn body(&self, sent: &[u8]) -> Result<Vec<u8>, Fault> {
+        let mut opening = self.opening();
+        let body = opening.take(sent)?;
+        opening.finish()?;
+        Ok(body)
     }
 }
 
@@ -311,33 +319,4 @@ fn moment(stamp: &str) -> Option<SystemTime> {
         .checked_add(minutes.checked_mul(60)?)?
         .checked_add(seconds)?;
     UNIX_EPOCH.checked_add(Duration::from_secs(u64::try_from(seconds).ok()?))
-}
-
-/// The data of an `aws-chunked` body: each chunk's size in hex (and its
-/// extensions), CRLF, its bytes, CRLF, until a chunk of size 0, after
-/// which come trailing headers.
-fn unchunk(sent: &[u8]) -> Result<Vec<u8>, Fault> {
-    let mut out = Vec::new();
-    let mut rest = sent;
-    loop {
-        let line_end = rest
-            .windows(2)
-            .position(|pair| pair == b"\r\n")
-            .ok_or(Fault::InvalidArgument)?;
-        let line = rest.get(..line_end).ok_or(Fault::InvalidArgument)?;
-        let line = std::str::from_utf8(line).map_err(|_| Fault::InvalidArgument)?;
-        let size = line.split(';').next().unwrap_or_default().trim();
-        let size = usize::from_str_radix(size, 16).map_err(|_| Fault::InvalidArgument)?;
-        let start = line_end.checked_add(2).ok_or(Fault::InvalidArgument)?;
-        if size == 0 {
-            return Ok(out);
-        }
-        let end = start.checked_add(size).ok_or(Fault::InvalidArgument)?;
-        out.extend_from_slice(rest.get(start..end).ok_or(Fault::InvalidArgument)?);
-        let next = end.checked_add(2).ok_or(Fault::InvalidArgument)?;
-        if rest.get(end..next) != Some(b"\r\n") {
-            return Err(Fault::InvalidArgument);
-        }
-        rest = rest.get(next..).ok_or(Fault::InvalidArgument)?;
-    }
 }
