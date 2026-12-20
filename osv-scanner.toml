@@ -13,11 +13,3 @@ reason = """proc-macro-error2 is unmaintained (informational, no fix exists), no
 a build-time proc-macro that hax-lib-macros 0.3 pulls in through libcrux-ml-dsa (oleaph-crypto
 signs ML-DSA with it); none of its code is in a binary. hax-lib 0.5 exists, but libcrux 0.0.13,
 the newest, still asks for 0.3; drop this entry once libcrux moves on."""
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0384"
-reason = """instant is unmaintained (informational), not vulnerable. Only the test HTTP handler of
-oleaph-wasm (crates/procedures/wasm/tests/web-guest) locks it, through wstd 0.6 -> futures-lite 1
--> fastrand 1, which uses it only on wasm32 without WASI, so the wasip2 build never compiles it.
-wstd 0.7 drops futures-lite 1 but needs a newer Rust than the pinned toolchain; drop this entry
-when the guest moves to it."""
