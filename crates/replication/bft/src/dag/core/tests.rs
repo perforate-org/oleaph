@@ -1848,3 +1848,27 @@ fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later()
     // And it rests in the end.
     assert!(clock > 5_000, "{clock}");
 }
+
+#[test]
+fn a_late_member_takes_in_the_blocks_it_is_sent_latest_first() {
+    let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
+    network.run(12);
+    let mut blocks: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| seat.kept.iter().cloned())
+        .collect();
+    blocks.sort_by_key(|block| std::cmp::Reverse(block.header().round()));
+    // Each waits for those of the rounds before it, which come later.
+    let mut late = Core::new(config(4));
+    for block in &blocks {
+        let _step = late.handle(Event::Received(Box::new(block.clone())));
+    }
+    assert_eq!(late.waiting.len(), 0, "none waits");
+    for block in &blocks {
+        assert!(
+            late.dag.get(block.header().id()).is_some(),
+            "it took all in"
+        );
+    }
+}

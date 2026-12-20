@@ -1383,3 +1383,20 @@ fn a_base_says_its_epoch_and_the_votes_that_epochs_leaders_are_picked_by() {
     assert!(!of(third).resumed(&base).opens());
     assert!(!of(Epoch::FIRST).opens());
 }
+
+#[test]
+fn the_first_round_kept_is_the_first_that_is_kept() {
+    for depth in [1, 3, 64] {
+        let depth = Depth::new(depth);
+        for committed in 0..200 {
+            let committed = Round::new(committed);
+            let first = depth.first_kept(committed);
+            assert!(depth.keeps(committed, first), "{depth:?} {committed:?}");
+            let before = first.before();
+            assert!(
+                before.is_none_or(|before| !depth.keeps(committed, before)),
+                "{depth:?} {committed:?}"
+            );
+        }
+    }
+}

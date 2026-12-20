@@ -29,6 +29,7 @@ use oleaph_crypto::{Signature, SigningKey};
 use self::freight::Freight;
 use self::rest::Drain;
 use self::spread::Spread;
+use self::waiting::Waiting;
 use self::witnesses::Witnesses;
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
@@ -48,6 +49,7 @@ mod journal;
 mod propose;
 mod rest;
 mod spread;
+mod waiting;
 mod witnesses;
 
 pub use self::handover::Handover;
@@ -534,7 +536,7 @@ pub struct Core {
     blocks: BTreeMap<BlockId, Block>,
     /// The blocks that wait for others: what they refer to, or a quorum's
     /// blocks of the round before them.
-    waiting: BTreeMap<BlockId, (Block, Header)>,
+    waiting: Waiting,
     /// Of those, the ones that claim what it does not see: each with
     /// its author and the round whose blocks would show the claim.
     claims: BTreeMap<BlockId, (NodeId, Round)>,
@@ -607,7 +609,7 @@ impl Core {
                 .reaching(config.depth),
             config,
             blocks: BTreeMap::new(),
-            waiting: BTreeMap::new(),
+            waiting: Waiting::default(),
             claims: BTreeMap::new(),
             first: BTreeMap::new(),
             expired: Round::FIRST,
@@ -870,8 +872,8 @@ impl Core {
             Event::Start => {
                 let lacked: Vec<BlockId> = self
                     .waiting
-                    .values()
-                    .flat_map(|(_, header)| self.lacked(header))
+                    .headers()
+                    .flat_map(|header| self.lacked(header))
                     .collect();
                 step.wanted.extend(lacked);
             }
@@ -931,16 +933,16 @@ impl Core {
         }
         // One that waits was found sound when it first came: it is not
         // checked again, only asked what it still waits for.
-        if !self.waiting.contains_key(&id) {
+        if !self.waiting.contains(id) {
             let (sound, header) = block.verify(
                 self.config.vouchers.committee(),
                 self.config.vouchers.domain(),
             )?;
-            let _none = self.waiting.insert(sound, (block, header));
+            self.waiting.insert(sound, block, header);
         }
         let fit = self.settle(id, step);
         if fit.is_err() {
-            let _unfit = self.waiting.remove(&id);
+            let _unfit = self.waiting.remove(id);
             let _claim = self.claims.remove(&id);
         }
         fit
@@ -966,7 +968,7 @@ impl Core {
             // blocks to try.
             let kept: Vec<_> = taken
                 .into_iter()
-                .filter_map(|id| Some((id, self.waiting.remove(&id)?)))
+                .filter_map(|id| Some((id, self.waiting.remove(id)?)))
                 .collect();
             for (id, (block, header)) in kept {
                 let _shown = self.claims.remove(&id);
@@ -980,7 +982,7 @@ impl Core {
     /// Offers the DAG the block `new`, which waits: itself if the DAG
     /// took it in, and else what it lacks goes to `step`.
     fn offer(&mut self, new: BlockId, step: &mut Step) -> Result<Vec<BlockId>, Unfit> {
-        let Some((block, header)) = self.waiting.get(&new) else {
+        let Some((block, header)) = self.waiting.get(new) else {
             return Ok(Vec::new());
         };
         // It votes for no block whose commands it could not run: the
@@ -1015,7 +1017,7 @@ impl Core {
             // It is too old to be committed, whatever it is: it is let
             // go, and its author is none the worse for it.
             Err(Refusal::Gone) => {
-                let _old = self.waiting.remove(&new);
+                let _old = self.waiting.remove(new);
             }
             Err(refusal) => return Err(refusal.into()),
         }
@@ -1027,20 +1029,22 @@ impl Core {
     fn pass(&mut self) -> Vec<BlockId> {
         let tolerance = self.config.tolerance();
         let mut taken = Vec::new();
+        // The DAG takes no block of a round beyond its reach, so those
+        // are not tried.
         let ready = self
             .waiting
-            .iter()
-            .filter(|(id, _)| !self.freight.waits(**id));
-        for (id, (_, header)) in ready {
+            .within(self.dag.reach())
+            .filter(|(id, _)| !self.freight.waits(*id));
+        for (id, header) in ready {
             let fit = self
                 .dag
-                .insert(*id, header.clone(), &self.config.rota, tolerance);
+                .insert(id, header.clone(), &self.config.rota, tolerance);
             match fit {
-                Ok(()) => taken.push(*id),
+                Ok(()) => taken.push(id),
                 Err(Refusal::Unshown(slot)) => {
                     let votes = slot.round().next();
                     self.claims
-                        .extend(votes.map(|round| (*id, (header.author(), round))));
+                        .extend(votes.map(|round| (id, (header.author(), round))));
                 }
                 Err(_) => {}
             }
@@ -1055,7 +1059,7 @@ impl Core {
             .cited()
             .filter(|to| self.dag.needs(header, *to))
             .map(Cited::id)
-            .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains_key(to))
+            .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains(*to))
     }
 
     /// Notes the block `id`, which the DAG took in.
@@ -1490,14 +1494,8 @@ impl Core {
         let kept = self.kept();
         self.first.retain(|(round, _), _| kept(*round));
         let dag = &self.dag;
-        let late: Vec<BlockId> = self
-            .waiting
-            .iter()
-            .filter(|(_, (_, header))| !dag.keeps(header.round()))
-            .map(|(id, _)| *id)
-            .collect();
+        let late = self.waiting.shed(|round| dag.keeps(round));
         for id in late {
-            let _block = self.waiting.remove(&id);
             let _claim = self.claims.remove(&id);
             self.freight.forget(id, None);
         }
