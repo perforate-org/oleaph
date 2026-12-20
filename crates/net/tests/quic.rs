@@ -784,8 +784,31 @@ async fn nodes_keep_chunks_once_given_a_place(
             .chunk(NamespaceId::DEFAULT, chunk.name())
             .ok()
             .flatten(),
-        Some(chunk),
+        Some(chunk.clone()),
         "held again"
+    );
+    // One that answers other bytes under the name is passed over, and
+    // handed the right ones.
+    let other = Chunk::new(vec![9; 10]).unwrap();
+    drop(
+        first
+            .0
+            .lock()
+            .unwrap()
+            .insert((NamespaceId::DEFAULT, chunk.name()), other),
+    );
+    assert_eq!(
+        direct.chunk(NamespaceId::DEFAULT, b"k", chunk.name()).await,
+        Ok(Some(chunk.clone())),
+        "the bytes of the name"
+    );
+    assert_eq!(
+        first
+            .chunk(NamespaceId::DEFAULT, chunk.name())
+            .ok()
+            .flatten(),
+        Some(chunk),
+        "set right"
     );
 }
 

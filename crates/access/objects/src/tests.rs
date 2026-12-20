@@ -256,6 +256,25 @@ proptest! {
     }
 
     #[test]
+    fn a_body_in_more_parts_than_s3_takes_does_not_decode(extra in 0..3_u16) {
+        let id: UploadId = "00112233445566778899aabbccddeeff"
+            .parse()
+            .map_err(|_| TestCaseError::fail("an id"))?;
+        let recorded = |count: u16| {
+            let numbered = (1..=count).filter_map(NonZeroU16::new).map(|number| (number, 1)).collect();
+            let lying = Parts::new(id, numbered);
+            let measured = (lying.size(), ETag::of(b""));
+            Upload::of(Vec::new()).recorded(Moment::of(moment(0)), measured, Body::Parts(lying))
+        };
+        let most = recorded(MOST_PARTS.saturating_sub(extra));
+        let encoded = most.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(Entry::decode(&encoded), Ok(most));
+        let past = recorded(MOST_PARTS.saturating_add(1).saturating_add(extra));
+        let too_many = past.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&too_many).is_err());
+    }
+
+    #[test]
     fn a_body_in_no_chunks_does_not_decode(millis in 0..1_u64 << 50) {
         let empty = Upload::of(Vec::new()).chunked(Moment::of(moment(millis)), Vec::new());
         let encoded = empty.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
