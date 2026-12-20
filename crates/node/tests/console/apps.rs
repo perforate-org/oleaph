@@ -370,3 +370,53 @@ fn an_app_sends_a_message_to_another_and_takes_its_reply() {
     );
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+#[test]
+fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default shop {GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let echoed = http_until(
+        &mut console,
+        (addr, "GET", "/default/shop/echo?arg=up"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(echoed.ends_with("\r\n\r\nup"), "{echoed}");
+    // The shop sets a timer for a moment long past: the leader fires it
+    // on its next look, and the shop's `rang` writes under the call's
+    // prefix.
+    let target = "/default/shop/ring?key=k&arg=1";
+    let set = http(addr, "POST", target, "");
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    let mut taken = String::new();
+    assert!(
+        console.rounds_within("send", 50, |_| {
+            taken = http(addr, "POST", "/default/shop/take?key=k", "");
+            taken.ends_with("\r\n\r\nctx rang")
+        }),
+        "{taken}"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}

@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Card, Error, Failed, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared};
+use oleaph_procedure::{Answer, Call, Card, Error, Failed, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer};
 
 struct Guest;
 
@@ -214,6 +214,25 @@ impl Procedures for Guest {
                     Ok(_) => [reply.context, b" other"].concat(),
                     Err(unanswered) => [reply.context, b" ", format!("{unanswered:?}").as_bytes()].concat(),
                 };
+                let mut update = call.update();
+                replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
+            }
+            // Sets a timer for the moment the first argument gives, whose
+            // firing goes to `rang` with the call's prefixes and the
+            // context `ctx`.
+            "ring" => {
+                let at = call.value::<u64>(0)?;
+                let timer = Timer::new(at, "rang")
+                    .prefixes(call.prefixes().to_vec())
+                    .context(b"ctx".to_vec());
+                let mut update = call.update();
+                replied(update.schedule(timer).map(|()| b"set".to_vec()))
+            }
+            // Takes a timer's firing: writes its context to the prefix's
+            // key.
+            "rang" => {
+                let fired = Fired::of(call.args())?;
+                let said = [fired.context, b" rang"].concat();
                 let mut update = call.update();
                 replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
             }

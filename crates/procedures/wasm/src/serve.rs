@@ -12,11 +12,11 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, AppName, Bounds, Call, Calling, End, Ends, Failure, Lives, Method, Op, Outcall,
-    Recipient, Unread, When,
+    Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
+    Op, Outcall, Recipient, Unread, When,
 };
 
-use crate::host::{Asked, Message, Refusal, Request, Unsent, Untold};
+use crate::host::{Asked, Message, Refusal, Request, Timer, Unsent, Untold};
 
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
@@ -209,6 +209,27 @@ pub(crate) fn tell(
         Outcall::to(Recipient::App(told), message.handler.as_bytes())
             .with_prefixes(message.prefixes)
             .with_context(message.context),
+    );
+    Ok(())
+}
+
+/// Sets `timer` once the call's writes apply, unless the call may not
+/// write.
+pub(crate) fn schedule(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    timer: Timer,
+) -> Result<(), Unsent> {
+    if call.access() == Access::Read {
+        return Err(Unsent::ReadOnly);
+    }
+    session.call_out(
+        Outcall::to(
+            Recipient::Later(Deadline::new(timer.at)),
+            timer.handler.as_bytes(),
+        )
+        .with_prefixes(timer.prefixes)
+        .with_context(timer.context),
     );
     Ok(())
 }

@@ -268,10 +268,19 @@ impl Procedures {
         }
     }
 
-    /// Takes the outcall `id` out of the outbox: what it was, if it was
-    /// there.
-    pub(crate) fn answered(&mut self, id: OutcallId) -> Option<Sent> {
-        self.outbox.remove(&id)
+    /// Takes the outcall `id` out of the outbox at `now`: what it was.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Unawaited`] when the outbox does not hold it, and
+    /// [`Abort::Early`] when it is a timer not due by `now`, which the
+    /// outbox keeps.
+    pub(crate) fn answered(&mut self, id: OutcallId, now: Deadline) -> Result<Sent, Abort> {
+        let sent = self.outbox.get(&id).ok_or(Abort::Unawaited)?;
+        if sent.outcall().due().is_some_and(|due| now < due) {
+            return Err(Abort::Early);
+        }
+        self.outbox.remove(&id).ok_or(Abort::Unawaited)
     }
 
     /// The outcalls awaiting answers, in the order they were asked for.

@@ -1,8 +1,8 @@
 //! Sending what the apps of the shards this node leads asked for.
 //!
-//! A call of an app may ask for HTTP requests, and send messages to other
-//! apps of its namespace; the shard keeps each in its outbox until an
-//! answer applies. The leader of each shard looks at its outbox every
+//! A call of an app may ask for HTTP requests, send messages to other
+//! apps of its namespace, and set timers; the shard keeps each in its
+//! outbox until an answer applies. The leader of each shard looks at its outbox every
 //! [`EVERY`], sends each request or message it is not sending already,
 //! and proposes what came back, or why nothing did, as
 //! [`Command::Outcalled`]. A request whose answer did not apply, as when
@@ -10,11 +10,12 @@
 //! `Idempotency-Key`; a message is delivered again, and the shard that
 //! took it answers with its first reply. A message that could not be
 //! delivered yet, as when its shard had no leader, is tried again on a
-//! later look.
+//! later look. A timer fires once this node's clock reaches its moment;
+//! a firing that applies before the shard's clock does is tried again.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
@@ -22,8 +23,8 @@ use oleaph_http::Sender;
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Destinations, Interpreted, Message, OutcallId, Outcalled, Replied,
-    Request, Unanswered,
+    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
+    Recipient, Replied, Unanswered,
 };
 use tokio::time::Interval;
 
@@ -64,12 +65,13 @@ impl Sending {
             let duty = replica.is_initialized().then(|| replica.duty());
             sends(replica.shard_id(), duty)
         });
+        let now = Deadline::of(SystemTime::now());
         for replica in replicas {
             let (namespace, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
-                let outbox: Vec<(OutcallId, Awaited)> = kv
+                let outbox: Vec<(OutcallId, Recipient)> = kv
                     .outbox()
-                    .filter_map(|(id, sent)| Some((id, Awaited::of(sent.outcall())?)))
+                    .filter_map(|(id, sent)| Some((id, sent.outcall().sending(now)?)))
                     .collect();
                 (state.shard().namespace(), kv.destinations().clone(), outbox)
             });
@@ -94,29 +96,29 @@ impl Sending {
         &self,
         replica: Arc<Replica>,
         (namespace, id): (NamespaceId, OutcallId),
-        awaited: Awaited,
+        awaited: Recipient,
         allowed: &Destinations,
     ) {
         let flying = self.flying.clone();
         let landing = (replica.shard_id(), id);
-        let replied = match awaited {
-            Awaited::Request(request) => {
-                let sender = self.sender.clone();
-                let allowed = allowed.clone();
-                tokio::spawn(async move {
-                    Some(Outcalled::new(
-                        id,
-                        sender.send(id, &request, &allowed).await,
-                    ))
-                })
-            }
-            Awaited::Message(message) => {
-                let client = Arc::clone(&self.client);
-                tokio::spawn(async move {
-                    let reply = deliver(&client, namespace, &message).await?;
-                    Some(Outcalled::replied(id, reply))
-                })
-            }
+        let replied = if let Recipient::Web(request) = awaited {
+            let sender = self.sender.clone();
+            let allowed = allowed.clone();
+            tokio::spawn(async move {
+                Some(Outcalled::new(
+                    id,
+                    sender.send(id, &request, &allowed).await,
+                ))
+            })
+        } else if let Recipient::App(message) = awaited {
+            let client = Arc::clone(&self.client);
+            tokio::spawn(async move {
+                let reply = deliver(&client, namespace, &message).await?;
+                Some(Outcalled::replied(id, reply))
+            })
+        } else {
+            // A timer whose moment came.
+            tokio::spawn(async move { Some(Outcalled::fired(id)) })
         };
         drop(tokio::spawn(async move {
             if let Ok(Some(outcalled)) = replied.await {
@@ -164,25 +166,6 @@ async fn deliver(
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
     replied(Direct::new(client).run_call(namespace, &call).await)
-}
-
-/// An outcall a shard awaits the answer to, as this node sends it.
-enum Awaited {
-    Request(Request),
-    Message(Message),
-}
-
-impl Awaited {
-    fn of(outcall: &oleaph_storage::Outcall) -> Option<Self> {
-        outcall
-            .request()
-            .map(|request| Self::Request(request.clone()))
-            .or_else(|| {
-                outcall
-                    .message()
-                    .map(|message| Self::Message(message.clone()))
-            })
-    }
 }
 
 /// What a delivery of a message that `ran` came to tells its sender, or

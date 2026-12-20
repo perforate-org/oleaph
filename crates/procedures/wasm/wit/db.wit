@@ -142,6 +142,25 @@ interface outcalls {
   /// once, if the message reaches it within the hour; the handler is given
   /// its reply, or why there was none.
   send-message: func(message: message) -> result<_, unsent>;
+
+  /// A call of a procedure of the same app once the shard's clock reaches
+  /// a moment.
+  record timer {
+    /// The moment, in milliseconds since the Unix epoch, as `clock.now`
+    /// gives it.
+    at: u64,
+    /// The procedure of the same app it calls.
+    handler: string,
+    /// The prefixes of the keys the handler declares.
+    prefixes: list<list<u8>>,
+    /// What the handler is given, and then the byte `9`.
+    context: list<u8>,
+  }
+
+  /// Sets `timer` once the call's writes apply: its handler runs once,
+  /// on every replica alike, after the shard's clock reaches its moment.
+  /// A timer that should come again sets the next one when it runs.
+  schedule: func(timer: timer) -> result<_, refusal>;
 }
 
 /// What a component says of its procedures, so that a reader who asks a

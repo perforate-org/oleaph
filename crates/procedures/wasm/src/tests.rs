@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use oleaph_storage::{
     Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
-    Language, Need, Outcome, Parameter, Uncatalogued, Version, catalog, interpret_with,
+    Language, Need, Outcome, Parameter, Recipient, Uncatalogued, Version, catalog, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -456,8 +456,9 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         panic!("one outcall: {sent:?}");
     };
     assert_eq!(*id, OutcallId::new(Version::new(2), 0));
-    assert_eq!(sent.app(), &shop);
-    let outcall = sent.outcall().request().expect("a request to the web");
+    let Some(Recipient::Web(outcall)) = sent.outcall().sending(Deadline::new(0)) else {
+        panic!("a request to the web: {sent:?}");
+    };
     assert_eq!(
         (outcall.method(), outcall.url(), outcall.limit()),
         (Method::Get, "https://example.com/price", 1024)
@@ -625,8 +626,10 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
         panic!("one message: {sent:?}");
     };
     assert_eq!(*id, OutcallId::new(Version::new(3), 0));
-    let message = sent.outcall().message().expect("a message to an app");
-    let delivered = Call::delivered(message).expect("stamped as it was kept");
+    let Some(Recipient::App(message)) = sent.outcall().sending(Deadline::new(0)) else {
+        panic!("a message to an app: {sent:?}");
+    };
+    let delivered = Call::delivered(&message).expect("stamped as it was kept");
     assert_eq!(delivered.app_name(), Some(&cart));
     assert_eq!(
         command(&mut state, 4, Command::Call(delivered.clone())),
@@ -657,5 +660,78 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
     assert_eq!(
         command(&mut state, 7, Command::Call(misnamed)),
         called(7, b"refused: misnamed")
+    );
+}
+
+#[test]
+fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
+    use oleaph_storage::{Abort, AppName, Install, OutcallId, Outcalled};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, (version, now): (u64, u64), command: Command| {
+        interpreting();
+        shard
+            .apply_at(Version::new(version), Deadline::new(now), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, (1, 0), Command::Install(install));
+    let ring = |at: &str| {
+        Call::app(
+            shop.clone(),
+            b"ring".to_vec(),
+            vec![b"p".to_vec()],
+            vec![at.as_bytes().to_vec()],
+        )
+    };
+    assert_eq!(
+        command(&mut state, (2, 10), Command::Call(ring("100"))),
+        called(2, b"set")
+    );
+    let id = OutcallId::new(Version::new(2), 0);
+    let due: Vec<_> = state
+        .outbox()
+        .map(|(each, sent)| (each, sent.outcall().sending(Deadline::new(100))))
+        .collect();
+    assert_eq!(due, [(id, Some(Recipient::Later(Deadline::new(100))))]);
+    assert_eq!(
+        command(
+            &mut state,
+            (3, 99),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
+        Outcome::Aborted(Abort::Early),
+        "not yet"
+    );
+    assert_eq!(state.outbox().count(), 1, "the timer stays");
+    assert_eq!(
+        command(
+            &mut state,
+            (4, 100),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
+        called(4, b"ctx rang"),
+        "its handler runs once the shard's clock reaches it"
+    );
+    assert_eq!(
+        state.get(b"app/shop/p").unwrap().as_deref(),
+        Some(&b"ctx rang"[..])
+    );
+    assert_eq!(
+        command(
+            &mut state,
+            (5, 200),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
+        Outcome::Aborted(Abort::Unawaited),
+        "once"
+    );
+    let query = ring("100").with_access(Access::Read);
+    assert_eq!(
+        command(&mut state, (6, 200), Command::Call(query)),
+        called(6, b"refused: read-only")
     );
 }

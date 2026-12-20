@@ -65,6 +65,7 @@ const UNAWAITED: u8 = 19;
 const UNGRANTED: u8 = 20;
 const REINSTALLED: u8 = 21;
 const EXPIRED: u8 = 22;
+const EARLY: u8 = 23;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -377,6 +378,10 @@ pub enum Abort {
     /// never will for that message.
     #[error("the message was not delivered in time")]
     Expired,
+    /// A timer's firing came before the shard's clock reached the moment
+    /// it is due at: the timer stays, and fires on a later try.
+    #[error("the timer is not due yet")]
+    Early,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -482,6 +487,7 @@ impl Abort {
             Self::Ungranted => out.push(UNGRANTED),
             Self::Reinstalled => out.push(REINSTALLED),
             Self::Expired => out.push(EXPIRED),
+            Self::Early => out.push(EARLY),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -535,6 +541,7 @@ impl Abort {
             UNGRANTED => Self::Ungranted,
             REINSTALLED => Self::Reinstalled,
             EXPIRED => Self::Expired,
+            EARLY => Self::Early,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -799,6 +806,7 @@ mod tests {
             Just(Abort::Ungranted),
             Just(Abort::Reinstalled),
             Just(Abort::Expired),
+            Just(Abort::Early),
         ]
     }
 
