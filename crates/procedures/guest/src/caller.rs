@@ -50,3 +50,19 @@ impl Caller {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Caller, Principal};
+
+    #[test]
+    fn a_caller_names_its_principal_only_when_one_signed() {
+        let signed = Caller::Principal(Principal(b"signer".to_vec()));
+        assert_eq!(
+            signed.principal().map(Principal::as_bytes),
+            Some(b"signer".as_slice())
+        );
+        assert_eq!(Caller::Anonymous.principal(), None);
+        assert_eq!(Caller::Shard.principal(), None);
+    }
+}
