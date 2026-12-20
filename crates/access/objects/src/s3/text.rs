@@ -54,13 +54,11 @@ pub(crate) fn query_pairs(query: &str) -> Option<Vec<(String, String)>> {
 
 /// `bytes` percent-encoded as AWS signs them: every byte but the
 /// unreserved ones (letters, digits, `-`, `.`, `_`, `~`) escaped in
-/// uppercase hex, and `/` too unless `slash` keeps it.
-pub(crate) fn aws_encode(bytes: &[u8], slash: Slash) -> String {
+/// uppercase hex, as in a query.
+pub(crate) fn aws_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &byte in bytes {
-        let kept = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'.' | b'_' | b'~')
-            || (byte == b'/' && slash == Slash::Kept);
+        let kept = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
         if kept {
             out.push(char::from(byte));
         } else {
@@ -68,15 +66,6 @@ pub(crate) fn aws_encode(bytes: &[u8], slash: Slash) -> String {
         }
     }
     out
-}
-
-/// Whether [`aws_encode`] keeps `/` as it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Slash {
-    /// As in a path.
-    Kept,
-    /// As in a query.
-    Escaped,
 }
 
 /// `bytes` as a token in a URL: unpadded base64url.

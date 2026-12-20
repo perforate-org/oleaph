@@ -10,7 +10,7 @@ use hyper::{Method, Uri};
 use sha2::{Digest as _, Sha256};
 
 use crate::s3::fault::Fault;
-use crate::s3::text::{Slash, aws_encode, percent_decode};
+use crate::s3::text::{aws_encode, percent_decode};
 
 /// The algorithm a signature names.
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
@@ -188,10 +188,7 @@ impl Signed {
             let (name, value) = field.split_once('=').unwrap_or((field, ""));
             let name = percent_decode(name).ok_or(Fault::InvalidArgument)?;
             let value = percent_decode(value).ok_or(Fault::InvalidArgument)?;
-            query.push((
-                aws_encode(&name, Slash::Escaped),
-                aws_encode(&value, Slash::Escaped),
-            ));
+            query.push((aws_encode(&name), aws_encode(&value)));
         }
         query.sort();
         let query: Vec<String> = query
