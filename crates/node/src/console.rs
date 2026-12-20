@@ -45,6 +45,11 @@
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
 //!                          has its calls that write refused, one that burned more all its calls until the next day.
 //!                          `limit <name> <app> none` for no limits (the default)
+//! sizes <name> body <bytes> code <bytes> functions <n> globals <n>
+//!                          let an app's version in the namespace hold at most <bytes> in all, and each module it holds
+//!                          at most <bytes> of code, <n> functions and <n> globals, up to
+//!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
+//!                          for body 33554432 code 12582912 functions 50000 globals 1000 (the default)
 //! searchable <name> text|judged|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
@@ -121,8 +126,8 @@ use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    AppName, Curb, Destinations, Fuel, Grants, Install, KvState, Language, Limits, Outcome,
-    Searchable, Spent, WriteBatch, Writers,
+    AppName, Curb, Destinations, Fuel, Grants, Install, KvState, Limits, Outcome, Searchable,
+    Sizes, Spent, WriteBatch, Writers,
 };
 
 use crate::amendment::{AmendmentFile, peer_lines};
@@ -296,6 +301,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
@@ -360,6 +366,9 @@ impl Command {
                 name.parse().ok()?,
                 Installation::Limits(app.parse().ok()?, limited(limits)?),
             ),
+            ["sizes", name, sizes @ ..] => {
+                Self::Install(name.parse().ok()?, Installation::Sizes(sized(sizes)?))
+            }
             ["searchable", name, searchable] => Self::Install(
                 name.parse().ok()?,
                 Installation::Searchable(searchable.parse().ok()?),
@@ -1112,12 +1121,22 @@ pub enum Installation {
     Grants(AppName, Grants),
     /// What the app of this name may spend.
     Limits(AppName, Limits),
+    /// How large the namespace lets the body of an app be.
+    Sizes(Sizes),
 }
 
 /// The limits `words` name: none for `none`.
 fn limited(words: &[&str]) -> Option<Limits> {
     match words {
         ["none"] => Some(Limits::NONE),
+        _ => words.join(" ").parse().ok(),
+    }
+}
+
+/// The sizes `words` name: the default for `default`.
+fn sized(words: &[&str]) -> Option<Sizes> {
+    match words {
+        ["default"] => Some(Sizes::DEFAULT),
         _ => words.join(" ").parse().ok(),
     }
 }
@@ -1142,10 +1161,7 @@ async fn install(
     };
     let install = match installation {
         Installation::App(app, file) => match std::fs::read(&file) {
-            Ok(body) => match oleaph_storage::admit(Language::Wasm, &body) {
-                Ok(()) => Install::App { app, body },
-                Err(unadmitted) => return format!("error: {}: {unadmitted}", file.display()),
-            },
+            Ok(body) => Install::App { app, body },
             Err(error) => return format!("error: {}: {error}", file.display()),
         },
         Installation::Removal(app) => Install::Removal(app),
@@ -1155,6 +1171,7 @@ async fn install(
         Installation::Searchable(searchable) => Install::Searchable(searchable),
         Installation::Grants(app, grants) => Install::Grants { app, grants },
         Installation::Limits(app, limits) => Install::Limits { app, limits },
+        Installation::Sizes(sizes) => Install::Sizes(sizes),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
         Ok(Installing::Installed(_)) => format!(
@@ -1165,6 +1182,9 @@ async fn install(
             format!("error: {name}'s apps are its controllers' to install")
         }
         Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Installing::Unadmitted(_, unadmitted)) => {
+            format!("error: {name} takes no such app: {unadmitted}")
+        }
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
@@ -1509,6 +1529,28 @@ mod tests {
         );
         assert_eq!(Command::parse("limit games shop stores 1000"), None);
         assert_eq!(Command::parse("limit games shop"), None);
+    }
+
+    #[test]
+    fn a_line_sizes_the_apps_of_a_namespace() {
+        let name = || "games".parse::<NamespaceName>().unwrap();
+        let sizes = "body 1 code 2 functions 3 globals 4";
+        assert_eq!(
+            Command::parse(&format!("sizes games {sizes}")),
+            Some(Command::Install(
+                name(),
+                super::Installation::Sizes(sizes.parse().unwrap())
+            ))
+        );
+        assert_eq!(
+            Command::parse("sizes games default"),
+            Some(Command::Install(
+                name(),
+                super::Installation::Sizes(oleaph_storage::Sizes::DEFAULT)
+            ))
+        );
+        assert_eq!(Command::parse("sizes games body 1"), None);
+        assert_eq!(Command::parse("sizes games"), None);
     }
 
     #[test]

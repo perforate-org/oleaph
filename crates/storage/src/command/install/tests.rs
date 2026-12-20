@@ -3,7 +3,7 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
-    Searchable, Writers, is_label,
+    Searchable, Sizes, Writers, is_label,
 };
 use crate::command::card::Access;
 
@@ -55,6 +55,19 @@ fn installs() -> impl Strategy<Value = Install> {
                     .unwrap();
                 Install::Limits { app, limits }
             }),
+        (
+            0..=100_u64 << 20,
+            0..=100_u64 << 20,
+            0..=1_000_000_u64,
+            0..=20_000_u64
+        )
+            .prop_map(|(body, code, functions, globals)| {
+                let sizes: Sizes =
+                    format!("body {body} code {code} functions {functions} globals {globals}")
+                        .parse()
+                        .unwrap();
+                Install::Sizes(sizes)
+            }),
     ]
 }
 
@@ -92,8 +105,8 @@ fn names_are_labels() {
 #[test]
 fn damaged_installs_do_not_decode() {
     assert_eq!(
-        Install::decode(&mut Reader::new(&[9])),
-        Err(DecodeError::Tag(9)),
+        Install::decode(&mut Reader::new(&[10])),
+        Err(DecodeError::Tag(10)),
         "an unknown change"
     );
     assert_eq!(

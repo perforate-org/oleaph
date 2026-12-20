@@ -38,7 +38,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     AppName, Curb, Destinations, Digest, Fuel, Grants, Install, KvStateOn, Limits, Medium,
-    Searchable, Spent, Writers,
+    Searchable, Sizes, Spent, Unadmitted, Writers,
 };
 
 use self::spending::{
@@ -82,6 +82,8 @@ const GRANTS_END: &[u8] = b"grants0";
 const LIMITS: &[u8] = b"limits/";
 /// The first key after every app's limits'.
 const LIMITS_END: &[u8] = b"limits0";
+/// The prefix of every namespace's sizes' key.
+const SIZES: &[u8] = b"sizes/";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
 /// The record of [`Searchable::Text`].
@@ -573,6 +575,9 @@ pub enum Installing {
     Uninstalled(Namespace),
     /// There is no namespace of this name. Nothing changed.
     Unknown(NamespaceName),
+    /// The app's version is larger than the namespace lets a body be, or
+    /// no app at all, as this says. Nothing changed.
+    Unadmitted(Namespace, Unadmitted),
 }
 
 /// Records `install` for the namespace `namespace` in `txn`. A version's
@@ -637,10 +642,39 @@ pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install
                 txn.put(grants_key(namespace, app), grants.to_string().into_bytes());
             }
         }
+        Install::Sizes(sizes) => {
+            if *sizes == Sizes::DEFAULT {
+                txn.delete(sizes_key(namespace));
+            } else {
+                txn.put(sizes_key(namespace), sizes.to_string().into_bytes());
+            }
+        }
         // What curbs an app is the meta shard's judgement, not the
         // operator's record.
         Install::Curb { .. } | _ => {}
     }
+}
+
+/// How large the namespace `namespace` lets the body of an app be, as
+/// `txn` reads its record: [`Sizes::DEFAULT`] unless the operator said.
+///
+/// # Errors
+///
+/// When the medium fails, or the record is no sizes.
+pub(crate) fn sizes(txn: &mut impl Transaction, namespace: NamespaceId) -> crate::Result<Sizes> {
+    let Some(record) = txn.get(&sizes_key(namespace))? else {
+        return Ok(Sizes::DEFAULT);
+    };
+    let sizes = std::str::from_utf8(&record)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or(DecodeError::Invalid)?;
+    Ok(sizes)
+}
+
+/// The key of the sizes of the namespace `namespace`.
+fn sizes_key(namespace: NamespaceId) -> Vec<u8> {
+    [SIZES, &namespace.get().to_be_bytes()].concat()
 }
 
 /// The key of the app `app` of the namespace `namespace`.
