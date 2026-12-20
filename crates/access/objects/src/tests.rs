@@ -947,8 +947,12 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
             .all(|chunk| marks.names(ChunkName::of(chunk)))
     };
 
-    let young = Marking::of(&catalog).mark(now).await.unwrap();
-    assert_eq!(parts(), 3, "parts younger than the grace are kept");
+    let hours = |count: u64| {
+        now.checked_add(Duration::from_secs(count * 60 * 60))
+            .unwrap()
+    };
+    let young = Marking::of(&catalog).mark(hours(23)).await.unwrap();
+    assert_eq!(parts(), 3, "parts younger than a day are kept");
     for byte in [1, 2, 4] {
         assert!(chunks_of(&young, &body(byte)), "young part {byte}");
     }
