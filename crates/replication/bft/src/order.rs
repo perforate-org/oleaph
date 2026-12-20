@@ -3,6 +3,7 @@
 
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -180,6 +181,15 @@ fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
 /// The key derivation context of ingress ids. Fixed forever.
 const INGRESS_CONTEXT: &str = "oleaph 2026-11 bft ingress id";
 
+/// The key [`INGRESS_CONTEXT`] derives, worked out once.
+static INGRESS_KEY: LazyLock<blake3::hazmat::ContextKey> =
+    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(INGRESS_CONTEXT));
+
+/// The length of `sender`, which a principal keeps under 30.
+fn sender_len(sender: Principal) -> u32 {
+    u32::try_from(sender.as_bytes().len()).unwrap_or(u32::MAX)
+}
+
 /// What makes two submissions of the same command differ.
 ///
 /// It needs to be unique, not secret: two submissions of one command
@@ -261,18 +271,23 @@ pub struct Ingress {
     nonce: Nonce,
     sender: Principal,
     command: Vec<u8>,
+    /// Its id, as the rest makes it: worked out once, since a member asks
+    /// for it several times a write.
+    id: IngressId,
 }
 
 impl Ingress {
     /// `command` from `sender`, which may apply in no block whose time is
     /// past `expiry`.
     #[must_use]
-    pub const fn new(expiry: Time, nonce: Nonce, sender: Principal, command: Vec<u8>) -> Self {
+    pub fn new(expiry: Time, nonce: Nonce, sender: Principal, command: Vec<u8>) -> Self {
+        let id = Self::id_of(expiry, nonce, sender, &command);
         Self {
             expiry,
             nonce,
             sender,
             command,
+            id,
         }
     }
 
@@ -302,20 +317,27 @@ impl Ingress {
 
     /// Its id.
     #[must_use]
-    pub fn id(&self) -> IngressId {
-        let mut hasher = blake3::Hasher::new_derive_key(INGRESS_CONTEXT);
+    pub const fn id(&self) -> IngressId {
+        self.id
+    }
+
+    /// The id of the ingress these make: the hash, in the ingress id's
+    /// context, of the ingress as it encodes.
+    fn id_of(expiry: Time, nonce: Nonce, sender: Principal, command: &[u8]) -> IngressId {
+        use blake3::hazmat::HasherExt as _;
+        let mut hasher = blake3::Hasher::new_from_context_key(&INGRESS_KEY);
         let _hashed = hasher
-            .update(&self.expiry.get().to_le_bytes())
-            .update(self.nonce.as_bytes())
-            .update(&self.sender_len().to_le_bytes())
-            .update(self.sender.as_bytes())
-            .update(&self.command);
+            .update(&expiry.get().to_le_bytes())
+            .update(nonce.as_bytes())
+            .update(&sender_len(sender).to_le_bytes())
+            .update(sender.as_bytes())
+            .update(command);
         IngressId(*hasher.finalize().as_bytes())
     }
 
     /// The length of its sender, which a principal keeps under 30.
     fn sender_len(&self) -> u32 {
-        u32::try_from(self.sender.as_bytes().len()).unwrap_or(u32::MAX)
+        sender_len(self.sender)
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
@@ -658,6 +680,13 @@ mod orders {
         }
         let again = Ingress::new(Time::new(5), Nonce::new([1; 16]), one, b"put".to_vec());
         assert_eq!(ingress.id(), again.id(), "the same");
+        let mut encoded = Vec::new();
+        ingress.encode(&mut encoded);
+        assert_eq!(
+            ingress.id().as_bytes(),
+            &blake3::derive_key(super::INGRESS_CONTEXT, &encoded),
+            "the ingress as it encodes, hashed in the id's context"
+        );
         assert_eq!(ingress.expiry(), Time::new(5), "expiry");
         assert_eq!(ingress.sender(), one, "sender");
         assert_eq!(ingress.command(), b"put", "command");

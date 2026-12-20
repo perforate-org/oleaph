@@ -295,6 +295,7 @@ impl States {
             .spawn(move || write(&dir, &snapshot))?;
         Ok(Writing {
             thread: Some(thread),
+            joined: None,
         })
     }
 
@@ -512,6 +513,8 @@ fn path(dir: &Path, height: Height) -> PathBuf {
 pub(crate) struct Writing {
     /// `None` once joined.
     thread: Option<JoinHandle<io::Result<Milestone>>>,
+    /// What the thread ended with, once joined before it was asked for.
+    joined: Option<io::Result<Milestone>>,
 }
 
 impl Writing {
@@ -522,7 +525,16 @@ impl Writing {
     ///
     /// When it could not be written, or the thread panicked.
     pub(crate) fn finish(mut self) -> io::Result<Milestone> {
-        self.join()
+        self.joined.take().unwrap_or_else(|| self.join())
+    }
+
+    /// Waits for the state to be written, keeping what that ended with
+    /// for [`Writing::finish`].
+    #[cfg(test)]
+    fn wait(&mut self) {
+        if self.thread.is_some() {
+            self.joined = Some(self.join());
+        }
     }
 
     fn join(&mut self) -> io::Result<Milestone> {
@@ -613,6 +625,16 @@ impl Depot {
         }
         self.writing = Some(self.states.keep_behind(snapshot)?);
         Ok(finished)
+    }
+
+    /// Waits for the state being written to be on disk, without taking
+    /// it as written: a test sees the files a member keeps as they will
+    /// be, and the next checkpoint still learns of it.
+    #[cfg(test)]
+    pub(crate) fn wait(&mut self) {
+        if let Some(writing) = self.writing.as_mut() {
+            writing.wait();
+        }
     }
 
     /// The height of the last state it holds whole.
