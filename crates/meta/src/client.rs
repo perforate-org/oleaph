@@ -13,7 +13,7 @@ use crate::apps::{self, Installing};
 use crate::durability::Durability;
 use crate::mix::Mix;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
-use crate::placement::{Placement, Reported};
+use crate::placement::{Placement, Reported, Spending};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
@@ -409,6 +409,26 @@ async fn try_report(meta: &impl Replicated, placement: &Placement) -> Result<Rep
     let mut value = Vec::new();
     placement.encode(&mut value)?;
     txn.put(key, value);
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records `spending` in the meta shard through `meta`, its leader, in
+/// place of what the shard's leader reported before:
+/// [`Reported::Stale`] when the meta shard records it so already.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn spend(meta: &impl Replicated, spending: &Spending) -> Result<Reported> {
+    retried(|| try_spend(meta, spending)).await
+}
+
+async fn try_spend(meta: &impl Replicated, spending: &Spending) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    if !apps::spend(&mut txn, spending)? {
+        return Ok(Reported::Stale);
+    }
     let _version = txn.commit().await?;
     Ok(Reported::Recorded)
 }

@@ -138,7 +138,8 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No namespace but the default has apps or gives a call other fuel,
     // and none lets only apps write, lets an app call out, is indexed for
-    // search, or grants an app keys outside its space.
+    // search, grants an app keys outside its space, or records what an
+    // app spent.
     if let Some((app, digest, fuel)) = installed {
         let default = NamespaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
@@ -150,9 +151,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         out.extend_from_slice(&fuel.get().to_le_bytes());
-        out.extend_from_slice(&[0; 12]);
+        out.extend_from_slice(&[0; 16]);
     } else {
-        out.extend_from_slice(&[0; 24]);
+        out.extend_from_slice(&[0; 28]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());

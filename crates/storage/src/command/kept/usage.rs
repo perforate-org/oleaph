@@ -25,6 +25,21 @@ pub struct Spent {
 }
 
 impl Spent {
+    /// `fuel` burned and `stored` bytes held.
+    #[must_use]
+    pub const fn new(fuel: u64, stored: u64) -> Self {
+        Self { fuel, stored }
+    }
+
+    /// What this and `other` spent together.
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            fuel: self.fuel.saturating_add(other.fuel),
+            stored: self.stored.saturating_add(other.stored),
+        }
+    }
+
     /// The fuel the app's calls burned.
     #[must_use]
     pub const fn fuel(self) -> u64 {

@@ -118,6 +118,21 @@ pub(super) fn an_ai_calls_a_procedure_over_mcp(console: &mut Console, dir: &str,
     assert!(called.contains(r#""reply":"0""#), "{called}");
 }
 
+/// The shard's leader reports what the app spent there on its next beat:
+/// the fuel its calls burned, and the bytes its keys hold.
+fn the_leader_reports_what_the_app_spent(console: &mut Console) {
+    let mut spent = String::new();
+    assert!(
+        console.rounds_until("beat", |console| {
+            spent = console.ask("apps", 1);
+            spent.contains(" burned ")
+                && !spent.contains(" burned 0 ")
+                && !spent.contains(" stores 0")
+        }),
+        "spending: {spent}"
+    );
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -168,6 +183,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
         apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
         "{apps}"
     );
+    the_leader_reports_what_the_app_spent(&mut console);
     // The operator has the namespace indexed for search, and then not.
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);

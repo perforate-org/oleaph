@@ -302,7 +302,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     announce(&mut out, &scrapes, &server).await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
-    let mut unannounced = announcements(&settings, &server);
+    let mut told = report::Beats::new(announcements(&settings, &server));
     let mut sweeps = tokio::time::interval(sweep::EVERY);
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
@@ -332,7 +332,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             line = lines.next_line(), if awaited == Awaited::Nothing => line?,
             _ = beats.tick() => {
                 // A beat that failed is made again on the next one.
-                drop(report::heartbeat(&store, &quic, &mut unannounced).await);
+                drop(report::heartbeat(&store, &quic, &mut told).await);
                 awaited.ran(Chore::Beat, &mut out).await?;
                 continue;
             }

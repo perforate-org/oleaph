@@ -76,7 +76,7 @@ pub use announcement::{Gateway, JudgeNode, Model};
 pub use apps::{Installing, module};
 pub use client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, install, keep, mix,
-    protect, registry, report,
+    protect, registry, report, spend,
 };
 pub use durability::{BadDurability, Durability, Period};
 pub use mix::Mix;
@@ -88,7 +88,7 @@ pub use moving::{
 };
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use oleaph_wal::Protection;
-pub use placement::{Placement, Reported};
+pub use placement::{Placement, Reported, Spending};
 pub use registry::Registry;
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
 

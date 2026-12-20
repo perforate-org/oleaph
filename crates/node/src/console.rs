@@ -44,7 +44,8 @@
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
 //! apps                     every namespace with who writes it, the fuel of a call, where its apps call out to,
-//!                          what its replicas index, and its apps with the digests of their versions and their grants
+//!                          what its replicas index, and its apps with the digests of their versions, their grants,
+//!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported
 //! protection <name> checksummed
 //!                          have a cft namespace's replicas checksum each entry of their logs (the default)
 //! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
@@ -114,7 +115,8 @@ use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    AppName, Destinations, Fuel, Grants, Install, KvState, Outcome, Searchable, WriteBatch, Writers,
+    AppName, Destinations, Fuel, Grants, Install, KvState, Outcome, Searchable, Spent, WriteBatch,
+    Writers,
 };
 
 use crate::amendment::{AmendmentFile, peer_lines};
@@ -1026,8 +1028,7 @@ async fn shards(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
-    if let Err(error) = report::heartbeat(store, ask, &mut std::collections::VecDeque::new()).await
-    {
+    if let Err(error) = report::heartbeat(store, ask, &mut report::Beats::default()).await {
         return format!("error: {error}");
     }
     match Meta::new(&meta, ask).registry().await {
@@ -1187,12 +1188,19 @@ async fn apps(store: &Store, ask: &Quic) -> String {
             .map(|(name, namespace)| {
                 let id = namespace.id();
                 let grants: BTreeMap<&AppName, &Grants> = registry.grants(id).collect();
+                let spent: BTreeMap<&AppName, Spent> = registry.spent(id).collect();
                 let installed: Vec<String> = registry
                     .apps(id)
                     .map(|(app, digest)| {
-                        grants.get(app).map_or_else(
-                            || format!("{app} {}", digest.hex()),
-                            |granted| format!("{app} {} grants {}", digest.hex(), granted),
+                        let granted = grants
+                            .get(app)
+                            .map_or_else(String::new, |granted| format!(" grants {granted}"));
+                        let used = spent.get(app).copied().unwrap_or_default();
+                        format!(
+                            "{app} {}{granted} burned {} stores {}",
+                            digest.hex(),
+                            used.fuel(),
+                            used.stored()
                         )
                     })
                     .collect();

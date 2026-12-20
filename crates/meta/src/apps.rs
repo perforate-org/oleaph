@@ -13,6 +13,9 @@
 //!                         when they also judge searches unless asked
 //! grants/<id u32 BE><name> the keys outside its space the app may
 //!                         reach, as text, such as `read:users/ write:orders/`
+//! spent/<id u32 BE><shard u64 BE><name>
+//!                         what the app spent on the shard, as its leader
+//!                         last reported: fuel u64 LE | stored u64 LE
 //! ```
 //!
 //! A namespace without a `writers` record lets anyone write it, one
@@ -30,13 +33,15 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    AppName, Destinations, Digest, Fuel, Grants, Install, KvStateOn, Medium, Searchable, Writers,
+    AppName, Destinations, Digest, Fuel, Grants, Install, KvStateOn, Medium, Searchable, Spent,
+    Writers,
 };
 
 use crate::Unread;
 use crate::namespace::{Namespace, NamespaceName};
+use crate::placement::Spending;
 
 /// The prefix of every app's key.
 const APPS: &[u8] = b"app/";
@@ -64,6 +69,10 @@ const SEARCHABLE_END: &[u8] = b"searchable0";
 const GRANTS: &[u8] = b"grants/";
 /// The first key after every app's grants'.
 const GRANTS_END: &[u8] = b"grants0";
+/// The prefix of every app's spending's key.
+const SPENT: &[u8] = b"spent/";
+/// The first key after every app's spending's.
+const SPENT_END: &[u8] = b"spent0";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
 /// The record of [`Searchable::Text`].
@@ -82,6 +91,8 @@ pub(crate) struct Apps {
     destinations: BTreeMap<NamespaceId, Destinations>,
     searchable: BTreeMap<NamespaceId, Searchable>,
     grants: BTreeMap<NamespaceId, BTreeMap<AppName, Grants>>,
+    /// What each app spent on all the namespace's shards together.
+    spent: BTreeMap<NamespaceId, BTreeMap<AppName, Spent>>,
 }
 
 impl Apps {
@@ -137,6 +148,16 @@ impl Apps {
         namespace: NamespaceId,
     ) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.grants.get(&namespace).into_iter().flatten()
+    }
+
+    /// What each app of `namespace` that spent anything spent on all its
+    /// shards together, by name.
+    pub(crate) fn spent(&self, namespace: NamespaceId) -> impl Iterator<Item = (&AppName, Spent)> {
+        self.spent
+            .get(&namespace)
+            .into_iter()
+            .flatten()
+            .map(|(app, spent)| (app, *spent))
     }
 
     /// What the records in `kv` say, for the namespaces `installs` lets
@@ -203,6 +224,17 @@ impl Apps {
                 .or_default()
                 .insert(app, granted(&value)?);
         }
+        for entry in kv.range(Bound::Included(SPENT), Bound::Excluded(SPENT_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let (id, app) = spent_by(&key)?;
+            let total = apps
+                .spent
+                .entry(installs(id)?)
+                .or_default()
+                .entry(app)
+                .or_default();
+            *total = total.plus(spent_of(&value)?);
+        }
         Ok(apps)
     }
 
@@ -252,6 +284,16 @@ impl Apps {
             for (app, grants) in apps {
                 put_bytes(out, app.as_str().as_bytes())?;
                 put_bytes(out, grants.to_string().as_bytes())?;
+            }
+        }
+        put_count(out, self.spent.len())?;
+        for (id, apps) in &self.spent {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_count(out, apps.len())?;
+            for (app, spent) in apps {
+                put_bytes(out, app.as_str().as_bytes())?;
+                out.extend_from_slice(&spent.fuel().to_le_bytes());
+                out.extend_from_slice(&spent.stored().to_le_bytes());
             }
         }
         Ok(())
@@ -331,8 +373,97 @@ impl Apps {
             }
             let _new = decoded.grants.insert(id, apps);
         }
+        for _ in 0..reader.read::<u32>()? {
+            let id = installs(NamespaceId::new(reader.read()?))?;
+            let ascending = decoded
+                .spent
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < id);
+            let apps = decode_spent(reader)?;
+            if !ascending || apps.is_empty() {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = decoded.spent.insert(id, apps);
+        }
         Ok(decoded)
     }
+}
+
+/// Reads `count u32 | (name | fuel u64 | stored u64)*` off the front of
+/// `reader`, the names in order.
+fn decode_spent(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Spent>, DecodeError> {
+    let mut apps: BTreeMap<AppName, Spent> = BTreeMap::new();
+    for _ in 0..reader.read::<u32>()? {
+        let app = name(reader.bytes()?)?;
+        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = apps.insert(app, Spent::new(reader.read()?, reader.read()?));
+    }
+    Ok(apps)
+}
+
+/// Records `spending` in `txn` in place of what the shard's leader
+/// reported before, an app that spent nothing there keeping no record:
+/// whether that changes anything.
+///
+/// # Errors
+///
+/// When `txn` cannot read the records before.
+pub(crate) fn spend(
+    txn: &mut impl Transaction,
+    spending: &Spending,
+) -> oleaph_consensus::Result<bool> {
+    let shard = shard_prefix(spending.namespace(), spending.shard());
+    let past = [shard.as_slice(), &[0xFF]].concat();
+    let before = txn.range(Bound::Included(&shard), Bound::Excluded(&past))?;
+    let after: Vec<(Vec<u8>, Vec<u8>)> = spending
+        .apps()
+        .map(|(app, spent)| {
+            let key = [shard.as_slice(), app.as_str().as_bytes()].concat();
+            let value = [spent.fuel().to_le_bytes(), spent.stored().to_le_bytes()].concat();
+            (key, value)
+        })
+        .collect();
+    if before == after {
+        return Ok(false);
+    }
+    for (key, _) in before {
+        txn.delete(key);
+    }
+    for (key, value) in after {
+        txn.put(key, value);
+    }
+    Ok(true)
+}
+
+/// The prefix of the keys of what the apps of `namespace` spent on
+/// `shard`.
+fn shard_prefix(namespace: NamespaceId, shard: ShardId) -> Vec<u8> {
+    [
+        SPENT,
+        &namespace.get().to_be_bytes(),
+        &shard.get().to_be_bytes(),
+    ]
+    .concat()
+}
+
+/// The namespace and the app whose spending's key is `key`.
+fn spent_by(key: &[u8]) -> Result<(NamespaceId, AppName), DecodeError> {
+    let rest = key.strip_prefix(SPENT).ok_or(DecodeError::Invalid)?;
+    let (id, rest) = rest.split_first_chunk::<4>().ok_or(DecodeError::Invalid)?;
+    let (_shard, app) = rest.split_first_chunk::<8>().ok_or(DecodeError::Invalid)?;
+    Ok((NamespaceId::new(u32::from_be_bytes(*id)), name(app)?))
+}
+
+/// What a spending record holds.
+fn spent_of(value: &[u8]) -> Result<Spent, DecodeError> {
+    let (fuel, stored) = value.split_first_chunk::<8>().ok_or(DecodeError::Invalid)?;
+    let stored: [u8; 8] = stored.try_into().map_err(|_| DecodeError::Invalid)?;
+    Ok(Spent::new(
+        u64::from_le_bytes(*fuel),
+        u64::from_le_bytes(stored),
+    ))
 }
 
 /// Reads `count u32 | (name | grants)*` off the front of `reader`, the
@@ -572,16 +703,18 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::Transaction;
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{
-        Command, Destinations, Digest, Fuel, Grants, Install, KeyValue, KvState, Searchable,
+        Command, Destinations, Digest, Fuel, Grants, Install, KeyValue, KvState, Searchable, Spent,
         Version, WriteBatch, Writers,
     };
 
     use super::{
-        APPS, Apps, JUDGED, MODULES, ONLY_APPS, TEXT, WRITERS, app_key, app_of, fuel_key,
-        grants_key, id_of, module, module_key, outcalls_key, record, searchable_key, writers_key,
+        APPS, Apps, JUDGED, MODULES, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, fuel_key,
+        grants_key, id_of, module, module_key, outcalls_key, record, searchable_key, spend,
+        writers_key,
     };
+    use crate::placement::Spending;
 
     /// A transaction that applies each write to the state at once.
     struct Applying<'a>(&'a mut KvState);
@@ -744,12 +877,105 @@ mod tests {
         record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
         let mut out = Vec::new();
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
-        let listed = &out[4..out.len() - 12];
-        let twice = [&2_u32.to_le_bytes(), listed, listed, &[0; 12]].concat();
+        let listed = &out[4..out.len() - 16];
+        let twice = [&2_u32.to_le_bytes(), listed, listed, &[0; 16]].concat();
         assert_eq!(
             Apps::decode(&mut Reader::new(&twice), installs),
             Err(DecodeError::Invalid)
         );
+    }
+
+    #[test]
+    fn each_shard_reports_in_place_of_before_and_namespaces_sum_their_shards() {
+        let mut kv = KvState::default();
+        let spending = |namespace, shard, apps: &[(&str, u64, u64)]| {
+            Spending::new(
+                NamespaceId::new(namespace),
+                ShardId::new(shard),
+                apps.iter().map(|(name, fuel, stored)| {
+                    (name.parse().unwrap(), Spent::new(*fuel, *stored))
+                }),
+            )
+        };
+        let reporting =
+            |state: &mut KvState, spent: &Spending| spend(&mut Applying(state), spent).unwrap();
+        assert!(reporting(
+            &mut kv,
+            &spending(2, 1, &[("shop", 5, 10), ("cart", 1, 2)])
+        ));
+        assert!(reporting(&mut kv, &spending(2, 7, &[("shop", 3, 4)])));
+        assert!(reporting(&mut kv, &spending(3, 7, &[("shop", 100, 0)])));
+        assert!(
+            !reporting(&mut kv, &spending(2, 7, &[("shop", 3, 4)])),
+            "unchanged"
+        );
+        assert!(
+            reporting(&mut kv, &spending(2, 1, &[("shop", 6, 10)])),
+            "cart is gone"
+        );
+        let apps = Apps::read(&kv, installs).unwrap();
+        let spent = |id| {
+            apps.spent(NamespaceId::new(id))
+                .map(|(app, spent)| (app.as_str().to_owned(), spent.fuel(), spent.stored()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spent(2), [("shop".to_owned(), 9, 14)]);
+        assert_eq!(spent(3), [("shop".to_owned(), 100, 0)]);
+        assert!(spent(4).is_empty(), "none");
+        let mut out = Vec::new();
+        apps.encode(&mut out).unwrap();
+        let decoded = Apps::decode(&mut Reader::new(&out), installs).unwrap();
+        assert_eq!(decoded.spent(NamespaceId::new(2)).count(), 1);
+        assert!(reporting(&mut kv, &spending(2, 7, &[])), "nothing left");
+        assert!(reporting(&mut kv, &spending(2, 1, &[])), "nothing left");
+        let left = Apps::read(&kv, installs).unwrap();
+        assert_eq!(left.spent(NamespaceId::new(2)).count(), 0);
+        assert_eq!(left.spent(NamespaceId::new(3)).count(), 1, "3 is left");
+    }
+
+    #[test]
+    fn spending_decodes_only_in_order_and_never_empty() {
+        let one = |name: &str| {
+            [
+                &u32::try_from(name.len()).unwrap().to_le_bytes()[..],
+                name.as_bytes(),
+                &[0; 16],
+            ]
+            .concat()
+        };
+        let spent = |ids: &[u32], names: &[&str]| {
+            let listed: Vec<u8> = names.iter().flat_map(|name| one(name)).collect();
+            let count = u32::try_from(names.len()).unwrap().to_le_bytes();
+            let namespaces: Vec<u8> = ids
+                .iter()
+                .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
+                .collect();
+            let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
+            [&[0; 24][..], &ids, &namespaces].concat()
+        };
+        let read = |ids: &[u32], names: &[&str]| {
+            Apps::decode(&mut Reader::new(&spent(ids, names)), installs)
+        };
+        assert!(read(&[2, 3], &["cart", "shop"]).is_ok(), "in order");
+        assert_eq!(read(&[3, 2], &["shop"]).err(), Some(DecodeError::Invalid));
+        assert_eq!(read(&[2, 2], &["shop"]).err(), Some(DecodeError::Invalid));
+        assert_eq!(
+            read(&[2], &["shop", "cart"]).err(),
+            Some(DecodeError::Invalid)
+        );
+        assert_eq!(
+            read(&[2], &["shop", "shop"]).err(),
+            Some(DecodeError::Invalid)
+        );
+        assert_eq!(read(&[2], &[]).err(), Some(DecodeError::Invalid));
+        assert_eq!(read(&[9], &["shop"]).err(), Some(DecodeError::Invalid));
+        let damaged = holding(WriteBatch::new().put([SPENT, b"\0\0\0\x02"].concat(), vec![0; 16]));
+        assert!(Apps::read(&damaged, installs).is_err(), "no shard");
+        let short = holding(WriteBatch::new().put(
+            [SPENT, &[0, 0, 0, 2], &[0; 8], b"shop"].concat(),
+            vec![0; 15],
+        ));
+        assert!(Apps::read(&short, installs).is_err(), "too short");
     }
 
     fn shop() -> oleaph_storage::AppName {
@@ -890,7 +1116,7 @@ mod tests {
         let fuels = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 8][..], &count, &listed, &[0; 12]].concat()
+            [&[0; 8][..], &count, &listed, &[0; 16]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -910,7 +1136,7 @@ mod tests {
         let places = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 12][..], &count, &listed, &[0; 8]].concat()
+            [&[0; 12][..], &count, &listed, &[0; 12]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -932,7 +1158,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 16][..], &count, &listed, &[0; 4]].concat()
+            [&[0; 16][..], &count, &listed, &[0; 8]].concat()
         };
         let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
         assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -960,7 +1186,7 @@ mod tests {
                 .collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
             let namespace = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-            [&[0; 20][..], &namespace, &count, &listed].concat()
+            [&[0; 20][..], &namespace, &count, &listed, &[0; 4]].concat()
         };
         let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
         let apps = read(&["cart", "shop"]).unwrap();
@@ -978,7 +1204,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 20][..], &count, &listed].concat()
+            [&[0; 20][..], &count, &listed, &[0; 4]].concat()
         };
         let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&namespaces(ids)), installs);
         assert!(spread(&[2, 3]).is_ok(), "namespaces in order");
