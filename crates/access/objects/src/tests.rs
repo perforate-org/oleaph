@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,8 +8,8 @@ use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
 use crate::{
-    Body, BucketName, Catalog, Failed, Listing, MOST_BODY, MOST_INLINE, MOST_METADATA, ObjectKey,
-    Put, Refused, Store, When,
+    Body, BucketName, Catalog, ETag, Failed, LEAST_PART, Listing, MOST_BODY, MOST_INLINE,
+    MOST_METADATA, MOST_PARTS, ObjectKey, Parts, Put, Refused, Store, UploadId, Uploads, When,
 };
 
 /// Keys in memory, as a namespace would hold them.
@@ -159,11 +160,11 @@ fn a_key_is_one_to_1024_bytes() {
 #[test]
 fn an_etag_is_the_quoted_md5_of_the_body() {
     assert_eq!(
-        crate::ETag::of(b"").to_string(),
+        ETag::of(b"").to_string(),
         "\"d41d8cd98f00b204e9800998ecf8427e\""
     );
     assert_eq!(
-        crate::ETag::of(b"abc").to_string(),
+        ETag::of(b"abc").to_string(),
         "\"900150983cd24fb0d6963f7d28e17f72\""
     );
 }
@@ -222,6 +223,36 @@ proptest! {
         let miscounted = upload().chunked(Moment::of(moment(0)), names(wrong));
         let wrongly = miscounted.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
         prop_assert!(Entry::decode(&wrongly).is_err(), "{} names for {} bytes", wrong, len);
+    }
+
+    #[test]
+    fn a_body_in_parts_decodes_only_with_parts_in_rising_order(
+        numbers in proptest::collection::btree_set(1..=MOST_PARTS, 1..8),
+        sizes in proptest::collection::vec(0..1_u64 << 33, 8),
+        id in "[0-9a-f]{32}",
+    ) {
+        let id: UploadId = id.parse().map_err(|_| TestCaseError::fail("an id"))?;
+        prop_assert_eq!(id.to_string().parse::<UploadId>(), Ok(id));
+        let parts: Vec<_> = numbers
+            .iter()
+            .zip(&sizes)
+            .filter_map(|(number, size)| Some((NonZeroU16::new(*number)?, *size)))
+            .collect();
+        let recorded = |numbered: Vec<(NonZeroU16, u64)>| {
+            let lying = Parts::new(id, numbered);
+            let measured = (lying.size(), ETag::of(b""));
+            Upload::of(Vec::new()).recorded(Moment::of(moment(0)), measured, Body::Parts(lying))
+        };
+        let entry = recorded(parts.clone());
+        let encoded = entry.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(Entry::decode(&encoded), Ok(entry));
+        let mut falling = parts;
+        falling.reverse();
+        if let [first, ..] = falling.as_slice() {
+            falling.push(*first);
+        }
+        let wrong = recorded(falling).encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&wrong).is_err());
     }
 
     #[test]
@@ -285,7 +316,7 @@ async fn an_object_put_is_got_with_what_was_put() {
     };
     assert_eq!(entry.size(), 5);
     assert_eq!(entry.content_type(), "text/plain");
-    assert_eq!(entry.etag(), crate::ETag::of(b"hello"));
+    assert_eq!(entry.etag(), ETag::of(b"hello"));
     assert_eq!(
         entry.metadata(),
         [
@@ -498,7 +529,7 @@ async fn a_body_past_the_entry_lies_in_chunks_of_a_mebibyte() {
         panic!("not in chunks: {entry:?}");
     };
     assert_eq!(names.len(), 3, "two whole chunks and the rest");
-    assert_eq!(entry.etag(), crate::ETag::of(&body), "the whole body's");
+    assert_eq!(entry.etag(), ETag::of(&body), "the whole body's");
     assert_eq!(
         catalog.get(&notes, &long).await,
         Ok(entry.clone()),
@@ -573,4 +604,191 @@ async fn a_lost_or_short_chunk_is_told() {
         catalog.read(at, &entry, size - 1..size).await,
         Err(Refused::Lost)
     );
+}
+
+/// Puts `body` as part `number` of the upload `id` to `notes`.
+async fn put_part(
+    catalog: &Catalog<Memory>,
+    id: UploadId,
+    number: u16,
+    body: &[u8],
+) -> Result<ETag, Refused> {
+    let number = NonZeroU16::new(number).unwrap_or(NonZeroU16::MIN);
+    let mut filling = Uploads::of(catalog)
+        .part(&bucket("notes"), id, number)
+        .await?;
+    for piece in body.chunks(300_000) {
+        catalog.fill(&mut filling, piece).await?;
+    }
+    Uploads::of(catalog)
+        .finish_part(filling, (id, number), moment(NOW))
+        .await
+}
+
+fn part(number: u16, etag: ETag) -> (NonZeroU16, ETag) {
+    (NonZeroU16::new(number).unwrap_or(NonZeroU16::MIN), etag)
+}
+
+#[tokio::test]
+async fn a_body_put_in_parts_is_read_back_whole_from_the_parts_kept() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    let now = moment(NOW);
+    for name in ["notes", "other"] {
+        catalog.create(&bucket(name), now).await.unwrap();
+    }
+    let (notes, at) = (bucket("notes"), key("video"));
+    let upload = Upload::of(Vec::new())
+        .typed("video/mp4")
+        .noting("Take", "3");
+    let id = Uploads::of(&catalog)
+        .begin((&notes, &at), upload, now)
+        .await
+        .unwrap();
+    let first = varied(usize::try_from(LEAST_PART).unwrap() + 3);
+    let last = b"the end".to_vec();
+    let earlier = put_part(&catalog, id, 1, &varied(9)).await.unwrap();
+    assert_ne!(earlier, ETag::of(&first), "the part put first");
+    let one = put_part(&catalog, id, 1, &first).await.unwrap();
+    assert_eq!(one, ETag::of(&first), "put again in its place");
+    let dropped = put_part(&catalog, id, 2, b"not kept").await.unwrap();
+    let three = put_part(&catalog, id, 3, &last).await.unwrap();
+    let kept = [part(1, one), part(3, three)];
+    let entry = Uploads::of(&catalog)
+        .complete((&notes, id), &kept, When::Always, now)
+        .await
+        .unwrap();
+    let etag = ETag::of_parts(&[one, three]).unwrap();
+    assert_eq!(entry.etag(), etag, "the tag of the parts' tags");
+    assert!(etag.to_string().ends_with("-2\""), "{etag}");
+    assert_eq!(entry.content_type(), "video/mp4");
+    assert_eq!(entry.metadata(), [("take".to_owned(), "3".to_owned())]);
+    assert_eq!(catalog.get(&notes, &at).await, Ok(entry.clone()));
+    let whole = [first.as_slice(), &last].concat();
+    let size = entry.size();
+    assert_eq!(size, u64::try_from(whole.len()).unwrap());
+    let place = (&notes, &at);
+    assert_eq!(
+        catalog.read(place, &entry, 0..size).await,
+        Ok(whole.clone())
+    );
+    let across = LEAST_PART - 1..LEAST_PART + 5;
+    let (from, to) = (
+        usize::try_from(across.start).unwrap(),
+        usize::try_from(across.end).unwrap(),
+    );
+    assert_eq!(
+        catalog.read(place, &entry, across).await,
+        Ok(whole[from..to].to_vec()),
+        "across parts"
+    );
+    let unkept = ETag::of(b"not kept");
+    assert_eq!(dropped, unkept);
+    assert_eq!(
+        Uploads::of(&catalog)
+            .complete((&notes, id), &kept, When::Always, now)
+            .await,
+        Err(Refused::NoSuchUpload),
+        "ended"
+    );
+    let listed: Vec<_> = memory
+        .held()
+        .keys()
+        .filter(|held| held.starts_with(b"objects/notes/u/"))
+        .cloned()
+        .collect();
+    assert_eq!(listed.len(), 2, "only the kept parts stay: {listed:?}");
+    let copy = (&bucket("other"), &key("copy"));
+    let copied = catalog.copy(place, copy, now).await.unwrap();
+    assert!(matches!(copied.body(), Body::Chunks(_)), "one body");
+    assert_eq!(copied.etag(), ETag::of(&whole));
+    assert_eq!(copied.content_type(), "video/mp4");
+    assert_eq!(catalog.read(copy, &copied, 0..size).await, Ok(whole));
+}
+
+#[tokio::test]
+async fn an_upload_completes_only_with_parts_put_in_order() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    let now = moment(NOW);
+    let notes = bucket("notes");
+    catalog.create(&notes, now).await.unwrap();
+    let at = (&notes, &key("doc"));
+    assert_eq!(
+        Uploads::of(&catalog)
+            .begin((&bucket("none"), at.1), Upload::of(Vec::new()), now)
+            .await,
+        Err(Refused::NoSuchBucket)
+    );
+    let id = Uploads::of(&catalog)
+        .begin(at, Upload::of(Vec::new()), now)
+        .await
+        .unwrap();
+    let small = put_part(&catalog, id, 1, b"small").await.unwrap();
+    let whole = varied(usize::try_from(LEAST_PART).unwrap());
+    let big = put_part(&catalog, id, 2, &whole).await.unwrap();
+    assert_eq!(
+        put_part(&catalog, id, MOST_PARTS + 1, b"past").await,
+        Err(Refused::InvalidPart)
+    );
+    let complete = |listed: Vec<(NonZeroU16, ETag)>| {
+        let catalog = &catalog;
+        async move {
+            Uploads::of(catalog)
+                .complete((&bucket("notes"), id), &listed, When::Always, now)
+                .await
+        }
+    };
+    assert_eq!(
+        complete(Vec::new()).await,
+        Err(Refused::InvalidPartOrder),
+        "none"
+    );
+    assert_eq!(
+        complete(vec![part(2, big), part(1, small)]).await,
+        Err(Refused::InvalidPartOrder),
+        "falling"
+    );
+    assert_eq!(
+        complete(vec![part(1, small), part(1, small)]).await,
+        Err(Refused::InvalidPartOrder),
+        "twice"
+    );
+    assert_eq!(
+        complete(vec![part(1, big)]).await,
+        Err(Refused::InvalidPart),
+        "another tag"
+    );
+    assert_eq!(
+        complete(vec![part(3, small)]).await,
+        Err(Refused::InvalidPart),
+        "not put"
+    );
+    assert_eq!(
+        complete(vec![part(1, small), part(2, big)]).await,
+        Err(Refused::EntityTooSmall),
+        "a small part before the last"
+    );
+    let entry = complete(vec![part(2, big)]).await.unwrap();
+    assert_eq!(entry.size(), LEAST_PART, "the big part alone");
+    let other = Uploads::of(&catalog)
+        .begin(at, Upload::of(Vec::new()), now)
+        .await
+        .unwrap();
+    let _part = put_part(&catalog, other, 1, b"gone").await.unwrap();
+    Uploads::of(&catalog).abort(&notes, other).await.unwrap();
+    assert_eq!(
+        Uploads::of(&catalog).abort(&notes, other).await,
+        Err(Refused::NoSuchUpload)
+    );
+    assert_eq!(
+        put_part(&catalog, other, 1, b"late").await,
+        Err(Refused::NoSuchUpload)
+    );
+    let left = memory
+        .held()
+        .keys()
+        .filter(|held| held.starts_with(b"objects/notes/u/"))
+        .count();
+    assert_eq!(left, 1, "the completed upload's part alone");
 }

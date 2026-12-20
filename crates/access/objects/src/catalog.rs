@@ -1,15 +1,17 @@
 //! The catalog of a namespace's buckets and objects, in its keys.
 
 use std::future::Future;
+use std::num::NonZeroU16;
 use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
 
 use crate::entry::{
-    Body, Bucket, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
+    Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
 };
 use crate::name::{BucketName, ObjectKey};
+use crate::upload::{Parts, UploadId};
 
 /// Where every key of the catalog starts.
 const OBJECTS: &[u8] = b"objects/";
@@ -20,6 +22,9 @@ const BUCKETS: &[u8] = b"_/";
 
 /// Where the keys of a bucket's objects start, after its name.
 const KEYS: &[u8] = b"/k/";
+
+/// Where the keys of a bucket's uploads in parts start, after its name.
+const UPLOADS: &[u8] = b"/u/";
 
 /// The most buckets a namespace lists.
 const MOST_BUCKETS: usize = 10_000;
@@ -137,6 +142,19 @@ pub enum Refused {
     /// The range of the body asked for lies outside it.
     #[error("the range lies outside the body")]
     Outside,
+    /// The upload in parts does not exist, or it ended.
+    #[error("no such upload")]
+    NoSuchUpload,
+    /// A part named was not put, was put with another tag, or its number
+    /// lies past [`crate::MOST_PARTS`].
+    #[error("a part named is not one put")]
+    InvalidPart,
+    /// The parts named are not in rising order, or none are named.
+    #[error("the parts named are not in rising order")]
+    InvalidPartOrder,
+    /// A part but the last is smaller than [`crate::LEAST_PART`].
+    #[error("a part is too small")]
+    EntityTooSmall,
     /// The store failed.
     #[error(transparent)]
     Store(#[from] Failed),
@@ -408,12 +426,7 @@ impl<S: Store> Catalog<S> {
         (bucket, key): (&BucketName, &ObjectKey),
     ) -> Result<Filling, Refused> {
         self.exists(bucket).await?;
-        Ok(Filling {
-            at: (bucket.clone(), key.clone()),
-            pending: Vec::new(),
-            names: Vec::new(),
-            measuring: Measuring::default(),
-        })
+        Ok(Filling::at(bucket, key))
     }
 
     /// Takes `piece`, the next bytes of the body `filling` puts: each
@@ -457,18 +470,34 @@ impl<S: Store> Catalog<S> {
         if upload.overnoted() == Overnoted::Over {
             return Err(Refused::MetadataTooLarge);
         }
+        let (measured, body) = self.closed(&mut filling).await?;
+        let (bucket, key) = filling.at;
+        let entry = upload.recorded(Moment::of(now), measured, body);
+        self.record((&bucket, &key), entry, when).await
+    }
+
+    /// Ends the body `filling` took: its length and tag, and where it
+    /// lies. A body that fits lies in the entry; a longer one in the
+    /// chunks that hold it, the last of which it holds now.
+    pub(crate) async fn closed(
+        &self,
+        filling: &mut Filling,
+    ) -> Result<((u64, ETag), Body), Refused> {
         let rest = std::mem::take(&mut filling.pending);
         let body = if filling.names.is_empty() && rest.len() <= MOST_INLINE {
             Body::Inline(rest)
         } else {
             if !rest.is_empty() {
-                self.held(&mut filling, rest).await?;
+                self.held(filling, rest).await?;
             }
             Body::Chunks(std::mem::take(&mut filling.names))
         };
-        let (bucket, key) = filling.at;
-        let entry = upload.recorded(Moment::of(now), filling.measuring.finish(), body);
-        self.record((&bucket, &key), entry, when).await
+        Ok((std::mem::take(&mut filling.measuring).finish(), body))
+    }
+
+    /// The store the catalog lies in.
+    pub(crate) const fn store(&self) -> &S {
+        &self.store
     }
 
     /// Holds `bytes`, the next chunk of the body `filling` puts.
@@ -507,16 +536,68 @@ impl<S: Store> Catalog<S> {
     /// store failed.
     pub async fn read(
         &self,
-        (bucket, key): (&BucketName, &ObjectKey),
+        at: (&BucketName, &ObjectKey),
         entry: &Entry,
         range: Range<u64>,
     ) -> Result<Vec<u8>, Refused> {
         if range.start > range.end || range.end > entry.size() {
             return Err(Refused::Outside);
         }
+        match entry.body() {
+            Body::Parts(parts) => self.read_parts(at, parts, range).await,
+            body @ (Body::Inline(_) | Body::Chunks(_)) => self.read_body(at, body, range).await,
+        }
+    }
+
+    /// The bytes of `range` of the body that lies in `parts`, of the
+    /// object at `key` in `bucket`.
+    async fn read_parts(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+        parts: &Parts,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, Refused> {
+        let mut read = Vec::new();
+        let mut from = 0_u64;
+        for (number, size) in parts.parts() {
+            let to = from.saturating_add(*size);
+            if from < range.end && range.start < to {
+                let part = self.part_entry(bucket, parts.upload(), *number).await?;
+                let within =
+                    range.start.saturating_sub(from)..range.end.min(to).saturating_sub(from);
+                read.extend(self.read_body((bucket, key), part.body(), within).await?);
+            }
+            from = to;
+        }
+        Ok(read)
+    }
+
+    /// The entry of part `number` of the upload `id` to `bucket`.
+    pub(crate) async fn part_entry(
+        &self,
+        bucket: &BucketName,
+        id: UploadId,
+        number: NonZeroU16,
+    ) -> Result<Entry, Refused> {
+        let record = self
+            .store
+            .get(&part_key(bucket, id, number))
+            .await?
+            .ok_or(Refused::InvalidPart)?;
+        Entry::decode(&record).map_err(|_| Refused::Corrupt)
+    }
+
+    /// The bytes of `range` of `body`, which lies in the entry or in
+    /// chunks held beside the shard of the object at `key` in `bucket`.
+    async fn read_body(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+        body: &Body,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, Refused> {
         let start = usize::try_from(range.start).map_err(|_| Refused::Outside)?;
         let end = usize::try_from(range.end).map_err(|_| Refused::Outside)?;
-        let names = match entry.body() {
+        let names = match body {
             Body::Inline(body) => {
                 return body
                     .get(start..end)
@@ -524,6 +605,8 @@ impl<S: Store> Catalog<S> {
                     .ok_or(Refused::Corrupt);
             }
             Body::Chunks(names) => names,
+            // A part's body lies in the entry or in chunks.
+            Body::Parts(_) => return Err(Refused::Corrupt),
         };
         let at = keys_of(bucket, key.as_str());
         let mut read = Vec::new();
@@ -570,18 +653,45 @@ impl<S: Store> Catalog<S> {
     ) -> Result<Entry, Refused> {
         let entry = self.get(from.0, from.1).await?;
         self.exists(to.0).await?;
-        if let Body::Chunks(names) = entry.body() {
-            // The copy's shard may hold none of them.
-            let (at, to_key) = (
-                keys_of(from.0, from.1.as_str()),
-                keys_of(to.0, to.1.as_str()),
-            );
-            for name in names {
-                let chunk = self.store.chunk(&at, *name).await?.ok_or(Refused::Lost)?;
-                self.store.hold(&to_key, &chunk).await?;
+        // The copy's shard may hold none of the body's chunks.
+        match entry.body() {
+            Body::Inline(_) => {}
+            Body::Chunks(names) => {
+                let (at, to_key) = (
+                    keys_of(from.0, from.1.as_str()),
+                    keys_of(to.0, to.1.as_str()),
+                );
+                for name in names {
+                    let chunk = self.store.chunk(&at, *name).await?.ok_or(Refused::Lost)?;
+                    self.store.hold(&to_key, &chunk).await?;
+                }
             }
+            // A copy is one body, not the source's parts.
+            Body::Parts(_) => return self.refill(from, to, &entry, now).await,
         }
         self.record(to, entry.copied(Moment::of(now)), When::Always)
+            .await
+    }
+
+    /// Puts the body of `entry`, the object at `from`, again at `to`, a
+    /// chunk at a time, with its type and metadata, at `now`.
+    async fn refill(
+        &self,
+        from: (&BucketName, &ObjectKey),
+        to: (&BucketName, &ObjectKey),
+        entry: &Entry,
+        now: SystemTime,
+    ) -> Result<Entry, Refused> {
+        let mut filling = Filling::at(to.0, to.1);
+        let step = u64::try_from(MOST_CHUNK).unwrap_or(u64::MAX);
+        let mut start = 0_u64;
+        while start < entry.size() {
+            let end = start.saturating_add(step).min(entry.size());
+            let piece = self.read(from, entry, start..end).await?;
+            self.fill(&mut filling, &piece).await?;
+            start = end;
+        }
+        self.finish(filling, entry.described(), When::Always, now)
             .await
     }
 
@@ -633,12 +743,12 @@ impl<S: Store> Catalog<S> {
     }
 
     /// Whether `bucket` exists.
-    async fn exists(&self, bucket: &BucketName) -> Result<(), Refused> {
+    pub(crate) async fn exists(&self, bucket: &BucketName) -> Result<(), Refused> {
         self.bucket(bucket).await.map(drop)
     }
 
     /// Records `entry` at `key` in `bucket`, as `when` says.
-    async fn record(
+    pub(crate) async fn record(
         &self,
         (bucket, key): (&BucketName, &ObjectKey),
         entry: Entry,
@@ -667,6 +777,24 @@ pub struct Filling {
     measuring: Measuring,
 }
 
+impl Filling {
+    /// A body of the object at `key` in `bucket`, beside whose shard its
+    /// chunks are held.
+    pub(crate) fn at(bucket: &BucketName, key: &ObjectKey) -> Self {
+        Self {
+            at: (bucket.clone(), key.clone()),
+            pending: Vec::new(),
+            names: Vec::new(),
+            measuring: Measuring::default(),
+        }
+    }
+
+    /// The bucket and key of the object it is a body of.
+    pub(crate) fn into_at(self) -> (BucketName, ObjectKey) {
+        self.at
+    }
+}
+
 /// The key of the record of `bucket`.
 fn bucket_key(bucket: &BucketName) -> Vec<u8> {
     [OBJECTS, BUCKETS, bucket.as_bytes()].concat()
@@ -674,8 +802,27 @@ fn bucket_key(bucket: &BucketName) -> Vec<u8> {
 
 /// The key of the object at `key` in `bucket`, or where they start for an
 /// empty `key`.
-fn keys_of(bucket: &BucketName, key: &str) -> Vec<u8> {
+pub(crate) fn keys_of(bucket: &BucketName, key: &str) -> Vec<u8> {
     [OBJECTS, bucket.as_bytes(), KEYS, key.as_bytes()].concat()
+}
+
+/// The key of the record of the upload `id` in `bucket`, or, after it,
+/// where the keys of its parts start.
+pub(crate) fn upload_key(bucket: &BucketName, id: UploadId) -> Vec<u8> {
+    [
+        OBJECTS,
+        bucket.as_bytes(),
+        UPLOADS,
+        id.to_string().as_bytes(),
+    ]
+    .concat()
+}
+
+/// The key of part `number` of the upload `id` to `bucket`: after the
+/// upload's, `/` and the number, in four hex digits, so they sort.
+pub(crate) fn part_key(bucket: &BucketName, id: UploadId, number: NonZeroU16) -> Vec<u8> {
+    let at = upload_key(bucket, id);
+    [at.as_slice(), format!("/{:04x}", number.get()).as_bytes()].concat()
 }
 
 /// The first key after `key`.

@@ -63,6 +63,10 @@ impl Fault {
                 Refused::MetadataTooLarge => (StatusCode::BAD_REQUEST, "MetadataTooLarge"),
                 Refused::Precondition => (StatusCode::PRECONDITION_FAILED, "PreconditionFailed"),
                 Refused::Outside => (StatusCode::RANGE_NOT_SATISFIABLE, "InvalidRange"),
+                Refused::NoSuchUpload => (StatusCode::NOT_FOUND, "NoSuchUpload"),
+                Refused::InvalidPart => (StatusCode::BAD_REQUEST, "InvalidPart"),
+                Refused::InvalidPartOrder => (StatusCode::BAD_REQUEST, "InvalidPartOrder"),
+                Refused::EntityTooSmall => (StatusCode::BAD_REQUEST, "EntityTooSmall"),
                 Refused::Corrupt | Refused::Lost | Refused::Store(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
                 }

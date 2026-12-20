@@ -2,11 +2,14 @@
 
 use std::fmt;
 use std::io;
+use std::num::NonZeroU16;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use md5::{Digest as _, Md5};
 use oleaph_client::{ChunkName, MOST_CHUNK};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use crate::upload::Parts;
 
 /// The most bytes an object's body may hold to lie in the catalog
 /// itself, beside what the catalog says of it.
@@ -24,6 +27,9 @@ const INLINE: u8 = 0;
 
 /// The tag of a body that lies in chunks.
 const CHUNKS: u8 = 1;
+
+/// The tag of a body that lies in parts.
+const PARTS: u8 = 2;
 
 /// The most bytes one put's body may hold: 256 MiB, in 256 chunks, whose
 /// names take 8 KiB of the entry.
@@ -56,23 +62,70 @@ impl Moment {
 /// Tools that copy objects (rclone and the S3 SDKs) compare it with the
 /// MD5 of what they sent, so it is MD5 here too; it names the body, it
 /// does not guard it.
+///
+/// A body put in parts is tagged as S3 tags it: the MD5 of its parts'
+/// MD5s, and how many parts there were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ETag([u8; 16]);
+pub struct ETag {
+    md5: [u8; 16],
+    parts: Option<NonZeroU16>,
+}
 
 impl ETag {
     /// The tag of `body`.
     #[must_use]
     pub fn of(body: &[u8]) -> Self {
-        Self(Md5::digest(body).into())
+        Self::whole(Md5::digest(body).into())
+    }
+
+    /// The tag of a body put whole, whose MD5 is `md5`.
+    const fn whole(md5: [u8; 16]) -> Self {
+        Self { md5, parts: None }
+    }
+
+    /// The tag of a body put in `parts`, each tagged so, or `None` for no
+    /// parts, more than S3 takes, or a part itself put in parts.
+    #[must_use]
+    pub fn of_parts(parts: &[Self]) -> Option<Self> {
+        let count = NonZeroU16::new(u16::try_from(parts.len()).ok()?)?;
+        let mut md5 = Md5::new();
+        for part in parts {
+            if part.parts.is_some() {
+                return None;
+            }
+            md5.update(part.md5);
+        }
+        Some(Self {
+            md5: md5.finalize().into(),
+            parts: Some(count),
+        })
+    }
+
+    /// Writes the tag: its MD5, and how many parts, or 0.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.md5);
+        out.extend_from_slice(&self.parts.map_or(0, NonZeroU16::get).to_le_bytes());
+    }
+
+    /// Reads what [`ETag::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            md5: reader.read()?,
+            parts: NonZeroU16::new(reader.read()?),
+        })
     }
 }
 
-/// Written as S3 writes it: the hex digits, in double quotes.
+/// Written as S3 writes it: the hex digits, and `-` and the number of
+/// parts for a body put in parts, in double quotes.
 impl fmt::Display for ETag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("\"")?;
-        for byte in self.0 {
+        for byte in self.md5 {
             write!(f, "{byte:02x}")?;
+        }
+        if let Some(parts) = self.parts {
+            write!(f, "-{parts}")?;
         }
         f.write_str("\"")
     }
@@ -88,6 +141,9 @@ pub enum Body {
     /// order: each of [`MOST_CHUNK`] bytes but the last, which holds the
     /// rest.
     Chunks(Vec<ChunkName>),
+    /// In the parts it was put in, each recorded beside the catalog's
+    /// entries with a body of its own.
+    Parts(Parts),
 }
 
 /// What is put in a bucket: a body, its type and the user's metadata.
@@ -242,6 +298,15 @@ impl Entry {
         &self.body
     }
 
+    /// An upload of its type and metadata, with no body.
+    pub(crate) fn described(&self) -> Upload {
+        Upload {
+            content_type: self.content_type.clone(),
+            metadata: self.metadata.clone(),
+            body: Vec::new(),
+        }
+    }
+
     /// The same entry, put again at `created`, as a copy is.
     pub(crate) fn copied(self, created: Moment) -> Self {
         Self { created, ..self }
@@ -252,7 +317,7 @@ impl Entry {
         let mut out = vec![FORMAT];
         out.extend_from_slice(&self.size.to_le_bytes());
         put_bytes(&mut out, self.content_type.as_bytes())?;
-        out.extend_from_slice(&self.etag.0);
+        self.etag.encode(&mut out);
         let count = u32::try_from(self.metadata.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (name, value) in &self.metadata {
@@ -273,6 +338,10 @@ impl Entry {
                     out.extend_from_slice(name.as_bytes());
                 }
             }
+            Body::Parts(parts) => {
+                out.push(PARTS);
+                parts.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -286,12 +355,7 @@ impl Entry {
         }
         let size = reader.read::<u64>()?;
         let content_type = text(reader.bytes()?)?;
-        let etag = ETag(
-            reader
-                .take(16)?
-                .try_into()
-                .map_err(|_| DecodeError::Truncated)?,
-        );
+        let etag = ETag::decode(&mut reader)?;
         let count = reader.read::<u32>()?;
         let mut metadata = Vec::new();
         for _ in 0..count {
@@ -302,6 +366,7 @@ impl Entry {
         let body = match reader.read::<u8>()? {
             INLINE => Body::Inline(reader.bytes()?.to_vec()),
             CHUNKS => Body::Chunks(read_names(&mut reader)?),
+            PARTS => Body::Parts(Parts::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;
@@ -388,7 +453,7 @@ impl Measuring {
 
     /// The body's length, and its tag.
     pub(crate) fn finish(self) -> (u64, ETag) {
-        (self.size, ETag(self.md5.finalize().into()))
+        (self.size, ETag::whole(self.md5.finalize().into()))
     }
 }
 
@@ -401,6 +466,7 @@ fn fits(size: u64, body: &Body) -> bool {
     match body {
         Body::Inline(bytes) => bytes.len() == size,
         Body::Chunks(names) => names.len() == size.div_ceil(MOST_CHUNK),
+        Body::Parts(parts) => u64::try_from(size).is_ok_and(|size| parts.size() == size),
     }
 }
 

@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+blake3.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

@@ -26,8 +26,10 @@ mod catalog;
 mod depot;
 mod entry;
 mod keys;
+mod multipart;
 mod name;
 pub mod s3;
+mod upload;
 
 pub use catalog::{
     Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
@@ -36,7 +38,9 @@ pub use catalog::{
 pub use depot::Depot;
 pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};
 pub use keys::Keys;
+pub use multipart::Uploads;
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
+pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
 
 #[cfg(test)]
 mod tests;
