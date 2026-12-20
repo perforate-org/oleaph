@@ -133,12 +133,18 @@ fn methods_and_reasons_have_tags_of_their_own() {
     }
     assert_eq!(Method::of(6), Err(DecodeError::Invalid));
     assert_eq!(Method::Patch.as_str(), "PATCH");
-    for (at, unanswered) in Unanswered::ALL.into_iter().enumerate() {
-        assert_eq!(usize::from(unanswered.tag()), at + 1, "0 is an answer");
+    let tags: Vec<u8> = Unanswered::ALL.into_iter().map(Unanswered::tag).collect();
+    assert_eq!(
+        tags,
+        [1, 2, 3, 4, 5, 6, 10],
+        "0 is an answer, 7 to 9 what came back"
+    );
+    for unanswered in Unanswered::ALL {
         assert_eq!(Unanswered::of(unanswered.tag()), Ok(unanswered));
     }
-    assert_eq!(Unanswered::of(0), Err(DecodeError::Invalid));
-    assert_eq!(Unanswered::of(7), Err(DecodeError::Invalid));
+    for tag in [0, 7, 8, 9, 11] {
+        assert_eq!(Unanswered::of(tag), Err(DecodeError::Invalid));
+    }
 }
 
 #[test]

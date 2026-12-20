@@ -408,21 +408,28 @@ pub enum Unanswered {
     /// The app called would not take the message: it is not installed,
     /// or the keys the message declares are not its to touch.
     Refused,
-    /// The message was not delivered before its moment passed.
+    /// The message was not delivered before its moment passed: it never
+    /// ran, and never will.
     Expired,
+    /// The shard of the app called no longer remembers whether it took
+    /// the message, as every answer to its deliveries was lost until long
+    /// after its moment: it ran once, or never, and never will now.
+    Unknown,
 }
 
 impl Unanswered {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::TimedOut,
         Self::Forbidden,
         Self::TooLarge,
         Self::Failed,
         Self::Refused,
         Self::Expired,
+        Self::Unknown,
     ];
 
-    /// Its tag, from 1: tag 0 is an answer.
+    /// Its tag, from 1: tag 0 is an answer, and 7 to 9 are what came
+    /// back otherwise.
     const fn tag(self) -> u8 {
         match self {
             Self::TimedOut => 1,
@@ -431,13 +438,14 @@ impl Unanswered {
             Self::Failed => 4,
             Self::Refused => 5,
             Self::Expired => 6,
+            Self::Unknown => 10,
         }
     }
 
     fn of(tag: u8) -> Result<Self, DecodeError> {
         Self::ALL
-            .get(usize::from(tag).wrapping_sub(1))
-            .copied()
+            .into_iter()
+            .find(|unanswered| unanswered.tag() == tag)
             .ok_or(DecodeError::Invalid)
     }
 }

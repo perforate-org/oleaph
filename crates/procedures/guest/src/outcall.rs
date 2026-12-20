@@ -92,8 +92,13 @@ pub enum Unanswered {
     /// The app a message called would not take it: it is not installed,
     /// or the keys the message declares are not its to touch.
     Refused,
-    /// The message was not delivered within the hour.
+    /// The message was not delivered within the hour: it never ran, and
+    /// never will.
     Expired,
+    /// The app called no longer remembers whether it took the message, as
+    /// every answer was lost until long after the hour: it ran once or
+    /// never, and never will now.
+    Unknown,
 }
 
 /// Why a message or request brought back nothing, by the tag its
@@ -106,6 +111,7 @@ fn unanswered(status: &[u8]) -> Option<Unanswered> {
         [4] => Some(Unanswered::Failed),
         [5] => Some(Unanswered::Refused),
         [6] => Some(Unanswered::Expired),
+        [10] => Some(Unanswered::Unknown),
         _ => None,
     }
 }
@@ -389,7 +395,11 @@ mod tests {
             Reply::of(&failed).unwrap().replied,
             Ok(Returned::Failed(b"no"))
         );
-        for (tag, why) in [(5, Unanswered::Refused), (6, Unanswered::Expired)] {
+        for (tag, why) in [
+            (5, Unanswered::Refused),
+            (6, Unanswered::Expired),
+            (10, Unanswered::Unknown),
+        ] {
             let unanswered = [b"ctx".to_vec(), vec![tag]];
             assert_eq!(Reply::of(&unanswered).unwrap().replied, Err(why), "{tag}");
         }
