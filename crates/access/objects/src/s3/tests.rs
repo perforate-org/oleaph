@@ -18,7 +18,7 @@ use super::fault::Fault;
 use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
-use super::text::{base64_encode, http_date, iso8601};
+use super::text::{Slash, aws_encode, base64_encode, http_date, iso8601};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::Moment;
@@ -223,6 +223,11 @@ fn moments_are_written_as_s3_writes_them() {
     assert_eq!(iso8601(moment), "2027-01-15T08:00:00.000Z");
     assert_eq!(http_date(moment), "Fri, 15 Jan 2027 08:00:00 GMT");
     assert_eq!(base64_encode(b"hello"), "aGVsbG8");
+    assert_eq!(
+        aws_encode(b"a b/c~-._+", Slash::Escaped),
+        "a%20b%2Fc~-._%2B"
+    );
+    assert_eq!(aws_encode("ノ/x".as_bytes(), Slash::Kept), "%E3%83%8E/x");
     let leap = Moment::of(UNIX_EPOCH + Duration::from_millis(951_782_400_123));
     assert_eq!(iso8601(leap), "2000-02-29T00:00:00.123Z");
 }
