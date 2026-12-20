@@ -258,6 +258,34 @@ fn the_clock_is_the_shards() {
 }
 
 #[test]
+fn a_procedure_knows_who_made_its_call() {
+    use oleaph_crypto::Principal;
+    use oleaph_storage::{AppName, Caller};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    interpreting();
+    let _installed = state
+        .apply(Version::new(1), Command::Install(install))
+        .unwrap_or_else(|never| match never {});
+    let by =
+        |caller| Call::app(shop.clone(), b"caller".to_vec(), Vec::new(), Vec::new()).by(caller);
+    let signer = Principal::from_bytes(b"signer").unwrap();
+    assert_eq!(
+        apply(&mut state, 2, by(Caller::Anonymous)),
+        called(2, b"anonymous")
+    );
+    assert_eq!(
+        apply(&mut state, 3, by(Caller::Principal(signer))),
+        called(3, b"principal signer")
+    );
+    assert_eq!(apply(&mut state, 4, by(Caller::Shard)), called(4, b"shard"));
+}
+
+#[test]
 fn a_nan_is_canonical() {
     assert_eq!(
         run("nan", &[], &[]),

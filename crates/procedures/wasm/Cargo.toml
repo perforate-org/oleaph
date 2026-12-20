@@ -27,6 +27,7 @@ wasmtime-wasi-http.workspace = true
 tempfile.workspace = true
 wasm-encoder.workspace = true
 oleaph-data.workspace = true
+oleaph-crypto.workspace = true
 criterion.workspace = true
 
 [[bench]]

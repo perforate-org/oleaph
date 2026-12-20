@@ -1,0 +1,68 @@
+//! Who made a call, as the node that took it in was told.
+
+use crate::__bindings::oleaph::db::caller::{self, Caller as Told};
+
+/// Who made a call: the same on every replica, so a procedure may decide
+/// by it what the call may do.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Caller {
+    /// No one proved who they are.
+    Anonymous,
+    /// The principal whose key, or chain of delegations, signed the
+    /// request.
+    Principal(Principal),
+    /// The database itself: the call that takes an outcall's answer, a
+    /// message's reply, a timer, or delivers a message.
+    Shard,
+}
+
+/// Who signed a request: up to 29 bytes, in the form of the Internet
+/// Computer's principals, so that an identity made for it names the same
+/// caller here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Principal(Vec<u8>);
+
+impl Principal {
+    /// Its bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Caller {
+    /// The caller of the call that runs.
+    pub(crate) fn current() -> Self {
+        match caller::get() {
+            Told::Anonymous => Self::Anonymous,
+            Told::Principal(bytes) => Self::Principal(Principal(bytes)),
+            Told::Shard => Self::Shard,
+        }
+    }
+
+    /// The principal that made the call, if one signed it.
+    #[must_use]
+    pub const fn principal(&self) -> Option<&Principal> {
+        match self {
+            Self::Principal(principal) => Some(principal),
+            Self::Anonymous | Self::Shard => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Caller, Principal};
+
+    #[test]
+    fn a_caller_names_its_principal_only_when_one_signed() {
+        let signed = Caller::Principal(Principal(b"signer".to_vec()));
+        assert_eq!(
+            signed.principal().map(Principal::as_bytes),
+            Some(b"signer".as_slice())
+        );
+        assert_eq!(Caller::Anonymous.principal(), None);
+        assert_eq!(Caller::Shard.principal(), None);
+    }
+}

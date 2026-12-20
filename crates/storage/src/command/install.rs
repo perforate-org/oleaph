@@ -17,6 +17,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 
+mod caller;
 mod curb;
 mod destinations;
 mod grants;
@@ -24,6 +25,7 @@ mod limits;
 mod searchable;
 mod settings;
 
+pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use grants::{BadGrant, Grant, Grants};

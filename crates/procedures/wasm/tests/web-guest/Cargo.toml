@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8.6", default-features = false }
 oleaph-procedure = { path = "../../../guest" }
+wasip2 = "1.0.4"
 wstd = "=0.6.8"
 wstd-axum = "=0.6.8"
 

@@ -38,11 +38,13 @@ fn main() -> Router {
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),
         )
         .route("/add", get(|| async { counted() }))
+        .route("/caller", get(|| async { format!("{:?}", handling().caller()) }))
         .route(
             "/now",
             get(|| async {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-                now.as_millis().to_string()
+                let monotonic = wasip2::clocks::monotonic_clock::now();
+                format!("{} {monotonic}", now.as_millis())
             }),
         )
         .route(
@@ -58,6 +60,30 @@ fn main() -> Router {
             get(|| async {
                 wstd::task::sleep(Duration::from_secs(1).into()).await;
                 "slept"
+            }),
+        )
+        .route(
+            "/wait-now",
+            get(|| async {
+                wstd::task::sleep_until(wstd::time::Instant::now()).await;
+                wstd::task::sleep(Duration::ZERO.into()).await;
+                "waited"
+            }),
+        )
+        .route(
+            "/resolution",
+            get(|| async {
+                let wall = wasip2::clocks::wall_clock::resolution();
+                let monotonic = wasip2::clocks::monotonic_clock::resolution();
+                format!("{}.{:09} {monotonic}", wall.seconds, wall.nanoseconds)
+            }),
+        )
+        .route(
+            "/panic",
+            get(|| async {
+                panic!("the handler gave up");
+                #[expect(unreachable_code, reason = "a route must answer something")]
+                ""
             }),
         )
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))

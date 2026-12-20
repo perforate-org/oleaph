@@ -2,8 +2,8 @@
 //! axum.
 
 use oleaph_storage::{
-    AppName, Body, Call, Command, Deadline, Digest, Face, Fuel, Incoming, Install, Interpreted,
-    KvState, Language, Method, Outcome, Response, Version,
+    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
+    Interpreted, KvState, Language, Method, Outcome, Response, Version,
 };
 
 use super::interpreting;
@@ -76,6 +76,26 @@ fn a_handler_answers_its_routes() {
 }
 
 #[test]
+fn a_handler_reads_who_called() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/caller"), (200, "Anonymous".to_owned()));
+    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+    let call = Call::web(web(), &incoming).unwrap().by(Caller::Shard);
+    let outcome = state
+        .apply_noting(
+            Version::new(3),
+            Deadline::new(1_000),
+            Command::Call(call),
+            |_| {},
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(answered(&reply), (200, "Shard".to_owned()));
+}
+
+#[test]
 fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
     let mut state = installed();
     let post = |shard: &mut KvState, version| {
@@ -101,7 +121,11 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
 fn a_handlers_clock_reads_the_calls_moment() {
     let mut state = installed();
     let now = visit(&mut state, (2, 1_234_567), (Method::Get, "/now", ""));
-    assert_eq!(answered(&now), (200, "1234567".to_owned()));
+    assert_eq!(
+        answered(&now),
+        (200, "1234567 1234567000000".to_owned()),
+        "both clocks read the moment, the monotonic one in nanoseconds"
+    );
 }
 
 #[test]
@@ -126,6 +150,33 @@ fn a_handler_that_waits_on_the_clock_fails() {
         Interpreted::Failed(
             b"ERR the handler waited on the clock, which stands still in a call".to_vec()
         )
+    );
+    assert_eq!(
+        get(&mut state, 3, "/wait-now"),
+        (200, "waited".to_owned()),
+        "a wait for the moment that stands, or for no time, is over at once"
+    );
+}
+
+#[test]
+fn a_handler_that_traps_fails_and_says_it_trapped() {
+    let mut state = installed();
+    let Interpreted::Failed(said) = visit(&mut state, (2, 1_000), (Method::Get, "/panic", ""))
+    else {
+        panic!("the handler trapped");
+    };
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.starts_with("ERR "), "{said}");
+    assert!(!said.contains("clock"), "not a wait: {said}");
+}
+
+#[test]
+fn a_handler_reads_the_resolution_of_its_clocks() {
+    let mut state = installed();
+    assert_eq!(
+        get(&mut state, 2, "/resolution"),
+        (200, "0.001000000 1000000".to_owned()),
+        "a millisecond, as the shard's clock reads"
     );
 }
 
