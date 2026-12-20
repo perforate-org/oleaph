@@ -160,6 +160,11 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("objects") {
+    title = "Oleaph Storage"
+    statement = "Buckets of objects whose catalog lies under a namespace's objects/ prefix, as fault tolerant as the namespace; a short body lies in its entry, a longer one apart in chunks named by their hash."
+}
+
 ael.Component("data") {
     title = "Typed data layout"
     statement = "How typed keys and values lie as bytes: one layout for clients and Wasm procedures, depending on nothing of the database."
@@ -265,6 +270,7 @@ impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
+impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }
