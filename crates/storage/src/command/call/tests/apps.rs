@@ -486,7 +486,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
 }
 
 #[test]
-fn a_message_is_taken_once_and_never_after_its_moment() {
+fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() {
     interpreting();
     let mut state = KvState::default();
     let _installed = install(&mut state, 1, version("set n v"));
@@ -518,13 +518,26 @@ fn a_message_is_taken_once_and_never_after_its_moment() {
         "another message runs"
     );
     assert_eq!(
-        at(&mut state, 6, 101, first),
-        Outcome::Aborted(Abort::Expired),
-        "past its moment, though taken"
+        at(&mut state, 6, 101, first.clone()),
+        called(2, ""),
+        "past its moment, taken before: the first reply still"
     );
     assert_eq!(
         at(&mut state, 7, 102, of_shop().delivering(delivery(3))),
         Outcome::Aborted(Abort::Expired),
         "past its moment, never taken"
+    );
+    // An hour after its moment the shard forgets it took the message, and
+    // can no longer tell.
+    let forgotten = 100 + 60 * 60 * 1000 + 1;
+    assert_eq!(
+        at(&mut state, 8, forgotten, first),
+        Outcome::Aborted(Abort::Unrecalled),
+        "taken, then forgotten"
+    );
+    assert_eq!(
+        at(&mut state, 9, forgotten, of_shop().delivering(delivery(3))),
+        Outcome::Aborted(Abort::Unrecalled),
+        "never taken, and so long after"
     );
 }

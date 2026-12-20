@@ -70,6 +70,8 @@ const EARLY: u8 = 23;
 const FULL: u8 = 24;
 /// The tag of [`Abort::Exhausted`].
 const EXHAUSTED: u8 = 25;
+/// The tag of [`Abort::Unrecalled`].
+const UNRECALLED: u8 = 26;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -378,8 +380,8 @@ pub enum Abort {
     #[error("the app was installed at another version since its call ran")]
     Reinstalled,
     /// A call delivering a message came after the message's moment
-    /// passed, and the shard had not taken it before: it ran nothing, and
-    /// never will for that message.
+    /// passed, and the shard had not taken it before, as it remembers: it
+    /// ran nothing, and never will for that message.
     #[error("the message was not delivered in time")]
     Expired,
     /// A timer's firing came before the shard's clock reached the moment
@@ -396,6 +398,11 @@ pub enum Abort {
     /// until the next period, or until the operator gives it more.
     #[error("the app burned the fuel its namespace gives it for the period")]
     Exhausted,
+    /// A call delivering a message came so long after the message's
+    /// moment that the shard no longer remembers whether it took it: it
+    /// ran nothing, and the message ran once or never.
+    #[error("the shard no longer remembers whether it took the message")]
+    Unrecalled,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -504,6 +511,7 @@ impl Abort {
             Self::Early => out.push(EARLY),
             Self::Full => out.push(FULL),
             Self::Exhausted => out.push(EXHAUSTED),
+            Self::Unrecalled => out.push(UNRECALLED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -560,6 +568,7 @@ impl Abort {
             EARLY => Self::Early,
             FULL => Self::Full,
             EXHAUSTED => Self::Exhausted,
+            UNRECALLED => Self::Unrecalled,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -827,6 +836,7 @@ mod tests {
             Just(Abort::Early),
             Just(Abort::Full),
             Just(Abort::Exhausted),
+            Just(Abort::Unrecalled),
         ]
     }
 

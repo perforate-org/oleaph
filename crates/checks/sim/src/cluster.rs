@@ -24,7 +24,9 @@ use oleaph_raft::{
     Compaction, Error, Member, NodeId, Peer, Progress, Replica, Role, Settings, Status, Store, Txn,
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
-use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
+use oleaph_storage::{
+    AnyMedium, Command, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch,
+};
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -597,11 +599,36 @@ impl Cluster {
         &self,
         read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> Option<R> {
-        let replica = self.leader_replica(ShardId::FIRST)?;
+        self.read_in(ShardId::FIRST, read).await
+    }
+
+    /// Reads `shard` through its leader with `read`, as [`Cluster::read`]
+    /// does the first shard.
+    pub async fn read_in<R: Send>(
+        &self,
+        shard: ShardId,
+        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
+    ) -> Option<R> {
+        let replica = self.leader_replica(shard)?;
         SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
             .await
             .ok()?
             .ok()
+    }
+
+    /// Proposes `command` to the leader of `shard`, as a node's chores
+    /// do, following leader hints: what it came to, or `None` when no
+    /// leader answered in time.
+    pub async fn propose_in(
+        &self,
+        shard: ShardId,
+        command: Command,
+    ) -> Option<oleaph_storage::Outcome> {
+        self.on_leader(shard, |replica| {
+            let command = command.clone();
+            async move { replica.propose(command).await }
+        })
+        .await
     }
 
     /// Reads the first shard through node `id`'s replica with `read`,

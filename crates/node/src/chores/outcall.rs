@@ -170,13 +170,15 @@ async fn deliver(
 
 /// What a delivery of a message that `ran` came to tells its sender, or
 /// `None` when it is to be delivered again: what the procedure replied,
-/// [`Unanswered::Expired`] when it came too late, and
+/// [`Unanswered::Expired`] when it came too late, [`Unanswered::Unknown`]
+/// when so late that the receiving shard forgot whether it took it, and
 /// [`Unanswered::Refused`] when the app would not take it, or its keys lie
 /// on more than one shard.
 fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
     match ran {
         Ok(reply) => Some(Ok(reply)),
         Err(Error::Refused(Abort::Expired)) => Some(Err(Unanswered::Expired)),
+        Err(Error::Refused(Abort::Unrecalled)) => Some(Err(Unanswered::Unknown)),
         Err(Error::Refused(abort)) if refuses(&abort) => Some(Err(Unanswered::Refused)),
         Err(Error::Failed(_)) => Some(Err(Unanswered::Refused)),
         Err(_) => None,
@@ -222,6 +224,10 @@ mod tests {
         assert_eq!(
             replied(Err(Error::Refused(Abort::Expired))),
             Some(Err(Unanswered::Expired))
+        );
+        assert_eq!(
+            replied(Err(Error::Refused(Abort::Unrecalled))),
+            Some(Err(Unanswered::Unknown))
         );
         for refused in [
             Error::Refused(Abort::Uninstalled),
