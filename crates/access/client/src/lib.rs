@@ -45,10 +45,10 @@ pub use flush::{Round, Unflushed, flush};
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, JUDGE_PATIENCE,
-    Judging, MOST_HITS, MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Order, Place,
-    Placed, Procedure, Quality, Ranked, Ranking, Reach, Reply, Request, Routed, Search, Sorted,
-    Standing, Status, UnknownQuality, answer,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Chunk, ChunkName, Hit, Indexed, Indexing,
+    JUDGE_PATIENCE, Judging, MOST_CHUNK, MOST_HITS, MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES,
+    MOST_RANKED, Order, Place, Placed, Procedure, Quality, Ranked, Ranking, Reach, Reply, Request,
+    Routed, Search, Sorted, Standing, Status, UnknownQuality, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]

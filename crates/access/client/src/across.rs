@@ -726,6 +726,8 @@ mod tests {
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
+                | Call::Hold(_)
+                | Call::Chunk(_)
                 | Call::Await { .. }
                 | Call::Scan { .. }
                 | Call::Propose(_)
@@ -1046,6 +1048,8 @@ mod tests {
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
+                | Call::Hold(_)
+                | Call::Chunk(_)
                 | Call::Await { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)

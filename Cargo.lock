@@ -2281,6 +2281,7 @@ dependencies = [
 name = "oleaph-client"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "futures-channel",
  "futures-util",
  "oleaph-bft",
@@ -2569,6 +2570,7 @@ dependencies = [
  "openraft-rt-sim",
  "proptest",
  "sha2 0.11.2",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

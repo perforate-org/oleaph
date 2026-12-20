@@ -21,6 +21,7 @@ use std::sync::Mutex;
 #[cfg(feature = "bft")]
 use super::STATUSED;
 use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
+use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{DIGESTED, MAX_DIGESTS};
 use super::{Hit, Search};
 
@@ -524,7 +525,13 @@ fn call() -> impl Strategy<Value = Call> {
             id: FastId::new(gate, seq),
             batch: WriteBatch::new().delete(key),
         }),
+        chunk().prop_map(Call::Hold),
+        any::<[u8; 32]>().prop_map(|hash| Call::Chunk(ChunkName::from_bytes(hash))),
     ]
+}
+
+fn chunk() -> impl Strategy<Value = Chunk> {
+    proptest::collection::vec(any::<u8>(), 1..64).prop_map(|bytes| Chunk::new(bytes).unwrap())
 }
 
 /// A parcel of `entries`, cut from a state that holds them.
@@ -600,6 +607,8 @@ fn reply() -> impl Strategy<Value = Reply> {
         proptest::option::of(any::<u64>()).prop_map(|term| {
             Reply::Witnessed(term.map_or(Witnessed::Declined, Witnessed::Recorded))
         }),
+        any::<[u8; 32]>().prop_map(|hash| Reply::Held(ChunkName::from_bytes(hash))),
+        proptest::option::of(chunk()).prop_map(Reply::Chunk),
     ]
 }
 
@@ -1119,4 +1128,50 @@ fn a_replica_alone_keeps_no_index_to_search() {
         Reply::NoReplica,
         "the node beside it searches"
     );
+}
+
+#[test]
+fn a_chunk_holds_one_byte_to_a_mebibyte() {
+    assert_eq!(Chunk::new(Vec::new()), None, "none");
+    assert!(
+        Chunk::new(vec![0; MOST_CHUNK]).is_some(),
+        "as many as may be"
+    );
+    assert_eq!(Chunk::new(vec![0; MOST_CHUNK + 1]), None, "one too many");
+    let hold = |len: usize| {
+        let mut bytes = Request::Shard(ShardId::new(1), Call::Hold(Chunk::new(vec![7]).unwrap()))
+            .encode()
+            .unwrap();
+        // The tags, the shard, the chunk's length, its byte.
+        bytes.truncate(bytes.len() - 5);
+        bytes.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
+        bytes.resize(bytes.len() + len, 7);
+        Request::decode(&bytes)
+    };
+    assert!(hold(MOST_CHUNK).is_ok(), "a whole chunk decodes");
+    assert_eq!(
+        hold(MOST_CHUNK + 1),
+        Err(oleaph_codec::DecodeError::Invalid)
+    );
+    assert_eq!(hold(0), Err(oleaph_codec::DecodeError::Invalid));
+}
+
+#[test]
+fn a_chunk_is_named_by_its_blake3_hash() {
+    let chunk = Chunk::new(b"abc".to_vec()).unwrap();
+    assert_eq!(
+        chunk.name().to_string(),
+        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    );
+    assert_eq!(chunk.name(), ChunkName::of(b"abc"));
+    assert_eq!(chunk.clone().into_bytes(), b"abc");
+    assert_eq!(chunk.as_bytes(), b"abc");
+}
+
+#[test]
+fn a_replica_alone_keeps_no_chunks() {
+    let replica = Fake::new(Route::Here);
+    let chunk = Chunk::new(b"abc".to_vec()).unwrap();
+    assert_eq!(ask(&replica, Call::Chunk(chunk.name())), Reply::NoReplica);
+    assert_eq!(ask(&replica, Call::Hold(chunk)), Reply::NoReplica);
 }

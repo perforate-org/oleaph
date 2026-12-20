@@ -30,6 +30,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
+        | Call::Hold(_)
+        | Call::Chunk(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)

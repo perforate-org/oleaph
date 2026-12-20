@@ -172,6 +172,8 @@ struct Known {
     /// The replicas of each shard whose namespace takes writes on the
     /// fast path.
     fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
+    /// The replicas of each shard the registry places.
+    placed: BTreeMap<ShardId, BTreeSet<NodeId>>,
     /// The nodes that serve Redis clients, and where.
     gateways: Vec<Gateway>,
     /// The nodes that run a judge.
@@ -225,6 +227,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 leaders: BTreeMap::new(),
                 committees: BTreeMap::new(),
                 fast: BTreeMap::new(),
+                placed: BTreeMap::new(),
                 gateways: Vec::new(),
                 judges: Vec::new(),
                 searchable: BTreeMap::new(),
@@ -573,6 +576,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         known.committees.extend(replicas(registry, |namespace| {
             namespace.assurance() == Assurance::Bft
         }));
+        known.placed = replicas(registry, |_| true);
         known.fast = replicas(registry, |namespace| {
             namespace.assurance() == Assurance::Cft
                 && registry.durability(namespace.id()) == Durability::Fast
@@ -814,6 +818,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures
+            | Call::Hold(_)
+            | Call::Chunk(_)
             | Call::Await { .. }
             | Call::Scan { .. }
             | Call::Submit(_)
@@ -1278,6 +1284,17 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
                 }
             }
         }
+    }
+
+    fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        let known = self.known.lock();
+        let holders = known
+            .committees
+            .get(&shard)
+            .or_else(|| known.placed.get(&shard))
+            .cloned();
+        drop(known);
+        holders
     }
 
     async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
