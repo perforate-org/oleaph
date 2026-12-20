@@ -24,6 +24,7 @@ mod catalog;
 mod entry;
 mod keys;
 mod name;
+pub mod s3;
 
 pub use catalog::{
     Catalog, Failed, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store, When,

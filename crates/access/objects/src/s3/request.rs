@@ -1,0 +1,272 @@
+//! What an S3 request asks, read from its method, path, query and
+//! headers.
+
+use std::fmt::Write as _;
+
+use hyper::header::{CONTENT_TYPE, HeaderMap, IF_NONE_MATCH, RANGE};
+use hyper::{Method, Uri};
+
+use crate::catalog::{Listing, Resume, When};
+use crate::entry::Upload;
+use crate::name::{BucketName, ObjectKey};
+use crate::s3::fault::Fault;
+use crate::s3::text::{base64_decode, percent_decode, query_pairs, xml};
+
+/// The header that names the object a `PUT` copies.
+const COPY_SOURCE: &str = "x-amz-copy-source";
+
+/// Where the user's metadata headers start.
+const METADATA: &str = "x-amz-meta-";
+
+/// An object, by its bucket and key.
+pub(crate) type At = (BucketName, ObjectKey);
+
+/// Whether a read returns the body or only what is known of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// `GET`: the body too.
+    Get,
+    /// `HEAD`: only the headers.
+    Head,
+}
+
+/// The bytes of a body a read asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Range {
+    /// From the first offset to the second, both included.
+    Within(u64, u64),
+    /// From the offset to the end.
+    From(u64),
+    /// The last so many bytes.
+    Last(u64),
+}
+
+impl Range {
+    /// The first offset and the end (excluded) of the range in a body of
+    /// `size` bytes, or `None` when it starts past the end.
+    pub(crate) fn of(self, size: u64) -> Option<(u64, u64)> {
+        let (start, end) = match self {
+            Self::Within(start, last) => (start, last.saturating_add(1).min(size)),
+            Self::From(start) => (start, size),
+            Self::Last(count) => (size.saturating_sub(count), size),
+        };
+        (start < end).then_some((start, end))
+    }
+}
+
+/// What a request asks of the namespace its key opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// `GET /`.
+    ListBuckets,
+    /// `PUT /<bucket>`.
+    CreateBucket(BucketName),
+    /// `DELETE /<bucket>`.
+    DeleteBucket(BucketName),
+    /// `HEAD /<bucket>`.
+    HeadBucket(BucketName),
+    /// `GET /<bucket>`.
+    ListObjects(BucketName, Listing, Shown),
+    /// `PUT /<bucket>/<key>`.
+    PutObject(At, Upload, When),
+    /// `PUT /<bucket>/<key>` with `x-amz-copy-source`.
+    CopyObject(At, At),
+    /// `GET` or `HEAD /<bucket>/<key>`.
+    GetObject(At, Read, Option<Range>),
+    /// `DELETE /<bucket>/<key>`.
+    DeleteObject(At),
+}
+
+/// What a listing echoes of its request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Shown {
+    /// `prefix`.
+    prefix: String,
+    /// `delimiter`.
+    delimiter: Option<String>,
+    /// `max-keys`.
+    most: usize,
+    /// `start-after`.
+    after: Option<String>,
+    /// `continuation-token`.
+    token: Option<String>,
+}
+
+impl Shown {
+    /// Writes what it echoes into `body`, as `ListObjectsV2` does.
+    pub(crate) fn echo(&self, body: &mut String) {
+        let _prefix = write!(body, "<Prefix>{}</Prefix>", xml(&self.prefix));
+        if let Some(delimiter) = &self.delimiter {
+            let _written = write!(body, "<Delimiter>{}</Delimiter>", xml(delimiter));
+        }
+        let _most = write!(body, "<MaxKeys>{}</MaxKeys>", self.most);
+        if let Some(after) = &self.after {
+            let _written = write!(body, "<StartAfter>{}</StartAfter>", xml(after));
+        }
+        if let Some(token) = &self.token {
+            let _written = write!(
+                body,
+                "<ContinuationToken>{}</ContinuationToken>",
+                xml(token)
+            );
+        }
+    }
+}
+
+impl Asked {
+    /// What a request of `method` to `uri` with `headers` and `body`
+    /// asks.
+    pub(crate) fn new(
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Self, Fault> {
+        let path = uri.path().strip_prefix('/').unwrap_or_default();
+        let (bucket, key) = match path.split_once('/') {
+            Some((bucket, key)) => (bucket, Some(key)),
+            None => (path, None),
+        };
+        if bucket.is_empty() {
+            return if *method == Method::GET {
+                Ok(Self::ListBuckets)
+            } else {
+                Err(Fault::MethodNotAllowed)
+            };
+        }
+        let bucket: BucketName = bucket.parse().map_err(|_| Fault::InvalidBucketName)?;
+        let key = key.filter(|key| !key.is_empty());
+        let Some(key) = key else {
+            return Self::of_bucket(method, uri, bucket);
+        };
+        let key: ObjectKey = percent_decode(key)
+            .and_then(|key| String::from_utf8(key).ok())
+            .ok_or(Fault::InvalidArgument)?
+            .parse()
+            .map_err(|_| Fault::KeyTooLong)?;
+        let at = (bucket, key);
+        match *method {
+            Method::GET => Ok(Self::GetObject(at, Read::Get, range(headers)?)),
+            Method::HEAD => Ok(Self::GetObject(at, Read::Head, range(headers)?)),
+            Method::DELETE => Ok(Self::DeleteObject(at)),
+            Method::PUT => match headers.get(COPY_SOURCE) {
+                Some(source) => Ok(Self::CopyObject(source_of(source.as_bytes())?, at)),
+                None => Ok(Self::PutObject(at, upload(headers, body)?, when(headers))),
+            },
+            _ => Err(Fault::MethodNotAllowed),
+        }
+    }
+
+    /// What a request of `method` to `uri` asks of `bucket` itself.
+    fn of_bucket(method: &Method, uri: &Uri, bucket: BucketName) -> Result<Self, Fault> {
+        match *method {
+            Method::PUT => Ok(Self::CreateBucket(bucket)),
+            Method::DELETE => Ok(Self::DeleteBucket(bucket)),
+            Method::HEAD => Ok(Self::HeadBucket(bucket)),
+            Method::GET => {
+                let (listing, shown) = listing(uri.query().unwrap_or_default())?;
+                Ok(Self::ListObjects(bucket, listing, shown))
+            }
+            _ => Err(Fault::MethodNotAllowed),
+        }
+    }
+}
+
+/// The listing a query asks for, and what it echoes.
+fn listing(query: &str) -> Result<(Listing, Shown), Fault> {
+    let mut listing = Listing::all();
+    let mut shown = Shown {
+        most: crate::catalog::MOST_LISTED,
+        ..Shown::default()
+    };
+    for (name, value) in query_pairs(query).ok_or(Fault::InvalidArgument)? {
+        match name.as_str() {
+            "prefix" => {
+                listing = listing.under(value.clone());
+                shown.prefix = value;
+            }
+            "delimiter" => {
+                listing = listing.split_at(value.clone());
+                shown.delimiter = Some(value).filter(|value| !value.is_empty());
+            }
+            "max-keys" => {
+                let most: usize = value.parse().map_err(|_| Fault::InvalidArgument)?;
+                listing = listing.at_most(most);
+                shown.most = most.min(crate::catalog::MOST_LISTED);
+            }
+            "start-after" => {
+                listing = listing.after(value.clone());
+                shown.after = Some(value);
+            }
+            "continuation-token" => {
+                let resume = base64_decode(&value).ok_or(Fault::InvalidArgument)?;
+                listing = listing.resuming(Resume::from_bytes(resume));
+                shown.token = Some(value);
+            }
+            "list-type" | "encoding-type" | "fetch-owner" => {}
+            _ => return Err(Fault::NotImplemented),
+        }
+    }
+    Ok((listing, shown))
+}
+
+/// The range a `Range` header asks for, if any.
+fn range(headers: &HeaderMap) -> Result<Option<Range>, Fault> {
+    let Some(asked) = headers.get(RANGE) else {
+        return Ok(None);
+    };
+    let asked = asked.to_str().map_err(|_| Fault::InvalidRange)?;
+    let bytes = asked.strip_prefix("bytes=").ok_or(Fault::InvalidRange)?;
+    let (start, end) = bytes.split_once('-').ok_or(Fault::InvalidRange)?;
+    let number = |text: &str| text.trim().parse::<u64>().map_err(|_| Fault::InvalidRange);
+    match (start.trim().is_empty(), end.trim().is_empty()) {
+        (true, false) => Ok(Some(Range::Last(number(end)?))),
+        (false, true) => Ok(Some(Range::From(number(start)?))),
+        (false, false) => {
+            let (start, end) = (number(start)?, number(end)?);
+            if start > end {
+                return Err(Fault::InvalidRange);
+            }
+            Ok(Some(Range::Within(start, end)))
+        }
+        (true, true) => Err(Fault::InvalidRange),
+    }
+}
+
+/// The object `x-amz-copy-source` names: `<bucket>/<key>`, percent
+/// encoded, with or without a leading `/`.
+fn source_of(source: &[u8]) -> Result<At, Fault> {
+    let source = std::str::from_utf8(source).map_err(|_| Fault::InvalidArgument)?;
+    let source = source.strip_prefix('/').unwrap_or(source);
+    let source = percent_decode(source)
+        .and_then(|source| String::from_utf8(source).ok())
+        .ok_or(Fault::InvalidArgument)?;
+    let (bucket, key) = source.split_once('/').ok_or(Fault::InvalidArgument)?;
+    let bucket = bucket.parse().map_err(|_| Fault::InvalidBucketName)?;
+    Ok((bucket, key.parse().map_err(|_| Fault::KeyTooLong)?))
+}
+
+/// What a `PUT` of an object uploads.
+fn upload(headers: &HeaderMap, body: Vec<u8>) -> Result<Upload, Fault> {
+    let mut upload = Upload::of(body);
+    if let Some(content_type) = headers.get(CONTENT_TYPE) {
+        let content_type = content_type.to_str().map_err(|_| Fault::InvalidArgument)?;
+        upload = upload.typed(content_type);
+    }
+    for (name, value) in headers {
+        if let Some(name) = name.as_str().strip_prefix(METADATA) {
+            let value = value.to_str().map_err(|_| Fault::InvalidArgument)?;
+            upload = upload.noting(name, value);
+        }
+    }
+    Ok(upload)
+}
+
+/// When a `PUT` writes: only over nothing when it says
+/// `If-None-Match: *`.
+fn when(headers: &HeaderMap) -> When {
+    match headers.get(IF_NONE_MATCH) {
+        Some(value) if value.as_bytes() == b"*" => When::Absent,
+        Some(_) | None => When::Always,
+    }
+}
