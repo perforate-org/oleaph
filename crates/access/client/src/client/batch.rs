@@ -402,22 +402,6 @@ mod tests {
     }
 
     #[test]
-    fn a_write_given_up_hands_its_turn_on() {
-        let batching = Batching::default();
-        let shard = ShardId::FIRST;
-        let first = leads(batching.join(shard, b"a".to_vec()));
-        let gone = waits(batching.join(shard, b"b".to_vec()));
-        let mut next = waits(batching.join(shard, b"c".to_vec()));
-        drop(gone);
-        drop(batching.lead(&first, 0));
-        drop(first);
-        assert!(
-            matches!(next.try_recv(), Ok(Some(Turn::Lead(..)))),
-            "skips it"
-        );
-    }
-
-    #[test]
     fn a_write_given_up_before_it_signs_hands_the_signing_on() {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
@@ -431,6 +415,30 @@ mod tests {
         assert!(
             matches!(batching.join(shard, b"c".to_vec()), Joined::Lead(..)),
             "the next write signs at once"
+        );
+    }
+
+    #[test]
+    fn a_write_given_up_hands_its_turn_on() {
+        // Handing on a turn nobody hears happens under the queue's lock:
+        // the turn must not take the lock again as it is let go, so the
+        // test gives up on a thread that waits on itself.
+        let (done, finished) = std::sync::mpsc::channel();
+        let _alone = std::thread::spawn(move || {
+            let batching = Batching::default();
+            let shard = ShardId::FIRST;
+            let first = leads(batching.join(shard, b"a".to_vec()));
+            let gone = waits(batching.join(shard, b"b".to_vec()));
+            let mut next = waits(batching.join(shard, b"c".to_vec()));
+            drop(gone);
+            drop(batching.lead(&first, 0));
+            drop(first);
+            let _sent = done.send(next.try_recv());
+        });
+        let turn = finished.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(
+            matches!(turn, Ok(Ok(Some(Turn::Lead(..))))),
+            "skips it: {turn:?}"
         );
     }
 
