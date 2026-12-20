@@ -235,8 +235,8 @@ fn a_reply_reaches_its_handler_as_arguments() {
 
 #[test]
 fn a_timer_reaches_its_handler_with_its_context() {
-    let outcall = Outcall::to(Recipient::Later(Deadline::new(9)), b"rang")
-        .with_context(b"ctx".to_vec());
+    let outcall =
+        Outcall::to(Recipient::Later(Deadline::new(9)), b"rang").with_context(b"ctx".to_vec());
     assert_eq!(outcall.due(), Some(Deadline::new(9)));
     assert_eq!(outcall.request(), None);
     assert_eq!(outcall.message(), None);

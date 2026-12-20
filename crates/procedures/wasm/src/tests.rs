@@ -695,13 +695,21 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
         .collect();
     assert_eq!(due, [(id, Some(Deadline::new(100)))]);
     assert_eq!(
-        command(&mut state, (3, 99), Command::Outcalled(Outcalled::fired(id))),
+        command(
+            &mut state,
+            (3, 99),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
         Outcome::Aborted(Abort::Early),
         "not yet"
     );
     assert_eq!(state.outbox().count(), 1, "the timer stays");
     assert_eq!(
-        command(&mut state, (4, 100), Command::Outcalled(Outcalled::fired(id))),
+        command(
+            &mut state,
+            (4, 100),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
         called(4, b"ctx rang"),
         "its handler runs once the shard's clock reaches it"
     );
@@ -710,7 +718,11 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
         Some(&b"ctx rang"[..])
     );
     assert_eq!(
-        command(&mut state, (5, 200), Command::Outcalled(Outcalled::fired(id))),
+        command(
+            &mut state,
+            (5, 200),
+            Command::Outcalled(Outcalled::fired(id))
+        ),
         Outcome::Aborted(Abort::Unawaited),
         "once"
     );

@@ -3,10 +3,10 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::across::Deadline;
-use crate::outcome::Abort;
 use crate::command::call::Digest;
 use crate::command::install::{AppName, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient};
+use crate::outcome::Abort;
 use crate::version::Version;
 
 proptest! {

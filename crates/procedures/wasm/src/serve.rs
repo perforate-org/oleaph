@@ -12,8 +12,8 @@
 use std::ops::Bound;
 
 use oleaph_storage::{
-    Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method, Op,
-    Outcall, Recipient, Unread, When,
+    Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
+    Op, Outcall, Recipient, Unread, When,
 };
 
 use crate::host::{Asked, Message, Refusal, Request, Timer, Unsent, Untold};
