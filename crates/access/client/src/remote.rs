@@ -67,7 +67,7 @@ mod writers;
 static WRITERS: std::sync::LazyLock<writers::Writers> =
     std::sync::LazyLock::new(writers::Writers::default);
 
-pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK};
+pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};

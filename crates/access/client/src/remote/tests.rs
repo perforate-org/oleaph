@@ -1164,6 +1164,8 @@ fn a_chunk_is_named_by_its_blake3_hash() {
         "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
     );
     assert_eq!(chunk.name(), ChunkName::of(b"abc"));
+    assert_eq!(chunk.name().to_string().parse(), Ok(chunk.name()));
+    assert_eq!("6437".parse::<ChunkName>(), Err(crate::NotAChunkName));
     assert_eq!(
         format!("{:?}", chunk.name()),
         "ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85)"

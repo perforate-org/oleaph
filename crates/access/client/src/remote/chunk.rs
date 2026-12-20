@@ -9,6 +9,7 @@
 //!       | chunk 0 | 1 bytes(chunk)
 //! ```
 
+use std::str::FromStr;
 use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -51,6 +52,23 @@ impl fmt::Display for ChunkName {
     /// The hash in lowercase hexadecimal.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// Text that is not a chunk's name: 64 hexadecimal digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not a chunk's name")]
+#[non_exhaustive]
+pub struct NotAChunkName;
+
+/// Reads the name [`ChunkName`]'s `Display` writes.
+impl FromStr for ChunkName {
+    type Err = NotAChunkName;
+
+    fn from_str(text: &str) -> Result<Self, NotAChunkName> {
+        blake3::Hash::from_hex(text)
+            .map(|hash| Self(*hash.as_bytes()))
+            .map_err(|_| NotAChunkName)
     }
 }
 

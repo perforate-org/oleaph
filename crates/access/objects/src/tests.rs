@@ -8,8 +8,9 @@ use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
 use crate::{
-    Body, BucketName, Catalog, ETag, Failed, LEAST_PART, Listing, MOST_BODY, MOST_INLINE,
-    MOST_METADATA, MOST_PARTS, ObjectKey, Parts, Put, Refused, Store, UploadId, Uploads, When,
+    Body, BucketName, Catalog, ETag, Failed, GRACE, LEAST_PART, Listing, MOST_BODY, MOST_INLINE,
+    MOST_METADATA, MOST_PARTS, Marking, Marks, ObjectKey, Parts, Put, Refused, Store, UploadId,
+    Uploads, When,
 };
 
 /// Keys in memory, as a namespace would hold them.
@@ -880,4 +881,94 @@ async fn an_upload_completes_only_with_parts_put_in_order() {
         .filter(|held| held.starts_with(b"objects/notes/u/"))
         .count();
     assert_eq!(left, 1, "the completed upload's part alone");
+}
+
+#[tokio::test]
+async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    let now = moment(NOW);
+    let notes = bucket("notes");
+    catalog.create(&notes, now).await.unwrap();
+    let long = varied(MOST_INLINE + 1);
+    let _long = put(&catalog, ("notes", "long"), &long).await;
+    let body = |byte: u8| vec![byte; MOST_INLINE * 2];
+    let begin = |at: &'static str| {
+        let (catalog, notes) = (&catalog, &notes);
+        async move {
+            Uploads::of(catalog)
+                .begin((notes, &key(at)), Upload::of(Vec::new()), now)
+                .await
+                .unwrap()
+        }
+    };
+    let complete = |at: &'static str, id: UploadId, etag: ETag| {
+        let (catalog, notes) = (&catalog, &notes);
+        async move {
+            Uploads::of(catalog)
+                .complete((notes, &key(at), id), &[part(1, etag)], When::Always, now)
+                .await
+                .unwrap()
+        }
+    };
+    let made = begin("made").await;
+    let made_tag = put_part(&catalog, ("made", made), 1, &body(1))
+        .await
+        .unwrap();
+    let _made = complete("made", made, made_tag).await;
+    let going = begin("going").await;
+    let _going = put_part(&catalog, ("going", going), 1, &body(2))
+        .await
+        .unwrap();
+    let aborted = begin("aborted").await;
+    let _aborted = put_part(&catalog, ("aborted", aborted), 1, &body(3))
+        .await
+        .unwrap();
+    Uploads::of(&catalog)
+        .abort((&notes, &key("aborted"), aborted))
+        .await
+        .unwrap();
+    let over = begin("over").await;
+    let over_tag = put_part(&catalog, ("over", over), 1, &body(4))
+        .await
+        .unwrap();
+    let _over = complete("over", over, over_tag).await;
+    let _inline = put(&catalog, ("notes", "over"), b"put over").await;
+    let parts = || {
+        memory
+            .held()
+            .keys()
+            .filter(|held| held.starts_with(b"objects/notes/u/") && held.len() > 50)
+            .count()
+    };
+    let chunks_of = |marks: &Marks, bytes: &[u8]| {
+        bytes
+            .chunks(MOST_CHUNK)
+            .all(|chunk| marks.names(ChunkName::of(chunk)))
+    };
+
+    let young = Marking::of(&catalog).mark(now).await.unwrap();
+    assert_eq!(parts(), 3, "parts younger than the grace are kept");
+    for byte in [1, 2, 4] {
+        assert!(chunks_of(&young, &body(byte)), "young part {byte}");
+    }
+
+    let later = now
+        .checked_add(GRACE.saturating_add(Duration::from_secs(1)))
+        .unwrap();
+    let marks = Marking::of(&catalog).mark(later).await.unwrap();
+    assert!(chunks_of(&marks, &long), "an object's");
+    assert!(
+        chunks_of(&marks, &body(1)),
+        "the parts an object is made of"
+    );
+    assert!(chunks_of(&marks, &body(2)), "an upload's going on");
+    assert!(!chunks_of(&marks, &body(3)), "an aborted upload's");
+    assert!(
+        !chunks_of(&marks, &body(4)),
+        "the parts of an object put over"
+    );
+    assert_eq!(parts(), 2, "the parts nothing reads are deleted");
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    assert!(!marks.is_empty());
 }
