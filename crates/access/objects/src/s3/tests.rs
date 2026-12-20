@@ -916,7 +916,10 @@ fn a_keyring_reads_a_key_on_each_line() {
 #[tokio::test]
 async fn a_body_beside_the_request_is_taken_up_to_a_bound() {
     let catalog = Catalog::new(Memory::default());
-    let mut configured = b"<CreateBucketConfiguration/>".to_vec();
+    let short = b"<CreateBucketConfiguration/>";
+    let made = ran(&catalog, (Method::PUT, "/short"), &[], short).await;
+    assert_eq!(made.status, StatusCode::OK, "a short body: {}", made.text);
+    let mut configured = short.to_vec();
     configured.resize(super::MOST_ASIDE, b' ');
     let beside = ran(&catalog, (Method::PUT, "/other"), &[], &configured).await;
     assert_eq!(
