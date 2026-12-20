@@ -112,11 +112,12 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Modules, body, fetch_modules_with, keep};
+    use super::{Modules, body, expect, fetch_modules_with, had, keep};
     use crate::command::call::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";
+    const EXPECTED: &[u8] = b"a body a head names before a call needs it";
 
     /// Has FETCHED by its digest, and FORGED where another body should be.
     struct Source;
@@ -125,6 +126,8 @@ mod tests {
         fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
             if digest == Digest::of(FETCHED) {
                 Some(Arc::from(FETCHED))
+            } else if digest == Digest::of(EXPECTED) {
+                Some(Arc::from(EXPECTED))
             } else if digest == forged() {
                 Some(Arc::from(FORGED))
             } else {
@@ -155,5 +158,15 @@ mod tests {
         assert_eq!(body(Digest::of(FETCHED)), Some(Arc::from(FETCHED)));
         assert_eq!(body(forged()), None, "another body than its digest's");
         assert_eq!(body(Digest::of(b"a body none has")), None);
+
+        // A body expected is fetched apart, before anything asks for it.
+        let expected = Digest::of(EXPECTED);
+        assert_eq!(had(expected), None);
+        expect([expected]);
+        let fetched = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            had(expected).is_some()
+        });
+        assert!(fetched, "fetched within five seconds");
     }
 }
