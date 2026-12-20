@@ -500,6 +500,11 @@ async fn objects_are_copied_and_listed_in_pages() {
     assert!(second.says("<Key>c.txt</Key>"), "{}", second.text);
     assert!(!second.says("<CommonPrefixes>"), "{}", second.text);
     assert!(
+        second.says("<MaxKeys>1000</MaxKeys>"),
+        "as many as a listing returns, unasked: {}",
+        second.text
+    );
+    assert!(
         second.says("<IsTruncated>false</IsTruncated>"),
         "{}",
         second.text
