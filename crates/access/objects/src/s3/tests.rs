@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,11 +20,12 @@ use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
 use super::text::{aws_encode, base64_decode, base64_encode, http_date, iso8601, percent_decode};
+use super::uploading::{Uploading, completion};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
 use oleaph_client::{Chunk, ChunkName};
 
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
-use crate::entry::Moment;
+use crate::entry::{ETag, Moment, Upload};
 
 /// Keys in memory, as a namespace would hold them.
 #[derive(Debug, Default)]
@@ -941,4 +943,204 @@ async fn a_body_past_the_entry_is_read_back_from_its_chunks() {
         "the length, without the body"
     );
     assert!(head.bytes.is_empty(), "no body");
+}
+
+/// The text between `<name>` and `</name>` in `text`.
+fn element<'a>(text: &'a str, name: &str) -> &'a str {
+    text.split_once(&format!("<{name}>"))
+        .and_then(|(_, after)| after.split_once(&format!("</{name}>")))
+        .map_or("", |(inner, _)| inner)
+}
+
+#[test]
+fn a_request_about_an_upload_in_parts_is_told_by_its_query() {
+    let id = "00112233445566778899aabbccddeeff";
+    assert!(matches!(
+        asked(&Method::POST, "/notes/v?uploads", &[("content-type", "video/mp4")]),
+        Ok(Asked::Upload(_, Uploading::Begin(upload))) if upload == Upload::of(Vec::new()).typed("video/mp4")
+    ));
+    assert!(matches!(
+        asked(&Method::PUT, &format!("/notes/v?partNumber=7&uploadId={id}"), &[]),
+        Ok(Asked::Upload(_, Uploading::Part(found, number))) if found.to_string() == id && number.get() == 7
+    ));
+    assert!(matches!(
+        asked(
+            &Method::POST,
+            &format!("/notes/v?uploadId={id}"),
+            &[("if-none-match", "*")]
+        ),
+        Ok(Asked::Upload(_, Uploading::Complete(_, When::Absent)))
+    ));
+    assert!(matches!(
+        asked(&Method::DELETE, &format!("/notes/v?uploadId={id}"), &[]),
+        Ok(Asked::Upload(_, Uploading::Abort(_)))
+    ));
+    assert_eq!(
+        asked(&Method::DELETE, "/notes/v?uploadId=nope", &[]),
+        Err(Fault::Refused(Refused::NoSuchUpload)),
+        "an id never given"
+    );
+    for number in ["0", "10001", "x"] {
+        assert_eq!(
+            asked(
+                &Method::PUT,
+                &format!("/notes/v?partNumber={number}&uploadId={id}"),
+                &[]
+            ),
+            Err(Fault::InvalidArgument),
+            "{number}"
+        );
+    }
+    let copy = [("x-amz-copy-source", "/notes/w")];
+    for (method, target, pairs) in [
+        (Method::GET, format!("/notes/v?uploadId={id}"), &[][..]),
+        (Method::GET, "/notes/v?partNumber=1".to_owned(), &[][..]),
+        (
+            Method::PUT,
+            format!("/notes/v?partNumber=1&uploadId={id}"),
+            &copy[..],
+        ),
+    ] {
+        assert_eq!(
+            asked(&method, &target, pairs),
+            Err(Fault::NotImplemented),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        asked(&Method::PUT, "/notes/v?uploads", &[]),
+        Err(Fault::MethodNotAllowed)
+    );
+}
+
+#[test]
+fn a_completion_lists_its_parts_with_their_tags() {
+    let tag = ETag::of(b"part");
+    let quoted = tag.to_string();
+    let bare = quoted.trim_matches('"');
+    let document = format!(
+        "<?xml version=\"1.0\"?><CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+         <Part><ETag>{quoted}</ETag><PartNumber>1</PartNumber></Part>\
+         <Part><PartNumber> 3 </PartNumber><ChecksumCRC32>AAAAAA==</ChecksumCRC32><ETag>&quot;{bare}&quot;</ETag></Part>\
+         <Part><ETag>{bare}</ETag><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>"
+    );
+    let number = |n: u16| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
+    assert_eq!(
+        completion(document.as_bytes()),
+        Ok(vec![(number(1), tag), (number(3), tag), (number(2), tag)]),
+        "as listed"
+    );
+    assert_eq!(ETag::read(&quoted), Some(tag));
+    let whole = ETag::of_parts(&[tag, tag]).unwrap_or(tag);
+    assert_eq!(
+        ETag::read(&whole.to_string()),
+        Some(whole),
+        "with its count"
+    );
+    for broken in [
+        "<CompleteMultipartUpload></CompleteMultipartUpload>",
+        "<Other><Part><ETag>x</ETag><PartNumber>1</PartNumber></Part></Other>",
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+        "<CompleteMultipartUpload><Part><ETag>x</ETag><PartNumber>0</PartNumber></Part></CompleteMultipartUpload>",
+        "<CompleteMultipartUpload><Part><ETag>x</ETag>",
+    ] {
+        assert_eq!(
+            completion(broken.as_bytes()),
+            Err(Fault::MalformedXml),
+            "{broken}"
+        );
+    }
+    let short = "<CompleteMultipartUpload><Part><ETag>\"abc\"</ETag><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>";
+    assert_eq!(
+        completion(short.as_bytes()),
+        Err(Fault::Refused(Refused::InvalidPart)),
+        "a tag no part has"
+    );
+}
+
+#[tokio::test]
+async fn an_object_is_put_in_parts_and_completed_or_aborted() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let typed = [("content-type", "video/mp4")];
+    let begun = ran(
+        &catalog,
+        (Method::POST, "/notes/v.mp4?uploads"),
+        &typed,
+        b"",
+    )
+    .await;
+    assert_eq!(begun.status, StatusCode::OK, "{}", begun.text);
+    assert_eq!(element(&begun.text, "Key"), "v.mp4");
+    let id = element(&begun.text, "UploadId").to_owned();
+    let first: Vec<u8> = (0..crate::LEAST_PART)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let mut tags = Vec::new();
+    for (number, body) in [(1, first.as_slice()), (2, b"the end".as_slice())] {
+        let target = format!("/notes/v.mp4?partNumber={number}&uploadId={id}");
+        let part = ran(&catalog, (Method::PUT, &target), &[], body).await;
+        assert_eq!(part.status, StatusCode::OK, "{}", part.text);
+        tags.push(part.header("etag").unwrap_or_default().to_owned());
+    }
+    assert_eq!(
+        tags.last().map(String::as_str),
+        Some(ETag::of(b"the end").to_string().as_str())
+    );
+    let listed = tags
+        .iter()
+        .zip(1..)
+        .fold(String::new(), |mut listed, (tag, number)| {
+            let _written = write!(
+                listed,
+                "<Part><PartNumber>{number}</PartNumber><ETag>{tag}</ETag></Part>"
+            );
+            listed
+        });
+    let document = format!("<CompleteMultipartUpload>{listed}</CompleteMultipartUpload>");
+    let target = format!("/notes/v.mp4?uploadId={id}");
+    let done = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    assert!(
+        element(&done.text, "ETag").ends_with("-2&quot;"),
+        "{}",
+        done.text
+    );
+    let got = ran(&catalog, (Method::GET, "/notes/v.mp4"), &[], b"").await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.bytes, [first.as_slice(), b"the end"].concat());
+    assert_eq!(got.header("content-type"), Some("video/mp4"));
+    let again = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    assert!(again.says("<Code>NoSuchUpload</Code>"), "{}", again.text);
+}
+
+#[tokio::test]
+async fn an_upload_is_aborted_or_refused_parts_too_small() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let other = ran(&catalog, (Method::POST, "/notes/w?uploads"), &[], b"").await;
+    let other = format!("/notes/w?uploadId={}", element(&other.text, "UploadId"));
+    let aborted = ran(&catalog, (Method::DELETE, &other), &[], b"").await;
+    assert_eq!(aborted.status, StatusCode::NO_CONTENT);
+    let gone = ran(&catalog, (Method::DELETE, &other), &[], b"").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    let small = ran(&catalog, (Method::POST, "/notes/x?uploads"), &[], b"").await;
+    let small = element(&small.text, "UploadId").to_owned();
+    for number in [1, 2] {
+        let target = format!("/notes/x?partNumber={number}&uploadId={small}");
+        let _part = ran(&catalog, (Method::PUT, &target), &[], b"tiny").await;
+    }
+    let tiny = ETag::of(b"tiny");
+    let document = format!(
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{tiny}</ETag></Part><Part><PartNumber>2</PartNumber><ETag>{tiny}</ETag></Part></CompleteMultipartUpload>"
+    );
+    let target = format!("/notes/x?uploadId={small}");
+    let refused = ran(&catalog, (Method::POST, &target), &[], document.as_bytes()).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.says("<Code>EntityTooSmall</Code>"),
+        "{}",
+        refused.text
+    );
 }

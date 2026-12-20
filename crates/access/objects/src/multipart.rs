@@ -70,8 +70,8 @@ impl<'c, S: Store> Uploads<'c, S> {
         Ok(id)
     }
 
-    /// A body to put as part `number` of the upload `id` to `bucket`, a
-    /// piece at a time, with [`Catalog::fill`] and then
+    /// A body to put as part `number` of the upload `id` to `key` in
+    /// `bucket`, a piece at a time, with [`Catalog::fill`] and then
     /// [`Uploads::finish_part`].
     ///
     /// # Errors
@@ -80,15 +80,14 @@ impl<'c, S: Store> Uploads<'c, S> {
     /// past [`MOST_PARTS`], or the store failed.
     pub async fn part(
         &self,
-        bucket: &BucketName,
-        id: UploadId,
+        (bucket, key, id): (&BucketName, &ObjectKey, UploadId),
         number: NonZeroU16,
     ) -> Result<Filling, Refused> {
         if number.get() > MOST_PARTS {
             return Err(Refused::InvalidPart);
         }
-        let (key, _) = self.begun(bucket, id).await?;
-        Ok(Filling::at(bucket, &key))
+        let _begun = self.begun((bucket, key, id)).await?;
+        Ok(Filling::at(bucket, key))
     }
 
     /// Records the body `filling` took as part `number` of the upload `id`,
@@ -106,8 +105,8 @@ impl<'c, S: Store> Uploads<'c, S> {
         now: SystemTime,
     ) -> Result<ETag, Refused> {
         let (measured, body) = self.catalog.closed(&mut filling).await?;
-        let (bucket, _) = filling.into_at();
-        let _still = self.begun(&bucket, id).await?;
+        let (bucket, key) = filling.into_at();
+        let _still = self.begun((&bucket, &key, id)).await?;
         let entry = Upload::of(Vec::new()).recorded(Moment::of(now), measured, body);
         let record = entry.encode().map_err(|_| Refused::TooLarge)?;
         let (Put::Stored | Put::Present) = self
@@ -117,7 +116,7 @@ impl<'c, S: Store> Uploads<'c, S> {
         Ok(entry.etag())
     }
 
-    /// Completes the upload `id` to `bucket` with `listed`, the parts it
+    /// Completes the upload `id` to `key` in `bucket` with `listed`, the parts it
     /// keeps, each a number and the tag it was put with, in rising order,
     /// at `now`, as `when` says: the entry of the object. The parts it
     /// does not keep are deleted.
@@ -131,12 +130,12 @@ impl<'c, S: Store> Uploads<'c, S> {
     /// or the store failed.
     pub async fn complete(
         &self,
-        (bucket, id): (&BucketName, UploadId),
+        (bucket, key, id): (&BucketName, &ObjectKey, UploadId),
         listed: &[(NonZeroU16, ETag)],
         when: When,
         now: SystemTime,
     ) -> Result<Entry, Refused> {
-        let (key, upload) = self.begun(bucket, id).await?;
+        let upload = self.begun((bucket, key, id)).await?;
         if listed.is_empty()
             || listed
                 .windows(2)
@@ -160,37 +159,43 @@ impl<'c, S: Store> Uploads<'c, S> {
         let etag = ETag::of_parts(&tags).ok_or(Refused::InvalidPart)?;
         let parts = Parts::new(id, parts);
         let entry = upload.recorded(Moment::of(now), (parts.size(), etag), Body::Parts(parts));
-        let recorded = self.catalog.record((bucket, &key), entry, when).await?;
+        let recorded = self.catalog.record((bucket, key), entry, when).await?;
         self.catalog.store().delete(upload_key(bucket, id)).await?;
         self.unlist(bucket, id, listed).await?;
         Ok(recorded)
     }
 
-    /// Aborts the upload `id` to `bucket`: deletes its record and its
-    /// parts.
+    /// Aborts the upload `id` to `key` in `bucket`: deletes its record
+    /// and its parts.
     ///
     /// # Errors
     ///
     /// [`Refused::NoSuchUpload`], or the store failed.
-    pub async fn abort(&self, bucket: &BucketName, id: UploadId) -> Result<(), Refused> {
-        let _begun = self.begun(bucket, id).await?;
+    pub async fn abort(
+        &self,
+        (bucket, key, id): (&BucketName, &ObjectKey, UploadId),
+    ) -> Result<(), Refused> {
+        let _begun = self.begun((bucket, key, id)).await?;
         self.catalog.store().delete(upload_key(bucket, id)).await?;
         self.unlist(bucket, id, &[]).await
     }
 
-    /// The key and the description of the upload `id` to `bucket`.
+    /// The description of the upload `id` to `key` in `bucket`:
+    /// [`Refused::NoSuchUpload`] for an upload to another key.
     async fn begun(
         &self,
-        bucket: &BucketName,
-        id: UploadId,
-    ) -> Result<(ObjectKey, Upload), Refused> {
+        (bucket, key, id): (&BucketName, &ObjectKey, UploadId),
+    ) -> Result<Upload, Refused> {
         let record = self
             .store()
             .get(&upload_key(bucket, id))
             .await?
             .ok_or(Refused::NoSuchUpload)?;
-        let (key, entry) = begun(&record).map_err(|_| Refused::Corrupt)?;
-        Ok((key, entry.described()))
+        let (begun_at, entry) = begun(&record).map_err(|_| Refused::Corrupt)?;
+        if begun_at != *key {
+            return Err(Refused::NoSuchUpload);
+        }
+        Ok(entry.described())
     }
 
     /// Deletes the parts of the upload `id` to `bucket` that `kept` does

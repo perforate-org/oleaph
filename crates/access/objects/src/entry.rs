@@ -101,6 +101,28 @@ impl ETag {
         })
     }
 
+    /// The tag `text` writes, as [`fmt::Display`] writes it, with or
+    /// without its quotes.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let text = text
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .unwrap_or(text);
+        let (digits, parts) = match text.split_once('-') {
+            Some((digits, parts)) => (digits, Some(parts.parse().ok()?)),
+            None => (text, None),
+        };
+        if digits.len() != 32 {
+            return None;
+        }
+        let mut md5 = [0; 16];
+        for (byte, pair) in md5.iter_mut().zip(digits.as_bytes().chunks_exact(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Self { md5, parts })
+    }
+
     /// Writes the tag: its MD5, and how many parts, or 0.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.md5);

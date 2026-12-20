@@ -12,11 +12,12 @@ use hyper::header::{
 use hyper::{Response, StatusCode};
 
 use crate::catalog::Listed;
-use crate::entry::{Bucket, Entry};
-use crate::name::BucketName;
+use crate::entry::{Bucket, ETag, Entry};
+use crate::name::{BucketName, ObjectKey};
 use crate::s3::fault::Fault;
 use crate::s3::request::Shown;
 use crate::s3::text::{base64_encode, http_date, iso8601, xml};
+use crate::upload::UploadId;
 
 /// The namespace S3's XML documents are in.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -117,11 +118,34 @@ pub(crate) fn listed(bucket: &BucketName, shown: &Shown, listed: &Listed) -> Rep
     document(StatusCode::OK, body)
 }
 
-/// The response to `PutObject`: its `ETag`.
-pub(crate) fn put(entry: &Entry) -> Reply {
+/// The response to `PutObject` or `UploadPart`: the `ETag` of what it
+/// put.
+pub(crate) fn put(etag: ETag) -> Reply {
     let mut reply = empty(StatusCode::OK);
-    set(&mut reply, ETAG, &entry.etag().to_string());
+    set(&mut reply, ETAG, &etag.to_string());
     reply
+}
+
+/// The response to `CreateMultipartUpload` of `key` in `bucket`: the
+/// upload's id.
+pub(crate) fn begun(bucket: &BucketName, key: &ObjectKey, id: UploadId) -> Reply {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<InitiateMultipartUploadResult xmlns=\"{XMLNS}\"><Bucket>{}</Bucket><Key>{}</Key><UploadId>{id}</UploadId></InitiateMultipartUploadResult>",
+        xml(&bucket.to_string()),
+        xml(key.as_str())
+    );
+    document(StatusCode::OK, body)
+}
+
+/// The response to `CompleteMultipartUpload` of `key` in `bucket`, whose
+/// entry is `entry`.
+pub(crate) fn completed(bucket: &BucketName, key: &ObjectKey, entry: &Entry) -> Reply {
+    let (bucket, key) = (xml(&bucket.to_string()), xml(key.as_str()));
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUploadResult xmlns=\"{XMLNS}\"><Location>/{bucket}/{key}</Location><Bucket>{bucket}</Bucket><Key>{key}</Key><ETag>{}</ETag></CompleteMultipartUploadResult>",
+        xml(&entry.etag().to_string())
+    );
+    document(StatusCode::OK, body)
 }
 
 /// The response to `CopyObject`.

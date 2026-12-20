@@ -11,6 +11,7 @@ use crate::entry::Upload;
 use crate::name::{BucketName, ObjectKey};
 use crate::s3::fault::Fault;
 use crate::s3::text::{base64_decode, percent_decode, query_pairs, xml};
+use crate::s3::uploading::{Named, Uploading, named};
 
 /// The header that names the object a `PUT` copies.
 const COPY_SOURCE: &str = "x-amz-copy-source";
@@ -75,6 +76,8 @@ pub(crate) enum Asked {
     GetObject(At, Read, Option<Range>),
     /// `DELETE /<bucket>/<key>`.
     DeleteObject(At),
+    /// A request about an upload in parts to an object.
+    Upload(At, Uploading),
 }
 
 /// What a listing echoes of its request.
@@ -140,6 +143,9 @@ impl Asked {
             .parse()
             .map_err(|_| Fault::KeyTooLong)?;
         let at = (bucket, key);
+        if let Some(uploading) = uploading(method, uri.query().unwrap_or_default(), headers)? {
+            return Ok(Self::Upload(at, uploading));
+        }
         match *method {
             Method::GET => Ok(Self::GetObject(at, Read::Get, range(headers)?)),
             Method::HEAD => Ok(Self::GetObject(at, Read::Head, range(headers)?)),
@@ -165,6 +171,32 @@ impl Asked {
             _ => Err(Fault::MethodNotAllowed),
         }
     }
+}
+
+/// What a request of `method` to an object, with `query` and `headers`,
+/// asks of an upload in parts, or `None` for a request about the object
+/// itself.
+fn uploading(
+    method: &Method,
+    query: &str,
+    headers: &HeaderMap,
+) -> Result<Option<Uploading>, Fault> {
+    Ok(Some(match (named(query)?, method.as_str()) {
+        (Named::Nothing, _) => return Ok(None),
+        (Named::Uploads, "POST") => Uploading::Begin(upload(headers)?),
+        (Named::Part(_, _), "PUT") if headers.contains_key(COPY_SOURCE) => {
+            // `UploadPartCopy`.
+            return Err(Fault::NotImplemented);
+        }
+        (Named::Part(id, number), "PUT") => Uploading::Part(id, number),
+        (Named::Upload(id), "POST") => Uploading::Complete(id, when(headers)?),
+        (Named::Upload(id), "DELETE") => Uploading::Abort(id),
+        // `ListParts`, `ListMultipartUploads` and a read of one part.
+        (Named::Upload(_) | Named::Part(..) | Named::Uploads, "GET" | "HEAD") => {
+            return Err(Fault::NotImplemented);
+        }
+        _ => return Err(Fault::MethodNotAllowed),
+    }))
 }
 
 /// The listing a query asks for, and what it echoes.

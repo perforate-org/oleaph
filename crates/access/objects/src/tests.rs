@@ -606,16 +606,16 @@ async fn a_lost_or_short_chunk_is_told() {
     );
 }
 
-/// Puts `body` as part `number` of the upload `id` to `notes`.
+/// Puts `body` as part `number` of the upload `id` to `at` in `notes`.
 async fn put_part(
     catalog: &Catalog<Memory>,
-    id: UploadId,
+    (at, id): (&str, UploadId),
     number: u16,
     body: &[u8],
 ) -> Result<ETag, Refused> {
     let number = NonZeroU16::new(number).unwrap_or(NonZeroU16::MIN);
     let mut filling = Uploads::of(catalog)
-        .part(&bucket("notes"), id, number)
+        .part((&bucket("notes"), &key(at), id), number)
         .await?;
     for piece in body.chunks(300_000) {
         catalog.fill(&mut filling, piece).await?;
@@ -647,15 +647,19 @@ async fn a_body_put_in_parts_is_read_back_whole_from_the_parts_kept() {
         .unwrap();
     let first = varied(usize::try_from(LEAST_PART).unwrap() + 3);
     let last = b"the end".to_vec();
-    let earlier = put_part(&catalog, id, 1, &varied(9)).await.unwrap();
+    let earlier = put_part(&catalog, ("video", id), 1, &varied(9))
+        .await
+        .unwrap();
     assert_ne!(earlier, ETag::of(&first), "the part put first");
-    let one = put_part(&catalog, id, 1, &first).await.unwrap();
+    let one = put_part(&catalog, ("video", id), 1, &first).await.unwrap();
     assert_eq!(one, ETag::of(&first), "put again in its place");
-    let dropped = put_part(&catalog, id, 2, b"not kept").await.unwrap();
-    let three = put_part(&catalog, id, 3, &last).await.unwrap();
+    let dropped = put_part(&catalog, ("video", id), 2, b"not kept")
+        .await
+        .unwrap();
+    let three = put_part(&catalog, ("video", id), 3, &last).await.unwrap();
     let kept = [part(1, one), part(3, three)];
     let entry = Uploads::of(&catalog)
-        .complete((&notes, id), &kept, When::Always, now)
+        .complete((&notes, &at, id), &kept, When::Always, now)
         .await
         .unwrap();
     let etag = ETag::of_parts(&[one, three]).unwrap();
@@ -686,7 +690,7 @@ async fn a_body_put_in_parts_is_read_back_whole_from_the_parts_kept() {
     assert_eq!(dropped, unkept);
     assert_eq!(
         Uploads::of(&catalog)
-            .complete((&notes, id), &kept, When::Always, now)
+            .complete((&notes, &at, id), &kept, When::Always, now)
             .await,
         Err(Refused::NoSuchUpload),
         "ended"
@@ -724,18 +728,28 @@ async fn an_upload_completes_only_with_parts_put_in_order() {
         .begin(at, Upload::of(Vec::new()), now)
         .await
         .unwrap();
-    let small = put_part(&catalog, id, 1, b"small").await.unwrap();
+    let small = put_part(&catalog, ("doc", id), 1, b"small").await.unwrap();
     let whole = varied(usize::try_from(LEAST_PART).unwrap());
-    let big = put_part(&catalog, id, 2, &whole).await.unwrap();
+    let big = put_part(&catalog, ("doc", id), 2, &whole).await.unwrap();
     assert_eq!(
-        put_part(&catalog, id, MOST_PARTS + 1, b"past").await,
+        put_part(&catalog, ("doc", id), MOST_PARTS + 1, b"past").await,
         Err(Refused::InvalidPart)
+    );
+    assert_eq!(
+        put_part(&catalog, ("elsewhere", id), 1, b"astray").await,
+        Err(Refused::NoSuchUpload),
+        "an upload to another key"
     );
     let complete = |listed: Vec<(NonZeroU16, ETag)>| {
         let catalog = &catalog;
         async move {
             Uploads::of(catalog)
-                .complete((&bucket("notes"), id), &listed, When::Always, now)
+                .complete(
+                    (&bucket("notes"), &key("doc"), id),
+                    &listed,
+                    When::Always,
+                    now,
+                )
                 .await
         }
     };
@@ -775,14 +789,19 @@ async fn an_upload_completes_only_with_parts_put_in_order() {
         .begin(at, Upload::of(Vec::new()), now)
         .await
         .unwrap();
-    let _part = put_part(&catalog, other, 1, b"gone").await.unwrap();
-    Uploads::of(&catalog).abort(&notes, other).await.unwrap();
+    let _part = put_part(&catalog, ("doc", other), 1, b"gone")
+        .await
+        .unwrap();
+    Uploads::of(&catalog)
+        .abort((&notes, at.1, other))
+        .await
+        .unwrap();
     assert_eq!(
-        Uploads::of(&catalog).abort(&notes, other).await,
+        Uploads::of(&catalog).abort((&notes, at.1, other)).await,
         Err(Refused::NoSuchUpload)
     );
     assert_eq!(
-        put_part(&catalog, other, 1, b"late").await,
+        put_part(&catalog, ("doc", other), 1, b"late").await,
         Err(Refused::NoSuchUpload)
     );
     let left = memory
