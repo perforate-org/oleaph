@@ -24,8 +24,9 @@ use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
 use super::install::{AppName, Caller, Fuel};
 use super::library::Library;
+use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
-use super::outcall::{Outcall, Outcalled, Sent};
+use super::outcall::{Method, Outcall, Outcalled, Response, Sent};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -212,6 +213,26 @@ impl Call {
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 
+    /// The call of the HTTP handler of the app `app` with `incoming`,
+    /// which touches every key of the app's space: it runs the version of
+    /// the app the shard has installed as it applies, and only reads when
+    /// `incoming` is a `GET` or `HEAD`.
+    ///
+    /// # Errors
+    ///
+    /// When `incoming` is too long to encode.
+    pub fn web(app: AppName, incoming: &Incoming) -> Result<Self> {
+        let mut call = Self {
+            callee: Callee::Web,
+            ..Self::of(Target::App(app), Vec::new(), vec![Vec::try_from(incoming)?])
+        };
+        call.reach = call.reached();
+        Ok(match incoming.method() {
+            Method::Get | Method::Head => call.with_access(Access::Read),
+            Method::Post | Method::Put | Method::Patch | Method::Delete => call,
+        })
+    }
+
     /// The call of an app, which also touches the keys outside the app's
     /// space that begin with one of `prefixes`, named as they are: the
     /// namespace must grant them to the app ([`Abort::Ungranted`]). A
@@ -383,7 +404,7 @@ impl Call {
     pub fn function_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Function(name) => Some(name),
-            Callee::Script | Callee::Wasm(_) => None,
+            Callee::Script | Callee::Wasm(_) | Callee::Web => None,
         }
     }
 
@@ -392,7 +413,7 @@ impl Call {
     pub fn procedure_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Wasm(name) => Some(name),
-            Callee::Script | Callee::Function(_) => None,
+            Callee::Script | Callee::Function(_) | Callee::Web => None,
         }
     }
 
@@ -413,7 +434,7 @@ impl Call {
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
     pub(crate) const fn is_beside(&self) -> bool {
-        matches!(self.callee, Callee::Wasm(_))
+        matches!(self.callee, Callee::Wasm(_) | Callee::Web)
     }
 
     /// A key of the shard that runs it: its body's, or for a Wasm
@@ -590,8 +611,24 @@ impl Call {
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = Session::new(now, keys);
-        let interpreted =
-            language.interpret(Body::new(digest, &script, kept.fuel()), self, &mut session);
+        let running = Body::new(digest, &script, kept.fuel());
+        let interpreted = match self.callee {
+            Callee::Web => match self
+                .args
+                .first()
+                .map(|bytes| Incoming::try_from(bytes.as_slice()))
+            {
+                Some(Ok(incoming)) => {
+                    replied(language.visit(running, self, incoming, &mut session))
+                }
+                Some(Err(_)) | None => {
+                    Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())
+                }
+            },
+            Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
+                language.interpret(running, self, &mut session)
+            }
+        };
         let burned = session.burned();
         let (batch, mut outcalls) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
@@ -681,6 +718,7 @@ impl Call {
                 out.push(WASM);
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
+            Callee::Web => out.push(WEB),
         }
         out.push(match self.access {
             Access::Write => WRITE,
@@ -726,6 +764,7 @@ impl Call {
             SCRIPT => Callee::Script,
             FUNCTION => Callee::Function(reader.bytes()?.into()),
             WASM => Callee::Wasm(reader.bytes()?.into()),
+            WEB => Callee::Web,
             other => return Err(DecodeError::Tag(other)),
         };
         let access = match reader.read::<u8>()? {
@@ -733,7 +772,13 @@ impl Call {
             READ => Access::Read,
             other => return Err(DecodeError::Tag(other)),
         };
-        if matches!(target, Target::App(_)) && !matches!(callee, Callee::Wasm(_)) {
+        let by_app = matches!(target, Target::App(_));
+        let fitting = match callee {
+            Callee::Wasm(_) => true,
+            Callee::Web => by_app,
+            Callee::Script | Callee::Function(_) => !by_app,
+        };
+        if !fitting {
             return Err(DecodeError::Invalid);
         }
         let mut call = Self {
@@ -789,6 +834,7 @@ const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;
+const WEB: u8 = 3;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
@@ -803,6 +849,11 @@ pub enum Callee {
     Function(Box<[u8]>),
     /// The procedure of this name of the body, a Wasm component.
     Wasm(Box<[u8]>),
+    /// The HTTP handler of the body, a Wasm component that exports
+    /// `wasi:http/incoming-handler`: the call's one argument is the
+    /// request ([`Incoming`]), and it replies with the response
+    /// ([`Response`](super::outcall::Response)).
+    Web,
 }
 
 impl Callee {
@@ -811,7 +862,7 @@ impl Callee {
     pub const fn language(&self) -> Language {
         match self {
             Self::Script | Self::Function(_) => Language::Lua,
-            Self::Wasm(_) => Language::Wasm,
+            Self::Wasm(_) | Self::Web => Language::Wasm,
         }
     }
 }
@@ -892,6 +943,61 @@ pub trait Interpret: Send + Sync {
     fn catalog(&self, _body: Body<'_>) -> Result<Vec<Card>, String> {
         Ok(Vec::new())
     }
+
+    /// Runs the HTTP handler of `body`, which `call` names, with
+    /// `incoming` on `session`, as [`Interpret::interpret`] runs a
+    /// procedure: the response it gives, or why it gave none, which the
+    /// call replies as it failed. A language with no handlers gives none.
+    ///
+    /// # Errors
+    ///
+    /// When the handler gave no response: what went wrong.
+    fn visit(
+        &self,
+        _body: Body<'_>,
+        _call: &Call,
+        _incoming: Incoming,
+        _session: &mut Calling<'_, '_>,
+    ) -> Result<Response, Vec<u8>> {
+        Err(b"ERR the language has no HTTP handlers".to_vec())
+    }
+
+    /// Whether `body` keeps the limits of the language, read before an
+    /// app of it is installed: all of them unless the language says.
+    ///
+    /// # Errors
+    ///
+    /// When it does not: which limit it breaks.
+    fn admit(&self, _body: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// How `body` meets the web: by its procedures, unless it exports an
+    /// HTTP handler. A language with no handlers meets it by procedures.
+    fn face(&self, _body: Body<'_>) -> Face {
+        Face::Procedures
+    }
+}
+
+/// How an app meets the web, at `/<namespace>/<app>/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Face {
+    /// A request names one of its procedures: `/<namespace>/<app>/<procedure>`.
+    Procedures,
+    /// Its HTTP handler answers every request under the app's path.
+    Handler,
+}
+
+/// What a call of an HTTP handler replies, as the handler `visited`:
+/// the response it gave, as `Response::try_from` reads it, or why it
+/// gave none.
+fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
+    match visited.map(|response| Vec::try_from(&response)) {
+        Ok(Ok(reply)) => Interpreted::Replied(reply),
+        Ok(Err(_)) => Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        Err(reason) => Interpreted::Failed(reason),
+    }
 }
 
 /// The session a script runs on.
@@ -963,6 +1069,53 @@ pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalo
         .ok_or(Uncatalogued::Uninterpreted)?
         .catalog(body)
         .map_err(Uncatalogued::Unread)
+}
+
+/// How `body`, of `language`, meets the web, as the process's
+/// interpreter of the language reads it: by its procedures when the
+/// process has no interpreter of `language`.
+#[must_use]
+pub fn face(language: Language, body: Body<'_>) -> Face {
+    interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
+}
+
+/// The most bytes the body of an app may hold.
+///
+/// The Internet Computer takes modules of up to 100 MiB, uploaded in
+/// chunks. An app's body travels whole in one command of the log, so it
+/// is held smaller until bodies are uploaded in chunks.
+pub const MOST_BODY: usize = 32 << 20;
+
+/// Whether `body`, of `language`, may be installed as an app's: no
+/// larger than [`MOST_BODY`], and within the limits the process's
+/// interpreter of the language sets.
+///
+/// # Errors
+///
+/// As [`Unadmitted`] says.
+pub fn admit(language: Language, body: &[u8]) -> Result<(), Unadmitted> {
+    if body.len() > MOST_BODY {
+        return Err(Unadmitted::TooLarge(body.len()));
+    }
+    interpreter(language)
+        .ok_or(Unadmitted::Uninterpreted)?
+        .admit(body)
+        .map_err(Unadmitted::Unfit)
+}
+
+/// Why a body may not be installed as an app's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unadmitted {
+    /// It holds this many bytes, more than [`MOST_BODY`].
+    #[error("the body holds {0} bytes, more than {MOST_BODY}")]
+    TooLarge(usize),
+    /// The process has no interpreter of its language.
+    #[error("the process runs no procedures of the language")]
+    Uninterpreted,
+    /// It breaks a limit of its language, as this says.
+    #[error("{0}")]
+    Unfit(String),
 }
 
 /// Why the cards of a body could not be read.

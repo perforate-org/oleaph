@@ -177,7 +177,7 @@ enum Node {
     /// It answers that the shard does not hold the key.
     Moved,
     /// It answers every call on a shard with this.
-    Says(Reply),
+    Says(Box<Reply>),
     /// It takes an ingress as pending, and tells it settled as this
     /// when asked after.
     #[cfg(feature = "bft")]
@@ -208,6 +208,13 @@ enum Node {
     /// every other call with what the fixture's ledger holds at `a`.
     #[cfg(feature = "bft")]
     Proves(Vec<u8>),
+}
+
+impl Node {
+    /// A node that answers every request with `reply`.
+    fn says(reply: Reply) -> Self {
+        Self::Says(Box::new(reply))
+    }
 }
 
 /// Nodes that do as they are told, and remember who was asked what.
@@ -277,7 +284,7 @@ impl Reach for Nodes {
                 at: Version::new(4),
             }),
             (Node::Moved, _) => Ok(Reply::Misrouted(Shard::first())),
-            (Node::Says(reply), _) => Ok(reply),
+            (Node::Says(reply), _) => Ok(*reply),
             #[cfg(feature = "bft")]
             (Node::Settles(_), Request::Shard(_, Call::Submit(_))) => {
                 Ok(Reply::Status(crate::Status::Pending))
@@ -332,15 +339,28 @@ impl Reach for Nodes {
     }
 }
 
-/// A clock stopped at 10 ms that counts its pauses.
+/// A clock stopped at 10 ms, unless a test moves it on, that counts its
+/// pauses.
 #[derive(Debug, Default)]
 struct Stopped {
     pauses: Mutex<u32>,
+    moved: Mutex<u64>,
+}
+
+#[cfg(feature = "bft")]
+impl Stopped {
+    /// Moves the clock on by `length`.
+    fn move_on(&self, length: Duration) {
+        let mut moved = self.moved.lock();
+        *moved = moved
+            .checked_add(u64::try_from(length.as_millis()).unwrap())
+            .unwrap();
+    }
 }
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
-        Deadline::new(10)
+        Deadline::new(self.moved.lock().checked_add(10).unwrap())
     }
 
     async fn pause(&self, _length: Duration) {
@@ -449,7 +469,7 @@ fn a_client_writes_on_the_fast_path_where_the_namespace_says_so() {
     );
     let reply = Reply::Value(None);
     let nodes = Nodes::new(
-        &[(1, Node::Leads), (2, Node::Says(reply.clone()))],
+        &[(1, Node::Leads), (2, Node::says(reply.clone()))],
         registry,
     );
     let client = client(nodes, &[1]);
@@ -708,9 +728,9 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     empty.encode(&mut bytes).unwrap();
     let client = committee(&[
         (1, Node::Down),
-        (2, Node::Says(Reply::Uncertified)),
-        (3, Node::Says(Reply::Listed(vec![9]))),
-        (4, Node::Says(Reply::Listed(bytes))),
+        (2, Node::says(Reply::Uncertified)),
+        (3, Node::says(Reply::Listed(vec![9]))),
+        (4, Node::says(Reply::Listed(bytes))),
     ]);
     let members = || (1..=4).map(NodeId::new);
     let spans = vec![Span::FULL];
@@ -730,10 +750,10 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
 #[test]
 fn a_committee_s_read_holds_once_f_plus_one_agree() {
     let client = committee(&[
-        (1, Node::Says(value(1))),
-        (2, Node::Says(value(1))),
-        (3, Node::Says(value(1))),
-        (4, Node::Says(value(1))),
+        (1, Node::says(value(1))),
+        (2, Node::says(value(1))),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
     ]);
     assert_eq!(agreed(&client, read()), Some(value(1)), "agreed");
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "f + 1 asked");
@@ -742,9 +762,9 @@ fn a_committee_s_read_holds_once_f_plus_one_agree() {
 #[test]
 fn a_lying_member_is_outvoted() {
     let client = committee(&[
-        (1, Node::Says(value(6))),
-        (2, Node::Says(value(1))),
-        (3, Node::Says(value(1))),
+        (1, Node::says(value(6))),
+        (2, Node::says(value(1))),
+        (3, Node::says(value(1))),
         (4, Node::Down),
     ]);
     assert_eq!(agreed(&client, read()), Some(value(1)), "the honest value");
@@ -763,9 +783,9 @@ fn a_member_behind_or_down_is_replaced() {
     }));
     let client = committee(&[
         (1, Node::Down),
-        (2, Node::Says(ahead)),
-        (3, Node::Says(value(1))),
-        (4, Node::Says(value(1))),
+        (2, Node::says(ahead)),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
     ]);
     assert_eq!(agreed(&client, read()), Some(value(1)), "filled in");
     assert_eq!(
@@ -777,7 +797,7 @@ fn a_member_behind_or_down_is_replaced() {
 
 #[test]
 fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
-    let begun = Node::Says(Reply::Begun {
+    let begun = Node::says(Reply::Begun {
         shard: ledger(),
         at: Version::new(4),
     });
@@ -807,9 +827,9 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
 #[test]
 fn a_committee_that_does_not_agree_is_not_believed() {
     let client = committee(&[
-        (1, Node::Says(value(1))),
-        (2, Node::Says(value(2))),
-        (3, Node::Says(value(3))),
+        (1, Node::says(value(1))),
+        (2, Node::says(value(2))),
+        (3, Node::says(value(3))),
         (4, Node::Down),
     ]);
     assert_eq!(agreed(&client, read()), None, "no two alike");
@@ -818,7 +838,7 @@ fn a_committee_that_does_not_agree_is_not_believed() {
 #[test]
 fn a_committee_s_begin_takes_a_version_an_honest_member_reached() {
     let begun = |at| {
-        Node::Says(Reply::Begun {
+        Node::says(Reply::Begun {
             shard: ledger(),
             at: Version::new(at),
         })
@@ -843,10 +863,10 @@ fn a_committee_s_begin_takes_a_version_an_honest_member_reached() {
 fn a_proposal_goes_to_one_replica_of_a_committee() {
     let applied = Reply::Applied(Outcome::Committed(Version::new(4)));
     let client = committee(&[
-        (1, Node::Says(applied.clone())),
-        (2, Node::Says(value(1))),
-        (3, Node::Says(value(1))),
-        (4, Node::Says(value(1))),
+        (1, Node::says(applied.clone())),
+        (2, Node::says(value(1))),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
     ]);
     let command = Command::Kv(WriteBatch::new());
     assert_eq!(
@@ -942,6 +962,41 @@ fn writes_take_turns_at_the_members_that_carry_them() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Down),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed)),
+    ]);
+    let handed = |of: &Client<Nodes, Stopped>| -> Vec<u64> {
+        of.reach
+            .asked
+            .lock()
+            .iter()
+            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+            .map(|(id, _)| id.get())
+            .collect()
+    };
+    for _ in 0..4 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(handed(&client), [1, 3, 2, 3, 4], "replaced on its turn");
+    client.time.move_on(Duration::from_secs(3));
+    client.reach.asked.lock().clear();
+    for _ in 0..8 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(
+        handed(&client),
+        [1, 3, 2, 3, 4, 2, 2, 3, 4],
+        "asked once to see whether it is back, then passed over"
+    );
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn writes_that_come_together_are_signed_together() {
     let client = signing(&[
         (1, Node::Applies),
@@ -1017,7 +1072,7 @@ fn a_member_cannot_lie_about_a_write() {
     let committed = Outcome::Committed(Version::new(5));
     let forged = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(9))));
     let client = signing(&[
-        (1, Node::Says(forged)),
+        (1, Node::says(forged)),
         (2, Node::Settles(committed.clone())),
         (3, Node::Settles(committed.clone())),
         (4, Node::Down),
@@ -1034,8 +1089,8 @@ fn a_member_cannot_lie_about_a_write() {
 fn a_write_the_committee_refuses_is_told_as_it_is() {
     let failed = Reply::Failed("no".to_owned());
     let client = signing(&[
-        (1, Node::Says(failed.clone())),
-        (2, Node::Says(failed.clone())),
+        (1, Node::says(failed.clone())),
+        (2, Node::says(failed.clone())),
         (3, Node::Down),
         (4, Node::Down),
     ]);
@@ -1045,7 +1100,7 @@ fn a_write_the_committee_refuses_is_told_as_it_is() {
 #[cfg(feature = "bft")]
 #[test]
 fn a_write_that_stays_pending_gives_up() {
-    let pending = Node::Says(Reply::Status(crate::Status::Pending));
+    let pending = Node::says(Reply::Status(crate::Status::Pending));
     let client = signing(&[
         (1, pending.clone()),
         (2, pending.clone()),
@@ -1283,8 +1338,8 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
     let nodes = Nodes::new(
         &[
             (1, Node::Down),
-            (2, Node::Says(Reply::Failed("loading".to_owned()))),
-            (3, Node::Says(Reply::Judged(placed.clone()))),
+            (2, Node::says(Reply::Failed("loading".to_owned()))),
+            (3, Node::says(Reply::Judged(placed.clone()))),
         ],
         judging(&registry(&halves()), &[1, 2, 3]),
     );

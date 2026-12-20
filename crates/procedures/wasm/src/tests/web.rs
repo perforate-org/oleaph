@@ -1,0 +1,222 @@
+//! An app's HTTP handler, `tests/web-guest/src/main.rs`, written with
+//! axum.
+
+use oleaph_storage::{
+    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
+    Interpreted, KvState, Language, Method, Outcome, Response, Version,
+};
+
+use super::interpreting;
+
+/// The handler of `tests/web-guest/src/main.rs`, built by its `build.sh`.
+const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
+
+fn web() -> AppName {
+    "web".parse().unwrap()
+}
+
+/// A shard that installed the handler as the app `web`.
+fn installed() -> KvState {
+    interpreting();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: web(),
+        body: WEB_GUEST.to_vec(),
+    };
+    let outcome = state
+        .apply(Version::new(1), Command::Install(install))
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(outcome, Outcome::Committed(Version::new(1)));
+    state
+}
+
+/// What `method` on `target` with `body` came to at `version`, applied at
+/// the moment `moment`.
+fn visit(
+    state: &mut KvState,
+    (version, moment): (u64, u64),
+    (method, target, body): (Method, &str, &str),
+) -> Interpreted {
+    let incoming = Incoming::new(method, target, Vec::new(), body.as_bytes().to_vec());
+    let call = Call::web(web(), &incoming).unwrap();
+    let outcome = state
+        .apply_noting(
+            Version::new(version),
+            Deadline::new(moment),
+            Command::Call(call),
+            |_| {},
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    reply
+}
+
+/// The status and body of the response `reply` holds.
+fn answered(reply: &Interpreted) -> (u16, String) {
+    let Interpreted::Replied(bytes) = reply else {
+        panic!("no response: {reply:?}");
+    };
+    let (status, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
+    answered(&visit(state, (version, 1_000), (Method::Get, target, "")))
+}
+
+#[test]
+fn a_handler_answers_its_routes() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/"), (200, "hello".to_owned()));
+    assert_eq!(get(&mut state, 3, "/nowhere").0, 404);
+    let echoed = visit(&mut state, (4, 1_000), (Method::Post, "/echo", "posted"));
+    assert_eq!(answered(&echoed), (200, "posted".to_owned()));
+}
+
+#[test]
+fn a_handler_reads_who_called() {
+    let mut state = installed();
+    assert_eq!(get(&mut state, 2, "/caller"), (200, "Anonymous".to_owned()));
+    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+    let call = Call::web(web(), &incoming).unwrap().by(Caller::Shard);
+    let outcome = state
+        .apply_noting(
+            Version::new(3),
+            Deadline::new(1_000),
+            Command::Call(call),
+            |_| {},
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(answered(&reply), (200, "Shard".to_owned()));
+}
+
+#[test]
+fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
+    let mut state = installed();
+    let post = |shard: &mut KvState, version| {
+        answered(&visit(
+            shard,
+            (version, 1_000),
+            (Method::Post, "/count", ""),
+        ))
+    };
+    assert_eq!(post(&mut state, 2), (200, "1".to_owned()));
+    assert_eq!(post(&mut state, 3), (200, "2".to_owned()));
+    assert_eq!(get(&mut state, 4, "/count"), (200, "2".to_owned()));
+    assert_eq!(
+        state.get(b"app/web/count").unwrap().as_deref(),
+        Some(b"2".as_slice()),
+        "in the app's space"
+    );
+    assert_eq!(get(&mut state, 5, "/add").0, 403, "a GET may not write");
+    assert_eq!(get(&mut state, 6, "/count"), (200, "2".to_owned()));
+}
+
+#[test]
+fn a_handlers_clock_reads_the_calls_moment() {
+    let mut state = installed();
+    let now = visit(&mut state, (2, 1_234_567), (Method::Get, "/now", ""));
+    assert_eq!(
+        answered(&now),
+        (200, "1234567 1234567000000".to_owned()),
+        "both clocks read the moment, the monotonic one in nanoseconds"
+    );
+}
+
+#[test]
+fn a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment() {
+    let random = |moment| {
+        let mut state = installed();
+        answered(&visit(
+            &mut state,
+            (2, moment),
+            (Method::Get, "/random", ""),
+        ))
+    };
+    assert_eq!(random(1_000), random(1_000), "alike on every replica");
+    assert_ne!(random(1_000), random(1_001), "another moment");
+}
+
+#[test]
+fn a_handler_that_waits_on_the_clock_fails() {
+    let mut state = installed();
+    assert_eq!(
+        visit(&mut state, (2, 1_000), (Method::Get, "/sleep", "")),
+        Interpreted::Failed(
+            b"ERR the handler waited on the clock, which stands still in a call".to_vec()
+        )
+    );
+    assert_eq!(
+        get(&mut state, 3, "/wait-now"),
+        (200, "waited".to_owned()),
+        "a wait for the moment that stands, or for no time, is over at once"
+    );
+}
+
+#[test]
+fn a_handler_that_traps_fails_and_says_it_trapped() {
+    let mut state = installed();
+    let Interpreted::Failed(said) = visit(&mut state, (2, 1_000), (Method::Get, "/panic", ""))
+    else {
+        panic!("the handler trapped");
+    };
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.starts_with("ERR "), "{said}");
+    assert!(!said.contains("clock"), "not a wait: {said}");
+}
+
+#[test]
+fn a_handler_reads_the_resolution_of_its_clocks() {
+    let mut state = installed();
+    assert_eq!(
+        get(&mut state, 2, "/resolution"),
+        (200, "0.001000000 1000000".to_owned()),
+        "a millisecond, as the shard's clock reads"
+    );
+}
+
+#[test]
+fn a_handler_writes_a_long_response_in_many_parts() {
+    let mut state = installed();
+    let (status, body) = get(&mut state, 2, "/long");
+    assert_eq!(
+        (status, body.len()),
+        (200, 9 * (100 << 10)),
+        "the body, read whole"
+    );
+}
+
+#[test]
+fn a_response_at_the_limit_is_answered() {
+    let mut state = installed();
+    let (status, body) = get(&mut state, 2, "/full");
+    assert_eq!((status, body.len()), (200, 1 << 20), "a mebibyte, the most");
+}
+
+#[test]
+fn a_response_too_large_fails() {
+    let mut state = installed();
+    assert_eq!(
+        visit(&mut state, (2, 1_000), (Method::Get, "/big", "")),
+        Interpreted::Failed(b"ERR the handler's response is too large".to_vec())
+    );
+}
+
+#[test]
+fn a_handler_meets_the_web_as_one_and_procedures_by_name() {
+    interpreting();
+    let face = |bytes: &[u8]| {
+        oleaph_storage::face(
+            Language::Wasm,
+            Body::new(Digest::of(bytes), bytes, Fuel::DEFAULT),
+        )
+    };
+    assert_eq!(face(WEB_GUEST), Face::Handler);
+    assert_eq!(face(super::GUEST), Face::Procedures);
+    assert_eq!(face(b"not a component"), Face::Procedures);
+}

@@ -1,0 +1,10 @@
+# Advisories osv-scanner reports for this lock that do not apply, each with
+# its reason. osv-scanner reads the file beside the lock it scans.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0384"
+reason = """instant is unmaintained (informational), not vulnerable. Only the test HTTP handler of
+oleaph-wasm (crates/procedures/wasm/tests/web-guest) locks it, through wstd 0.6 -> futures-lite 1
+-> fastrand 1, which uses it only on wasm32 without WASI, so the wasip2 build never compiles it.
+wstd 0.7 drops futures-lite 1 but needs a newer Rust than the pinned toolchain; drop this entry
+when the guest moves to it."""

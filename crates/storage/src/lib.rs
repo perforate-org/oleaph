@@ -53,8 +53,8 @@ mod version;
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Body, Call, Callee, Calling, Digest, Interpret, Kept, Language, Target, Uncatalogued, Unread,
-    Unregistered, catalog, interpret_with, register,
+    Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, MOST_BODY, Target,
+    Unadmitted, Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, register,
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
 pub use command::install::{
@@ -65,10 +65,11 @@ pub use command::install::{
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};
+pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
-    Sent, Unanswered,
+    Sent, Unanswered, Unmethodical,
 };
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,

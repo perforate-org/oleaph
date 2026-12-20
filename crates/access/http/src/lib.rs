@@ -16,6 +16,21 @@
 //! named as they are, which the namespace must grant the app (`403`
 //! otherwise).
 //!
+//! An app that exports an HTTP handler (`wasi:http/incoming-handler`)
+//! answers every request under its path instead, as the namespace
+//! installed it ([`Apps::face`]):
+//!
+//! ```text
+//! <any method> /<namespace>/<app>/<rest>?<query>
+//! ```
+//!
+//! Its handler is asked for `/<rest>?<query>`, with the request's method,
+//! headers and body, and its response is the answer: its status, its
+//! headers but those of the connection, and its body. `GET` and `HEAD`
+//! are queries; `POST`, `PUT`, `PATCH` and `DELETE` are updates; another
+//! method answers `405`. A handler that traps, or gives no whole
+//! response, answers `500` and says why.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -110,11 +125,11 @@ use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
 use oleaph_crypto::Trust;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Call, Interpreted};
+use oleaph_storage::{AppName, Call, Face, Interpreted};
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
-use crate::asked::Asked;
+use crate::asked::{Asked, Visit};
 use crate::signed::Signing;
 
 pub use outcall::{Sender, Unmade, is_public};
@@ -147,6 +162,12 @@ pub trait Apps: Send + Sync + 'static {
 
     /// The namespace called `name`, if there is one.
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
+
+    /// How `app`, as `namespace` installed it, meets the web: by its
+    /// procedures unless the server learns it has an HTTP handler.
+    fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Face> + Send {
+        async { Face::Procedures }
+    }
 
     /// Runs `call` on `namespace`: whether it ended well, and what it
     /// replied.
@@ -201,23 +222,38 @@ async fn answer<A: Apps>(
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = request.into_parts();
-    let answer = match Limited::new(body, MOST_BODY).collect().await {
-        Ok(body) => {
-            let body = body.to_bytes().to_vec();
-            let asking = (&parts.method, &parts.uri);
-            let checking = (apps.now(), apps.trust());
-            match Signing::of(asking, &parts.headers, &body, checking) {
-                Ok(signing) => match Asked::new(&parts.method, &parts.uri, body) {
-                    Ok(asked) => {
-                        let asked = asked.signed(signing, &parts.method);
-                        called(apps.as_ref(), asked).await
-                    }
-                    Err(unasked) => Answer::unasked(unasked),
-                },
-                Err(forged) => Answer::forged(forged),
+    let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
+        return Ok(Answer::too_long().into_response());
+    };
+    let body = body.to_bytes().to_vec();
+    let apps = apps.as_ref();
+    let asking = (&parts.method, &parts.uri);
+    let checking = (apps.now(), apps.trust());
+    let signing = match Signing::of(asking, &parts.headers, &body, checking) {
+        Ok(signing) => signing,
+        Err(forged) => return Ok(Answer::forged(forged).into_response()),
+    };
+    let visit = Visit::of(&parts.uri);
+    let handled = match &visit {
+        Some(visit) => visit.handled(apps).await,
+        None => None,
+    };
+    if let (Some(visit), Some(namespace)) = (visit, handled) {
+        let answer = match visit.call(&parts.method, &parts.headers, body) {
+            Ok(call) => {
+                let call = match signing {
+                    Some(signing) => signing.sign(call, &parts.method),
+                    None => call,
+                };
+                Answer::visited(apps.call(namespace, call).await)
             }
-        }
-        Err(_) => Answer::too_long(),
+            Err(unasked) => Answer::unasked(unasked),
+        };
+        return Ok(answer.into_response());
+    }
+    let answer = match Asked::new(&parts.method, &parts.uri, body) {
+        Ok(asked) => called(apps, asked.signed(signing, &parts.method)).await,
+        Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
 }

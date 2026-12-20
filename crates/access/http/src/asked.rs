@@ -1,9 +1,12 @@
 //! What a request asks: the call of an app's procedure on a namespace,
 //! a search of its passages, or a question.
 
-use hyper::{Method, Uri};
+use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Quality, Search};
-use oleaph_storage::{Access, AppName, Call};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{Access, AppName, Call, Face, Incoming};
+
+use crate::Apps;
 
 use crate::signed::Signing;
 
@@ -141,6 +144,68 @@ impl Asked {
             },
             (asked, _) => asked,
         }
+    }
+}
+
+/// A request under an app's path, `/<namespace>/<app>/<rest>`, which the
+/// app's HTTP handler answers if it has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Visit {
+    namespace: String,
+    app: AppName,
+    /// What the handler is asked for: `/<rest>`, and the query.
+    target: String,
+}
+
+impl Visit {
+    /// The visit `uri` would be of an app with a handler, if its path
+    /// names a namespace and an app.
+    pub(crate) fn of(uri: &Uri) -> Option<Self> {
+        let mut path = uri.path().splitn(4, '/');
+        let (Some(""), Some(namespace), Some(app)) = (path.next(), path.next(), path.next()) else {
+            return None;
+        };
+        let namespace = text(namespace)?;
+        let app: AppName = text(app)?.parse().ok()?;
+        let rest = path.next().unwrap_or_default();
+        let target = uri
+            .query()
+            .map_or_else(|| format!("/{rest}"), |query| format!("/{rest}?{query}"));
+        Some(Self {
+            namespace,
+            app,
+            target,
+        })
+    }
+
+    /// The namespace it is to, as `apps` knows it, if its app answers
+    /// with an HTTP handler there.
+    pub(crate) async fn handled(&self, apps: &impl Apps) -> Option<NamespaceId> {
+        let namespace = apps.namespace(&self.namespace).await?;
+        (apps.face(namespace, &self.app).await == Face::Handler).then_some(namespace)
+    }
+
+    /// The call of the app's handler with the request of `method`, with
+    /// `headers` and `body`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unasked::Method`] for a method an app's handler is not asked
+    /// with; [`Unasked::Malformed`] when the request is too large to call
+    /// with.
+    pub(crate) fn call(
+        self,
+        method: &Method,
+        headers: &HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Call, Unasked> {
+        let method = method.as_str().parse().map_err(|_| Unasked::Method)?;
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
+            .collect();
+        let incoming = Incoming::new(method, &self.target, headers, body);
+        Call::web(self.app, &incoming).map_err(|_| Unasked::Malformed)
     }
 }
 
