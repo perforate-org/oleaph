@@ -388,11 +388,8 @@ impl Ledger {
     ) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
-        let mut forgotten = Vec::new();
-        self.receipts.advance(time, |id| forgotten.push(id));
-        for id in forgotten {
-            self.touched.receipt(id);
-        }
+        let touched = &mut self.touched;
+        self.receipts.advance(time, |page| touched.page(page));
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
         let aborts = self
@@ -581,11 +578,12 @@ impl Ledger {
             .prove_keys(self.summary(), self.state.kv(), span, at)
     }
 
-    /// A proof of what became of ingress `id`, against
-    /// [`Ledger::attested`].
+    /// A proof of what became of ingress `id`, which expires at
+    /// `expiry`, against [`Ledger::attested`].
     #[must_use]
-    pub fn prove_receipt(&self, id: IngressId) -> Proof {
-        self.tree.prove_receipt(self.summary(), &self.receipts, id)
+    pub fn prove_receipt(&self, id: IngressId, expiry: Time) -> Proof {
+        self.tree
+            .prove_receipt(self.summary(), &self.receipts, (id, expiry))
     }
 
     /// A proof of where the transaction across shards `id` stands,
@@ -603,7 +601,7 @@ impl Ledger {
         match claim {
             Claim::Keys(span) => self.prove_keys(span),
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
-            Claim::Receipt(id) => self.prove_receipt(*id),
+            Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
             Claim::State => {
                 let start = self.shard().span().start();
@@ -634,7 +632,7 @@ impl Ledger {
                 let span = first.unwrap_or(Span::FULL);
                 self.tree.prove_keys_back(height, kv, &span, None)
             }
-            Claim::Receipt(_) | Claim::Txn(_) => None,
+            Claim::Receipt(..) | Claim::Txn(_) => None,
         }
     }
 
@@ -966,10 +964,11 @@ impl Ledger {
         Some(applied)
     }
 
-    /// Keeps the receipt of ingress `id`, and its leaf in the tree.
+    /// Keeps the receipt of ingress `id`, and its page's leaf in the
+    /// tree.
     fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
-        self.receipts.keep(id, expiry, receipt);
-        self.touched.receipt(id);
+        let page = self.receipts.keep(id, expiry, receipt);
+        self.touched.page(page);
     }
 
     /// The shard it holds the state of.
