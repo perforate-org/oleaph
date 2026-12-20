@@ -1168,6 +1168,10 @@ fn a_chunk_is_named_by_its_blake3_hash() {
         format!("{:?}", chunk.name()),
         "ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85)"
     );
+    assert_eq!(
+        format!("{chunk:?}"),
+        "Chunk { name: ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85), len: 3 }"
+    );
     assert_eq!(chunk.clone().into_bytes(), b"abc");
     assert_eq!(chunk.as_bytes(), b"abc");
 }
