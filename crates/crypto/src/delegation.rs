@@ -12,13 +12,20 @@
 //! that a delegation made for it checks out here too.
 
 use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::sync::{Mutex, PoisonError};
+
+#[cfg(feature = "ic")]
+use oleaph_codec::put_bytes;
+use oleaph_codec::{DecodeError, Reader};
 
 use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "ic")]
 use crate::ic::{CanisterKey, Rejection, RootKey};
 use crate::{Algorithm, Principal, Resistance, Signature, SigningKey, VerifyingKey};
+
+pub use passkey::{Assertion, PasskeyRoot};
 
 /// What a delegation's signature covers before its hash.
 const DOMAIN: &[u8] = b"\x1Aic-request-auth-delegation";
@@ -122,6 +129,9 @@ pub enum Root {
     /// the canister's signature on the first delegation.
     #[cfg(feature = "ic")]
     Canister(CanisterRoot),
+    /// A passkey's key, with the assertion its authenticator made over the
+    /// first delegation; boxed, as it is larger than the other roots.
+    Passkey(Box<PasskeyRoot>),
 }
 
 /// A canister's key and the first delegation from it, which the canister
@@ -273,6 +283,10 @@ pub enum Broken {
     #[cfg(feature = "ic")]
     #[error("the canister's signature does not verify: {0}")]
     Canister(Rejection),
+    /// The passkey's assertion over the first delegation does not check
+    /// out.
+    #[error("the passkey did not sign in to the first delegation")]
+    Passkey,
 }
 
 impl Chain {
@@ -324,6 +338,7 @@ impl Chain {
             Root::Key(key) => Principal::of(key),
             #[cfg(feature = "ic")]
             Root::Canister(root) => Principal::self_authenticating(&root.key.to_der()),
+            Root::Passkey(root) => root.principal(),
         }
     }
 
@@ -352,6 +367,7 @@ impl Chain {
                     .map_err(Broken::Canister)?;
                 (live(&root.delegation, now, 0)?, 1..)
             }
+            Root::Passkey(root) => (root.speaking(now, trust)?, 1..),
         };
         if places.start.saturating_add(self.delegations.len()) > Self::MAX_DELEGATIONS {
             return Err(Broken::TooLong);
@@ -367,6 +383,101 @@ impl Chain {
                 live(delegation, now, place)
             })
     }
+
+    /// Appends it: a tag, then the root (`0 | key`, `1 |` a canister's
+    /// key in DER, its delegation and the canister's signature, or `2 |`
+    /// a passkey's key, its delegation and the authenticator's
+    /// assertion), then the
+    /// count of the other delegations as a `u32` and each one, its key,
+    /// its end as a `u64` and its signature.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, a list is too long for its count, or the root is
+    /// of a kind this build does not encode.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match &self.root {
+            Root::Key(key) => {
+                out.write_all(&[ROOT_KEY])?;
+                key.encode(out)?;
+            }
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => {
+                out.write_all(&[ROOT_CANISTER])?;
+                put_bytes(out, &root.key.to_der())?;
+                put_delegation(out, &root.delegation)?;
+                put_bytes(out, &root.signature)?;
+            }
+            Root::Passkey(root) => {
+                out.write_all(&[ROOT_PASSKEY])?;
+                root.put(out)?;
+            }
+        }
+        let count =
+            u32::try_from(self.delegations.len()).map_err(|_| io::Error::other(Broken::TooLong))?;
+        out.write_all(&count.to_le_bytes())?;
+        self.delegations.iter().try_for_each(|signed| {
+            put_delegation(out, &signed.delegation)?;
+            signed.signature.encode(out)
+        })
+    }
+
+    /// Reads a chain [`Chain::encode`] wrote, of at most
+    /// [`Chain::MAX_DELEGATIONS`] delegations.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes do not spell one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let root = match tag {
+            ROOT_KEY => Root::Key(VerifyingKey::decode(reader)?),
+            #[cfg(feature = "ic")]
+            ROOT_CANISTER => {
+                let key = CanisterKey::from_der(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+                let delegation = read_delegation(reader)?;
+                let signature = reader.bytes()?.to_vec();
+                Root::Canister(CanisterRoot::new(key, delegation, signature))
+            }
+            ROOT_PASSKEY => Root::Passkey(Box::new(PasskeyRoot::read(reader)?)),
+            _ => return Err(DecodeError::Tag(tag)),
+        };
+        let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
+        if count > Self::MAX_DELEGATIONS {
+            return Err(DecodeError::Invalid);
+        }
+        let mut delegations = Vec::with_capacity(count);
+        for _ in 0..count {
+            let delegation = read_delegation(reader)?;
+            delegations.push(SignedDelegation::new(
+                delegation,
+                Signature::decode(reader)?,
+            ));
+        }
+        Ok(Self::from_root(root, delegations))
+    }
+}
+
+/// The tag of a chain that starts at a key.
+const ROOT_KEY: u8 = 0;
+
+/// The tag of a chain that starts at a canister's key.
+#[cfg(feature = "ic")]
+const ROOT_CANISTER: u8 = 1;
+
+/// The tag of a chain that starts at a passkey's key.
+const ROOT_PASSKEY: u8 = 2;
+
+/// Appends `delegation`: its key, then its end as a `u64`.
+fn put_delegation(out: &mut dyn Write, delegation: &Delegation) -> io::Result<()> {
+    delegation.key.encode(out)?;
+    out.write_all(&delegation.expiration.to_le_bytes())
+}
+
+/// Reads a delegation written by [`put_delegation`].
+fn read_delegation(reader: &mut Reader<'_>) -> Result<Delegation, DecodeError> {
+    let key = VerifyingKey::decode(reader)?;
+    Ok(Delegation::new(key, reader.read()?))
 }
 
 /// How many delegations [`checked`] remembers checking.
@@ -504,6 +615,168 @@ fn leb128(number: u64) -> Vec<u8> {
     bytes
 }
 
+mod passkey {
+    //! A passkey at the root of a [`Chain`](super::Chain): the caller is the
+    //! principal of the passkey's key, which lets a session key speak for it
+    //! by signing the first delegation through Web Authentication.
+    //!
+    //! A passkey signs only through an authenticator, which signs its own
+    //! data and the browser's client data, not the delegation itself. So the
+    //! browser asks it (`navigator.credentials.get`) to sign with
+    //! [`Assertion::challenge`] of the delegation as the challenge, and the
+    //! chain carries what the authenticator gave back. The assertion checks
+    //! out when the client data is of a `webauthn.get` with that challenge,
+    //! the authenticator says the user was present, and the key signed the
+    //! authenticator data followed by the SHA-256 of the client data, as
+    //! Web Authentication verifies an assertion.
+    //!
+    //! The relying party and origin are not checked: a passkey's key is bound
+    //! to its relying party already, and a site that is not it holds no
+    //! passkey of this key.
+
+    use std::io::{self, Write};
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use oleaph_codec::{DecodeError, Reader, put_bytes};
+    use sha2::{Digest as _, Sha256};
+
+    use super::{Broken, Delegation, Trust, live, put_delegation, read_delegation};
+    use crate::{Principal, Signature, VerifyingKey};
+
+    /// A passkey's key and the first delegation from it, with the assertion
+    /// the passkey's authenticator made over it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PasskeyRoot {
+        passkey: VerifyingKey,
+        first: Delegation,
+        assertion: Assertion,
+    }
+
+    /// What an authenticator gives back when asked to sign: its data, the
+    /// browser's client data it signed, and the signature.
+    ///
+    /// A P-256 signature is the two numbers `r | s`, 32 bytes each, not Web
+    /// Authentication's DER; either of the two `s` that verify checks out, as
+    /// authenticators give either.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Assertion {
+        authenticator_data: Vec<u8>,
+        client_data: Vec<u8>,
+        signature: Signature,
+    }
+
+    impl PasskeyRoot {
+        /// `delegation` from the passkey whose key is `key`, with the
+        /// `assertion` its authenticator made over it; [`Chain`](super::Chain)
+        /// checks it.
+        #[must_use]
+        pub const fn new(key: VerifyingKey, delegation: Delegation, assertion: Assertion) -> Self {
+            Self {
+                passkey: key,
+                first: delegation,
+                assertion,
+            }
+        }
+
+        /// The caller: the principal of the passkey's key.
+        pub(super) fn principal(&self) -> Principal {
+            Principal::of(&self.passkey)
+        }
+
+        /// The key the first delegation lets speak at `now`, in nanoseconds
+        /// since the Unix epoch, when the passkey signed in to it and `trust`
+        /// admits both keys.
+        pub(super) fn speaking(&self, now: u64, trust: &Trust) -> Result<&VerifyingKey, Broken> {
+            trust.admits(&self.passkey)?;
+            if !self.assertion.is_of(&self.passkey, &self.first) {
+                return Err(Broken::Passkey);
+            }
+            trust.admits(&self.first.key)?;
+            live(&self.first, now, 0)
+        }
+
+        /// Appends the key, the delegation, the authenticator data and the
+        /// client data, each length prefixed, and the signature.
+        pub(super) fn put(&self, out: &mut dyn Write) -> io::Result<()> {
+            self.passkey.encode(out)?;
+            put_delegation(out, &self.first)?;
+            put_bytes(out, &self.assertion.authenticator_data)?;
+            put_bytes(out, &self.assertion.client_data)?;
+            self.assertion.signature.encode(out)
+        }
+
+        /// Reads what [`PasskeyRoot::put`] wrote.
+        pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+            let key = VerifyingKey::decode(reader)?;
+            let delegation = read_delegation(reader)?;
+            let authenticator_data = reader.bytes()?.to_vec();
+            let client_data = reader.bytes()?.to_vec();
+            let signature = Signature::decode(reader)?;
+            Ok(Self::new(
+                key,
+                delegation,
+                Assertion::new(authenticator_data, client_data, signature),
+            ))
+        }
+    }
+
+    /// The type of client data a sign-in makes.
+    const GET: &str = "webauthn.get";
+
+    /// The flag of authenticator data that says the user was present.
+    const USER_PRESENT: u8 = 0x01;
+
+    /// Where the flags lie in authenticator data: after the 32 bytes of the
+    /// relying party's hash.
+    const FLAGS: usize = 32;
+
+    impl Assertion {
+        /// What the authenticator gave back: `authenticator_data`, the
+        /// `client_data` JSON it signed, and its `signature`.
+        #[must_use]
+        pub const fn new(
+            authenticator_data: Vec<u8>,
+            client_data: Vec<u8>,
+            signature: Signature,
+        ) -> Self {
+            Self {
+                authenticator_data,
+                client_data,
+                signature,
+            }
+        }
+
+        /// The challenge to ask the authenticator to sign so that its
+        /// assertion lets `delegation` speak: the SHA-256 of what a
+        /// delegating key signs.
+        #[must_use]
+        pub fn challenge(delegation: &Delegation) -> [u8; 32] {
+            Sha256::digest(delegation.signed()).into()
+        }
+
+        /// Whether it is `key`'s assertion of a sign-in that let `delegation`
+        /// speak, made while the user was present.
+        fn is_of(&self, key: &VerifyingKey, delegation: &Delegation) -> bool {
+            let present = self
+                .authenticator_data
+                .get(FLAGS)
+                .is_some_and(|flags| flags & USER_PRESENT != 0);
+            let challenge = URL_SAFE_NO_PAD.encode(Self::challenge(delegation));
+            let asked = serde_json::from_slice::<serde_json::Value>(&self.client_data)
+                .ok()
+                .is_some_and(|client| {
+                    client.get("type").and_then(serde_json::Value::as_str) == Some(GET)
+                        && client.get("challenge").and_then(serde_json::Value::as_str)
+                            == Some(challenge.as_str())
+                });
+            let mut signed = self.authenticator_data.clone();
+            signed.extend_from_slice(&Sha256::digest(&self.client_data));
+            present && asked && key.verify(&signed, &self.signature)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -518,6 +791,153 @@ mod tests {
 
     fn key(algorithm: Algorithm, seed: u8) -> SigningKey {
         SigningKey::from_seed(algorithm, [seed; 32])
+    }
+
+    /// What an authenticator of `passkey` gives back when asked to sign
+    /// `challenge` for a sign-in of `kind`, the user present as `flags`
+    /// says.
+    fn asserted(passkey: &SigningKey, challenge: &[u8], sign_in: (&str, u8)) -> super::Assertion {
+        let (authenticator_data, client_data, signature) = assertion(passkey, challenge, sign_in);
+        super::Assertion::new(authenticator_data, client_data, signature)
+    }
+
+    /// The parts of what [`asserted`] gives back.
+    fn assertion(
+        passkey: &SigningKey,
+        challenge: &[u8],
+        (kind, flags): (&str, u8),
+    ) -> (Vec<u8>, Vec<u8>, crate::Signature) {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let mut authenticator_data = vec![7; 32];
+        authenticator_data.extend_from_slice(&[flags, 0, 0, 0, 1]);
+        let client_data = format!(
+            r#"{{"type":"{kind}","challenge":"{}","origin":"https://notes.example"}}"#,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(challenge)
+        )
+        .into_bytes();
+        let mut signed = authenticator_data.clone();
+        signed.extend_from_slice(&sha2::Sha256::digest(&client_data));
+        let signature = passkey.sign(&signed);
+        (authenticator_data, client_data, signature)
+    }
+
+    #[test]
+    fn a_passkey_lets_a_session_key_speak_by_signing_in_to_its_delegation() {
+        use super::{Assertion, PasskeyRoot, Root};
+        let passkey = key(Algorithm::EcdsaP256, 3);
+        let session = key(Algorithm::MlDsa65, 4);
+        let delegation = Delegation::new(session.verifying_key(), 99);
+        let challenge = Assertion::challenge(&delegation);
+        let chain_of = |assertion| {
+            Chain::from_root(
+                Root::Passkey(Box::new(PasskeyRoot::new(
+                    passkey.verifying_key(),
+                    delegation.clone(),
+                    assertion,
+                ))),
+                Vec::new(),
+            )
+        };
+        let chain = chain_of(asserted(&passkey, &challenge, ("webauthn.get", 0x05)));
+        assert_eq!(chain.session(50, &ANY), Ok(&session.verifying_key()));
+        assert_eq!(chain.sender(), Principal::of(&passkey.verifying_key()));
+        assert_eq!(chain.session(100, &ANY), Err(Broken::Expired(0)));
+        assert_eq!(
+            chain.session(50, &Trust::keys_only()),
+            Err(Broken::Classical(Algorithm::EcdsaP256))
+        );
+        let mut out = Vec::new();
+        chain.encode(&mut out).unwrap();
+        assert_eq!(
+            Chain::decode(&mut oleaph_codec::Reader::new(&out)).unwrap(),
+            chain
+        );
+        for unsigned in [
+            asserted(&passkey, b"another delegation", ("webauthn.get", 0x05)),
+            asserted(&passkey, &challenge, ("webauthn.create", 0x05)),
+            asserted(&passkey, &challenge, ("webauthn.get", 0x04)),
+            asserted(
+                &key(Algorithm::EcdsaP256, 5),
+                &challenge,
+                ("webauthn.get", 0x05),
+            ),
+        ] {
+            assert_eq!(chain_of(unsigned).session(50, &ANY), Err(Broken::Passkey));
+        }
+    }
+
+    #[test]
+    fn a_passkey_signs_in_to_the_hash_of_what_a_delegating_key_signs() {
+        let delegation = Delegation::new(key(Algorithm::Ed25519, 6).verifying_key(), 99);
+        // SHA-256 of the domain separator and the Internet Computer's
+        // hash of {pubkey, expiration}, worked out apart from this crate.
+        assert_eq!(
+            super::Assertion::challenge(&delegation).to_vec(),
+            from_hex("5e79907632c15bb6c24b15ec33689808b8de7af6076818348621a6e3edb0c99f").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_passkey_signature_with_the_high_s_checks_out_too() {
+        use super::{Assertion, PasskeyRoot, Root};
+        let passkey = key(Algorithm::EcdsaP256, 3);
+        let delegation = Delegation::new(key(Algorithm::MlDsa65, 4).verifying_key(), 99);
+        let (authenticator_data, client_data, low) = assertion(
+            &passkey,
+            &Assertion::challenge(&delegation),
+            ("webauthn.get", 1),
+        );
+        // The same signature with s replaced by n - s.
+        let ecdsa = p256::ecdsa::Signature::from_slice(low.as_bytes()).unwrap();
+        let (r, s) = ecdsa.split_scalars();
+        let high = p256::ecdsa::Signature::from_scalars(r, -*s).unwrap();
+        let high = crate::Signature::from_parts(Algorithm::EcdsaP256, &high.to_bytes()).unwrap();
+        assert_ne!(high, low);
+        let asserted = Assertion::new(authenticator_data, client_data, high);
+        let chain = Chain::from_root(
+            Root::Passkey(Box::new(PasskeyRoot::new(
+                passkey.verifying_key(),
+                delegation,
+                asserted,
+            ))),
+            Vec::new(),
+        );
+        assert!(chain.session(50, &ANY).is_ok());
+    }
+
+    #[test]
+    fn a_chain_round_trips_and_holds_at_most_its_delegations() {
+        let root = key(Algorithm::MlDsa65, 1);
+        let session = key(Algorithm::Ed25519, 2);
+        let delegation = Delegation::new(session.verifying_key(), 99);
+        let delegated = Chain::new(
+            root.verifying_key(),
+            vec![SignedDelegation::sign(&root, delegation)],
+        );
+        for chain in [Chain::direct(root.verifying_key()), delegated] {
+            let mut out = Vec::new();
+            chain.encode(&mut out).unwrap();
+            let mut reader = oleaph_codec::Reader::new(&out);
+            assert_eq!(Chain::decode(&mut reader).unwrap(), chain);
+            assert!(reader.finish().is_ok());
+            assert!(
+                Chain::decode(&mut oleaph_codec::Reader::new(&out[..out.len() - 1])).is_err(),
+                "cut short"
+            );
+        }
+        let mut long = vec![0];
+        root.verifying_key().encode(&mut long).unwrap();
+        let too_many = u32::try_from(Chain::MAX_DELEGATIONS + 1).unwrap();
+        long.extend_from_slice(&too_many.to_le_bytes());
+        assert_eq!(
+            Chain::decode(&mut oleaph_codec::Reader::new(&long)),
+            Err(oleaph_codec::DecodeError::Invalid)
+        );
+        assert_eq!(
+            Chain::decode(&mut oleaph_codec::Reader::new(&[9])),
+            Err(oleaph_codec::DecodeError::Tag(9))
+        );
     }
 
     #[test]

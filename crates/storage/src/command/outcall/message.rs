@@ -161,6 +161,18 @@ impl Delivery {
         Self { id, until }
     }
 
+    /// The delivery, until `until`, of the message `named` names: bytes
+    /// that name no other message, which its id is derived from.
+    #[must_use]
+    pub fn of(named: &[u8], until: Deadline) -> Self {
+        let hash = blake3::derive_key(NAMED, named);
+        let id = hash
+            .get(..20)
+            .and_then(|id| id.try_into().ok())
+            .unwrap_or([0; 20]);
+        Self::new(MessageId(id), until)
+    }
+
     /// The message it delivers: no other message has this id.
     pub(crate) const fn id(self) -> MessageId {
         self.id
@@ -195,6 +207,10 @@ impl Delivery {
         }
     }
 }
+
+/// The context that the id of a message [`Delivery::of`] names is
+/// derived in.
+const NAMED: &str = "oleaph 2026-12 named message";
 
 /// The tag of no delivery.
 const NONE: u8 = 0;

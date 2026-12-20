@@ -44,6 +44,7 @@
 //! module a component with `wasm-tools component new`.
 
 mod call;
+mod caller;
 mod card;
 mod error;
 mod outcall;
@@ -69,6 +70,7 @@ pub mod __bindings {
 }
 
 pub use call::{Call, Query, Update};
+pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
