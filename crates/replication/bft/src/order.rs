@@ -12,7 +12,7 @@ use oleaph_shard::Shard;
 
 use crate::committee::{Change, ChangeCertificate, Division, Endorsement};
 use crate::view::Time;
-use crate::wire::{put_chain, put_count, put_signature, read_chain, read_count, read_signature};
+use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -467,13 +467,13 @@ impl SignedIngress {
         // Writing to a vector does not fail, keys and signatures are
         // shorter than a `u32` counts, and a decoded chain's root is of a
         // kind this build encodes.
-        let _chain = put_chain(out, &self.chain);
+        let _chain = self.chain.encode(out);
         let _signature = put_signature(out, &self.signature);
         self.ingress.encode(out);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let chain = read_chain(reader)?;
+        let chain = Chain::decode(reader)?;
         let signature = read_signature(reader)?;
         let ingress = Ingress::decode(reader)?;
         Ok(Self {
@@ -584,7 +584,7 @@ impl SignedBatch {
         // Writing to a vector does not fail, keys and signatures are
         // shorter than a `u32` counts, a decoded chain's root is of a kind
         // this build encodes, and a batch holds at most `MAX` ingresses.
-        let _chain = put_chain(out, &self.chain);
+        let _chain = self.chain.encode(out);
         let _signature = put_signature(out, &self.signature);
         let _count = put_count(out, self.ingresses.len());
         for ingress in &self.ingresses {
@@ -595,7 +595,7 @@ impl SignedBatch {
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let chain = read_chain(reader)?;
+        let chain = Chain::decode(reader)?;
         let signature = read_signature(reader)?;
         let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
         if count == 0 || count > Self::MAX {
@@ -827,11 +827,11 @@ mod orders {
         let mut garbled = Order::Command(signed).encode();
         // The chain's tag follows the order's.
         assert_eq!(garbled[1], 1, "a canister's root");
-        garbled[1] = 2;
+        garbled[1] = 3;
         assert_eq!(
             Order::decode(&garbled),
-            Err(DecodeError::Tag(2)),
-            "another root"
+            Err(DecodeError::Tag(3)),
+            "no root has the tag 3"
         );
     }
 
@@ -1052,7 +1052,7 @@ mod batches {
         // A count of none, or past the most, does not decode.
         let signed = batch(&shard, ingresses(1)).unwrap();
         let mut head = vec![one[0]];
-        crate::wire::put_chain(&mut head, &signed.chain).unwrap();
+        signed.chain.encode(&mut head).unwrap();
         crate::wire::put_signature(&mut head, &signed.signature).unwrap();
         for count in [0_u32, 65] {
             let mut bytes = head.clone();
