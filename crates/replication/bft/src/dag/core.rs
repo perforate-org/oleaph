@@ -781,7 +781,7 @@ impl Core {
 
     /// Whether it keeps up with the rounds the others make: it is
     /// behind while as many members as include one honest one sent
-    /// blocks [`LAGGING`] rounds or more past those its DAG takes in
+    /// blocks 32 rounds (`LAGGING`) or more past those its DAG takes in
     /// ([`Dag::reach`]), which wait.
     #[must_use]
     pub fn standing(&self) -> Standing {
