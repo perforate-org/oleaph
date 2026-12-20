@@ -18,7 +18,7 @@ use super::fault::Fault;
 use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
-use super::text::{http_date, iso8601};
+use super::text::{base64_encode, http_date, iso8601};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::Moment;
@@ -222,6 +222,7 @@ fn moments_are_written_as_s3_writes_them() {
     let moment = Moment::of(moment(1_800_000_000));
     assert_eq!(iso8601(moment), "2027-01-15T08:00:00.000Z");
     assert_eq!(http_date(moment), "Fri, 15 Jan 2027 08:00:00 GMT");
+    assert_eq!(base64_encode(b"hello"), "aGVsbG8");
     let leap = Moment::of(UNIX_EPOCH + Duration::from_millis(951_782_400_123));
     assert_eq!(iso8601(leap), "2000-02-29T00:00:00.123Z");
 }
@@ -372,8 +373,10 @@ async fn objects_are_copied_and_listed_in_pages() {
         .and_then(|rest| rest.split('<').next())
         .unwrap_or_default();
     let next = format!("/notes?list-type=2&delimiter=%2F&continuation-token={token}");
+    assert!(!token.is_empty(), "{}", first.text);
     let second = ran(&catalog, (Method::GET, &next), &[], b"").await;
     assert!(second.says("<Key>c.txt</Key>"), "{}", second.text);
+    assert!(!second.says("<CommonPrefixes>"), "{}", second.text);
     assert!(
         second.says("<IsTruncated>false</IsTruncated>"),
         "{}",
@@ -521,6 +524,9 @@ fn signed(
     request
 }
 
+/// How long an entry point may take to answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
 /// What the entry point at `address` answers `request`.
 async fn sent(address: SocketAddr, request: hyper::Request<Full<Bytes>>) -> Answer {
     let Ok(stream) = TcpStream::connect(address).await else {
@@ -530,8 +536,9 @@ async fn sent(address: SocketAddr, request: hyper::Request<Full<Bytes>>) -> Answ
         panic!("no handshake with {address}");
     };
     let _connection = tokio::spawn(connection);
-    let Ok(response) = sender.send_request(request).await else {
-        panic!("no response from {address}");
+    let answer = tokio::time::timeout(ANSWER_WITHIN, sender.send_request(request)).await;
+    let Ok(Ok(response)) = answer else {
+        panic!("no response from {address}: {answer:?}");
     };
     let (parts, body) = response.into_parts();
     let bytes = body
@@ -608,6 +615,16 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
         mismatch.says("<Code>XAmzContentSHA256Mismatch</Code>"),
         "{}",
         mismatch.text
+    );
+    // A body twice as long as an object may be still reaches the
+    // signature's check, as chunks with their framing may be that long.
+    let mut framed = signed((Method::PUT, "/notes/b.txt"), SECRET, b"hello");
+    *framed.body_mut() = Full::new(Bytes::from(vec![0; crate::MOST_INLINE * 2 + 1]));
+    let checked = sent(address, framed).await;
+    assert!(
+        checked.says("<Code>XAmzContentSHA256Mismatch</Code>"),
+        "{}",
+        checked.text
     );
     let long = vec![0; super::MOST_SENT + 1];
     let large = sent(
