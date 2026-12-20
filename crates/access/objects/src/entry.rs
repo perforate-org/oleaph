@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use md5::{Digest as _, Md5};
 use oleaph_client::{ChunkName, MOST_CHUNK};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_storage::AppName;
 
 use crate::upload::Parts;
 
@@ -407,15 +408,21 @@ impl Entry {
 }
 
 /// What the catalog records of a bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bucket {
     created: Moment,
+    owner: Option<AppName>,
 }
 
+/// The tag of a bucket no app owns.
+const UNOWNED: u8 = 0;
+/// The tag of a bucket an app owns, its name after it.
+const OWNED: u8 = 1;
+
 impl Bucket {
-    /// A bucket made at `created`.
-    pub(crate) const fn new(created: Moment) -> Self {
-        Self { created }
+    /// A bucket made at `created`, which `owner` owns if it names an app.
+    pub(crate) const fn new(created: Moment, owner: Option<AppName>) -> Self {
+        Self { created, owner }
     }
 
     /// When it was made.
@@ -424,10 +431,24 @@ impl Bucket {
         self.created
     }
 
+    /// The app that made it, which alone reaches it, if an app made it.
+    #[must_use]
+    pub const fn owner(&self) -> Option<&AppName> {
+        self.owner.as_ref()
+    }
+
     /// The bucket's bytes in the catalog.
-    pub(crate) fn encode(self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = vec![FORMAT];
         out.extend_from_slice(&self.created.0.to_le_bytes());
+        match &self.owner {
+            None => out.push(UNOWNED),
+            Some(owner) => {
+                out.push(OWNED);
+                // An app's name is a short label, so it always fits.
+                let _fits = put_bytes(&mut out, owner.as_str().as_bytes());
+            }
+        }
         out
     }
 
@@ -439,8 +460,17 @@ impl Bucket {
             return Err(DecodeError::Version(format));
         }
         let created = Moment(reader.read::<u64>()?);
+        let owner = match reader.read::<u8>()? {
+            UNOWNED => None,
+            OWNED => Some(
+                text(reader.bytes()?)?
+                    .parse()
+                    .map_err(|_| DecodeError::Invalid)?,
+            ),
+            other => return Err(DecodeError::Tag(other)),
+        };
         reader.finish()?;
-        Ok(Self { created })
+        Ok(Self { created, owner })
     }
 }
 

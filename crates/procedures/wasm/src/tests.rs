@@ -895,6 +895,7 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
     assert_eq!(command(set(b"x")), called(9, b"x"), "freed");
 }
 
+mod objects;
 mod web;
 
 #[test]

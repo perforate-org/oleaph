@@ -1,0 +1,160 @@
+//! A procedure reaches the catalog of objects as its namespace grants,
+//! and a bucket its app makes is its own.
+
+use oleaph_storage::{
+    Abort, Access, AppName, Call, Command, Grants, Install, KvState, Outcome, Version,
+};
+
+use super::{GUEST, apply, call, called, interpreting};
+
+/// The prefixes a call of the catalog's `attached` bucket declares: the
+/// bucket's record and its objects.
+fn attached() -> Vec<Vec<u8>> {
+    vec![
+        b"objects/_/attached".to_vec(),
+        b"objects/attached/".to_vec(),
+    ]
+}
+
+/// The call of `app`'s procedure `name` on the `attached` bucket, given
+/// `args`.
+fn of(app: &AppName, name: &str, args: &[&[u8]]) -> Call {
+    let args = args.iter().map(|arg| arg.to_vec()).collect();
+    Call::app(app.clone(), name.as_bytes().to_vec(), Vec::new(), args).with_shared(attached())
+}
+
+/// `app` installed from the guest at `at`, granted `grants` at `at + 1`.
+fn install(state: &mut KvState, at: u64, app: &AppName, grants: &str) {
+    interpreting();
+    let mut command = |version: u64, command: Command| {
+        let _done = state
+            .apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {});
+    };
+    let body = GUEST.to_vec();
+    command(
+        at,
+        Command::Install(Install::App {
+            app: app.clone(),
+            body,
+        }),
+    );
+    let grants = grants.parse::<Grants>().unwrap();
+    let app = app.clone();
+    command(
+        at.saturating_add(1),
+        Command::Install(Install::Grants { app, grants }),
+    );
+}
+
+#[test]
+fn an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "write:objects/");
+    assert_eq!(
+        apply(&mut state, 3, of(&notes, "bucket", &[b"attached"])),
+        called(3, b"")
+    );
+    let attach = |key: &[u8], body: &[u8]| of(&notes, "attach", &[b"attached", key, body]);
+    assert_eq!(
+        apply(&mut state, 4, attach(b"a.txt", b"hello")),
+        called(4, b"\"5d41402abc4b2a76b9719d911017c592\""),
+        "the MD5 of the body"
+    );
+    assert_eq!(
+        apply(&mut state, 5, attach(b"a.txt", b"again")),
+        called(5, b"fault: Exists"),
+        "put only where no object is"
+    );
+    let _b = apply(&mut state, 6, attach(b"b.txt", b"bee"));
+    let read = of(&notes, "attached", &[b"attached", b"a.txt"]).with_access(Access::Read);
+    assert_eq!(
+        apply(&mut state, 7, read),
+        called(7, b"hello text/plain 5 by=guest")
+    );
+    let listed = of(&notes, "attachments", &[b"attached", b""]);
+    assert_eq!(apply(&mut state, 8, listed), called(8, b"a.txt,b.txt"));
+    let after = of(&notes, "attachments", &[b"attached", b"a.txt"]);
+    assert_eq!(apply(&mut state, 9, after), called(9, b"b.txt"));
+    let detach = of(&notes, "detach", &[b"attached", b"a.txt"]);
+    assert_eq!(apply(&mut state, 10, detach), called(10, b""));
+    let gone = of(&notes, "attached", &[b"attached", b"a.txt"]);
+    assert_eq!(apply(&mut state, 11, gone), called(11, b"fault: NoSuchKey"));
+    assert!(
+        state.get(b"objects/attached/k/b.txt").unwrap().is_some(),
+        "the catalog lies among the namespace's keys"
+    );
+}
+
+#[test]
+fn a_bucket_an_app_made_is_closed_to_other_apps() {
+    let mut state = KvState::default();
+    let (notes, other): (AppName, AppName) = ("notes".parse().unwrap(), "other".parse().unwrap());
+    install(&mut state, 1, &notes, "write:objects/");
+    install(&mut state, 3, &other, "write:objects/");
+    assert_eq!(
+        apply(&mut state, 5, of(&notes, "bucket", &[b"attached"])),
+        called(5, b"")
+    );
+    assert_eq!(
+        apply(&mut state, 6, of(&other, "bucket", &[b"attached"])),
+        called(6, b"fault: BucketExists")
+    );
+    let attach = of(&other, "attach", &[b"attached", b"a.txt", b"mine"]);
+    assert_eq!(apply(&mut state, 7, attach), called(7, b"fault: Owned"));
+    let read = of(&other, "attached", &[b"attached", b"a.txt"]);
+    assert_eq!(apply(&mut state, 8, read), called(8, b"fault: Owned"));
+    assert_eq!(state.get(b"objects/attached/k/a.txt").unwrap(), None);
+}
+
+#[test]
+fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "write:objects/");
+    let query = of(&notes, "bucket", &[b"attached"]).with_access(Access::Read);
+    assert_eq!(apply(&mut state, 3, query), called(3, b"fault: ReadOnly"));
+    let undeclared = Call::app(
+        notes.clone(),
+        b"bucket".to_vec(),
+        Vec::new(),
+        vec![b"attached".to_vec()],
+    );
+    assert_eq!(
+        apply(&mut state, 4, undeclared),
+        called(4, b"fault: Undeclared")
+    );
+    assert_eq!(
+        apply(&mut state, 5, of(&notes, "bucket", &[b"attached"])),
+        called(5, b"")
+    );
+    let long = vec![b'x'; 16 * 1024 + 1];
+    let attach = of(&notes, "attach", &[b"attached", b"long", &long]);
+    assert_eq!(apply(&mut state, 6, attach), called(6, b"fault: TooLarge"));
+    let misnamed = of(&notes, "attach", &[b"Attached", b"a", b"x"]);
+    assert_eq!(
+        apply(&mut state, 7, misnamed),
+        called(7, b"fault: Misnamed")
+    );
+    let missing = of(&notes, "attach", &[b"attached", b"", b"x"]);
+    assert_eq!(apply(&mut state, 8, missing), called(8, b"fault: Misnamed"));
+    let by_digest = call("bucket", &[""], &["attached"]);
+    assert_eq!(
+        apply(&mut state, 9, by_digest),
+        called(9, b"fault: Undeclared"),
+        "a call by digest reaches no key outside a space"
+    );
+}
+
+#[test]
+fn an_app_not_granted_the_catalog_reaches_none_of_it() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "read:objects/");
+    assert_eq!(
+        apply(&mut state, 3, of(&notes, "bucket", &[b"attached"])),
+        Outcome::Aborted(Abort::Ungranted),
+        "read, but not written"
+    );
+}
