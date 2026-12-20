@@ -762,6 +762,33 @@ async fn a_body_put_in_parts_is_read_back_whole_from_the_parts_kept() {
 }
 
 #[tokio::test]
+async fn a_part_is_put_only_within_its_upload_and_the_numbers_s3_takes() {
+    let catalog = Catalog::new(Memory::default());
+    let now = moment(NOW);
+    let notes = bucket("notes");
+    catalog.create(&notes, now).await.unwrap();
+    let id = Uploads::of(&catalog)
+        .begin((&notes, &key("doc")), Upload::of(Vec::new()), now)
+        .await
+        .unwrap();
+    assert!(
+        put_part(&catalog, ("doc", id), MOST_PARTS, b"last")
+            .await
+            .is_ok(),
+        "the last number S3 takes"
+    );
+    assert_eq!(
+        put_part(&catalog, ("doc", id), MOST_PARTS + 1, b"past").await,
+        Err(Refused::InvalidPart)
+    );
+    assert_eq!(
+        put_part(&catalog, ("elsewhere", id), 1, b"astray").await,
+        Err(Refused::NoSuchUpload),
+        "an upload to another key"
+    );
+}
+
+#[tokio::test]
 async fn an_upload_completes_only_with_parts_put_in_order() {
     let memory = Memory::default();
     let catalog = Catalog::new(memory.clone());
@@ -782,21 +809,6 @@ async fn an_upload_completes_only_with_parts_put_in_order() {
     let small = put_part(&catalog, ("doc", id), 1, b"small").await.unwrap();
     let whole = varied(usize::try_from(LEAST_PART).unwrap());
     let big = put_part(&catalog, ("doc", id), 2, &whole).await.unwrap();
-    assert!(
-        put_part(&catalog, ("doc", id), MOST_PARTS, b"last")
-            .await
-            .is_ok(),
-        "the last number S3 takes"
-    );
-    assert_eq!(
-        put_part(&catalog, ("doc", id), MOST_PARTS + 1, b"past").await,
-        Err(Refused::InvalidPart)
-    );
-    assert_eq!(
-        put_part(&catalog, ("elsewhere", id), 1, b"astray").await,
-        Err(Refused::NoSuchUpload),
-        "an upload to another key"
-    );
     let complete = |listed: Vec<(NonZeroU16, ETag)>| {
         let catalog = &catalog;
         async move {
