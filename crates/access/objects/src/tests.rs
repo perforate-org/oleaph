@@ -233,6 +233,7 @@ proptest! {
     ) {
         let id: UploadId = id.parse().map_err(|_| TestCaseError::fail("an id"))?;
         prop_assert_eq!(id.to_string().parse::<UploadId>(), Ok(id));
+        prop_assert_eq!(format!("{id:?}"), format!("UploadId({id})"));
         let parts: Vec<_> = numbers
             .iter()
             .zip(&sizes)
