@@ -273,6 +273,7 @@ name = "oleaph-wasm-web-guest"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "futures-lite",
  "oleaph-procedure",
  "wasip2",
  "wstd",

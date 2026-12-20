@@ -86,6 +86,14 @@ fn main() -> Router {
                 ""
             }),
         )
+        .route(
+            "/long",
+            get(|| async {
+                let part = axum::body::Bytes::from(vec![b'x'; 100 << 10]);
+                let parts = (0..9).map(move |_| Ok::<_, std::convert::Infallible>(part.clone()));
+                axum::body::Body::from_stream(futures_lite::stream::iter(parts))
+            }),
+        )
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
 }

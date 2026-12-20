@@ -181,6 +181,17 @@ fn a_handler_reads_the_resolution_of_its_clocks() {
 }
 
 #[test]
+fn a_handler_writes_a_long_response_in_many_parts() {
+    let mut state = installed();
+    let (status, body) = get(&mut state, 2, "/long");
+    assert_eq!(
+        (status, body.len()),
+        (200, 9 * (100 << 10)),
+        "the body, read whole"
+    );
+}
+
+#[test]
 fn a_response_too_large_fails() {
     let mut state = installed();
     assert_eq!(
