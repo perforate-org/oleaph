@@ -1425,8 +1425,7 @@ mod tests {
         }
     }
 
-    /// The heights of the states the member at `seat` keeps, in order,
-    /// once the one it writes behind is on disk.
+    /// The heights of the states the member at `seat` keeps, once on disk.
     fn kept(table: &mut Table, seat: usize) -> Vec<u64> {
         table.members[seat].depot.wait();
         let states = table.dirs[seat].path().join("states");
