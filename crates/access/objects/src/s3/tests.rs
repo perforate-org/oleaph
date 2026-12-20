@@ -199,7 +199,13 @@ fn the_example_of_aws_is_signed_by_its_key() {
         signed.check(SECRET, request, moment(SIGNED_AT - 15 * 60 - 1)),
         Err(Fault::RequestTimeTooSkewed)
     );
-    for stamp in ["20130524X000000Z", "20130524T000000+", "20130524T00000Z"] {
+    for stamp in [
+        "20130524X000000Z",
+        "20130524T000000+",
+        "20130524T00000Z",
+        "20130524T240000Z",
+        "20130524T006000Z",
+    ] {
         let mut dated = headers.clone();
         if let Ok(value) = HeaderValue::from_str(stamp) {
             let _earlier = dated.insert("x-amz-date", value);
@@ -326,6 +332,19 @@ fn a_request_is_read_as_the_operation_it_asks() {
         asked(&Method::PUT, "/notes/b", &[("if-none-match", "*")], b""),
         Ok(Asked::PutObject(_, _, When::Absent))
     ));
+    assert!(matches!(
+        asked(&Method::PUT, "/notes/b", &[], b""),
+        Ok(Asked::PutObject(_, _, When::Always))
+    ));
+    assert_eq!(
+        asked(
+            &Method::PUT,
+            "/notes/b",
+            &[("if-none-match", "\"5eb6\"")],
+            b""
+        ),
+        Err(Fault::NotImplemented)
+    );
     assert_eq!(
         asked(&Method::GET, "/notes?versions", &[], b""),
         Err(Fault::NotImplemented)

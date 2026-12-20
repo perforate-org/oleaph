@@ -151,7 +151,7 @@ impl Asked {
             Method::DELETE => Ok(Self::DeleteObject(at)),
             Method::PUT => match headers.get(COPY_SOURCE) {
                 Some(source) => Ok(Self::CopyObject(source_of(source.as_bytes())?, at)),
-                None => Ok(Self::PutObject(at, upload(headers, body)?, when(headers))),
+                None => Ok(Self::PutObject(at, upload(headers, body)?, when(headers)?)),
             },
             _ => Err(Fault::MethodNotAllowed),
         }
@@ -263,10 +263,11 @@ fn upload(headers: &HeaderMap, body: Vec<u8>) -> Result<Upload, Fault> {
 }
 
 /// When a `PUT` writes: only over nothing when it says
-/// `If-None-Match: *`.
-fn when(headers: &HeaderMap) -> When {
+/// `If-None-Match: *`. Any other condition is not one it keeps yet.
+fn when(headers: &HeaderMap) -> Result<When, Fault> {
     match headers.get(IF_NONE_MATCH) {
-        Some(value) if value.as_bytes() == b"*" => When::Absent,
-        Some(_) | None => When::Always,
+        Some(value) if value.as_bytes() == b"*" => Ok(When::Absent),
+        Some(_) => Err(Fault::NotImplemented),
+        None => Ok(When::Always),
     }
 }
