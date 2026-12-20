@@ -42,6 +42,44 @@
 //!
 //! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
 //! module a component with `wasm-tools component new`.
+//!
+//! # An HTTP handler
+//!
+//! An app may answer HTTP requests instead, with any framework that
+//! exports `wasi:http/incoming-handler`. The database gives it every
+//! request under `/<namespace>/<app>/` and asks for the rest of the path.
+//! The handler reads and writes the same maps through [`handling`]. A
+//! `GET` or `HEAD` only reads. With axum, through `wstd-axum`:
+//!
+//! ```ignore
+//! use axum::Router;
+//! use axum::routing::get;
+//! use oleaph_procedure::{Map, handling};
+//!
+//! fn visits() -> Map<String, i64> {
+//!     Map::named("visits")
+//! }
+//!
+//! #[wstd_axum::http_server]
+//! fn main() -> Router {
+//!     Router::new().route(
+//!         "/hello/{name}",
+//!         axum::routing::post(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+//!             let seen = handling().add(&visits(), &name, 1).unwrap_or_default();
+//!             format!("hello {name}, visit {seen}")
+//!         }),
+//!     )
+//! }
+//! ```
+//!
+//! Build it for `wasm32-wasip2` as a binary: the target makes it a
+//! component. A handler runs as a procedure does, so the following hold:
+//! - Its clocks stand still at the moment the request runs, and waiting
+//!   on them fails.
+//! - Its randomness is the same on every replica.
+//! - It cannot make HTTP requests itself.
+//! - It does not yet call out, send messages or set timers, whose answers
+//!   run a procedure of the app.
 
 mod call;
 mod caller;
@@ -69,7 +107,7 @@ pub mod __bindings {
     });
 }
 
-pub use call::{Call, Query, Update};
+pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};

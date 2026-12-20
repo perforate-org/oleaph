@@ -7,7 +7,10 @@ use oleaph_storage::Digest;
 use wasmtime::Engine;
 use wasmtime::component::{Component, HasSelf, Linker};
 
+use wasmtime_wasi_http::p2::bindings::ProxyPre;
+
 use crate::host::{Host, Procedures, ProceduresPre};
+use crate::web::{self, Visitor};
 
 /// How many bytes of compiled code it keeps: a component past them drops
 /// those used longest ago.
@@ -77,11 +80,32 @@ impl<T: Clone> Kept<T> {
     }
 }
 
+/// A component linked to the host as each world it may be: of
+/// procedures, and of an HTTP handler.
+#[derive(Clone)]
+pub(crate) struct Linked {
+    procedures: Option<ProceduresPre<Host>>,
+    web: Option<ProxyPre<Visitor>>,
+}
+
+impl Linked {
+    /// Its procedures, if it exports them.
+    pub(crate) const fn procedures(&self) -> Option<&ProceduresPre<Host>> {
+        self.procedures.as_ref()
+    }
+
+    /// Its HTTP handler, if it exports one.
+    pub(crate) const fn web(&self) -> Option<&ProxyPre<Visitor>> {
+        self.web.as_ref()
+    }
+}
+
 /// The components calls ran, compiled and linked to the host.
 pub(crate) struct Components {
     engine: Engine,
     linker: Linker<Host>,
-    kept: Mutex<Kept<ProceduresPre<Host>>>,
+    visitors: Linker<Visitor>,
+    kept: Mutex<Kept<Linked>>,
     most: usize,
 }
 
@@ -95,6 +119,7 @@ impl Components {
         Self {
             engine: engine.clone(),
             linker,
+            visitors: web::linker(engine),
             kept: Mutex::new(Kept::default()),
             most: KEPT,
         }
@@ -104,12 +129,8 @@ impl Components {
     ///
     /// # Errors
     ///
-    /// When `body` is not a component of the world.
-    pub(crate) fn get(
-        &self,
-        digest: Digest,
-        body: &[u8],
-    ) -> Result<ProceduresPre<Host>, wasmtime::Error> {
+    /// When `body` is not a component of either world.
+    pub(crate) fn get(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
         let found = self.kept().get(digest);
         if let Some(kept) = found {
             return Ok(kept);
@@ -117,13 +138,26 @@ impl Components {
         let component = Component::new(&self.engine, body)?;
         let image = component.image_range();
         let bytes = image.end.addr().saturating_sub(image.start.addr());
-        let procedures = ProceduresPre::new(self.linker.instantiate_pre(&component)?)?;
-        self.kept()
-            .keep(digest, procedures.clone(), bytes, self.most);
-        Ok(procedures)
+        let procedures = self
+            .linker
+            .instantiate_pre(&component)
+            .and_then(ProceduresPre::new);
+        let web = self
+            .visitors
+            .instantiate_pre(&component)
+            .and_then(ProxyPre::new);
+        let linked = match (procedures, web) {
+            (Err(error), Err(_)) => return Err(error),
+            (procedures, web) => Linked {
+                procedures: procedures.ok(),
+                web: web.ok(),
+            },
+        };
+        self.kept().keep(digest, linked.clone(), bytes, self.most);
+        Ok(linked)
     }
 
-    fn kept(&self) -> std::sync::MutexGuard<'_, Kept<ProceduresPre<Host>>> {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept<Linked>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
