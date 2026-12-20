@@ -20,12 +20,13 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::web::Incoming;
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
 use super::install::{AppName, Fuel};
 use super::library::Library;
 use super::outcall::message::{Delivery, Message};
-use super::outcall::{Outcall, Outcalled, Sent};
+use super::outcall::{Method, Outcall, Outcalled, Sent};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -111,6 +112,8 @@ struct Beyond {
     /// Which message it delivers, and until when, if it delivers one.
     delivery: Option<Delivery>,
 }
+
+pub(crate) mod web;
 
 /// Where a call's body lies among its slot's own keys.
 const BODY: &[u8] = b"script:";
@@ -207,6 +210,26 @@ impl Call {
     pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
         Self::app(app, handler, prefixes, args)
+    }
+
+    /// The call of the HTTP handler of the app `app` with `incoming`,
+    /// which touches every key of the app's space: it runs the version of
+    /// the app the shard has installed as it applies, and only reads when
+    /// `incoming` is a `GET` or `HEAD`.
+    ///
+    /// # Errors
+    ///
+    /// When `incoming` is too long to encode.
+    pub fn web(app: AppName, incoming: &Incoming) -> Result<Self> {
+        let mut call = Self {
+            callee: Callee::Web,
+            ..Self::of(Target::App(app), Vec::new(), vec![incoming.to_bytes()?])
+        };
+        call.reach = call.reached();
+        Ok(match incoming.method() {
+            Method::Get | Method::Head => call.with_access(Access::Read),
+            Method::Post | Method::Put | Method::Patch | Method::Delete => call,
+        })
     }
 
     /// The call of an app, which also touches the keys outside the app's
@@ -352,7 +375,7 @@ impl Call {
     pub fn function_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Function(name) => Some(name),
-            Callee::Script | Callee::Wasm(_) => None,
+            Callee::Script | Callee::Wasm(_) | Callee::Web => None,
         }
     }
 
@@ -361,7 +384,7 @@ impl Call {
     pub fn procedure_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Wasm(name) => Some(name),
-            Callee::Script | Callee::Function(_) => None,
+            Callee::Script | Callee::Function(_) | Callee::Web => None,
         }
     }
 
@@ -382,7 +405,7 @@ impl Call {
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
     pub(crate) const fn is_beside(&self) -> bool {
-        matches!(self.callee, Callee::Wasm(_))
+        matches!(self.callee, Callee::Wasm(_) | Callee::Web)
     }
 
     /// A key of the shard that runs it: its body's, or for a Wasm
@@ -649,6 +672,7 @@ impl Call {
                 out.push(WASM);
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
+            Callee::Web => out.push(WEB),
         }
         out.push(match self.access {
             Access::Write => WRITE,
@@ -691,6 +715,7 @@ impl Call {
             SCRIPT => Callee::Script,
             FUNCTION => Callee::Function(reader.bytes()?.into()),
             WASM => Callee::Wasm(reader.bytes()?.into()),
+            WEB => Callee::Web,
             other => return Err(DecodeError::Tag(other)),
         };
         let access = match reader.read::<u8>()? {
@@ -698,7 +723,13 @@ impl Call {
             READ => Access::Read,
             other => return Err(DecodeError::Tag(other)),
         };
-        if matches!(target, Target::App(_)) && !matches!(callee, Callee::Wasm(_)) {
+        let by_app = matches!(target, Target::App(_));
+        let fitting = match callee {
+            Callee::Wasm(_) => true,
+            Callee::Web => by_app,
+            Callee::Script | Callee::Function(_) => !by_app,
+        };
+        if !fitting {
             return Err(DecodeError::Invalid);
         }
         let mut call = Self {
@@ -754,6 +785,7 @@ const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;
+const WEB: u8 = 3;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
@@ -768,6 +800,11 @@ pub enum Callee {
     Function(Box<[u8]>),
     /// The procedure of this name of the body, a Wasm component.
     Wasm(Box<[u8]>),
+    /// The HTTP handler of the body, a Wasm component that exports
+    /// `wasi:http/incoming-handler`: the call's one argument is the
+    /// request ([`Incoming`]), and it replies with the response
+    /// ([`Response`](super::outcall::Response)).
+    Web,
 }
 
 impl Callee {
@@ -776,7 +813,7 @@ impl Callee {
     pub const fn language(&self) -> Language {
         match self {
             Self::Script | Self::Function(_) => Language::Lua,
-            Self::Wasm(_) => Language::Wasm,
+            Self::Wasm(_) | Self::Web => Language::Wasm,
         }
     }
 }

@@ -13,6 +13,7 @@
 //! no longer holds, as when a new leader sent it again, changes nothing.
 
 use std::fmt;
+use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -66,7 +67,7 @@ impl Method {
     }
 
     /// Its tag: its place in [`Method::ALL`].
-    const fn tag(self) -> u8 {
+    pub(crate) const fn tag(self) -> u8 {
         match self {
             Self::Get => 0,
             Self::Head => 1,
@@ -77,13 +78,32 @@ impl Method {
         }
     }
 
-    fn of(tag: u8) -> Result<Self, DecodeError> {
+    pub(crate) fn of(tag: u8) -> Result<Self, DecodeError> {
         Self::ALL
             .get(usize::from(tag))
             .copied()
             .ok_or(DecodeError::Invalid)
     }
 }
+
+impl FromStr for Method {
+    type Err = Unmethodical;
+
+    /// The method a request line names, as [`Method`]'s `Display` writes
+    /// it.
+    fn from_str(name: &str) -> Result<Self, Unmethodical> {
+        Self::ALL
+            .into_iter()
+            .find(|method| method.as_str() == name)
+            .ok_or(Unmethodical)
+    }
+}
+
+/// A method an app's HTTP requests do not use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no such method")]
+#[non_exhaustive]
+pub struct Unmethodical;
 
 impl fmt::Display for Method {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -391,6 +411,63 @@ impl Response {
             body,
         }
     }
+
+    /// Its status code.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Its headers, in order.
+    #[must_use]
+    pub fn headers(&self) -> &[Header] {
+        &self.headers
+    }
+
+    /// Its body.
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Appends `status u16 | count u32 | (name | value)* | body`.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        out.extend_from_slice(&self.status.to_le_bytes());
+        put_headers(out, &self.headers)?;
+        put_bytes(out, &self.body).map_err(Error::too_large)
+    }
+
+    /// What [`Response::from_bytes`] reads: what a handler replies.
+    ///
+    /// # Errors
+    ///
+    /// When a part is too long to encode.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.encode(&mut out)?;
+        Ok(out)
+    }
+
+    /// The response a handler replied, as [`Response::to_bytes`] wrote it.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` holds anything else.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let response = Self::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(response)
+    }
+
+    /// Reads what [`Response::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self::new(
+            reader.read()?,
+            read_headers(reader)?,
+            reader.bytes()?.to_vec(),
+        ))
+    }
 }
 
 /// Why an outcall brought back no answer.
@@ -584,9 +661,7 @@ impl Outcalled {
             }
             Ok(Returned::Response(response)) => {
                 out.push(ANSWERED);
-                out.extend_from_slice(&response.status.to_le_bytes());
-                put_headers(out, &response.headers)?;
-                put_bytes(out, &response.body).map_err(Error::too_large)
+                response.encode(out)
             }
             Err(unanswered) => {
                 out.push(unanswered.tag());
@@ -599,11 +674,7 @@ impl Outcalled {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = OutcallId::decode(reader)?;
         let answer = match reader.read::<u8>()? {
-            ANSWERED => Ok(Returned::Response(Response::new(
-                reader.read()?,
-                read_headers(reader)?,
-                reader.bytes()?.to_vec(),
-            ))),
+            ANSWERED => Ok(Returned::Response(Response::decode(reader)?)),
             REPLIED => Ok(Returned::Reply(Interpreted::Replied(
                 reader.bytes()?.to_vec(),
             ))),
@@ -660,7 +731,7 @@ impl Sent {
 }
 
 /// Appends `count u32 | (name | value)*`.
-fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
+pub(crate) fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
     let count = u32::try_from(headers.len()).map_err(|_| Error::BatchTooLarge)?;
     out.extend_from_slice(&count.to_le_bytes());
     for (name, value) in headers {
@@ -671,7 +742,7 @@ fn put_headers(out: &mut Vec<u8>, headers: &[Header]) -> Result<()> {
 }
 
 /// Reads what [`put_headers`] wrote off the front of `reader`.
-fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, DecodeError> {
+pub(crate) fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, DecodeError> {
     let mut headers = Vec::new();
     for _ in 0..reader.read::<u32>()? {
         headers.push((text(reader.bytes()?)?, reader.bytes()?.to_vec()));
@@ -680,7 +751,7 @@ fn read_headers(reader: &mut Reader<'_>) -> Result<Vec<Header>, DecodeError> {
 }
 
 /// `bytes` as text.
-fn text(bytes: &[u8]) -> Result<Box<str>, DecodeError> {
+pub(crate) fn text(bytes: &[u8]) -> Result<Box<str>, DecodeError> {
     std::str::from_utf8(bytes)
         .map(Into::into)
         .map_err(|_| DecodeError::Invalid)

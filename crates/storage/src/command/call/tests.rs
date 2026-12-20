@@ -583,3 +583,4 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 }
 
 mod apps;
+mod web;
