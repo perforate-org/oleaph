@@ -811,13 +811,13 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{
         Command, Curb, Destinations, Digest, Fuel, Grants, Install, KeyValue, KvState, Limits,
-        Searchable, Spent, Version, WriteBatch, Writers,
+        Searchable, Sizes, Spent, Version, WriteBatch, Writers,
     };
 
     use super::{
         APPS, Apps, JUDGED, MODULES, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, fuel_key,
         grants_key, id_of, limits_key, module, module_key, outcalls_key, record, searchable_key,
-        spend, writers_key,
+        sizes, spend, writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -867,6 +867,21 @@ mod tests {
         async fn commit(self) -> oleaph_consensus::Result<Version> {
             Ok(self.0.version())
         }
+    }
+
+    #[test]
+    fn each_namespace_has_its_own_sizes_until_set_back_to_the_default() {
+        let mut kv = KvState::default();
+        let (games, notes) = (NamespaceId::new(2), NamespaceId::new(3));
+        let small: Sizes = "body 1 code 2 functions 3 globals 4".parse().unwrap();
+        record(&mut Applying(&mut kv), games, &Install::Sizes(small));
+        let mut txn = Applying(&mut kv);
+        assert!(txn.get(b"sizes/\0\0\0\x02").unwrap().is_some(), "recorded");
+        assert_eq!(sizes(&mut txn, games).unwrap(), small);
+        assert_eq!(sizes(&mut txn, notes).unwrap(), Sizes::DEFAULT, "untouched");
+        record(&mut txn, games, &Install::Sizes(Sizes::DEFAULT));
+        assert_eq!(sizes(&mut txn, games).unwrap(), Sizes::DEFAULT);
+        assert_eq!(txn.get(b"sizes/\0\0\0\x02").unwrap(), None, "no record");
     }
 
     #[test]
