@@ -5,7 +5,9 @@
 //! is lost once a client was told it applied, and every replica ends
 //! with the same state. A batch that spans both shards applies whole,
 //! and pages read every key once. Redis commands on the namespace do the
-//! same through `oleaph-resp`.
+//! same through `oleaph-resp`. Messages an app on one shard sends an
+//! app on the other run once each, however often they are delivered,
+//! and their sender hears each reply once, however many are lost.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -18,16 +20,21 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
-use oleaph_client::{Direct, Error, Next};
+use oleaph_client::{Direct, Error, Next, Shards as _};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
 use oleaph_resp::{Connection, Keyspace as _, Namespaced, Protocol, Server};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
-use oleaph_storage::{Script, WriteBatch, group};
+use oleaph_storage::{
+    AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Library,
+    Message, Outcall, OutcallId, Outcalled, Outcome as StorageOutcome, Recipient, Script, Unread,
+    WriteBatch, group, interpret_with,
+};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
@@ -335,4 +342,220 @@ fn redis_commands_reach_keys_on_both_shards() {
         drop(connection);
         keyspace.into_shards().shutdown().unwrap();
     });
+}
+
+/// The app that sends the messages, on the first shard.
+const SENDER: &str = "a";
+/// The app that takes them, on the second shard.
+const TAKER: &str = "b";
+/// How many messages a run sends at most.
+const MESSAGES: u64 = 12;
+
+/// A stand-in for the apps' Wasm: `send` sends the taker a message
+/// naming its argument, `take` counts the messages of each name it took,
+/// and `heard` counts the replies to each its sender heard.
+struct Messaging;
+
+impl Messaging {
+    /// Adds one to the count under `key`.
+    fn count(session: &mut Calling<'_, '_>, key: Vec<u8>) -> Result<(), Unread> {
+        let counted = session.value(&key)?.map_or(0, |held| count(&held));
+        let next = (counted + 1).to_string().into_bytes();
+        session.write(WriteBatch::new().put(key, next));
+        Ok(())
+    }
+}
+
+impl Interpret for Messaging {
+    fn interpret(
+        &self,
+        _body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Interpreted {
+        let (Some(procedure), Some(name)) = (call.procedure_name(), call.args().first()) else {
+            return Interpreted::Failed(b"no procedure".to_vec());
+        };
+        let counted = match procedure {
+            b"send" => {
+                let message = Message::new(app(TAKER), b"take", Vec::new(), vec![name.clone()]);
+                session.call_out(
+                    Outcall::to(Recipient::App(message), b"heard").with_context(name.clone()),
+                );
+                Ok(())
+            }
+            b"take" => Self::count(session, in_space(TAKER, b"taken/", name)),
+            b"heard" => Self::count(session, in_space(SENDER, b"heard/", name)),
+            _ => return Interpreted::Failed(b"unknown".to_vec()),
+        };
+        match counted {
+            Ok(()) => Interpreted::Replied(b"ok".to_vec()),
+            Err(_) => Interpreted::Failed(b"unread".to_vec()),
+        }
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("no libraries".to_owned())
+    }
+}
+
+fn app(name: &str) -> AppName {
+    name.parse().unwrap()
+}
+
+/// The key `what` `name` in the space of the app `name`d.
+fn in_space(app: &str, what: &[u8], name: &[u8]) -> Vec<u8> {
+    [format!("app/{app}/").as_bytes(), what, name].concat()
+}
+
+/// The count under `key` that every replica agrees on.
+fn counted(holdings: &Holdings, key: &[u8]) -> i64 {
+    holdings.get(key).map_or(0, |held| count(&held))
+}
+
+/// The messages `shard`'s leader awaits answers to, as its node's chore
+/// would deliver them.
+async fn awaited(cluster: &Cluster, shard: ShardId) -> Vec<(OutcallId, Message)> {
+    let now = cluster.now();
+    cluster
+        .read_in(shard, |state| {
+            state
+                .outbox()
+                .filter_map(|(id, sent)| match sent.outcall().sending(now)? {
+                    Recipient::App(message) => Some((id, message)),
+                    Recipient::Web(_) | Recipient::Later(_) | _ => None,
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+}
+
+/// Whether the answers to deliveries may be lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    /// A third of them are.
+    Lost,
+    /// Each reaches the sender's shard.
+    Kept,
+}
+
+/// Delivers what `shard` awaits, each message once or twice, and answers
+/// the sender with what came back, unless `answers` lose it.
+async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answers) {
+    for (id, message) in awaited(cluster, shard).await {
+        let call = Call::delivered(&message).expect("stamped");
+        for _ in 0..=rng.below(2) {
+            let Ok(reply) = Direct::new(cluster)
+                .run_call(NamespaceId::DEFAULT, &call)
+                .await
+            else {
+                // Delivered again on a later round, as a node's chore does.
+                continue;
+            };
+            if answers == Answers::Lost && rng.below(3) == 0 {
+                continue;
+            }
+            let outcalled = Outcalled::replied(id, Ok(reply));
+            let _answered = cluster
+                .propose_in(shard, Command::Outcalled(outcalled))
+                .await;
+        }
+    }
+}
+
+/// Sends messages from one shard's app to another's while replicas
+/// crash, restart and get cut off, deliveries come twice and answers are
+/// lost: the names the sender was told it sent.
+fn send_messages(seed: u64) -> u64 {
+    SimRuntime::with_seed(seed).block_on(async {
+        let _given = interpret_with(Language::Wasm, Arc::new(Messaging));
+        let mut rng = Rng::new(seed);
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        for name in [SENDER, TAKER] {
+            let install = Install::App {
+                app: app(name),
+                body: b"messaging".to_vec(),
+            };
+            let installed = cluster
+                .propose_in(ShardId::FIRST, Command::Install(install))
+                .await;
+            assert!(
+                matches!(installed, Some(StorageOutcome::Committed(_))),
+                "installed {name}: {installed:?}"
+            );
+        }
+        let at = format!("app/{TAKER}/").into_bytes();
+        assert_eq!(cluster.split(&at).await, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let second = cluster.locate(NamespaceId::DEFAULT, &at).unwrap();
+        assert_ne!(second, ShardId::FIRST, "the taker has a shard of its own");
+        let mut sent = 0;
+        let mut told = 0;
+        for _ in 0..STEPS {
+            match rng.below(100) {
+                0..30 if sent < MESSAGES => {
+                    let name = sent.to_string().into_bytes();
+                    sent += 1;
+                    let sending = Call::app(app(SENDER), b"send".to_vec(), Vec::new(), vec![name]);
+                    let ran = Direct::new(&cluster)
+                        .run_call(NamespaceId::DEFAULT, &sending)
+                        .await;
+                    told += u64::from(ran.is_ok());
+                }
+                0..70 => deliver(&cluster, ShardId::FIRST, &mut rng, Answers::Lost).await,
+                70..78 => crash_one(&mut cluster, &mut rng),
+                78..90 => restart_one(&mut cluster, &mut rng),
+                90..95 => cluster
+                    .leader()
+                    .into_iter()
+                    .for_each(|id| cluster.isolate(id)),
+                _ => cluster.heal(),
+            }
+            SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
+        }
+        cluster
+            .settle()
+            .await
+            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        for _ in 0..16 {
+            if awaited(&cluster, ShardId::FIRST).await.is_empty() {
+                break;
+            }
+            deliver(&cluster, ShardId::FIRST, &mut rng, Answers::Kept).await;
+        }
+        assert_eq!(
+            awaited(&cluster, ShardId::FIRST).await.len(),
+            0,
+            "seed {seed}: every message answered"
+        );
+        cluster.settle().await.unwrap();
+        let states = cluster.states().unwrap();
+        let first: &Holdings = states.values().next().expect("a replica");
+        for (id, state) in &states {
+            assert_eq!(state, first, "seed {seed}: {id} agrees");
+        }
+        let mut heard = 0;
+        for name in (0..sent).map(|name| name.to_string().into_bytes()) {
+            let taken = counted(first, &in_space(TAKER, b"taken/", &name));
+            let answered = counted(first, &in_space(SENDER, b"heard/", &name));
+            assert!(taken <= 1, "seed {seed}: taken at most once");
+            assert_eq!(answered, taken, "seed {seed}: heard once what was taken");
+            heard += u64::try_from(answered).unwrap();
+        }
+        assert!(heard >= told, "seed {seed}: each message sent is heard");
+        cluster.shutdown().unwrap();
+        heard
+    })
+}
+
+#[test]
+fn messages_between_shards_run_once_and_their_replies_are_heard_once() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let heard = each_seed(&seeds, send_messages).expect("every seed's run");
+    assert!(
+        heard.iter().sum::<u64>() > 0,
+        "messages are heard: {heard:?}"
+    );
 }

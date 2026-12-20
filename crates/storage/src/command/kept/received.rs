@@ -13,9 +13,10 @@ use crate::command::outcall::message::{Delivery, MessageId};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
-/// The messages a shard took, each until its delivery's moment passes,
-/// with what the call that took it replied: what answers a second
-/// delivery of one.
+/// The messages a shard took, each until [`MEMORY`] after its delivery's
+/// moment, with what the call that took it replied: what answers a second
+/// delivery of one, and tells one that came too late from one taken
+/// before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Received(BTreeMap<MessageId, Taken>);
 
@@ -29,27 +30,44 @@ struct Taken {
     reply: Interpreted,
 }
 
+/// How long after a message's moment its receiving shard remembers taking
+/// it: a delivery that comes later is answered as forgotten, since the
+/// shard cannot tell whether it took the message.
+const MEMORY: u64 = 60 * 60 * 1000;
+
+/// The moment after which a shard no longer remembers whether it took a
+/// message that may be taken until `until`.
+const fn remembered(until: Deadline) -> Deadline {
+    Deadline::new(until.millis().saturating_add(MEMORY))
+}
+
 impl Received {
     /// None taken.
     pub(crate) const EMPTY: Self = Self(BTreeMap::new());
 
     /// Whether to run the call that makes `delivery` at `now`: `None`
     /// when it is to run, or the version and reply of the call that
-    /// took the message before. Forgets each message whose moment passed
-    /// by `now`, as no delivery of it is taken any more.
+    /// took the message before. Forgets each message whose memory passed
+    /// by `now`.
     ///
     /// # Errors
     ///
     /// [`Abort::Expired`] when the moment of `delivery` passed by `now`
-    /// and the shard did not take the message before.
+    /// and the shard did not take the message before, and
+    /// [`Abort::Unrecalled`] when its memory passed too, so that the shard
+    /// cannot tell.
     pub(crate) fn admit(
         &mut self,
         delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        self.0.retain(|_, taken| !taken.until.has_passed(now));
+        self.0
+            .retain(|_, taken| !remembered(taken.until).has_passed(now));
         if let Some(taken) = self.0.get(&delivery.id()) {
             return Ok(Some((taken.at, taken.reply.clone())));
+        }
+        if remembered(delivery.until()).has_passed(now) {
+            return Err(Abort::Unrecalled);
         }
         if delivery.until().has_passed(now) {
             return Err(Abort::Expired);
@@ -184,9 +202,30 @@ mod tests {
             high.admit(delivery(2), Deadline::new(9)),
             Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))))
         );
+        let taken = Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))));
         assert_eq!(
             high.admit(delivery(2), Deadline::new(10)),
+            taken,
+            "remembered after its moment"
+        );
+        assert_eq!(
+            high.admit(delivery(3), Deadline::new(10)),
             Err(Abort::Expired)
+        );
+        // An hour past its moment, written out so that the hour is checked.
+        let last = Deadline::new(9 + 3_600_000);
+        assert_eq!(
+            high.admit(delivery(2), last),
+            taken,
+            "until its memory passes"
+        );
+        assert_eq!(high.admit(delivery(3), last), Err(Abort::Expired));
+        let past = Deadline::new(10 + 3_600_000);
+        assert_eq!(high.admit(delivery(3), past), Err(Abort::Unrecalled));
+        assert_eq!(
+            high.admit(delivery(2), past),
+            Err(Abort::Unrecalled),
+            "then forgotten"
         );
     }
 }

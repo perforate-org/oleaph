@@ -9,10 +9,13 @@
 //! keys it declares, carrying that stamp, and hands what it came to back
 //! to the sender's handler. A leader may deliver one message twice, as
 //! when leadership moved before the answer applied: the receiving shard
-//! keeps what each delivery it applied replied until the delivery's
-//! moment passes, and answers a second with the first's reply, running
-//! nothing. Past that moment it takes no delivery of the message at all,
-//! so it never runs one twice, whatever the shards' clocks say.
+//! keeps what each delivery it applied replied until an hour after the
+//! delivery's moment, and answers a second with the first's reply,
+//! running nothing. Past that moment it takes no delivery of the message
+//! at all, so it never runs one twice, whatever the shards' clocks say:
+//! it answers a delivery it did not take as expired while it would still
+//! remember taking it, and as forgotten after, when it cannot tell
+//! (`specs/messages` checks this).
 
 use std::time::Duration;
 
