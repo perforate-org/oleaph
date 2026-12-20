@@ -3,6 +3,7 @@
 
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -11,7 +12,7 @@ use oleaph_shard::Shard;
 
 use crate::committee::{Change, ChangeCertificate, Division, Endorsement};
 use crate::view::Time;
-use crate::wire::{put_chain, put_count, put_signature, read_chain, read_count, read_signature};
+use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -180,6 +181,15 @@ fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
 /// The key derivation context of ingress ids. Fixed forever.
 const INGRESS_CONTEXT: &str = "oleaph 2026-11 bft ingress id";
 
+/// The key [`INGRESS_CONTEXT`] derives, worked out once.
+static INGRESS_KEY: LazyLock<blake3::hazmat::ContextKey> =
+    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(INGRESS_CONTEXT));
+
+/// The length of `sender`, which a principal keeps under 30.
+fn sender_len(sender: Principal) -> u32 {
+    u32::try_from(sender.as_bytes().len()).unwrap_or(u32::MAX)
+}
+
 /// What makes two submissions of the same command differ.
 ///
 /// It needs to be unique, not secret: two submissions of one command
@@ -261,18 +271,23 @@ pub struct Ingress {
     nonce: Nonce,
     sender: Principal,
     command: Vec<u8>,
+    /// Its id, as the rest makes it: worked out once, since a member asks
+    /// for it several times a write.
+    id: IngressId,
 }
 
 impl Ingress {
     /// `command` from `sender`, which may apply in no block whose time is
     /// past `expiry`.
     #[must_use]
-    pub const fn new(expiry: Time, nonce: Nonce, sender: Principal, command: Vec<u8>) -> Self {
+    pub fn new(expiry: Time, nonce: Nonce, sender: Principal, command: Vec<u8>) -> Self {
+        let id = Self::id_of(expiry, nonce, sender, &command);
         Self {
             expiry,
             nonce,
             sender,
             command,
+            id,
         }
     }
 
@@ -302,20 +317,27 @@ impl Ingress {
 
     /// Its id.
     #[must_use]
-    pub fn id(&self) -> IngressId {
-        let mut hasher = blake3::Hasher::new_derive_key(INGRESS_CONTEXT);
+    pub const fn id(&self) -> IngressId {
+        self.id
+    }
+
+    /// The id of the ingress these make: the hash, in the ingress id's
+    /// context, of the ingress as it encodes.
+    fn id_of(expiry: Time, nonce: Nonce, sender: Principal, command: &[u8]) -> IngressId {
+        use blake3::hazmat::HasherExt as _;
+        let mut hasher = blake3::Hasher::new_from_context_key(&INGRESS_KEY);
         let _hashed = hasher
-            .update(&self.expiry.get().to_le_bytes())
-            .update(self.nonce.as_bytes())
-            .update(&self.sender_len().to_le_bytes())
-            .update(self.sender.as_bytes())
-            .update(&self.command);
+            .update(&expiry.get().to_le_bytes())
+            .update(nonce.as_bytes())
+            .update(&sender_len(sender).to_le_bytes())
+            .update(sender.as_bytes())
+            .update(command);
         IngressId(*hasher.finalize().as_bytes())
     }
 
     /// The length of its sender, which a principal keeps under 30.
     fn sender_len(&self) -> u32 {
-        u32::try_from(self.sender.as_bytes().len()).unwrap_or(u32::MAX)
+        sender_len(self.sender)
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
@@ -445,13 +467,13 @@ impl SignedIngress {
         // Writing to a vector does not fail, keys and signatures are
         // shorter than a `u32` counts, and a decoded chain's root is of a
         // kind this build encodes.
-        let _chain = put_chain(out, &self.chain);
+        let _chain = self.chain.encode(out);
         let _signature = put_signature(out, &self.signature);
         self.ingress.encode(out);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let chain = read_chain(reader)?;
+        let chain = Chain::decode(reader)?;
         let signature = read_signature(reader)?;
         let ingress = Ingress::decode(reader)?;
         Ok(Self {
@@ -562,7 +584,7 @@ impl SignedBatch {
         // Writing to a vector does not fail, keys and signatures are
         // shorter than a `u32` counts, a decoded chain's root is of a kind
         // this build encodes, and a batch holds at most `MAX` ingresses.
-        let _chain = put_chain(out, &self.chain);
+        let _chain = self.chain.encode(out);
         let _signature = put_signature(out, &self.signature);
         let _count = put_count(out, self.ingresses.len());
         for ingress in &self.ingresses {
@@ -573,7 +595,7 @@ impl SignedBatch {
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let chain = read_chain(reader)?;
+        let chain = Chain::decode(reader)?;
         let signature = read_signature(reader)?;
         let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
         if count == 0 || count > Self::MAX {
@@ -658,6 +680,13 @@ mod orders {
         }
         let again = Ingress::new(Time::new(5), Nonce::new([1; 16]), one, b"put".to_vec());
         assert_eq!(ingress.id(), again.id(), "the same");
+        let mut encoded = Vec::new();
+        ingress.encode(&mut encoded);
+        assert_eq!(
+            ingress.id().as_bytes(),
+            &blake3::derive_key(super::INGRESS_CONTEXT, &encoded),
+            "the ingress as it encodes, hashed in the id's context"
+        );
         assert_eq!(ingress.expiry(), Time::new(5), "expiry");
         assert_eq!(ingress.sender(), one, "sender");
         assert_eq!(ingress.command(), b"put", "command");
@@ -798,11 +827,11 @@ mod orders {
         let mut garbled = Order::Command(signed).encode();
         // The chain's tag follows the order's.
         assert_eq!(garbled[1], 1, "a canister's root");
-        garbled[1] = 2;
+        garbled[1] = 3;
         assert_eq!(
             Order::decode(&garbled),
-            Err(DecodeError::Tag(2)),
-            "another root"
+            Err(DecodeError::Tag(3)),
+            "no root has the tag 3"
         );
     }
 
@@ -1023,7 +1052,7 @@ mod batches {
         // A count of none, or past the most, does not decode.
         let signed = batch(&shard, ingresses(1)).unwrap();
         let mut head = vec![one[0]];
-        crate::wire::put_chain(&mut head, &signed.chain).unwrap();
+        signed.chain.encode(&mut head).unwrap();
         crate::wire::put_signature(&mut head, &signed.signature).unwrap();
         for count in [0_u32, 65] {
             let mut bytes = head.clone();

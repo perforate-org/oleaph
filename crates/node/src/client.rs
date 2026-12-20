@@ -208,14 +208,19 @@ pub struct Web {
 
 impl Web {
     /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`.
+    /// `listener` through `client`, checking the chains of the callers
+    /// that sign them as `trust` says.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
-    pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
+    pub fn start(
+        listener: TcpListener,
+        client: Client<Near, Wall>,
+        trust: oleaph_crypto::Trust,
+    ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps::new(client));
+        let apps = Arc::new(Apps::new(client, trust));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -239,20 +244,23 @@ impl Drop for Web {
     }
 }
 
-/// The apps a node's client reaches, by the names of their namespaces.
+/// The apps a node's client reaches, by the names of their namespaces,
+/// and what it checks the chains of their callers with.
 struct Apps {
     client: Client<Near, Wall>,
+    trust: oleaph_crypto::Trust,
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
 }
 
 impl Apps {
-    /// The apps `client` reaches.
-    fn new(client: Client<Near, Wall>) -> Self {
+    /// The apps `client` reaches, whose callers' chains `trust` checks.
+    const fn new(client: Client<Near, Wall>, trust: oleaph_crypto::Trust) -> Self {
         Self {
             client,
-            faces: Mutex::default(),
+            trust,
+            faces: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -269,6 +277,10 @@ impl Apps {
 }
 
 impl oleaph_http::Apps for Apps {
+    fn trust(&self) -> &oleaph_crypto::Trust {
+        &self.trust
+    }
+
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         let name: NamespaceName = name.parse().ok()?;
         if let Some(id) = self.client.namespace(&name) {

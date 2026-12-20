@@ -138,6 +138,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2309,6 +2315,7 @@ name = "oleaph-crypto"
 version = "0.0.1"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.22.1",
  "blake3",
  "bls12_381",
  "criterion",
@@ -2321,6 +2328,7 @@ dependencies = [
  "p256",
  "pkcs8",
  "proptest",
+ "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.2",
  "shake",
@@ -2350,13 +2358,17 @@ dependencies = [
 name = "oleaph-http"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "http-body-util",
  "hyper",
  "hyper-util",
  "oleaph-client",
+ "oleaph-codec",
+ "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
  "serde_json",
+ "sha2 0.11.2",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -3651,7 +3663,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5851699c4033c63636f7ea4cf7b7c1f1bf06d0cc03cfb42e711de5a5c46cf326"
 dependencies = [
- "base64",
+ "base64 0.13.1",
  "nom",
  "serde",
  "unicode-segmentation",

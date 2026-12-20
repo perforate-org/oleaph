@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_client::{Answered, Error, Hit, Quality, Search};
@@ -6,7 +7,7 @@ use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method,
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_BODY, serve};
+use super::{Apps, MOST_AHEAD, MOST_BODY, Signer, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -21,7 +22,17 @@ fn site() -> AppName {
     "site".parse().unwrap()
 }
 
+/// The moment the tests' server takes it to be: 1 800 000 000 seconds
+/// into the Unix epoch.
+const NOW: u64 = 1_800_000_000_000;
+
 impl Apps for Echo {
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+            .checked_add(std::time::Duration::from_millis(NOW))
+            .unwrap()
+    }
+
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         (name == "games").then_some(NamespaceId::new(7))
     }
@@ -299,5 +310,209 @@ async fn a_handler_that_gives_no_response_answers_why() {
     assert!(
         shop.starts_with("HTTP/1.1 404 "),
         "procedures by name: {shop}"
+    );
+}
+
+/// A signer whose key speaks for itself, of an algorithm that stands
+/// against a quantum computer, and the principal it signs as.
+fn signer_of(seed: u8) -> (Signer, oleaph_crypto::Principal) {
+    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
+    let principal = Principal::of(&key.verifying_key());
+    (
+        Signer::new(Chain::direct(key.verifying_key()), key),
+        principal,
+    )
+}
+
+/// A request of `method` to `target` with `body`, with `headers` too.
+fn request_with(method: &str, target: &str, body: &str, headers: &hyper::HeaderMap) -> Vec<u8> {
+    let mut named = String::new();
+    for (name, value) in headers {
+        writeln!(named, "{name}: {}\r", value.to_str().unwrap()).unwrap();
+    }
+    format!(
+        "{method} {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n{named}content-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// A moment a minute after [`NOW`].
+const fn soon() -> oleaph_storage::Deadline {
+    oleaph_storage::Deadline::new(NOW + 60_000)
+}
+
+#[tokio::test]
+async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
+    use hyper::Method;
+    use oleaph_storage::Caller;
+    let apps = Arc::new(Echo::default());
+    let (signer, principal) = signer_of(1);
+    let target = "/games/shop/buy?arg=7";
+    let headers = signer
+        .headers((&Method::POST, target), b"", soon())
+        .unwrap();
+    let buying = request_with("POST", target, "", &headers);
+    for _ in 0..2 {
+        let response = exchange(&apps, &buying).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    }
+    let calls = apps.calls.lock().unwrap().clone();
+    let [(_, first), (_, again)] = calls.as_slice() else {
+        panic!("two calls: {calls:?}");
+    };
+    assert_eq!(first.caller(), Caller::Principal(principal));
+    let delivery = first.delivery().expect("an update is delivered once");
+    // A replay is the same delivery, which the shard answers as before.
+    assert_eq!(again.delivery(), Some(delivery));
+
+    // Another signer's same request is another delivery.
+    let (other, _) = signer_of(2);
+    let headed = other.headers((&Method::POST, target), b"", soon()).unwrap();
+    let _response = exchange(&apps, &request_with("POST", target, "", &headed)).await;
+    let (_, theirs) = apps.calls.lock().unwrap().last().unwrap().clone();
+    assert_ne!(theirs.delivery(), Some(delivery));
+}
+
+#[tokio::test]
+async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
+    use hyper::Method;
+    use oleaph_storage::Caller;
+    let apps = Arc::new(Echo::default());
+    let (signer, principal) = signer_of(1);
+    let target = "/games/shop/stock?arg=7";
+    let headers = signer.headers((&Method::GET, target), b"", soon()).unwrap();
+    let _signed = exchange(&apps, &request_with("GET", target, "", &headers)).await;
+    let _unsigned = exchange(&apps, &request("GET", target, "")).await;
+    let calls = apps.calls.lock().unwrap().clone();
+    let [(_, by_them), (_, by_no_one)] = calls.as_slice() else {
+        panic!("two calls: {calls:?}");
+    };
+    assert_eq!(by_them.caller(), Caller::Principal(principal));
+    assert_eq!(by_them.delivery(), None);
+    assert_eq!(by_no_one.caller(), Caller::Anonymous);
+}
+
+#[tokio::test]
+async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
+    use hyper::Method;
+    let apps = Arc::new(Echo::default());
+    let (signer, _) = signer_of(1);
+    let target = "/games/shop/buy?arg=7";
+    let headers = signer
+        .headers((&Method::POST, target), b"", soon())
+        .unwrap();
+    let mut partial = headers.clone();
+    let _expiry = partial.remove("oleaph-expiry");
+    let past = oleaph_storage::Deadline::new(NOW - 1000);
+    let far =
+        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap() + 1);
+    let mut garbled = headers.clone();
+    let _chain = garbled.insert(
+        "oleaph-chain",
+        hyper::header::HeaderValue::from_static("AAAA"),
+    );
+    let classical = {
+        use oleaph_crypto::{Algorithm, Chain, SigningKey};
+        let key = SigningKey::from_seed(Algorithm::Ed25519, [3; 32]);
+        Signer::new(Chain::direct(key.verifying_key()), key)
+            .headers((&Method::POST, target), b"", soon())
+            .unwrap()
+    };
+    for request in [
+        // Another body, another target, another method than signed.
+        request_with("POST", target, "x", &headers),
+        request_with("POST", "/games/shop/buy?arg=8", "", &headers),
+        request_with("PUT", target, "", &headers),
+        request_with("POST", target, "", &partial),
+        request_with("POST", target, "", &garbled),
+        request_with(
+            "POST",
+            target,
+            "",
+            &signer.headers((&Method::POST, target), b"", past).unwrap(),
+        ),
+        request_with(
+            "POST",
+            target,
+            "",
+            &signer.headers((&Method::POST, target), b"", far).unwrap(),
+        ),
+        // A classical key, which the server does not trust.
+        request_with("POST", target, "", &classical),
+    ] {
+        let response = exchange(&apps, &request).await;
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{response}"
+        );
+    }
+    assert!(apps.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delegation() {
+    use hyper::Method;
+    use oleaph_crypto::{Algorithm, Chain, Delegation, SignedDelegation, SigningKey};
+    let apps = Arc::new(Echo::default());
+    let target = "/games/shop/buy?arg=7";
+    let latest =
+        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
+    let (signer, _) = signer_of(1);
+    let at_most = signer
+        .headers((&Method::POST, target), b"", latest)
+        .unwrap();
+    let root = SigningKey::from_seed(Algorithm::MlDsa65, [4; 32]);
+    let session = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
+    // Delegations end in nanoseconds since the Unix epoch.
+    let delegated = |ends: u64| {
+        let delegation = Delegation::new(session.verifying_key(), ends * 1_000_000);
+        let chain = Chain::new(
+            root.verifying_key(),
+            vec![SignedDelegation::sign(&root, delegation)],
+        );
+        Signer::new(chain, session.clone())
+            .headers((&Method::POST, target), b"", soon())
+            .unwrap()
+    };
+    for (headers, status) in [
+        (at_most, "200 OK"),
+        (delegated(NOW + 3_600_000), "200 OK"),
+        (delegated(NOW - 1000), "401 Unauthorized"),
+    ] {
+        let response = exchange(&apps, &request_with("POST", target, "", &headers)).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+            "{response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_signed_request_to_a_handler_calls_as_its_signer() {
+    use hyper::Method;
+    use oleaph_storage::Caller;
+    let apps = Arc::new(Echo::default());
+    let (signer, principal) = signer_of(1);
+    let target = "/games/site/notes";
+    let headers = signer
+        .headers((&Method::POST, target), b"hi", soon())
+        .unwrap();
+    let response = exchange(&apps, &request_with("POST", target, "hi", &headers)).await;
+    assert!(
+        response.starts_with("HTTP/1.1 201 Created\r\n"),
+        "{response}"
+    );
+    let calls = apps.calls.lock().unwrap().clone();
+    let [(_, call)] = calls.as_slice() else {
+        panic!("one call: {calls:?}");
+    };
+    assert_eq!(call.caller(), Caller::Principal(principal));
+    let forged = request_with("POST", target, "other", &headers);
+    let refused = exchange(&apps, &forged).await;
+    assert!(
+        refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "{refused}"
     );
 }

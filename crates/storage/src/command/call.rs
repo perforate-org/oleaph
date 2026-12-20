@@ -224,7 +224,7 @@ impl Call {
     pub fn web(app: AppName, incoming: &Incoming) -> Result<Self> {
         let mut call = Self {
             callee: Callee::Web,
-            ..Self::of(Target::App(app), Vec::new(), vec![incoming.to_bytes()?])
+            ..Self::of(Target::App(app), Vec::new(), vec![Vec::try_from(incoming)?])
         };
         call.reach = call.reached();
         Ok(match incoming.method() {
@@ -613,7 +613,11 @@ impl Call {
         let mut session = Session::new(now, keys);
         let running = Body::new(digest, &script, kept.fuel());
         let interpreted = match self.callee {
-            Callee::Web => match self.args.first().map(|bytes| Incoming::from_bytes(bytes)) {
+            Callee::Web => match self
+                .args
+                .first()
+                .map(|bytes| Incoming::try_from(bytes.as_slice()))
+            {
                 Some(Ok(incoming)) => {
                     replied(language.visit(running, self, incoming, &mut session))
                 }

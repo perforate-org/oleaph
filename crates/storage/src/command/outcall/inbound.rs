@@ -41,28 +41,34 @@ impl Incoming {
     pub(crate) const fn method(&self) -> Method {
         self.method
     }
+}
 
-    /// `method u8 | target | count u32 | (name | value)* | body`, the
-    /// target, each name and value, and the body length prefixed: the
-    /// argument a call of the handler carries it as.
-    ///
+/// `method u8 | target | count u32 | (name | value)* | body`, the target,
+/// each name and value, and the body length prefixed: the argument a call
+/// of the handler carries it as.
+impl TryFrom<&Incoming> for Vec<u8> {
+    type Error = Error;
+
     /// # Errors
     ///
     /// When a part is too long to encode.
-    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut out = vec![self.method.tag()];
-        put_bytes(&mut out, self.target.as_bytes()).map_err(Error::too_large)?;
-        put_headers(&mut out, &self.headers)?;
-        put_bytes(&mut out, &self.body).map_err(Error::too_large)?;
+    fn try_from(incoming: &Incoming) -> Result<Self> {
+        let mut out = vec![incoming.method.tag()];
+        put_bytes(&mut out, incoming.target.as_bytes()).map_err(Error::too_large)?;
+        put_headers(&mut out, &incoming.headers)?;
+        put_bytes(&mut out, &incoming.body).map_err(Error::too_large)?;
         Ok(out)
     }
+}
 
-    /// Reads what [`Incoming::to_bytes`] wrote.
-    ///
+/// Reads what the bytes of an [`Incoming`] hold.
+impl TryFrom<&[u8]> for Incoming {
+    type Error = DecodeError;
+
     /// # Errors
     ///
     /// When `bytes` holds anything else.
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+    fn try_from(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let incoming = Self {
             method: Method::of(reader.read()?)?,

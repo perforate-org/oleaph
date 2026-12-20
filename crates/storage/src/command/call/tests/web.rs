@@ -29,11 +29,14 @@ fn incoming(method: Method) -> Incoming {
 #[test]
 fn a_request_round_trips_and_nothing_follows_it() {
     let asked = incoming(Method::Post);
-    let bytes = asked.to_bytes().unwrap();
-    assert_eq!(Incoming::from_bytes(&bytes).unwrap(), asked);
+    let bytes = Vec::try_from(&asked).unwrap();
+    assert_eq!(Incoming::try_from(bytes.as_slice()).unwrap(), asked);
     let longer = [bytes.as_slice(), &[0]].concat();
-    assert!(Incoming::from_bytes(&longer).is_err(), "trailing bytes");
-    assert!(Incoming::from_bytes(&[6]).is_err(), "no such method");
+    assert!(
+        Incoming::try_from(longer.as_slice()).is_err(),
+        "trailing bytes"
+    );
+    assert!(Incoming::try_from(&[6_u8][..]).is_err(), "no such method");
     let (method, target, headers, body) = asked.into_parts();
     assert_eq!(method, Method::Post);
     assert_eq!(&*target, "/carts/7?full=1");
@@ -91,7 +94,7 @@ fn a_get_or_head_only_reads_and_the_rest_write() {
         assert_eq!(call.home(), b"app/shop/", "the whole space");
         assert_eq!(
             call.args(),
-            [incoming(method).to_bytes().unwrap()],
+            [Vec::try_from(&incoming(method)).unwrap()],
             "the request"
         );
         let encoded = Command::Call(call.clone()).encode().unwrap();
