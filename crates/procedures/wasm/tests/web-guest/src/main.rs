@@ -43,7 +43,8 @@ fn main() -> Router {
             "/now",
             get(|| async {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-                now.as_millis().to_string()
+                let monotonic = wasip2::clocks::monotonic_clock::now();
+                format!("{} {monotonic}", now.as_millis())
             }),
         )
         .route(

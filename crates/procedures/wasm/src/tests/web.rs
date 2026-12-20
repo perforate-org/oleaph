@@ -121,7 +121,11 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
 fn a_handlers_clock_reads_the_calls_moment() {
     let mut state = installed();
     let now = visit(&mut state, (2, 1_234_567), (Method::Get, "/now", ""));
-    assert_eq!(answered(&now), (200, "1234567".to_owned()));
+    assert_eq!(
+        answered(&now),
+        (200, "1234567 1234567000000".to_owned()),
+        "both clocks read the moment, the monotonic one in nanoseconds"
+    );
 }
 
 #[test]
