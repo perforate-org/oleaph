@@ -63,6 +63,7 @@ pub use command::install::{
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
     Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
+pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};

@@ -1064,7 +1064,45 @@ async fn a_bucket_an_app_made_opens_to_that_app_alone() {
         None,
         "a bucket no app made opens to every app"
     );
+    let held = memory
+        .held()
+        .get(b"objects/attached/k/a.png".as_slice())
+        .cloned()
+        .unwrap();
+    let (charge, _entry) = oleaph_storage::Charge::split(&held);
+    assert_eq!(
+        charge,
+        Some(oleaph_storage::Charge::new("notes".parse().unwrap(), 3)),
+        "charged to the app that owns the bucket"
+    );
+    let unowned = (&open, &key("b"));
+    let _put = mine
+        .put(
+            unowned,
+            Upload::of(b"b".to_vec()),
+            When::Always,
+            moment(NOW),
+        )
+        .await
+        .unwrap();
+    let plain = memory
+        .held()
+        .get(b"objects/open/k/b".as_slice())
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        oleaph_storage::Charge::split(&plain).0,
+        None,
+        "charged to no one"
+    );
     let every = outside.buckets().await.unwrap();
+    assert_eq!(
+        outside
+            .get(&open, &key("b"))
+            .await
+            .map(|entry| entry.size()),
+        Ok(1)
+    );
     assert_eq!(every.len(), 2, "every bucket is listed, for marking");
     assert_eq!(
         mine.get(at.0, at.1).await.map(|entry| entry.size()),
