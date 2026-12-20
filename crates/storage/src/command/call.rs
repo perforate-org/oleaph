@@ -22,7 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
-use super::install::{AppName, Fuel};
+use super::install::{AppName, Caller, Fuel};
 use super::library::Library;
 use super::outcall::message::{Delivery, Message};
 use super::outcall::{Outcall, Outcalled, Sent};
@@ -110,6 +110,8 @@ struct Beyond {
     shared: Vec<Vec<u8>>,
     /// Which message it delivers, and until when, if it delivers one.
     delivery: Option<Delivery>,
+    /// Who made it.
+    caller: Caller,
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -203,10 +205,11 @@ impl Call {
         }
     }
 
-    /// The call that hands `outcalled` to the handler `sent` names.
+    /// The call that hands `outcalled` to the handler `sent` names: the
+    /// shard's own.
     pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
-        Self::app(app, handler, prefixes, args)
+        Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 
     /// The call of an app, which also touches the keys outside the app's
@@ -217,13 +220,37 @@ impl Call {
     pub fn with_shared(mut self, prefixes: Vec<Vec<u8>>) -> Self {
         if matches!(self.target, Target::App(_)) {
             self.beyond.get_or_insert_default().shared = prefixes;
-            self.beyond = self
-                .beyond
-                .take()
-                .filter(|beyond| **beyond != Beyond::default());
+            self.trim();
             self.reach = self.reached();
         }
         self
+    }
+
+    /// The call of an app made by `caller`, as the node that took it in
+    /// names them: a call by digest is made by no one, and is as it was.
+    #[must_use]
+    pub fn by(mut self, caller: Caller) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().caller = caller;
+            self.trim();
+        }
+        self
+    }
+
+    /// Who made it: no one for a call by digest.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        self.beyond
+            .as_ref()
+            .map_or(Caller::Anonymous, |beyond| beyond.caller)
+    }
+
+    /// Drops what it declares besides its keys when that is nothing.
+    fn trim(&mut self) {
+        self.beyond = self
+            .beyond
+            .take()
+            .filter(|beyond| **beyond != Beyond::default());
     }
 
     /// The call delivering a message, as [`Delivery`] tells: a call by
@@ -243,7 +270,11 @@ impl Call {
     pub fn delivered(message: &Message) -> Option<Self> {
         let delivery = message.delivery()?;
         let (app, procedure, prefixes, args) = message.parts();
-        Some(Self::app(app, procedure, prefixes, args).delivering(delivery))
+        Some(
+            Self::app(app, procedure, prefixes, args)
+                .delivering(delivery)
+                .by(Caller::Shard),
+        )
     }
 
     /// The message it delivers, if it delivers one.
@@ -261,10 +292,10 @@ impl Call {
     }
 
     /// The call of the handler `sent` names, given nothing: where the
-    /// keys it touches lie.
+    /// keys it touches lie. The shard makes it.
     pub(crate) fn handling(sent: &Sent) -> Self {
         let (app, handler, prefixes, args) = sent.handing();
-        Self::app(app, handler, prefixes, args)
+        Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 
     /// The first key it may touch and where they end.
@@ -598,8 +629,8 @@ impl Call {
 
     /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `count u32 | shared prefix*` and the delivery as
-    /// [`Delivery`] puts it, then `0`,
+    /// call of an app `count u32 | shared prefix*`, the delivery as
+    /// [`Delivery`] puts it and the caller as [`Caller`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -631,6 +662,7 @@ impl Call {
                 put_bytes(out, prefix).map_err(Error::too_large)?;
             }
             Delivery::put(self.delivery(), out);
+            self.caller().put(out)?;
         }
         match &self.body {
             None => out.push(WITHOUT_BODY),
@@ -676,9 +708,12 @@ impl Call {
             for _ in 0..reader.read::<u32>()? {
                 shared.push(reader.bytes()?.to_vec());
             }
-            let delivery = Delivery::read(reader)?;
-            (!shared.is_empty() || delivery.is_some())
-                .then(|| Box::new(Beyond { shared, delivery }))
+            let beyond = Beyond {
+                shared,
+                delivery: Delivery::read(reader)?,
+                caller: Caller::read(reader)?,
+            };
+            (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {
             None
         };

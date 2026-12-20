@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Card, Error, Failed, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer};
+use oleaph_procedure::{Answer, Call, Caller, Card, Error, Failed, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer};
 
 struct Guest;
 
@@ -175,6 +175,13 @@ impl Procedures for Guest {
             }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),
+            // Who made the call.
+            "caller" => Ok(match call.query().caller() {
+                Caller::Anonymous => b"anonymous".to_vec(),
+                Caller::Principal(principal) => [b"principal ".as_slice(), principal.as_bytes()].concat(),
+                Caller::Shard => b"shard".to_vec(),
+                _ => b"other".to_vec(),
+            }),
             // A NaN made at run time, as its bits.
             "nan" => {
                 let zero = core::hint::black_box(0.0_f64);
