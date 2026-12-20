@@ -141,3 +141,67 @@ fn owner(key: &[u8]) -> Option<AppName> {
 fn weigh(key: &[u8], value: usize) -> u64 {
     u64::try_from(key.len().saturating_add(value)).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::{Spent, Usage};
+
+    #[test]
+    fn usage_decodes_once_each_in_order_and_never_empty() {
+        let mut usage = Usage::EMPTY;
+        usage.burned(&"cart".parse().unwrap(), 7);
+        usage.wrote(b"app/shop/k", None, Some(1));
+        usage.burned(&"idle".parse().unwrap(), 0);
+        let mut out = Vec::new();
+        usage.encode(&mut out).unwrap();
+        assert_eq!(Usage::decode(&mut Reader::new(&out)), Ok(usage.clone()));
+        let spent: Vec<(String, Spent)> = usage
+            .iter()
+            .map(|(app, spent)| (app.as_str().to_owned(), spent))
+            .collect();
+        assert_eq!(
+            spent,
+            [
+                ("cart".to_owned(), Spent { fuel: 7, stored: 0 }),
+                (
+                    "shop".to_owned(),
+                    Spent {
+                        fuel: 0,
+                        stored: 11
+                    }
+                ),
+            ],
+            "the key's 10 bytes and the value's 1; nothing burned, nothing kept"
+        );
+        let entry = |name: &str, fuel: u64, stored: u64| {
+            let mut entry = Vec::new();
+            name.parse::<crate::command::install::AppName>()
+                .unwrap()
+                .encode(&mut entry)
+                .unwrap();
+            entry.extend_from_slice(&fuel.to_le_bytes());
+            entry.extend_from_slice(&stored.to_le_bytes());
+            entry
+        };
+        let read = |entries: &[Vec<u8>]| {
+            let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
+            Usage::decode(&mut Reader::new(&[&count[..], &entries.concat()].concat()))
+        };
+        assert!(read(&[entry("a", 1, 0), entry("b", 0, 1)]).is_ok());
+        assert_eq!(
+            read(&[entry("b", 1, 0), entry("a", 1, 0)]),
+            Err(DecodeError::Invalid)
+        );
+        assert_eq!(
+            read(&[entry("a", 1, 0), entry("a", 1, 0)]),
+            Err(DecodeError::Invalid)
+        );
+        assert_eq!(
+            read(&[entry("a", 0, 0)]),
+            Err(DecodeError::Invalid),
+            "nothing spent"
+        );
+    }
+}

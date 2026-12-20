@@ -771,6 +771,7 @@ fn an_apps_calls_count_the_fuel_they_burn() {
     );
     let once = burned(&state);
     assert!(once > 0, "a call burns fuel");
+    assert!(once < 1_000_000, "an echo burns little: {once}");
     let _again = command(&mut state, 3, Command::Call(echo));
     assert_eq!(
         Some(burned(&state)),
