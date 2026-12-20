@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 use crate::remote::Reply;
 
 /// How many batches for one shard are on their way at once, at most.
-pub(crate) const FLYING: usize = 256;
+pub(crate) const FLYING: usize = 128;
 
 /// The writes waiting to be signed, for each shard a client writes to.
 #[derive(Debug, Default)]
