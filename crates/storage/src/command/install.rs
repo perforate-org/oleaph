@@ -24,6 +24,7 @@ mod grants;
 mod limits;
 mod searchable;
 mod settings;
+mod sizes;
 
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
@@ -32,6 +33,7 @@ pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
+pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -314,6 +316,10 @@ pub enum Install {
         /// What it may spend.
         limits: Limits,
     },
+    /// How large the namespace lets the body of an app be from now on.
+    /// The meta shard records it, and admits by it each app's version it
+    /// is asked to install: a shard takes no notice.
+    Sizes(Sizes),
 }
 
 /// The tag of [`Install::App`].
@@ -334,6 +340,8 @@ const GRANTS: u8 = 6;
 const CURB: u8 = 7;
 /// The tag of [`Install::Limits`].
 const LIMITS: u8 = 8;
+/// The tag of [`Install::Sizes`].
+const SIZES: u8 = 9;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -341,8 +349,9 @@ impl Install {
     /// may run, `4 | destinations` for where apps may call out to, or
     /// `5 | searchable` for whether replicas index values, or
     /// `6 | name | grants` for what an app may reach outside its space,
-    /// `7 | name | curb` for what curbs it, or `8 | name | stored u64 |
-    /// burned u64` for what it may spend,
+    /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
+    /// burned u64` for what it may spend, or `9 | sizes` for how large
+    /// a body may be,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -390,6 +399,10 @@ impl Install {
                 app.encode(out)?;
                 limits.encode(out);
             }
+            Self::Sizes(sizes) => {
+                out.push(SIZES);
+                sizes.encode(out);
+            }
         }
         Ok(())
     }
@@ -422,6 +435,7 @@ impl Install {
                 app: AppName::decode(reader)?,
                 limits: Limits::decode(reader)?,
             }),
+            SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

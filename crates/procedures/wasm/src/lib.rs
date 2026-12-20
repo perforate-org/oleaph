@@ -37,7 +37,7 @@ use std::task::{Context, Poll, Waker};
 
 use oleaph_storage::{
     Body, Call, Caller, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted,
-    Library, Readiness, Response,
+    Library, Readiness, Response, Sizes, Unadmitted,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -257,12 +257,12 @@ impl Interpret for Wasm {
         self.serve(body, call, incoming, session).map_err(Ran::said)
     }
 
-    fn admit(&self, body: &[u8]) -> Result<(), String> {
-        admit::admitted(body).map_err(|unfit| unfit.to_string())?;
+    fn admit(&self, body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
+        admit::admitted(body, sizes)?;
         self.components
             .get(Digest::of(body), body)
             .map(drop)
-            .map_err(|_| Refused::NotAComponent.says().to_owned())
+            .map_err(|_| Unadmitted::Unfit(Refused::NotAComponent.says().to_owned()))
     }
 
     fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {

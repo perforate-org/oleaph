@@ -299,9 +299,9 @@ impl Procedures {
             Install::Grants { app, grants } => {
                 let _was = self.grants.insert(app, grants);
             }
-            // The meta shard judges by an app's limits; a shard takes no
-            // notice.
-            Install::Limits { .. } => {}
+            // The meta shard judges by an app's limits, and admits its
+            // versions by the namespace's sizes; a shard takes no notice.
+            Install::Limits { .. } | Install::Sizes(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Destinations(_)

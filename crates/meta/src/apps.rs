@@ -38,7 +38,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     AppName, Curb, Destinations, Digest, Fuel, Grants, Install, KvStateOn, Limits, Medium,
-    Searchable, Spent, Writers,
+    Searchable, Sizes, Spent, Unadmitted, Writers,
 };
 
 use self::spending::{
@@ -82,6 +82,8 @@ const GRANTS_END: &[u8] = b"grants0";
 const LIMITS: &[u8] = b"limits/";
 /// The first key after every app's limits'.
 const LIMITS_END: &[u8] = b"limits0";
+/// The prefix of every namespace's sizes' key.
+const SIZES: &[u8] = b"sizes/";
 /// The record of [`Writers::Apps`].
 const ONLY_APPS: u8 = 1;
 /// The record of [`Searchable::Text`].
@@ -573,6 +575,9 @@ pub enum Installing {
     Uninstalled(Namespace),
     /// There is no namespace of this name. Nothing changed.
     Unknown(NamespaceName),
+    /// The app's version is larger than the namespace lets a body be, or
+    /// no app at all, as this says. Nothing changed.
+    Unadmitted(Namespace, Unadmitted),
 }
 
 /// Records `install` for the namespace `namespace` in `txn`. A version's
@@ -637,10 +642,39 @@ pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install
                 txn.put(grants_key(namespace, app), grants.to_string().into_bytes());
             }
         }
+        Install::Sizes(sizes) => {
+            if *sizes == Sizes::DEFAULT {
+                txn.delete(sizes_key(namespace));
+            } else {
+                txn.put(sizes_key(namespace), sizes.to_string().into_bytes());
+            }
+        }
         // What curbs an app is the meta shard's judgement, not the
         // operator's record.
         Install::Curb { .. } | _ => {}
     }
+}
+
+/// How large the namespace `namespace` lets the body of an app be, as
+/// `txn` reads its record: [`Sizes::DEFAULT`] unless the operator said.
+///
+/// # Errors
+///
+/// When the medium fails, or the record is no sizes.
+pub(crate) fn sizes(txn: &mut impl Transaction, namespace: NamespaceId) -> crate::Result<Sizes> {
+    let Some(record) = txn.get(&sizes_key(namespace))? else {
+        return Ok(Sizes::DEFAULT);
+    };
+    let sizes = std::str::from_utf8(&record)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or(DecodeError::Invalid)?;
+    Ok(sizes)
+}
+
+/// The key of the sizes of the namespace `namespace`.
+fn sizes_key(namespace: NamespaceId) -> Vec<u8> {
+    [SIZES, &namespace.get().to_be_bytes()].concat()
 }
 
 /// The key of the app `app` of the namespace `namespace`.
@@ -777,13 +811,13 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{
         Command, Curb, Destinations, Digest, Fuel, Grants, Install, KeyValue, KvState, Limits,
-        Searchable, Spent, Version, WriteBatch, Writers,
+        Searchable, Sizes, Spent, Version, WriteBatch, Writers,
     };
 
     use super::{
         APPS, Apps, JUDGED, MODULES, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, fuel_key,
         grants_key, id_of, limits_key, module, module_key, outcalls_key, record, searchable_key,
-        spend, writers_key,
+        sizes, spend, writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -833,6 +867,21 @@ mod tests {
         async fn commit(self) -> oleaph_consensus::Result<Version> {
             Ok(self.0.version())
         }
+    }
+
+    #[test]
+    fn each_namespace_has_its_own_sizes_until_set_back_to_the_default() {
+        let mut kv = KvState::default();
+        let (games, notes) = (NamespaceId::new(2), NamespaceId::new(3));
+        let small: Sizes = "body 1 code 2 functions 3 globals 4".parse().unwrap();
+        record(&mut Applying(&mut kv), games, &Install::Sizes(small));
+        let mut txn = Applying(&mut kv);
+        assert!(txn.get(b"sizes/\0\0\0\x02").unwrap().is_some(), "recorded");
+        assert_eq!(sizes(&mut txn, games).unwrap(), small);
+        assert_eq!(sizes(&mut txn, notes).unwrap(), Sizes::DEFAULT, "untouched");
+        record(&mut txn, games, &Install::Sizes(Sizes::DEFAULT));
+        assert_eq!(sizes(&mut txn, games).unwrap(), Sizes::DEFAULT);
+        assert_eq!(txn.get(b"sizes/\0\0\0\x02").unwrap(), None, "no record");
     }
 
     #[test]

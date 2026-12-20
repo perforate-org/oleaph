@@ -63,7 +63,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::Install;
+use oleaph_storage::{Install, Unadmitted};
 use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
@@ -139,6 +139,7 @@ const UNPROTECTED: u8 = 2;
 
 const INSTALLED: u8 = 1;
 const UNINSTALLED: u8 = 2;
+const UNADMITTED: u8 = 4;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -316,6 +317,11 @@ fn put_installing(out: &mut Vec<u8>, installing: &Installing) -> io::Result<()> 
         Installing::Unknown(name) => {
             out.extend_from_slice(&[INSTALLING, UNKNOWN]);
             put_bytes(out, name.as_str().as_bytes())?;
+        }
+        Installing::Unadmitted(namespace, unadmitted) => {
+            out.extend_from_slice(&[INSTALLING, UNADMITTED]);
+            put_namespace(out, *namespace)?;
+            unadmitted.encode(out).map_err(io::Error::other)?;
         }
     }
     Ok(())
@@ -649,6 +655,10 @@ impl Answer {
                 INSTALLED => Installing::Installed(Namespace::decode(reader.bytes()?)?),
                 UNINSTALLED => Installing::Uninstalled(Namespace::decode(reader.bytes()?)?),
                 UNKNOWN => Installing::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                UNADMITTED => Installing::Unadmitted(
+                    Namespace::decode(reader.bytes()?)?,
+                    Unadmitted::decode(&mut reader)?,
+                ),
                 other => return Err(DecodeError::Tag(other)),
             }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
@@ -1230,6 +1240,13 @@ mod tests {
             namespaces()
                 .prop_map(|namespace| Answer::Installing(Installing::Uninstalled(namespace))),
             names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
+            (namespaces(), ".{0,8}").prop_map(|(namespace, says)| Answer::Installing(
+                Installing::Unadmitted(namespace, oleaph_storage::Unadmitted::Unfit(says))
+            )),
+            namespaces().prop_map(|namespace| Answer::Installing(Installing::Unadmitted(
+                namespace,
+                oleaph_storage::Unadmitted::Uninterpreted
+            ))),
             Just(Answer::Operating(Operating::Handed)),
             Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
             any::<u64>()
@@ -1324,8 +1341,8 @@ mod tests {
         );
         assert_eq!(Answer::decode(&[16]), Err(DecodeError::Tag(16)), "answer");
         assert_eq!(
-            Answer::decode(&[15, 4]),
-            Err(DecodeError::Tag(4)),
+            Answer::decode(&[15, 5]),
+            Err(DecodeError::Tag(5)),
             "installing"
         );
         assert_eq!(Answer::decode(&[13, 4]), Err(DecodeError::Tag(4)), "noted");

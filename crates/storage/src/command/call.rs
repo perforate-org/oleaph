@@ -22,7 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
-use super::install::{AppName, Caller, Fuel};
+use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::library::Library;
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
@@ -962,13 +962,15 @@ pub trait Interpret: Send + Sync {
         Err(b"ERR the language has no HTTP handlers".to_vec())
     }
 
-    /// Whether `body` keeps the limits of the language, read before an
-    /// app of it is installed: all of them unless the language says.
+    /// Whether the modules `body` holds are within `sizes`, and it is of
+    /// the language, read before an app of it is installed: so unless
+    /// the language says.
     ///
     /// # Errors
     ///
-    /// When it does not: which limit it breaks.
-    fn admit(&self, _body: &[u8]) -> Result<(), String> {
+    /// [`Unadmitted::Exceeds`] or [`Unadmitted::Unfit`]: why it may not
+    /// be installed.
+    fn admit(&self, _body: &[u8], _sizes: &Sizes) -> Result<(), Unadmitted> {
         Ok(())
     }
 
@@ -1112,43 +1114,84 @@ pub fn face(language: Language, body: Body<'_>) -> Face {
     interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
 }
 
-/// The most bytes the body of an app may hold.
+/// Whether `body`, of `language`, may be installed as an app's in a
+/// namespace whose sizes are `sizes`.
 ///
-/// The Internet Computer takes modules of up to 100 MiB, uploaded in
-/// chunks. An app's body travels whole in one command of the log, so it
-/// is held smaller until bodies are uploaded in chunks.
-pub const MOST_BODY: usize = 32 << 20;
-
-/// Whether `body`, of `language`, may be installed as an app's: no
-/// larger than [`MOST_BODY`], and within the limits the process's
-/// interpreter of the language sets.
+/// It may be no larger than they let a body be, and its modules must be
+/// within them as the process's interpreter of the language reads them.
 ///
 /// # Errors
 ///
 /// As [`Unadmitted`] says.
-pub fn admit(language: Language, body: &[u8]) -> Result<(), Unadmitted> {
-    if body.len() > MOST_BODY {
-        return Err(Unadmitted::TooLarge(body.len()));
-    }
+pub fn admit(language: Language, body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
+    let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    sizes.admit(Measure::Body(length))?;
     interpreter(language)
         .ok_or(Unadmitted::Uninterpreted)?
-        .admit(body)
-        .map_err(Unadmitted::Unfit)
+        .admit(body, sizes)
 }
 
 /// Why a body may not be installed as an app's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unadmitted {
-    /// It holds this many bytes, more than [`MOST_BODY`].
-    #[error("the body holds {0} bytes, more than {MOST_BODY}")]
-    TooLarge(usize),
+    /// It, or a module it holds, is larger than its namespace lets it be.
+    #[error(transparent)]
+    Exceeds(#[from] Exceeds),
     /// The process has no interpreter of its language.
     #[error("the process runs no procedures of the language")]
     Uninterpreted,
-    /// It breaks a limit of its language, as this says.
+    /// It is not of its language, or breaks a rule of it, as this says.
     #[error("{0}")]
     Unfit(String),
+}
+
+/// The tag of [`Unadmitted::Exceeds`].
+const EXCEEDS: u8 = 0;
+/// The tag of [`Unadmitted::Uninterpreted`].
+const UNINTERPRETED: u8 = 1;
+/// The tag of [`Unadmitted::Unfit`].
+const UNFIT: u8 = 2;
+
+impl Unadmitted {
+    /// Appends `0 | exceeds`, `1`, or `2 | says` with what it says length
+    /// prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When what it says is too long to prefix.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Self::Exceeds(exceeds) => {
+                out.push(EXCEEDS);
+                exceeds.encode(out);
+            }
+            Self::Uninterpreted => out.push(UNINTERPRETED),
+            Self::Unfit(says) => {
+                out.push(UNFIT);
+                put_bytes(out, says.as_bytes()).map_err(Error::too_large)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Unadmitted::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            EXCEEDS => Ok(Self::Exceeds(Exceeds::decode(reader)?)),
+            UNINTERPRETED => Ok(Self::Uninterpreted),
+            UNFIT => {
+                let says =
+                    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+                Ok(Self::Unfit(says.to_owned()))
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
 }
 
 /// Why the cards of a body could not be read.

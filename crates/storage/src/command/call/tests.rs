@@ -9,6 +9,7 @@ use super::{
     Response, Unadmitted, admit, interpret_with,
 };
 use crate::command::Command;
+use crate::command::install::Sizes;
 use crate::command::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
@@ -626,13 +627,40 @@ mod apps;
 mod web;
 
 #[test]
-fn a_body_of_up_to_32_mib_is_admitted() {
+fn a_body_of_up_to_its_namespaces_size_is_admitted() {
     interpreting();
     let most = 32 << 20;
-    assert_eq!(admit(Language::Wasm, &vec![0; most]), Ok(()), "the most");
+    let sizes = Sizes::DEFAULT;
     assert_eq!(
-        admit(Language::Wasm, &vec![0; most + 1]),
-        Err(Unadmitted::TooLarge(most + 1)),
-        "a byte past it"
+        admit(Language::Wasm, &vec![0; most], &sizes),
+        Ok(()),
+        "the most"
     );
+    let past = admit(Language::Wasm, &vec![0; most + 1], &sizes);
+    assert!(
+        matches!(past, Err(Unadmitted::Exceeds(_))),
+        "a byte past it: {past:?}"
+    );
+    let small: Sizes = "body 4 code 4 functions 4 globals 4".parse().unwrap();
+    assert_eq!(admit(Language::Wasm, &[0; 4], &small), Ok(()));
+    assert!(admit(Language::Wasm, &[0; 5], &small).is_err());
+}
+
+#[test]
+fn why_a_body_is_unadmitted_round_trips() {
+    let small: Sizes = "body 1 code 1 functions 1 globals 1".parse().unwrap();
+    let exceeds = small
+        .admit(crate::command::install::Measure::Code(2))
+        .unwrap_err();
+    for unadmitted in [
+        Unadmitted::Exceeds(exceeds),
+        Unadmitted::Uninterpreted,
+        Unadmitted::Unfit("the body is not Wasm".to_owned()),
+    ] {
+        let mut out = Vec::new();
+        unadmitted.encode(&mut out).unwrap();
+        assert_eq!(Unadmitted::decode(&mut Reader::new(&out)), Ok(unadmitted));
+    }
+    assert!(Unadmitted::decode(&mut Reader::new(&[3])).is_err());
+    assert!(Unadmitted::decode(&mut Reader::new(&[2, 1, 0, 0, 0, 0xFF])).is_err());
 }

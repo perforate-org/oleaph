@@ -5,7 +5,7 @@ use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction as _};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::Install;
+use oleaph_storage::{Install, Language, Unadmitted};
 use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
@@ -314,6 +314,15 @@ async fn try_install(
     };
     if namespace.assurance() != Assurance::Cft {
         return Ok(Installing::Uninstalled(namespace));
+    }
+    if let Install::App { body, .. } = install {
+        let sizes = apps::sizes(&mut txn, namespace.id())?;
+        match oleaph_storage::admit(Language::Wasm, body, &sizes) {
+            // A process that reads no Wasm measures only the body: the
+            // shards, which do, refuse to run what is no app.
+            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
+            Err(unadmitted) => return Ok(Installing::Unadmitted(namespace, unadmitted)),
+        }
     }
     apps::record(&mut txn, namespace.id(), install);
     let _version = txn.commit().await?;

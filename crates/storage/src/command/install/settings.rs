@@ -58,7 +58,8 @@ impl Settings {
             | Install::Removal(_)
             | Install::Grants { .. }
             | Install::Curb { .. }
-            | Install::Limits { .. } => {}
+            | Install::Limits { .. }
+            | Install::Sizes(_) => {}
         }
     }
 
