@@ -1872,3 +1872,29 @@ fn a_late_member_takes_in_the_blocks_it_is_sent_latest_first() {
         );
     }
 }
+
+#[test]
+fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
+    // A block of member 4 that names a parcel the member is never sent.
+    let load = parcel(9, 1);
+    let mut other = Network::of(Weather { seed: 9, lost: 0 }, &[], shedding);
+    other.act(3, Event::Consigned(load.clone()));
+    other.run(4);
+    let stray = other.seats[3]
+        .kept
+        .iter()
+        .find(|block| block.header().payload() == load.payload())
+        .cloned()
+        .unwrap();
+    let mut network = Network::of(Weather { seed: 3, lost: 0 }, &[4], shedding);
+    network.run(stray.header().round().get());
+    network.act(0, Event::Received(Box::new(stray.clone())));
+    let id = stray.header().id();
+    assert!(network.seats[0].core.waiting.contains(id), "it waits");
+    for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 5 + 5)) {
+        network.act(0, Event::Submitted(command(tag, 10)));
+        network.run(round);
+    }
+    assert!(commits(&network.agreed()) > 6);
+    assert!(!network.seats[0].core.waiting.contains(id), "let go");
+}
