@@ -147,7 +147,7 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
     // What the bucket holds lies in the namespace's keys.
     let kept = console.ask("get objects/notes/k/plan.typ", 1);
     assert!(
-        !kept.starts_with("(nil)") && !kept.starts_with("error"),
+        kept.contains("= Plan") && !kept.starts_with("error"),
         "{kept}"
     );
     assert!(console.quit().is_empty(), "nothing more");

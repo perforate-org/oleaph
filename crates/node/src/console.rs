@@ -986,12 +986,21 @@ fn unheld() -> String {
     "error: no shard on this node holds the key".to_owned()
 }
 
+/// `value` as text on one line, as the console answers: its line breaks
+/// written as `\n` and `\r`, so a value that holds them, as an object's
+/// entry may, answers one line all the same.
+fn one_line(value: &[u8]) -> String {
+    String::from_utf8_lossy(value)
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
 async fn get(replica: &Replica, key: &str) -> String {
     let read = replica
         .read(|state| {
             state
                 .get(key.as_bytes())
-                .map(|value| value.map(|value| String::from_utf8_lossy(&value).into_owned()))
+                .map(|value| value.map(|value| one_line(&value)))
         })
         .await;
     match read {
