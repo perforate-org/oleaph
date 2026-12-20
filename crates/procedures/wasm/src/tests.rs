@@ -388,7 +388,8 @@ fn a_wasm_interpreter_keeps_what_it_compiles_where_it_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let wasm = Wasm::new(Limits::default()).unwrap();
     wasm.keep_compiled_in(dir.path());
-    assert_eq!(oleaph_storage::Interpret::admit(&wasm, GUEST), Ok(()));
+    let sizes = oleaph_storage::Sizes::DEFAULT;
+    assert_eq!(oleaph_storage::Interpret::admit(&wasm, GUEST, &sizes), Ok(()));
     let kept: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(kept.len(), 1, "the guest, compiled: {kept:?}");
 }
