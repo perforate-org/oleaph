@@ -256,6 +256,9 @@ exclude_re = [
     # never other bytes.
     "replace && with \\|\\| in Catalog<S>::read_parts",
     "replace < with <= in Catalog<S>::read_parts",
+    # Copying a body in parts on past its end reads nothing and never
+    # moves on: a timeout, not a failure.
+    "replace < with <= in Catalog<S>::refill",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
