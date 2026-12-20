@@ -266,6 +266,8 @@ proptest! {
             let measured = (lying.size(), ETag::of(b""));
             Upload::of(Vec::new()).recorded(Moment::of(moment(0)), measured, Body::Parts(lying))
         };
+        let none = recorded(0).encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&none).is_err());
         let most = recorded(MOST_PARTS.saturating_sub(extra));
         let encoded = most.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
         prop_assert_eq!(Entry::decode(&encoded), Ok(most));
@@ -780,6 +782,12 @@ async fn an_upload_completes_only_with_parts_put_in_order() {
     let small = put_part(&catalog, ("doc", id), 1, b"small").await.unwrap();
     let whole = varied(usize::try_from(LEAST_PART).unwrap());
     let big = put_part(&catalog, ("doc", id), 2, &whole).await.unwrap();
+    assert!(
+        put_part(&catalog, ("doc", id), MOST_PARTS, b"last")
+            .await
+            .is_ok(),
+        "the last number S3 takes"
+    );
     assert_eq!(
         put_part(&catalog, ("doc", id), MOST_PARTS + 1, b"past").await,
         Err(Refused::InvalidPart)
