@@ -735,3 +735,66 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
         called(6, b"refused: read-only")
     );
 }
+
+#[test]
+fn an_apps_calls_count_the_fuel_they_burn() {
+    use oleaph_storage::{AppName, Install};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, version: u64, command: Command| {
+        interpreting();
+        shard
+            .apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, 1, Command::Install(install));
+    let burned = |shard: &KvState| {
+        shard
+            .usage()
+            .find(|(app, _)| **app == shop)
+            .map_or(0, |(_, spent)| spent.fuel())
+    };
+    assert_eq!(burned(&state), 0, "nothing ran yet");
+    let echo = Call::app(
+        shop.clone(),
+        b"echo".to_vec(),
+        Vec::new(),
+        vec![b"hi".to_vec()],
+    );
+    assert_eq!(
+        command(&mut state, 2, Command::Call(echo.clone())),
+        called(2, b"hi")
+    );
+    let once = burned(&state);
+    assert!(
+        once > 1_000,
+        "an echo runs a thousand instructions and more: {once}"
+    );
+    assert!(once < 1_000_000, "an echo burns little: {once}");
+    let _again = command(&mut state, 3, Command::Call(echo));
+    assert_eq!(
+        Some(burned(&state)),
+        once.checked_mul(2),
+        "the same call burns the same"
+    );
+    let failing = Call::app(
+        shop.clone(),
+        b"write-then-fail".to_vec(),
+        vec![b"k".to_vec()],
+        Vec::new(),
+    );
+    let _failed = command(&mut state, 4, Command::Call(failing));
+    assert!(
+        Some(burned(&state)) > once.checked_mul(2),
+        "a call that fails burns too"
+    );
+    let stored = state
+        .usage()
+        .find(|(app, _)| **app == shop)
+        .map(|(_, spent)| spent.stored());
+    assert_eq!(stored, Some(0), "it wrote nothing");
+}

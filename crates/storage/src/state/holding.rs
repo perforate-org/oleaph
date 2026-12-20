@@ -12,8 +12,10 @@ use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Destinations, Searchable};
+use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
+use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
 use crate::version::Version;
@@ -203,6 +205,7 @@ impl<M: Medium> KvStateOn<M> {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
+        let burned = ran.burned();
         let (reply, writes, outcalls, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -217,6 +220,9 @@ impl<M: Medium> KvStateOn<M> {
             outcalls,
         ) {
             return Ok(Outcome::Aborted(abort));
+        }
+        if let Some(app) = call.app_name() {
+            self.procedures.burned(app, burned);
         }
         if !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;
@@ -237,9 +243,29 @@ impl<M: Medium> KvStateOn<M> {
         }
     }
 
+    /// What each app spent on the shard, in name order, for the apps that
+    /// spent anything: see [`Spent`].
+    pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
+        self.procedures.usage()
+    }
+
     /// The outcalls the shard awaits answers to, in the order they were
     /// asked for.
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
     }
+}
+
+/// The bytes each app's space holds among `keys`, whose newest version is
+/// `newest`: what a half of a split counts.
+pub(super) fn spaces_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, M::Error> {
+    // Past every app's space: `/` is followed by `0`.
+    const PAST_APPS: &[u8] = b"app0";
+    let mut usage = Usage::EMPTY;
+    for record in keys.range(Bound::Included(APPS), Bound::Excluded(PAST_APPS), newest) {
+        let (key, history) = record?;
+        let held = history.at(history.newest()).map(<[u8]>::len);
+        usage.wrote(&key, None, held);
+    }
+    Ok(usage)
 }

@@ -561,6 +561,7 @@ impl Call {
         let mut session = Session::new(now, keys);
         let interpreted =
             language.interpret(Body::new(digest, &script, kept.fuel()), self, &mut session);
+        let burned = session.burned();
         let (batch, mut outcalls) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
@@ -591,6 +592,7 @@ impl Call {
             keeps,
             strayed: strayed.or(undeclared),
             outcalls,
+            burned,
         }))
     }
 
@@ -719,9 +721,16 @@ pub struct Ran {
     keeps: Option<Box<[u8]>>,
     strayed: Option<Vec<u8>>,
     outcalls: Vec<Outcall>,
+    burned: u64,
 }
 
 impl Ran {
+    /// The fuel the interpreter burned running it.
+    #[must_use]
+    pub const fn burned(&self) -> u64 {
+        self.burned
+    }
+
     /// What it replied, what it writes, the outcalls it asked for, none
     /// when it failed, and the first key of no name it declares that it
     /// touched, if it did: then it may write, ask for and keep nothing.

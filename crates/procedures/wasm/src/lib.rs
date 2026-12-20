@@ -35,7 +35,7 @@ use oleaph_storage::{Body, Call, Calling, Card, Deadline, Interpret, Interpreted
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
-use crate::host::Host;
+use crate::host::{Host, ProceduresPre};
 use crate::mailbox::Mailbox;
 use crate::slots::Slots;
 
@@ -121,27 +121,41 @@ impl Wasm {
         if store.set_fuel(body.fuel().get()).is_err() {
             return Ran::Refused(Refused::Unmetered);
         }
-        let running = async {
-            let instance = procedures.instantiate_async(&mut store).await?;
-            instance
-                .call_call(&mut store, name, call.keys(), call.args())
-                .await
+        let ran = drive(&mut store, (&procedures, name, call), (&mailbox, session));
+        // What ran burned, whatever it came to: fuel only goes down.
+        let left = store.get_fuel().unwrap_or(0);
+        session.burn(body.fuel().get().saturating_sub(left));
+        ran
+    }
+}
+
+/// Runs the procedure `name` of `procedures`, as `call` asks, in
+/// `store`, doing each errand the host leaves in `mailbox` on `session`.
+fn drive(
+    store: &mut Store<Host>,
+    (procedures, name, call): (&ProceduresPre<Host>, &str, &Call),
+    (mailbox, session): (&Mailbox, &mut Calling<'_, '_>),
+) -> Ran {
+    let running = async {
+        let instance = procedures.instantiate_async(&mut *store).await?;
+        instance
+            .call_call(&mut *store, name, call.keys(), call.args())
+            .await
+    };
+    let mut running = pin!(running);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        match running.as_mut().poll(&mut context) {
+            Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
+            Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
+            Poll::Ready(Err(error)) => return Ran::Trapped(error),
+            Poll::Pending => {}
+        }
+        let Some(errand) = mailbox.asked() else {
+            return Ran::Refused(Refused::Stalled);
         };
-        let mut running = pin!(running);
-        let mut context = Context::from_waker(Waker::noop());
-        loop {
-            match running.as_mut().poll(&mut context) {
-                Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
-                Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
-                Poll::Ready(Err(error)) => return Ran::Trapped(error),
-                Poll::Pending => {}
-            }
-            let Some(errand) = mailbox.asked() else {
-                return Ran::Refused(Refused::Stalled);
-            };
-            if errand(session, call).is_err() {
-                return Ran::Refused(Refused::Unread);
-            }
+        if errand(session, call).is_err() {
+            return Ran::Refused(Refused::Unread);
         }
     }
 }

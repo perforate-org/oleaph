@@ -2,6 +2,7 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::Procedures;
+use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::call::Digest;
 use crate::command::install::{AppName, Fuel, Install, Searchable};
@@ -187,7 +188,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         Ok(procedures.clone())
     );
     let mut low = procedures.clone();
-    let high = low.split_off(b"app/shop/m");
+    let high = low.split_off(b"app/shop/m", Usage::EMPTY);
     let awaited = |half: &Procedures| half.outbox().map(|(id, _)| id).collect::<Vec<_>>();
     assert_eq!(
         awaited(&low),
@@ -242,11 +243,11 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    // The grants, then no messages taken.
-    let head = out.len() - 4 - granted.len() - 4;
+    // The grants, then no messages taken and nothing spent.
+    let head = out.len() - 4 - granted.len() - 8;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 4]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 8]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {

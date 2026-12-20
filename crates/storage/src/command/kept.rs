@@ -14,6 +14,7 @@
 
 pub(crate) mod modules;
 mod received;
+pub(crate) mod usage;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -22,6 +23,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use self::received::Received;
+use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
@@ -47,6 +49,8 @@ pub(crate) struct Procedures {
     /// The messages the shard's apps took, until each may no longer be
     /// delivered.
     received: Received,
+    /// What each app spent here.
+    usage: Usage,
 }
 
 impl Procedures {
@@ -59,6 +63,7 @@ impl Procedures {
         outbox: BTreeMap::new(),
         grants: BTreeMap::new(),
         received: Received::EMPTY,
+        usage: Usage::EMPTY,
     };
 
     /// `call` as it runs here, with the body it runs if the shard keeps
@@ -289,9 +294,10 @@ impl Procedures {
     }
 
     /// What the half of a split from `at` on keeps: every body and app,
-    /// and the outcalls whose handlers' first keys lie there, which this
-    /// half then no longer awaits.
-    pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
+    /// the outcalls whose handlers' first keys lie there, which this half
+    /// then no longer awaits, and the bytes `held` its keys hold, which
+    /// this half then no longer counts.
+    pub(crate) fn split_off(&mut self, at: &[u8], held: Usage) -> Self {
         let (kept, moved): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.outbox)
             .into_iter()
             .partition(|(_, sent)| Call::handling(sent).home().as_slice() < at);
@@ -299,8 +305,25 @@ impl Procedures {
         Self {
             outbox: moved,
             received: self.received.split_off(at),
+            usage: self.usage.split_off(held),
             ..self.clone()
         }
+    }
+
+    /// Counts a write of `key`, whose newest value took `before` bytes,
+    /// or none, and now takes `after`.
+    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<usize>, after: Option<usize>) {
+        self.usage.wrote(key, before, after);
+    }
+
+    /// Counts `fuel` burned by a call of `app`.
+    pub(crate) fn burned(&mut self, app: &AppName, fuel: u64) {
+        self.usage.burned(app, fuel);
+    }
+
+    /// What each app spent here, in name order.
+    pub(crate) fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
+        self.usage.iter()
     }
 
     /// Whether to run `call` at `now`, if it delivers a message: see
@@ -331,8 +354,10 @@ impl Procedures {
     /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | digest [20])*` in
     /// name order, then the settings, as [`Settings`] encodes them,
-    /// `count u32 | (id | sent)*` in id order, and `count u32 | grants*` in app
-    /// name order, each as the [`Install::Grants`] that made it.
+    /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
+    /// name order, each as the [`Install::Grants`] that made it, then the
+    /// messages taken and what each app spent, as [`Received`] and
+    /// [`Usage`] encode them.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -369,6 +394,7 @@ impl Procedures {
             granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
         self.received.encode(&mut buffer)?;
+        self.usage.encode(&mut buffer)?;
         out.write_all(&buffer)
     }
 
@@ -438,6 +464,7 @@ impl Procedures {
             outbox,
             grants,
             received: Received::decode(reader)?,
+            usage: Usage::decode(reader)?,
         })
     }
 }
