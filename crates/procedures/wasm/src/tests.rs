@@ -659,3 +659,64 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
         called(7, b"refused: misnamed")
     );
 }
+
+#[test]
+fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
+    use oleaph_storage::{Abort, AppName, Install, OutcallId, Outcalled};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, (version, now): (u64, u64), command: Command| {
+        interpreting();
+        shard
+            .apply_at(Version::new(version), Deadline::new(now), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, (1, 0), Command::Install(install));
+    let ring = |at: &str| {
+        Call::app(
+            shop.clone(),
+            b"ring".to_vec(),
+            vec![b"p".to_vec()],
+            vec![at.as_bytes().to_vec()],
+        )
+    };
+    assert_eq!(
+        command(&mut state, (2, 10), Command::Call(ring("100"))),
+        called(2, b"set")
+    );
+    let id = OutcallId::new(Version::new(2), 0);
+    let due: Vec<_> = state
+        .outbox()
+        .map(|(id, sent)| (id, sent.outcall().due()))
+        .collect();
+    assert_eq!(due, [(id, Some(Deadline::new(100)))]);
+    assert_eq!(
+        command(&mut state, (3, 99), Command::Outcalled(Outcalled::fired(id))),
+        Outcome::Aborted(Abort::Early),
+        "not yet"
+    );
+    assert_eq!(state.outbox().count(), 1, "the timer stays");
+    assert_eq!(
+        command(&mut state, (4, 100), Command::Outcalled(Outcalled::fired(id))),
+        called(4, b"ctx rang"),
+        "its handler runs once the shard's clock reaches it"
+    );
+    assert_eq!(
+        state.get(b"app/shop/p").unwrap().as_deref(),
+        Some(&b"ctx rang"[..])
+    );
+    assert_eq!(
+        command(&mut state, (5, 200), Command::Outcalled(Outcalled::fired(id))),
+        Outcome::Aborted(Abort::Unawaited),
+        "once"
+    );
+    let query = ring("100").with_access(Access::Read);
+    assert_eq!(
+        command(&mut state, (6, 200), Command::Call(query)),
+        called(6, b"refused: read-only")
+    );
+}

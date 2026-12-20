@@ -6,7 +6,7 @@ use oleaph_data::{Counter, Value};
 
 use crate::__bindings::oleaph::db::{clock, outcalls};
 use crate::error::{Error, Failed, Refusal};
-use crate::outcall::{Message, Request};
+use crate::outcall::{Message, Request, Timer};
 use crate::place::Placed;
 
 /// The entries a range of a map reads: its keys and values, in key order.
@@ -240,6 +240,18 @@ impl Update<'_> {
             outcalls::Unsent::ReadOnly => Refusal::ReadOnly,
             outcalls::Unsent::Misnamed => Refusal::Misnamed,
         })?;
+        Ok(())
+    }
+
+    /// Sets `timer` once the call's writes apply: its handler runs once,
+    /// after the shard's clock reaches its moment. A timer that should
+    /// come again sets the next one when it runs.
+    ///
+    /// # Errors
+    ///
+    /// When the call may not write.
+    pub fn schedule(&mut self, timer: Timer) -> Result<(), Error> {
+        outcalls::schedule(&timer.into_inner()).map_err(|_read_only| Refusal::ReadOnly)?;
         Ok(())
     }
 }

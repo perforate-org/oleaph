@@ -1,7 +1,7 @@
 //! Calls out of the shard: an [`Update`](crate::Update) asks for an HTTP
-//! request, or sends a message to a procedure of another app, and a
-//! procedure of the same app takes its answer or reply later, as the
-//! arguments of a call of its own.
+//! request, sends a message to a procedure of another app, or sets a
+//! timer, and a procedure of the same app takes its answer, reply or
+//! firing later, as the arguments of a call of its own.
 
 use crate::__bindings::oleaph::db::outcalls;
 use crate::error::Failed;
@@ -253,9 +253,85 @@ impl<'call> Reply<'call> {
     }
 }
 
+/// A call of a procedure of the same app once the shard's clock reaches
+/// a moment.
+#[derive(Debug, Clone)]
+pub struct Timer(outcalls::Timer);
+
+impl Timer {
+    /// A call of the procedure `handler` once the shard's clock reaches
+    /// `at`, in milliseconds since the Unix epoch as
+    /// [`now`](crate::Call::now) gives it; the handler declares no
+    /// prefixes and is given no context.
+    #[must_use]
+    pub fn new(at: u64, handler: &str) -> Self {
+        Self(outcalls::Timer {
+            at,
+            handler: handler.to_owned(),
+            prefixes: Vec::new(),
+            context: Vec::new(),
+        })
+    }
+
+    /// Its handler declaring the key prefixes `prefixes`.
+    #[must_use]
+    pub fn prefixes(mut self, prefixes: Vec<Vec<u8>>) -> Self {
+        self.0.prefixes = prefixes;
+        self
+    }
+
+    /// Its handler given `context` when it fires.
+    #[must_use]
+    pub fn context(mut self, context: Vec<u8>) -> Self {
+        self.0.context = context;
+        self
+    }
+
+    pub(crate) fn into_inner(self) -> outcalls::Timer {
+        self.0
+    }
+}
+
+/// A timer that came due, as its handler is given it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Fired<'call> {
+    /// What the timer carried for its handler.
+    pub context: &'call [u8],
+}
+
+impl<'call> Fired<'call> {
+    /// A timer that came due, as a handler's call carries it: `args` are
+    /// the call's arguments, [`Call::args`](crate::Call::args).
+    ///
+    /// # Errors
+    ///
+    /// When the arguments are not a timer's.
+    pub fn of(args: &'call [Vec<u8>]) -> Result<Self, Failed> {
+        match args {
+            [context, tag] if tag.as_slice() == [9] => Ok(Self { context }),
+            _ => Err(Failed::with("the call carries no timer")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Reply, Response, Returned, Unanswered};
+    use super::{Answer, Fired, Reply, Response, Returned, Unanswered};
+
+    #[test]
+    fn a_firing_reads_as_its_handler_is_called() {
+        let fired = [b"ctx".to_vec(), vec![9]];
+        assert_eq!(Fired::of(&fired).unwrap().context, b"ctx");
+        for broken in [
+            vec![],
+            vec![b"ctx".to_vec()],
+            vec![b"ctx".to_vec(), vec![7]],
+            vec![b"ctx".to_vec(), vec![9], b"x".to_vec()],
+        ] {
+            assert!(Fired::of(&broken).is_err(), "{broken:?}");
+        }
+    }
 
     #[test]
     fn an_answer_reads_as_its_handler_is_called() {
