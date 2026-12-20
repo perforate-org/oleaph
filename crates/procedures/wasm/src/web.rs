@@ -209,11 +209,12 @@ impl WasiHttpHooks for Sealed {
 }
 
 impl Visitor {
-    /// A handler's store data for `call`, its host's `host`: WASI that
-    /// reads the call's moment and draws randomness seeded from the call.
-    pub(crate) fn new(host: Host, call: &Call) -> Self {
+    /// A handler's store data for a call with `args`, its host's `host`:
+    /// WASI that reads the call's moment and draws randomness seeded from
+    /// the call.
+    pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
         let nanos = host.moment().millis().saturating_mul(1_000_000);
-        let seed = seed(call, nanos);
+        let seed = seed(args, nanos);
         let mut wasi = WasiCtx::builder();
         let _built = wasi
             .wall_clock(Frozen(nanos))
@@ -239,11 +240,10 @@ impl Visitor {
     }
 }
 
-/// The seed of a call's randomness: the same on every replica, and
-/// another for each request and moment.
-fn seed(call: &Call, nanos: u64) -> [u8; 32] {
-    let request = call.args().first().map_or(&[][..], Vec::as_slice);
-    let digest = Digest::of(&[request, &nanos.to_le_bytes()].concat());
+/// The seed of the randomness of a call with `args`: the same on every
+/// replica, and another for each request and moment.
+fn seed(args: &[Vec<u8>], nanos: u64) -> [u8; 32] {
+    let digest = Digest::of(&[&args.concat()[..], &nanos.to_le_bytes()].concat());
     let mut seed = [0; 32];
     for (to, from) in seed.iter_mut().zip(digest.bytes().iter().cycle()) {
         *to = *from;

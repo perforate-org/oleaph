@@ -220,3 +220,58 @@ fn a_handler_meets_the_web_as_one_and_procedures_by_name() {
     assert_eq!(face(super::GUEST), Face::Procedures);
     assert_eq!(face(b"not a component"), Face::Procedures);
 }
+
+#[test]
+fn a_handler_sets_a_timer_whose_firing_its_procedure_takes() {
+    use oleaph_storage::{OutcallId, Outcalled};
+    let mut state = installed();
+    let set = visit(&mut state, (2, 1_000), (Method::Post, "/later", "5000"));
+    assert_eq!(answered(&set), (200, "set".to_owned()));
+    let id = OutcallId::new(Version::new(2), 0);
+    let outcome = state
+        .apply_at(
+            Version::new(3),
+            Deadline::new(5_000),
+            Command::Outcalled(Outcalled::fired(id)),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(
+        reply,
+        Interpreted::Replied(b"later 10".to_vec()),
+        "the procedure it names takes the firing, with the handler's WASI"
+    );
+    assert_eq!(get(&mut state, 4, "/count"), (200, "10".to_owned()));
+}
+
+#[test]
+fn a_handler_says_the_cards_of_its_procedures() {
+    interpreting();
+    let body = Body::new(Digest::of(WEB_GUEST), WEB_GUEST, Fuel::DEFAULT);
+    let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
+    let names: Vec<_> = cards
+        .iter()
+        .map(|card| (card.name(), card.access()))
+        .collect();
+    assert_eq!(names, [("rang", oleaph_storage::Access::Write)]);
+}
+
+#[test]
+fn a_handlers_procedure_that_waits_on_the_clock_fails() {
+    let mut state = installed();
+    let wait = Call::app(web(), b"wait".to_vec(), Vec::new(), Vec::new());
+    let outcome = state
+        .apply_at(Version::new(2), Deadline::new(1_000), Command::Call(wait))
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    assert_eq!(
+        reply,
+        Interpreted::Failed(
+            b"ERR the handler waited on the clock, which stands still in a call".to_vec()
+        )
+    );
+}

@@ -259,7 +259,10 @@ world procedures {
 /// and reaches the whole of the app's space. Its clocks read the moment
 /// the call runs at and do not move, `wasi:random` is seeded from the
 /// call, it sends no HTTP requests of its own, and what it prints goes
-/// nowhere. It reads who called as procedures do.
+/// nowhere. It reads who called as procedures do. To take the replies
+/// of what it sends and the firing of its timers, it exports the
+/// procedures of the `procedures` world too: they run with the same WASI
+/// as the handler.
 world handler {
   import keys;
   import shared;

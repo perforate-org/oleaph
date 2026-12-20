@@ -10,7 +10,9 @@
 //! - fuel meters every instruction, and a call that runs out fails;
 //! - floating point NaNs are canonical, and relaxed SIMD is deterministic;
 //! - the clock is the shard's ([`Session::now`](oleaph_storage::Session::now)),
-//!   and nothing else of the world is imported.
+//!   and nothing else of the world is imported: an app that has an HTTP
+//!   handler imports WASI, which its procedures then see as its handler
+//!   does, the clocks standing still and randomness seeded from the call.
 //!
 //! The host answers a procedure's reads and writes on the call's session
 //! as it runs, without unsafe code: the procedure runs on a fiber, which
@@ -41,7 +43,7 @@ use oleaph_storage::{
 };
 use wasmtime::{Engine, Store, Trap};
 
-use crate::components::Components;
+use crate::components::{Components, Procedural};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::Mailbox;
 use crate::slots::Slots;
@@ -106,27 +108,24 @@ impl Wasm {
         let _slot = self.slots.take();
         // Its cards depend on no moment and no key: a body that asks the
         // host for one while it says them stalls.
-        let mut store = Store::new(
-            &self.engine,
-            Host::new(
-                Mailbox::default(),
-                (Deadline::new(0), Caller::Anonymous),
-                &self.limits,
-            ),
+        let host = Host::new(
+            Mailbox::default(),
+            (Deadline::new(0), Caller::Anonymous),
+            &self.limits,
         );
-        store.limiter(Host::limits);
-        store
-            .set_fuel(body.fuel().get())
-            .map_err(|_| Refused::Unmetered)?;
-        let saying = async {
-            let instance = procedures.instantiate_async(&mut store).await?;
-            instance.call_catalog(&mut store).await
-        };
-        match pin!(saying).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(cards)) => Ok(cards.into_iter().map(cards::card).collect()),
-            Poll::Ready(Err(_)) => Err(Refused::Unsaid),
-            Poll::Pending => Err(Refused::Stalled),
-        }
+        let fuel = body.fuel().get();
+        let (said, _burned) = match procedures {
+            Procedural::Plain(procedures) => {
+                metered(self.store(host), fuel, |store| say(store, procedures))
+            }
+            Procedural::Visited(procedures) => {
+                let visitor = Visitor::new(host, &[]);
+                metered(self.store_visited(visitor), fuel, |store| {
+                    say(store, procedures)
+                })
+            }
+        }?;
+        said.map(|cards| cards.into_iter().map(cards::card).collect())
     }
 
     /// Runs the procedure `name` of `body`, as `call` asks, on `session`.
@@ -139,23 +138,32 @@ impl Wasm {
         };
         let _slot = self.slots.take();
         let mailbox = Mailbox::default();
-        let mut store = Store::new(
-            &self.engine,
-            Host::new(
-                mailbox.clone(),
-                (session.now(), call.caller()),
-                &self.limits,
-            ),
+        let host = Host::new(
+            mailbox.clone(),
+            (session.now(), call.caller()),
+            &self.limits,
         );
-        store.limiter(Host::limits);
-        if store.set_fuel(body.fuel().get()).is_err() {
-            return Ran::Refused(Refused::Unmetered);
+        let fuel = body.fuel().get();
+        let errands = (&mailbox, &mut *session);
+        let metered = match procedures {
+            Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
+                drive(store, (procedures, name, call), errands)
+            }),
+            Procedural::Visited(procedures) => {
+                let visitor = Visitor::new(host, call.args());
+                metered(self.store_visited(visitor), fuel, |store| {
+                    drive(store, (procedures, name, call), errands)
+                })
+            }
+        };
+        match metered {
+            Ok((ran, burned)) => {
+                // What ran burned, whatever it came to.
+                session.burn(burned);
+                ran
+            }
+            Err(refused) => Ran::Refused(refused),
         }
-        let ran = drive(&mut store, (procedures, name, call), (&mailbox, session));
-        // What ran burned, whatever it came to: fuel only goes down.
-        let left = store.get_fuel().unwrap_or(0);
-        session.burn(body.fuel().get().saturating_sub(left));
-        ran
     }
 
     /// Runs the HTTP handler of `body` with `incoming`, the request `call`
@@ -184,24 +192,66 @@ impl Wasm {
             (session.now(), call.caller()),
             &self.limits,
         );
-        let mut store = Store::new(&self.engine, Visitor::new(host, call));
-        store.limiter(Visitor::limits);
-        if store.set_fuel(body.fuel().get()).is_err() {
-            return Err(Ran::Refused(Refused::Unmetered));
-        }
-        let served = web::serve(&mut store, handler, request, (&mailbox, call, session));
-        // What ran burned, whatever it came to: fuel only goes down.
-        let left = store.get_fuel().unwrap_or(0);
-        session.burn(body.fuel().get().saturating_sub(left));
+        let visitor = Visitor::new(host, call.args());
+        let errands = (&mailbox, call, &mut *session);
+        let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
+            web::serve(store, handler, request, errands)
+        })
+        .map_err(Ran::Refused)?;
+        // What ran burned, whatever it came to.
+        session.burn(burned);
         served
+    }
+
+    /// A store of procedures that import the host alone.
+    fn store(&self, host: Host) -> Store<Host> {
+        let mut store = Store::new(&self.engine, host);
+        store.limiter(Host::limits);
+        store
+    }
+
+    /// A store of a component that imports WASI too.
+    fn store_visited(&self, visitor: Visitor) -> Store<Visitor> {
+        let mut store = Store::new(&self.engine, visitor);
+        store.limiter(Visitor::limits);
+        store
+    }
+}
+
+/// Does `work` in `store` with `fuel`: what it came to, and the fuel it
+/// burned, whatever it came to (fuel only goes down).
+fn metered<T, R>(
+    mut store: Store<T>,
+    fuel: u64,
+    work: impl FnOnce(&mut Store<T>) -> R,
+) -> Result<(R, u64), Refused> {
+    store.set_fuel(fuel).map_err(|_| Refused::Unmetered)?;
+    let done = work(&mut store);
+    let left = store.get_fuel().unwrap_or(0);
+    Ok((done, fuel.saturating_sub(left)))
+}
+
+/// The cards `procedures` say in `store`.
+fn say<T: Send + 'static>(
+    store: &mut Store<T>,
+    procedures: &ProceduresPre<T>,
+) -> Result<Vec<host::Card>, Refused> {
+    let saying = async {
+        let instance = procedures.instantiate_async(&mut *store).await?;
+        instance.call_catalog(&mut *store).await
+    };
+    match pin!(saying).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(cards)) => Ok(cards),
+        Poll::Ready(Err(_)) => Err(Refused::Unsaid),
+        Poll::Pending => Err(Refused::Stalled),
     }
 }
 
 /// Runs the procedure `name` of `procedures`, as `call` asks, in
 /// `store`, doing each errand the host leaves in `mailbox` on `session`.
-fn drive(
-    store: &mut Store<Host>,
-    (procedures, name, call): (&ProceduresPre<Host>, &str, &Call),
+fn drive<T: Send + 'static>(
+    store: &mut Store<T>,
+    (procedures, name, call): (&ProceduresPre<T>, &str, &Call),
     (mailbox, session): (&Mailbox, &mut Calling<'_, '_>),
 ) -> Ran {
     let running = async {
@@ -216,6 +266,9 @@ fn drive(
         match running.as_mut().poll(&mut context) {
             Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
             Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
+            Poll::Ready(Err(error)) if error.is::<web::Waited>() => {
+                return Ran::Refused(Refused::Waited);
+            }
             Poll::Ready(Err(error)) => return Ran::Trapped(error),
             Poll::Pending => {}
         }

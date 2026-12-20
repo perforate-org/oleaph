@@ -104,13 +104,23 @@ struct Apart {
 /// procedures, and of an HTTP handler.
 #[derive(Clone)]
 pub(crate) struct Linked {
-    procedures: Option<ProceduresPre<Host>>,
+    procedures: Option<Procedural>,
     web: Option<ProxyPre<Visitor>>,
+}
+
+/// The procedures of a component, linked as what it imports needs.
+#[derive(Clone)]
+pub(crate) enum Procedural {
+    /// It imports the host alone: its procedures run on nothing more.
+    Plain(ProceduresPre<Host>),
+    /// It imports WASI too, as a handler does: its procedures run as a
+    /// handler's call would, to take the replies of what it sent.
+    Visited(ProceduresPre<Visitor>),
 }
 
 impl Linked {
     /// Its procedures, if it exports them.
-    pub(crate) const fn procedures(&self) -> Option<&ProceduresPre<Host>> {
+    pub(crate) const fn procedures(&self) -> Option<&Procedural> {
         self.procedures.as_ref()
     }
 
@@ -237,7 +247,14 @@ impl Components {
         let procedures = self
             .linker
             .instantiate_pre(&component)
-            .and_then(ProceduresPre::new);
+            .and_then(ProceduresPre::new)
+            .map(Procedural::Plain)
+            .or_else(|_| {
+                self.visitors
+                    .instantiate_pre(&component)
+                    .and_then(ProceduresPre::new)
+                    .map(Procedural::Visited)
+            });
         let web = self
             .visitors
             .instantiate_pre(&component)
