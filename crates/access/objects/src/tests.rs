@@ -130,6 +130,7 @@ fn a_bucket_is_named_as_s3_names_one() {
 fn a_key_is_one_to_1024_bytes() {
     assert!("".parse::<ObjectKey>().is_err());
     assert!("a".repeat(1024).parse::<ObjectKey>().is_ok());
+    assert_eq!(key("2026/plan.typ").to_string(), "2026/plan.typ");
     assert!("a".repeat(1025).parse::<ObjectKey>().is_err());
 }
 
