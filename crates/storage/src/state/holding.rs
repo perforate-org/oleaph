@@ -231,10 +231,10 @@ impl<M: Medium> KvStateOn<M> {
         outcalled: &Outcalled,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        self.procedures.answered(outcalled.id()).map_or_else(
-            || Ok(Outcome::Aborted(Abort::Unawaited)),
-            |sent| self.call(version, &Call::answering(outcalled, sent), noted),
-        )
+        match self.procedures.answered(outcalled.id(), self.clock.now()) {
+            Ok(sent) => self.call(version, &Call::answering(outcalled, sent), noted),
+            Err(abort) => Ok(Outcome::Aborted(abort)),
+        }
     }
 
     /// The outcalls the shard awaits answers to, in the order they were

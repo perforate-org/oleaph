@@ -63,7 +63,11 @@ fn messages() -> impl Strategy<Value = Recipient> {
 
 fn outcalls() -> impl Strategy<Value = Outcall> {
     (
-        prop_oneof![requests(), messages()],
+        prop_oneof![
+            requests(),
+            messages(),
+            any::<u64>().prop_map(|due| Recipient::Later(Deadline::new(due))),
+        ],
         "[a-z]{1,8}",
         prop::collection::vec(bytes(), 0..3),
         bytes(),
@@ -94,7 +98,8 @@ fn outcalleds() -> impl Strategy<Value = Outcalled> {
     ];
     prop_oneof![
         (id.clone(), fetched).prop_map(|(id, fetched)| Outcalled::new(id, fetched)),
-        (id, replied).prop_map(|(id, replied)| Outcalled::replied(id, replied)),
+        (id.clone(), replied).prop_map(|(id, replied)| Outcalled::replied(id, replied)),
+        id.prop_map(Outcalled::fired),
     ]
 }
 
@@ -226,4 +231,20 @@ fn a_reply_reaches_its_handler_as_arguments() {
         [b"ctx".to_vec(), vec![8], b"no".to_vec()]
     );
     assert_eq!(args(Err(Unanswered::Expired)), [b"ctx".to_vec(), vec![6]]);
+}
+
+#[test]
+fn a_timer_reaches_its_handler_with_its_context() {
+    let outcall = Outcall::to(Recipient::Later(Deadline::new(9)), b"rang")
+        .with_context(b"ctx".to_vec());
+    assert_eq!(outcall.due(), Some(Deadline::new(9)));
+    assert_eq!(outcall.request(), None);
+    assert_eq!(outcall.message(), None);
+    let id = OutcallId::new(Version::new(4), 1);
+    let call = Call::answering(
+        &Outcalled::fired(id),
+        Sent::new("shop".parse().unwrap(), outcall),
+    );
+    assert_eq!(call.procedure_name(), Some(&b"rang"[..]));
+    assert_eq!(call.args(), [b"ctx".to_vec(), vec![9]]);
 }

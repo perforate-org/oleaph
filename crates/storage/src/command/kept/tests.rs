@@ -3,9 +3,10 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use crate::across::Deadline;
+use crate::outcome::Abort;
 use crate::command::call::Digest;
 use crate::command::install::{AppName, Fuel, Install, Searchable};
-use crate::command::outcall::{Method, Outcall, OutcallId};
+use crate::command::outcall::{Method, Outcall, OutcallId, Recipient};
 use crate::version::Version;
 
 proptest! {
@@ -187,9 +188,13 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "below the split, or the space of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
-    let taken = procedures.answered(second).unwrap();
+    let taken = procedures.answered(second, Deadline::new(0)).unwrap();
     assert_eq!(taken.app().as_str(), "shop");
-    assert_eq!(procedures.answered(second), None, "once");
+    assert_eq!(
+        procedures.answered(second, Deadline::new(0)),
+        Err(Abort::Unawaited),
+        "once"
+    );
     let mut one = Procedures::EMPTY;
     one.send(
         (Version::new(1), Deadline::new(0)),
@@ -265,4 +270,23 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         Err(DecodeError::Invalid),
         "not a grant"
     );
+}
+
+#[test]
+fn a_timer_stays_in_the_outbox_until_it_is_due() {
+    let mut procedures = Procedures::EMPTY;
+    procedures.send(
+        (Version::new(2), Deadline::new(0)),
+        (&"shop".parse::<AppName>().unwrap(), b""),
+        vec![Outcall::to(Recipient::Later(Deadline::new(50)), b"rang")],
+    );
+    let id = OutcallId::new(Version::new(2), 0);
+    assert_eq!(
+        procedures.answered(id, Deadline::new(49)),
+        Err(Abort::Early)
+    );
+    assert_eq!(procedures.outbox().count(), 1, "kept for a later try");
+    let fired = procedures.answered(id, Deadline::new(50)).unwrap();
+    assert_eq!(fired.outcall().due(), Some(Deadline::new(50)), "due then");
+    assert_eq!(procedures.outbox().count(), 0);
 }
