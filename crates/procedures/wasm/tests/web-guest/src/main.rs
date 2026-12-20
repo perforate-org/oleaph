@@ -1,12 +1,13 @@
 //! An HTTP handler the tests of `oleaph-wasm` call, written with axum:
-//! one route for each thing a handler may do or try.
+//! one route for each thing a handler may do or try, and a procedure that
+//! takes the firing of the timers it sets.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
-use oleaph_procedure::{Map, Raw, handling};
+use oleaph_procedure::{Call, Card, Failed, Fired, Map, Procedures, Raw, Timer, handling};
 
 /// The count, under the key `count` of the app's space.
 fn counts() -> Map<Raw, i64> {
@@ -28,6 +29,45 @@ fn counted() -> Result<String, StatusCode> {
         .map(|sum| sum.to_string())
         .map_err(|_| StatusCode::FORBIDDEN)
 }
+
+/// Sets a timer for the moment `at`, in milliseconds, whose firing adds
+/// ten to the count.
+fn later(at: &str) -> Result<&'static str, StatusCode> {
+    let at = at.trim().parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let timer = Timer::new(at, "rang").context(b"later".to_vec());
+    handling()
+        .schedule(timer)
+        .map(|()| "set")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// The procedures that take what the handler sent.
+struct Replies;
+
+impl Procedures for Replies {
+    fn catalog() -> Vec<Card> {
+        vec![Card::update("rang", "Takes a timer's firing: adds ten to the count.").reads(&counts())]
+    }
+
+    fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
+        match call.name() {
+            // A timer's firing: adds ten to the count.
+            "rang" => {
+                let context = Fired::of(call.args())?.context.to_vec();
+                let sum = call.update().add(&counts(), &Raw::new("count"), 10)?;
+                Ok([context, format!(" {sum}").into_bytes()].concat())
+            }
+            // Waits on the clock, which stands still.
+            "wait" => {
+                wasip2::clocks::monotonic_clock::subscribe_duration(1).block();
+                Ok(b"waited".to_vec())
+            }
+            _ => Err(Failed::with("no such procedure")),
+        }
+    }
+}
+
+oleaph_procedure::procedures!(Replies);
 
 #[wstd_axum::http_server]
 fn main() -> Router {
@@ -99,4 +139,5 @@ fn main() -> Router {
         .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
+        .route("/later", axum::routing::post(|at: String| async move { later(&at) }))
 }
