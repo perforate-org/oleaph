@@ -256,6 +256,13 @@ proptest! {
     }
 
     #[test]
+    fn a_body_in_no_chunks_does_not_decode(millis in 0..1_u64 << 50) {
+        let empty = Upload::of(Vec::new()).chunked(Moment::of(moment(millis)), Vec::new());
+        let encoded = empty.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&encoded).is_err());
+    }
+
+    #[test]
     fn a_bucket_decodes_as_it_was_encoded(millis in 0..1_u64 << 50) {
         let record = Bucket::new(Moment::of(moment(millis)));
         prop_assert_eq!(Bucket::decode(&record.encode()), Ok(record));

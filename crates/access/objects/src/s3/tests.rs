@@ -853,8 +853,16 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
         "{}",
         checked.text
     );
+    let configured = b"<CreateBucketConfiguration/>";
+    let beside = sent(address, signed((Method::PUT, "/other"), SECRET, configured)).await;
+    assert_eq!(
+        beside.status,
+        StatusCode::OK,
+        "a short body beside: {}",
+        beside.text
+    );
     let aside = vec![0; super::MOST_ASIDE + 1];
-    let large = sent(address, signed((Method::PUT, "/other"), SECRET, &aside)).await;
+    let large = sent(address, signed((Method::PUT, "/another"), SECRET, &aside)).await;
     assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
     // An object's body is taken as it comes, a chunk at a time.
     let long: Vec<u8> = (0..oleaph_client::MOST_CHUNK * 2 + 7)
