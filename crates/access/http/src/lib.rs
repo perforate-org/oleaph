@@ -47,6 +47,31 @@
 //! answers it without the log. `POST`, `PUT`, `PATCH` and `DELETE` are
 //! updates: every replica runs the call as it applies it.
 //!
+//! A call is made by no one unless its request names its caller, the
+//! principal whose key signed it ([`Signer`] makes these headers):
+//!
+//! | Header | Holds |
+//! |--------|-------|
+//! | `oleaph-chain` | the caller's chain of delegations, as `oleaph_crypto::Chain::encode` writes it |
+//! | `oleaph-signature` | the signature of the chain's last key, as `oleaph_crypto::Signature::encode` writes it |
+//! | `oleaph-expiry` | the moment after which the request is not taken, in milliseconds since the Unix epoch |
+//!
+//! The first two are in unpadded base64url, the last in decimal. The
+//! chain's last key signs `oleaph 2026-12 http request`, then the method
+//! and the path with its query, each length prefixed (`u32`
+//! little-endian), then the SHA-256 of the body, then the expiry (`u64`
+//! little-endian). Headers that are partial, do not decode or do not
+//! check out ([`Apps::trust`]), or a request that expired or expires
+//! more than [`MOST_AHEAD`] ahead, answer `401`.
+//!
+//! An update a caller signed is delivered once: the shard keeps its
+//! reply until the request expires and answers the same signed request
+//! again with it, so a request replayed, by the caller retrying it or by
+//! anyone who saw it, does not run twice. Such an update may only touch
+//! the keys of one shard. A Byzantine fault tolerant shard does not take
+//! a node's word for who called: its calls are made by whoever signed the
+//! ingress that carries them.
+//!
 //! The answer is the procedure's reply, `200 OK` when it ended well and
 //! `422 Unprocessable Content` when it failed and wrote nothing. A call
 //! the database could not run answers another status and says why:
@@ -61,6 +86,7 @@
 //! | 413 | the body is longer than [`MOST_BODY`] |
 //! | 429 | the app burned the fuel its namespace gives it for the day |
 //! | 500 | the shard failed |
+//! | 401 | the request names its caller, but its signature does not check out, or it expired ([`Signer`]) |
 //! | 503 | no leader answered: the call did not apply |
 //! | 504 | no leader answered once it was sent: the call may or may not have applied |
 //! | 507 | the app stores more than its namespace lets it, and the call writes |
@@ -68,11 +94,12 @@
 mod answer;
 mod asked;
 mod outcall;
+mod signed;
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -81,14 +108,17 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
+use oleaph_crypto::Trust;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Call, Interpreted};
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
 use crate::asked::Asked;
+use crate::signed::Signing;
 
 pub use outcall::{Sender, Unmade, is_public};
+pub use signed::{MOST_AHEAD, Signer};
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;
@@ -97,8 +127,24 @@ pub const MOST_BODY: usize = 1 << 20;
 /// listener out of file descriptors does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
+/// What a server trusts to check the chains of the callers that sign
+/// requests with, unless its [`Apps`] says otherwise.
+static KEYS_ONLY: Trust = Trust::keys_only();
+
 /// The namespaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
+    /// What to check the chains of the callers that sign requests with:
+    /// unless said otherwise, their keys alone, each of an algorithm that
+    /// stands against a quantum computer.
+    fn trust(&self) -> &Trust {
+        &KEYS_ONLY
+    }
+
+    /// The moment it is, which a signed request must not have expired by.
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
     /// The namespace called `name`, if there is one.
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
 
@@ -156,10 +202,21 @@ async fn answer<A: Apps>(
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = request.into_parts();
     let answer = match Limited::new(body, MOST_BODY).collect().await {
-        Ok(body) => match Asked::new(&parts.method, &parts.uri, body.to_bytes().to_vec()) {
-            Ok(asked) => called(apps.as_ref(), asked).await,
-            Err(unasked) => Answer::unasked(unasked),
-        },
+        Ok(body) => {
+            let body = body.to_bytes().to_vec();
+            let asking = (&parts.method, &parts.uri);
+            let checking = (apps.now(), apps.trust());
+            match Signing::of(asking, &parts.headers, &body, checking) {
+                Ok(signing) => match Asked::new(&parts.method, &parts.uri, body) {
+                    Ok(asked) => {
+                        let asked = asked.signed(signing, &parts.method);
+                        called(apps.as_ref(), asked).await
+                    }
+                    Err(unasked) => Answer::unasked(unasked),
+                },
+                Err(forged) => Answer::forged(forged),
+            }
+        }
         Err(_) => Answer::too_long(),
     };
     Ok(answer.into_response())

@@ -5,6 +5,8 @@ use hyper::{Method, Uri};
 use oleaph_client::{Quality, Search};
 use oleaph_storage::{Access, AppName, Call};
 
+use crate::signed::Signing;
+
 /// What a request asks of the namespace it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -127,6 +129,18 @@ impl Asked {
                 .with_shared(shared)
                 .with_access(access),
         })
+    }
+
+    /// What it asks, of a request of `method` that `signing` says who
+    /// made: a call by the signer, if it is one.
+    pub(crate) fn signed(self, signing: Option<Signing>, method: &Method) -> Self {
+        match (self, signing) {
+            (Self::Call { namespace, call }, Some(signing)) => Self::Call {
+                namespace,
+                call: signing.sign(call, method),
+            },
+            (asked, _) => asked,
+        }
     }
 }
 

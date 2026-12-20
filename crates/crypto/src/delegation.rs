@@ -615,11 +615,11 @@ mod tests {
         let root = key(Algorithm::MlDsa65, 1);
         let session = key(Algorithm::Ed25519, 2);
         let delegation = Delegation::new(session.verifying_key(), 99);
-        let chain = Chain::new(
+        let delegated = Chain::new(
             root.verifying_key(),
             vec![SignedDelegation::sign(&root, delegation)],
         );
-        for chain in [Chain::direct(root.verifying_key()), chain] {
+        for chain in [Chain::direct(root.verifying_key()), delegated] {
             let mut out = Vec::new();
             chain.encode(&mut out).unwrap();
             let mut reader = oleaph_codec::Reader::new(&out);
