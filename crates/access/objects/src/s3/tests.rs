@@ -190,6 +190,19 @@ fn the_example_of_aws_is_signed_by_its_key() {
         signed.check(SECRET, request, moment(SIGNED_AT - 15 * 60 - 1)),
         Err(Fault::RequestTimeTooSkewed)
     );
+    for stamp in ["20130524X000000Z", "20130524T000000+", "20130524T00000Z"] {
+        let mut dated = headers.clone();
+        if let Ok(value) = HeaderValue::from_str(stamp) {
+            let _earlier = dated.insert("x-amz-date", value);
+        }
+        let check = Signed::of(&dated).and_then(|misdated| {
+            let asked_for = (&Method::GET, &uri("/test.txt"), &dated);
+            misdated
+                .check(SECRET, asked_for, moment(SIGNED_AT))
+                .cloned()
+        });
+        assert_eq!(check, Err(Fault::AccessDenied), "{stamp}");
+    }
 }
 
 #[test]
@@ -256,6 +269,10 @@ fn a_request_is_read_as_the_operation_it_asks() {
         asked(&Method::GET, "/notes?versions", &[], b""),
         Err(Fault::NotImplemented)
     );
+    assert!(matches!(
+        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")], b""),
+        Ok(Asked::GetObject(_, Read::Get, Some(Range::Within(5, 5))))
+    ));
     assert_eq!(
         asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")], b""),
         Err(Fault::InvalidRange)

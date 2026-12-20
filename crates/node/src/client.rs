@@ -746,7 +746,7 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Inside, Web, local, origin, seen, stays};
+    use super::{Buckets, Inside, Web, local, origin, seen, stays};
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -855,6 +855,17 @@ mod tests {
         let web = Web { task, addr };
         assert_eq!(web.addr(), addr, "where it listens");
         drop(web);
+        assert!(refused_once(addr, let_go).await, "stopped");
+    }
+
+    #[tokio::test]
+    async fn answering_s3_stops_once_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (task, let_go) = holding(listener);
+        let buckets = Buckets { task, addr };
+        assert_eq!(buckets.addr(), addr, "where it listens");
+        drop(buckets);
         assert!(refused_once(addr, let_go).await, "stopped");
     }
 
