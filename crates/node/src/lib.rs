@@ -497,6 +497,9 @@ struct Serving {
     redis: Option<client::Inside>,
     http: Option<client::Web>,
     s3: Option<client::Buckets>,
+    /// Sweeps the chunks it keeps that no catalog names.
+    #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
+    tidying: client::Tidying,
 }
 
 impl Serving {
@@ -826,9 +829,9 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
-    server.hold_with(Arc::new(client::Chunks::open(
-        &settings.dir().join("chunks"),
-    )?));
+    let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
+    server.hold_with(Arc::<client::Chunks>::clone(&chunks));
+    let tidying = chunks.tidy(inside(settings, me.clone(), &server)?);
     let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
     let http = http(settings, me.clone(), &server).await?;
     let s3 = s3(settings, me.clone(), &server).await?;
@@ -855,6 +858,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
             redis,
             http,
             s3,
+            tidying,
         },
         replicas,
         lineage,

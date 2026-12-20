@@ -806,16 +806,15 @@ pub(crate) fn keys_of(bucket: &BucketName, key: &str) -> Vec<u8> {
     [OBJECTS, bucket.as_bytes(), KEYS, key.as_bytes()].concat()
 }
 
+/// Where the keys of the uploads to `bucket` start.
+pub(crate) fn uploads_of(bucket: &BucketName) -> Vec<u8> {
+    [OBJECTS, bucket.as_bytes(), UPLOADS].concat()
+}
+
 /// The key of the record of the upload `id` in `bucket`, or, after it,
 /// where the keys of its parts start.
 pub(crate) fn upload_key(bucket: &BucketName, id: UploadId) -> Vec<u8> {
-    [
-        OBJECTS,
-        bucket.as_bytes(),
-        UPLOADS,
-        id.to_string().as_bytes(),
-    ]
-    .concat()
+    [uploads_of(bucket).as_slice(), id.to_string().as_bytes()].concat()
 }
 
 /// The key of part `number` of the upload `id` to `bucket`: after the
@@ -833,7 +832,7 @@ fn next_key(key: &[u8]) -> Vec<u8> {
 /// The first key past every key that starts with `prefix`. A catalog key
 /// starts with [`OBJECTS`] and holds no `0xFF` (UTF-8 never does), so
 /// its last byte can be raised.
-fn past(prefix: &[u8]) -> Vec<u8> {
+pub(crate) fn past(prefix: &[u8]) -> Vec<u8> {
     let mut past = prefix.to_vec();
     if let Some(last) = past.last_mut() {
         *last = last.saturating_add(1);

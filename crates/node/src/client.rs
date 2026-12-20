@@ -304,6 +304,62 @@ impl Chunks {
     pub fn open(dir: &std::path::Path) -> std::io::Result<Self> {
         oleaph_objects::Depot::open(dir).map(Self)
     }
+
+    /// Starts sweeping, every [`TIDY_EVERY`], the chunks that no catalog
+    /// of their namespace names any more, reading the catalogs through
+    /// `client`. It stops when dropped.
+    #[must_use]
+    pub fn tidy(self: Arc<Self>, client: Client<Near, Wall>) -> Tidying {
+        let task = tokio::spawn(async move {
+            let mut every = tokio::time::interval(TIDY_EVERY);
+            loop {
+                let _at = every.tick().await;
+                self.tidy_once(&client).await;
+            }
+        });
+        Tidying { task }
+    }
+
+    /// Sweeps once the chunks of each namespace it keeps that the
+    /// namespace's catalog does not name. A namespace whose catalog was
+    /// not read whole keeps its chunks until the next round.
+    async fn tidy_once(self: &Arc<Self>, client: &Client<Near, Wall>) {
+        let Ok(namespaces) = self.0.namespaces() else {
+            return;
+        };
+        for namespace in namespaces {
+            let now = std::time::SystemTime::now();
+            let catalog = oleaph_objects::Catalog::new(Keys::of(client, namespace));
+            let Ok(marks) = oleaph_objects::Marking::of(&catalog).mark(now).await else {
+                continue;
+            };
+            let before = now
+                .checked_sub(oleaph_objects::GRACE)
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let chunks = Arc::clone(self);
+            // A sweep that failed is made again on the next round.
+            drop(
+                tokio::task::spawn_blocking(move || chunks.0.sweep(namespace, &marks, before))
+                    .await,
+            );
+        }
+    }
+}
+
+/// How often a node sweeps the chunks no catalog names any more.
+pub const TIDY_EVERY: Duration = Duration::from_secs(3600);
+
+/// Sweeps the chunks a node keeps that no catalog names, now and then,
+/// as [`Chunks::tidy`] says. It stops when dropped.
+#[derive(Debug)]
+pub struct Tidying {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Tidying {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl oleaph_net::Holding for Chunks {
@@ -824,7 +880,7 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Buckets, Inside, Web, local, origin, seen, stays};
+    use super::{Buckets, Duration, Inside, Tidying, Web, local, origin, seen, stays};
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -945,6 +1001,22 @@ mod tests {
         assert_eq!(buckets.addr(), addr, "where it listens");
         drop(buckets);
         assert!(refused_once(addr, let_go).await, "stopped");
+    }
+
+    #[tokio::test]
+    async fn tidying_stops_once_dropped() {
+        let (held, let_go) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        drop(Tidying { task });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), let_go)
+                .await
+                .is_ok_and(|ended| ended.is_err()),
+            "stopped"
+        );
     }
 
     #[test]
