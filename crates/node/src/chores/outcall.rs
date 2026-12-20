@@ -1,8 +1,8 @@
 //! Sending what the apps of the shards this node leads asked for.
 //!
-//! A call of an app may ask for HTTP requests, and send messages to other
-//! apps of its namespace; the shard keeps each in its outbox until an
-//! answer applies. The leader of each shard looks at its outbox every
+//! A call of an app may ask for HTTP requests, send messages to other
+//! apps of its namespace, and set timers; the shard keeps each in its
+//! outbox until an answer applies. The leader of each shard looks at its outbox every
 //! [`EVERY`], sends each request or message it is not sending already,
 //! and proposes what came back, or why nothing did, as
 //! [`Command::Outcalled`]. A request whose answer did not apply, as when
@@ -10,11 +10,12 @@
 //! `Idempotency-Key`; a message is delivered again, and the shard that
 //! took it answers with its first reply. A message that could not be
 //! delivered yet, as when its shard had no leader, is tried again on a
-//! later look.
+//! later look. A timer fires once this node's clock reaches its moment;
+//! a firing that applies before the shard's clock does is tried again.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
@@ -22,8 +23,8 @@ use oleaph_http::Sender;
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Destinations, Interpreted, Message, OutcallId, Outcalled, Replied,
-    Request, Unanswered,
+    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
+    Replied, Request, Unanswered,
 };
 use tokio::time::Interval;
 
@@ -64,12 +65,13 @@ impl Sending {
             let duty = replica.is_initialized().then(|| replica.duty());
             sends(replica.shard_id(), duty)
         });
+        let now = Deadline::of(SystemTime::now());
         for replica in replicas {
             let (namespace, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
                 let outbox: Vec<(OutcallId, Awaited)> = kv
                     .outbox()
-                    .filter_map(|(id, sent)| Some((id, Awaited::of(sent.outcall())?)))
+                    .filter_map(|(id, sent)| Some((id, Awaited::of(sent.outcall(), now)?)))
                     .collect();
                 (state.shard().namespace(), kv.destinations().clone(), outbox)
             });
@@ -117,6 +119,7 @@ impl Sending {
                     Some(Outcalled::replied(id, reply))
                 })
             }
+            Awaited::Due => tokio::spawn(async move { Some(Outcalled::fired(id)) }),
         };
         drop(tokio::spawn(async move {
             if let Ok(Some(outcalled)) = replied.await {
@@ -167,13 +170,21 @@ async fn deliver(
 }
 
 /// An outcall a shard awaits the answer to, as this node sends it.
+#[derive(Debug, PartialEq, Eq)]
 enum Awaited {
     Request(Request),
     Message(Message),
+    /// A timer whose moment came.
+    Due,
 }
 
 impl Awaited {
-    fn of(outcall: &oleaph_storage::Outcall) -> Option<Self> {
+    /// What this node sends for `outcall` at `now`: nothing yet for a
+    /// timer whose moment has not come.
+    fn of(outcall: &oleaph_storage::Outcall, now: Deadline) -> Option<Self> {
+        if let Some(due) = outcall.due() {
+            return (due <= now).then_some(Self::Due);
+        }
         outcall
             .request()
             .map(|request| Self::Request(request.clone()))
@@ -230,7 +241,23 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Flying, replied, sends};
+    use super::{Awaited, Flying, replied, sends};
+
+    #[test]
+    fn a_timer_is_fired_once_its_moment_comes() {
+        use oleaph_storage::{Deadline, Method, Outcall, Recipient};
+        let timer = Outcall::to(Recipient::Later(Deadline::new(100)), b"rang");
+        assert_eq!(Awaited::of(&timer, Deadline::new(99)), None, "not yet");
+        assert_eq!(Awaited::of(&timer, Deadline::new(100)), Some(Awaited::Due));
+        let request = Outcall::new(Method::Get, "https://x", 1, b"h");
+        assert!(
+            matches!(
+                Awaited::of(&request, Deadline::new(0)),
+                Some(Awaited::Request(_))
+            ),
+            "a request is sent whenever"
+        );
+    }
 
     #[test]
     fn a_delivery_tells_its_sender_what_it_came_to_or_is_made_again() {

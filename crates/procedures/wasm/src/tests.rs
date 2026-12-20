@@ -691,7 +691,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let id = OutcallId::new(Version::new(2), 0);
     let due: Vec<_> = state
         .outbox()
-        .map(|(id, sent)| (id, sent.outcall().due()))
+        .map(|(each, sent)| (each, sent.outcall().due()))
         .collect();
     assert_eq!(due, [(id, Some(Deadline::new(100)))]);
     assert_eq!(
