@@ -6,28 +6,25 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+use oleaph_procedure::{Map, Raw, handling};
 
-wit_bindgen::generate!({
-    path: "../../wit",
-    world: "handler",
-});
+/// The count, under the key `count` of the app's space.
+fn counts() -> Map<Raw, i64> {
+    Map::whole()
+}
 
-use oleaph::db::keys;
-
-/// The count under `count`, read as it is.
+/// The count, as it is.
 fn count() -> Result<i64, StatusCode> {
-    match keys::get(b"count") {
-        Ok(Some(held)) => String::from_utf8_lossy(&held)
-            .parse()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
-        Ok(None) => Ok(0),
-        Err(_) => Err(StatusCode::FORBIDDEN),
-    }
+    handling()
+        .get(&counts(), &Raw::new("count"))
+        .map(Option::unwrap_or_default)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Adds one to the count: a `GET` may not.
 fn counted() -> Result<String, StatusCode> {
-    keys::add(b"count", 1)
+    handling()
+        .add(&counts(), &Raw::new("count"), 1)
         .map(|sum| sum.to_string())
         .map_err(|_| StatusCode::FORBIDDEN)
 }

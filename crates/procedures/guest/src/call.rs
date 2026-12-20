@@ -1,5 +1,6 @@
 //! A call of a procedure, and what it may do with the maps.
 
+use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};
 
 use oleaph_data::{Counter, Value};
@@ -85,15 +86,29 @@ impl Call {
     /// Reads the maps it reaches.
     #[must_use]
     pub const fn query(&self) -> Query<'_> {
-        Query { _call: self }
+        Query { _call: PhantomData }
     }
 
     /// Reads and writes the maps it reaches. A call that may not write
     /// is refused each write ([`Refusal::ReadOnly`]).
     pub const fn update(&mut self) -> Update<'_> {
         Update {
-            query: Query { _call: self },
+            query: Query { _call: PhantomData },
         }
+    }
+}
+
+/// What an app's HTTP handler does as it answers a request.
+///
+/// It reads and writes the maps of its app as a procedure does, at the
+/// moment the request runs. A `GET` or `HEAD` may only read, and is
+/// refused each write ([`Refusal::ReadOnly`]).
+#[must_use]
+pub const fn handling() -> Update<'static> {
+    Update {
+        query: Query {
+            _call: PhantomData,
+        },
     }
 }
 
@@ -101,7 +116,7 @@ impl Call {
 /// moment the call runs at, with what the call wrote before.
 #[derive(Debug, Clone, Copy)]
 pub struct Query<'call> {
-    _call: &'call Call,
+    _call: PhantomData<&'call Call>,
 }
 
 impl Query<'_> {

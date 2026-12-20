@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8.6", default-features = false }
-wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+oleaph-procedure = { path = "../../../guest" }
 wstd = "=0.6.8"
 wstd-axum = "=0.6.8"
 
