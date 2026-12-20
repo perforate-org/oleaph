@@ -361,6 +361,11 @@ fn a_chunked_body_opens_however_it_is_cut() {
         Err(Fault::InvalidArgument),
         "no line end"
     );
+    let mut kept = Payload::UnsignedChunks.opening();
+    let longest = [b"1;".as_slice(), &[b'x'; 4094]].concat();
+    assert_eq!(kept.take(&longest), Ok(Vec::new()), "the longest line");
+    assert_eq!(kept.take(b"\r\nZ\r\n0\r\n\r\n"), Ok(b"Z".to_vec()));
+    assert_eq!(kept.finish(), Ok(()), "the longest line, ended");
     let mut opening = Payload::UnsignedChunks.opening();
     assert_eq!(
         opening.take(&[b'1'; 4097]),
