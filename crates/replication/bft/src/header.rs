@@ -82,6 +82,16 @@ impl Depth {
     pub const fn keeps(self, committed: Round, round: Round) -> bool {
         round.0.saturating_add(self.0).saturating_add(self.0) > committed.0
     }
+
+    /// The first round of which a member that last committed a leader
+    /// block of round `committed` keeps the blocks ([`Self::keeps`]).
+    #[must_use]
+    pub const fn first_kept(self, committed: Round) -> Round {
+        match committed.0.checked_sub(self.0.saturating_add(self.0)) {
+            Some(under) => Round(under.saturating_add(1)),
+            None => Round::FIRST,
+        }
+    }
 }
 
 impl Default for Depth {

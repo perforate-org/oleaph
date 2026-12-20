@@ -288,6 +288,20 @@ impl Dag {
             .find_map(|(round, of)| (of.len() >= need).then_some(*round))
     }
 
+    /// The last round of which the DAG may take a block in: the one
+    /// after the last it holds blocks of, or the first it keeps if
+    /// that is later. A block of a later round lacks a quorum's blocks
+    /// of the round before it, which the DAG keeps.
+    #[must_use]
+    pub fn reach(&self) -> Round {
+        let first = self.depth.first_kept(self.committed);
+        let last = self
+            .rounds
+            .last_key_value()
+            .map_or(Round::FIRST, |(round, _)| *round);
+        last.next().unwrap_or(last).max(first)
+    }
+
     /// The block `id`, if the DAG holds it.
     #[must_use]
     pub fn get(&self, id: BlockId) -> Option<&Header> {
