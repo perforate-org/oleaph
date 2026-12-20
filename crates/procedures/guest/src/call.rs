@@ -5,6 +5,7 @@ use std::ops::{Deref, RangeBounds};
 use oleaph_data::{Counter, Value};
 
 use crate::__bindings::oleaph::db::{clock, outcalls};
+use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
 use crate::outcall::{Message, Request, Timer};
 use crate::place::Placed;
@@ -148,6 +149,13 @@ impl Query<'_> {
     #[must_use]
     pub fn now(&self) -> u64 {
         clock::now()
+    }
+
+    /// Who made the call, as the node that took it in was told: the same
+    /// on every replica.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        Caller::current()
     }
 }
 

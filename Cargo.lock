@@ -2546,6 +2546,7 @@ name = "oleaph-wasm"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "oleaph-crypto",
  "oleaph-data",
  "oleaph-storage",
  "thiserror",

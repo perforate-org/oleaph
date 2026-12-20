@@ -31,7 +31,9 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use oleaph_storage::{Body, Call, Calling, Card, Deadline, Interpret, Interpreted, Library};
+use oleaph_storage::{
+    Body, Call, Caller, Calling, Card, Deadline, Interpret, Interpreted, Library,
+};
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::Components;
@@ -89,7 +91,11 @@ impl Wasm {
         // host for one while it says them stalls.
         let mut store = Store::new(
             &self.engine,
-            Host::new(Mailbox::default(), Deadline::new(0), &self.limits),
+            Host::new(
+                Mailbox::default(),
+                (Deadline::new(0), Caller::Anonymous),
+                &self.limits,
+            ),
         );
         store.limiter(Host::limits);
         store
@@ -115,7 +121,11 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let mut store = Store::new(
             &self.engine,
-            Host::new(mailbox.clone(), session.now(), &self.limits),
+            Host::new(
+                mailbox.clone(),
+                (session.now(), call.caller()),
+                &self.limits,
+            ),
         );
         store.limiter(Host::limits);
         if store.set_fuel(body.fuel().get()).is_err() {

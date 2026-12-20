@@ -17,6 +17,7 @@ wasmtime.workspace = true
 
 [dev-dependencies]
 oleaph-data.workspace = true
+oleaph-crypto.workspace = true
 criterion.workspace = true
 
 [[bench]]

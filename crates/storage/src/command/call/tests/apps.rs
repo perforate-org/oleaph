@@ -1,14 +1,15 @@
 //! Calls of apps by name, and shards whose keys only apps may write.
 
 use oleaph_codec::Reader;
+use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Target};
-use crate::command::install::{AppName, Install, Writers};
-use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::install::{AppName, Caller, Install, Writers};
+use crate::command::outcall::message::{Delivery, Message, MessageId};
 use crate::command::script::{Lives, Op, Script, When};
 use crate::command::txn::{ReadSet, Transaction};
 use crate::group;
@@ -136,12 +137,74 @@ fn a_call_of_an_app_names_it_and_round_trips() {
 }
 
 #[test]
+fn a_call_of_an_app_carries_who_made_it() {
+    let signer = Principal::from_bytes(&[7; 29]).unwrap();
+    assert_eq!(of_shop().caller(), Caller::Anonymous, "no one unless named");
+    for caller in [Caller::Anonymous, Caller::Principal(signer), Caller::Shard] {
+        let call = of_shop().by(caller);
+        assert_eq!(call.caller(), caller);
+        let encoded = Command::Call(call.clone()).encode().unwrap();
+        assert_eq!(
+            Command::decode(encoded.payload()).unwrap(),
+            Command::Call(call),
+            "{caller:?} round trips"
+        );
+    }
+    assert_eq!(
+        of_shop().by(Caller::Shard).by(Caller::Anonymous),
+        of_shop(),
+        "no one is as no caller named"
+    );
+    let script = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
+    assert_eq!(
+        script.clone().by(Caller::Principal(signer)),
+        script,
+        "a call by digest is made by no one"
+    );
+    let message = Message::new(shop(), b"p", Vec::new(), Vec::new()).stamped(
+        b"home",
+        (Version::new(1), 0),
+        Deadline::new(0),
+    );
+    assert_eq!(
+        Call::delivered(&message).map(|call| call.caller()),
+        Some(Caller::Shard),
+        "the shard delivers a message"
+    );
+}
+
+#[test]
+fn a_caller_that_is_no_principal_does_not_decode() {
+    let mut out = Vec::new();
+    of_shop().by(Caller::Shard).encode(&mut out).unwrap();
+    // The caller's tag comes before the body's tag, the callee's tag,
+    // the procedure's name `p`, length prefixed, and the access's tag.
+    let at = out.len() - 1 - (1 + 1 + 4 + 1 + 1);
+    assert_eq!(out.get(at), Some(&2), "the shard's tag");
+    let mut unknown = out.clone();
+    unknown[at] = 3;
+    assert_eq!(
+        Call::decode(&mut Reader::new(&unknown)),
+        Err(oleaph_codec::DecodeError::Tag(3))
+    );
+    let mut long = out[..at].to_vec();
+    long.push(1);
+    oleaph_codec::put_bytes(&mut long, &[0; 30]).unwrap();
+    long.extend_from_slice(&out[at + 1..]);
+    assert_eq!(
+        Call::decode(&mut Reader::new(&long)),
+        Err(oleaph_codec::DecodeError::Invalid),
+        "a principal holds at most 29 bytes"
+    );
+}
+
+#[test]
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, no shared prefixes, no delivery, no body, a
-    // script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // No keys, no arguments, no shared prefixes, no delivery, no caller,
+    // no body, a script, which may write.
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)
