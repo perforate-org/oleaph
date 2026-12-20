@@ -335,6 +335,7 @@ mod tests {
         assert_eq!(Day::at(86_399_999), Day::new(0));
         assert_eq!(Day::at(86_400_000), Day::new(1));
         assert_eq!(Day::at(1_766_188_800_000).get(), 20_442, "2025-12-20");
+        assert!(Day::today() > Day::new(20_442), "today is later than that");
     }
 
     #[test]

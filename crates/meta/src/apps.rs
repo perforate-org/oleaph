@@ -1117,6 +1117,7 @@ mod tests {
         };
         assert!(read(&[2, 3], &["cart", "shop"]).is_ok(), "in order");
         assert_eq!(read(&[3, 2], &["shop"]).err(), Some(DecodeError::Invalid));
+        assert_eq!(read(&[2, 2], &["shop"]).err(), Some(DecodeError::Invalid));
         assert_eq!(
             read(&[2], &["shop", "cart"]).err(),
             Some(DecodeError::Invalid)
