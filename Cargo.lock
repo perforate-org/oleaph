@@ -2370,6 +2370,7 @@ name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
  "getrandom 0.4.3",
+ "hmac",
  "mimalloc",
  "oleaph-bft",
  "oleaph-client",
@@ -2384,6 +2385,7 @@ dependencies = [
  "oleaph-mcp",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-objects",
  "oleaph-raft",
  "oleaph-resp",
  "oleaph-route",
@@ -2391,6 +2393,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-wal",
  "oleaph-wasm",
+ "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",

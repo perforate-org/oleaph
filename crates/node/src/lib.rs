@@ -23,6 +23,7 @@ pub mod registration;
 pub mod secret;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -105,6 +106,14 @@ pub enum NodeError {
     /// The models that route questions did not load.
     #[error(transparent)]
     Router(#[from] oleaph_route::Unloaded),
+    /// The file of the access keys S3 requests are signed by is wrong.
+    #[error("{}: {error}", path.display())]
+    Keyring {
+        /// The keyring's file.
+        path: PathBuf,
+        /// What is wrong with it.
+        error: oleaph_objects::s3::Unreadable,
+    },
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -166,6 +175,10 @@ async fn announce(
     }
     if let Some(web) = &serving.http {
         out.write_all(format!("calling apps over HTTP at http://{}\n", web.addr()).as_bytes())
+            .await?;
+    }
+    if let Some(buckets) = &serving.s3 {
+        out.write_all(format!("answering S3 requests at http://{}\n", buckets.addr()).as_bytes())
             .await?;
     }
     if let Some(addr) = scrapes.local_addr()? {
@@ -481,6 +494,7 @@ struct Serving {
     server: Server,
     redis: Option<client::Inside>,
     http: Option<client::Web>,
+    s3: Option<client::Buckets>,
 }
 
 impl Serving {
@@ -617,22 +631,32 @@ async fn redis(
             (Some(clustering), Numbered::default())
         }
     };
+    let client = inside(settings, me, server)?;
+    let publishing = Publishing::new(settings.id(), quic, server);
+    Ok(Some(client::Inside::start(
+        listener, client, clustering, numbered, publishing,
+    )?))
+}
+
+/// A client that reaches the cluster from inside node `me`, through
+/// `server`, entering at the nodes `settings` name.
+fn inside(
+    settings: &Settings,
+    me: Peer,
+    server: &Server,
+) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
     let entry = settings
         .peers()
         .iter()
         .cloned()
         .chain([(settings.id(), me)])
         .collect();
-    let client = oleaph_client::Client::new(
+    Ok(oleaph_client::Client::new(
         server.near(settings.id()),
         oleaph_net::Wall::default(),
         entry,
         client::origin()?,
-    );
-    let publishing = Publishing::new(settings.id(), quic, server);
-    Ok(Some(client::Inside::start(
-        listener, client, clustering, numbered, publishing,
-    )?))
+    ))
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
@@ -646,20 +670,30 @@ async fn http(
         return Ok(None);
     };
     let listener = TcpListener::bind(addr).await?;
-    let entry = settings
-        .peers()
-        .iter()
-        .cloned()
-        .chain([(settings.id(), me)])
-        .collect();
-    let client = oleaph_client::Client::new(
-        server.near(settings.id()),
-        oleaph_net::Wall::default(),
-        entry,
-        client::origin()?,
-    );
+    let client = inside(settings, me, server)?;
     let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
     Ok(Some(client::Web::start(listener, client, trust)?))
+}
+
+/// Starts answering S3 requests from inside the node, signed by the keys
+/// of the file `settings` name, if they ask for it.
+async fn s3(
+    settings: &Settings,
+    me: Peer,
+    server: &Server,
+) -> Result<Option<client::Buckets>, NodeError> {
+    let Some(s3) = settings.s3() else {
+        return Ok(None);
+    };
+    let keyring = fs::read_to_string(s3.keys())?
+        .parse()
+        .map_err(|error| NodeError::Keyring {
+            path: s3.keys().to_path_buf(),
+            error,
+        })?;
+    let listener = TcpListener::bind(s3.addr()).await?;
+    let client = inside(settings, me, server)?;
+    Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -792,6 +826,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let server = endpoint.serve(store.inbox())?;
     let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
     let http = http(settings, me.clone(), &server).await?;
+    let s3 = s3(settings, me.clone(), &server).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -814,6 +849,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
             server,
             redis,
             http,
+            s3,
         },
         replicas,
         lineage,

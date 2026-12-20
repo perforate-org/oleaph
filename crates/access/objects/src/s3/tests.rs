@@ -19,7 +19,7 @@ use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
 use super::text::{http_date, iso8601};
-use super::{Access, Gate, serve};
+use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::Moment;
 
@@ -623,4 +623,38 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
     .await;
     assert_eq!(gone.status, StatusCode::NO_CONTENT);
     serving.abort();
+}
+
+#[test]
+fn a_keyring_reads_a_key_on_each_line() {
+    let text = "\n# the notes app\n  NOTESAPP notes 0123456789abcdef  \nLOGS logs fedcba9876543210fedcba\n";
+    let keyring: Result<Keyring, _> = text.parse();
+    let Ok(keyring) = keyring else {
+        panic!("{keyring:?}");
+    };
+    let notes = keyring.get("NOTESAPP");
+    assert_eq!(notes.map(Keyed::namespace), Some("notes"));
+    assert_eq!(
+        notes.map(|keyed| keyed.opens(NamespaceId::new(3))),
+        Some(Access::new(
+            NamespaceId::new(3),
+            "0123456789abcdef".to_owned()
+        ))
+    );
+    assert_eq!(keyring.get("LOGS").map(Keyed::namespace), Some("logs"));
+    assert_eq!(keyring.get("notes"), None);
+    assert_eq!("".parse(), Ok(Keyring::default()));
+    assert_eq!("A notes".parse::<Keyring>(), Err(Unreadable::Line(1)));
+    assert_eq!(
+        "\nA notes 0123456789abcdef more".parse::<Keyring>(),
+        Err(Unreadable::Line(2))
+    );
+    assert_eq!(
+        "A notes 0123456789abcde".parse::<Keyring>(),
+        Err(Unreadable::ShortSecret(1))
+    );
+    assert_eq!(
+        "A notes 0123456789abcdef\nA logs 0123456789abcdef".parse::<Keyring>(),
+        Err(Unreadable::Twice(2))
+    );
 }

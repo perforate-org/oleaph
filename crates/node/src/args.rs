@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical]] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -65,6 +65,11 @@
 //! stands against a quantum computer, unless `--http-callers classical`
 //! lets classical keys sign too, as the P-256 keys of most passkeys do.
 //!
+//! `--s3` answers S3 requests for the buckets of namespaces, from inside
+//! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
+//! access keys it takes, a key on each line, `<id> <namespace> <secret>`
+//! ([`oleaph_objects::s3::Keyring`]), read when the node starts.
+//!
 //! `--embedder` embeds the passages of searchable namespaces, and the
 //! queries that search them, with the model at `<path>`, once its bytes
 //! hash to `<sha256>`, as `sha256sum` prints it. Unless given, search
@@ -90,7 +95,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
@@ -298,10 +303,44 @@ pub struct Settings {
     redis: Option<Redis>,
     http: Option<SocketAddr>,
     http_callers: Callers,
+    s3: Option<S3>,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
     start: Start,
+}
+
+/// Where a node answers S3 requests, and the file of the access keys it
+/// takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct S3 {
+    addr: SocketAddr,
+    keys: PathBuf,
+}
+
+impl S3 {
+    /// Where it answers them.
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The file of the access keys it takes.
+    #[must_use]
+    pub fn keys(&self) -> &Path {
+        &self.keys
+    }
+
+    /// What `--s3` (`addr`) and `--s3-keys` (`keys`) ask, given both or
+    /// neither.
+    fn of(addr: Option<SocketAddr>, keys: Option<PathBuf>) -> Result<Option<Self>, UsageError> {
+        match (addr, keys) {
+            (Some(addr), Some(keys)) => Ok(Some(Self { addr, keys })),
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(UsageError::Without("--s3", "--s3-keys")),
+            (None, Some(_)) => Err(UsageError::Without("--s3-keys", "--s3")),
+        }
+    }
 }
 
 /// How a node serves the default namespace to Redis clients.
@@ -431,6 +470,12 @@ impl Settings {
         self.http_callers
     }
 
+    /// Where it answers S3 requests, and with which keys, if it does.
+    #[must_use]
+    pub const fn s3(&self) -> Option<&S3> {
+        self.s3.as_ref()
+    }
+
     /// The model that embeds passages and queries for search, if any.
     #[must_use]
     pub const fn embedder(&self) -> Option<&ModelFile> {
@@ -544,6 +589,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut redis = None;
     let mut http = None;
     let mut http_callers = None;
+    let (mut s3, mut s3_keys) = (None, None);
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
@@ -584,6 +630,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let option = "--http-callers";
                 http_callers = Some(read(option, &value(option)?, callers)?);
             }
+            "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
+            "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
@@ -621,6 +669,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         redis,
         http,
         http_callers: http_callers.unwrap_or_default(),
+        s3: S3::of(s3, s3_keys)?,
         embedder,
         judge,
         waiting,
@@ -887,7 +936,7 @@ impl Default for Ceilings {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use oleaph_crypto::{KeyPurpose, NodeSecret};
@@ -903,8 +952,8 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Ceilings, Gateway, Heat, Invocation, Numbered, Op, Redis, Start, UsageError, key, parse,
-        span,
+        Ceilings, Gateway, Heat, Invocation, Numbered, Op, Redis, S3, Start, UsageError, key,
+        parse, span,
     };
 
     fn ceiling(bytes: u64) -> Ceiling {
@@ -980,6 +1029,33 @@ mod tests {
     }
 
     #[test]
+    fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
+        let Ok(Invocation::Run(settings)) = parse(args(
+            "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000 --s3-keys keys",
+        )) else {
+            panic!("parses");
+        };
+        let s3 = settings.s3();
+        assert_eq!(s3.map(S3::addr), Some("127.0.0.1:9000".parse().unwrap()));
+        assert_eq!(s3.map(S3::keys), Some(Path::new("keys")));
+        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
+        else {
+            panic!("parses");
+        };
+        assert_eq!(without.s3(), None, "none unless asked");
+        assert_eq!(
+            parse(args(
+                "run --id 4 --dir d --listen [::1]:1 --s3 127.0.0.1:9000"
+            )),
+            Err(UsageError::Without("--s3", "--s3-keys"))
+        );
+        assert_eq!(
+            parse(args("run --id 4 --dir d --listen [::1]:1 --s3-keys keys")),
+            Err(UsageError::Without("--s3-keys", "--s3"))
+        );
+    }
+
+    #[test]
     fn a_node_answers_http_requests_that_call_apps() {
         let Ok(Invocation::Run(settings)) = parse(args(
             "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080",
@@ -1029,7 +1105,7 @@ mod tests {
             panic!("parses");
         };
         let model = settings.embedder().unwrap();
-        assert_eq!(model.path(), std::path::Path::new("models/tiny.glevemb1"));
+        assert_eq!(model.path(), Path::new("models/tiny.glevemb1"));
         assert_eq!(model.digest().to_string(), digest);
         let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
         else {

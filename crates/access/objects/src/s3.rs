@@ -17,6 +17,7 @@
 //! dated more than 15 minutes from now, answers `403`.
 
 mod fault;
+mod keyring;
 mod reply;
 mod request;
 mod sigv4;
@@ -38,6 +39,7 @@ use tokio::net::TcpListener;
 use crate::catalog::{Catalog, Store};
 use crate::entry::MOST_INLINE;
 use crate::s3::fault::Fault;
+pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
 use crate::s3::reply::Reply;
 use crate::s3::request::Asked;
 use crate::s3::sigv4::Signed;
