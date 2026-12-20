@@ -62,7 +62,9 @@ pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
         .into_iter()
         .filter(|&digest| had(digest).is_none())
         .collect();
-    if lacking.is_empty() || SOURCE.get().is_none() {
+    // A process with no source fetches nothing, and the thread ends at
+    // once.
+    if lacking.is_empty() {
         return;
     }
     // A process that cannot start the thread fetches each body when a
