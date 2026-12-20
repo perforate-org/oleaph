@@ -207,14 +207,19 @@ pub struct Web {
 
 impl Web {
     /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`.
+    /// `listener` through `client`, checking the chains of the callers
+    /// that sign them as `trust` says.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
-    pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
+    pub fn start(
+        listener: TcpListener,
+        client: Client<Near, Wall>,
+        trust: oleaph_crypto::Trust,
+    ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps(client));
+        let apps = Arc::new(Apps { client, trust });
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -238,8 +243,12 @@ impl Drop for Web {
     }
 }
 
-/// The apps a node's client reaches, by the names of their namespaces.
-struct Apps(Client<Near, Wall>);
+/// The apps a node's client reaches, by the names of their namespaces,
+/// and what it checks the chains of their callers with.
+struct Apps {
+    client: Client<Near, Wall>,
+    trust: oleaph_crypto::Trust,
+}
 
 impl Apps {
     /// Learns the namespaces and where their shards are again every
@@ -249,20 +258,24 @@ impl Apps {
         loop {
             let _at = every.tick().await;
             // A look that learned nothing new routes as before.
-            let _learned = self.0.learn().await;
+            let _learned = self.client.learn().await;
         }
     }
 }
 
 impl oleaph_http::Apps for Apps {
+    fn trust(&self) -> &oleaph_crypto::Trust {
+        &self.trust
+    }
+
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         let name: NamespaceName = name.parse().ok()?;
-        if let Some(id) = self.0.namespace(&name) {
+        if let Some(id) = self.client.namespace(&name) {
             return Some(id);
         }
         // A namespace made since the client last looked.
-        let _learned = self.0.learn().await;
-        self.0.namespace(&name)
+        let _learned = self.client.learn().await;
+        self.client.namespace(&name)
     }
 
     async fn call(
@@ -270,7 +283,7 @@ impl oleaph_http::Apps for Apps {
         namespace: NamespaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.0).run_call(namespace, &call).await
+        Direct::new(&self.client).run_call(namespace, &call).await
     }
 
     async fn search(
@@ -279,7 +292,7 @@ impl oleaph_http::Apps for Apps {
         search: oleaph_client::Search,
         quality: oleaph_client::Quality,
     ) -> Result<Vec<oleaph_client::Hit>, oleaph_client::Error> {
-        Direct::new(&self.0)
+        Direct::new(&self.client)
             .search(namespace, &search, quality)
             .await
     }
@@ -290,7 +303,7 @@ impl oleaph_http::Apps for Apps {
         question: String,
         quality: oleaph_client::Quality,
     ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
-        Direct::new(&self.0)
+        Direct::new(&self.client)
             .ask(namespace, &question, quality)
             .await
     }
