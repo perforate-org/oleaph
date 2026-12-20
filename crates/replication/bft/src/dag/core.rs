@@ -1491,8 +1491,15 @@ impl Core {
                 .and_then(|block| block.header().payload().apart());
             self.freight.forget(*id, named);
         }
-        let kept = self.kept();
-        self.first.retain(|(round, _), _| kept(*round));
+        // The rounds it keeps are those from the first it keeps on: the
+        // others are the earliest.
+        let floor = self.config.depth.first_kept(from);
+        while let Some(entry) = self.first.first_entry() {
+            if entry.key().0 >= floor {
+                break;
+            }
+            let _gone = entry.remove();
+        }
         let dag = &self.dag;
         let late = self.waiting.shed(|round| dag.keeps(round));
         for id in late {
