@@ -1,9 +1,12 @@
 //! The catalog of a namespace's buckets and objects, in its keys.
 
 use std::future::Future;
+use std::ops::Range;
 use std::time::SystemTime;
 
-use crate::entry::{Bucket, Entry, MOST_INLINE, Moment, Overnoted, Upload};
+use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+
+use crate::entry::{Body, Bucket, Entry, MOST_BODY, MOST_INLINE, Moment, Overnoted, Upload};
 use crate::name::{BucketName, ObjectKey};
 
 /// Where every key of the catalog starts.
@@ -84,6 +87,18 @@ pub trait Store: Send + Sync {
 
     /// Deletes what `key` holds, if anything.
     fn delete(&self, key: Vec<u8>) -> impl Future<Output = Result<(), Failed>> + Send;
+
+    /// Has `chunk` held beside the shard that holds `key`, once and for
+    /// all, outside its history.
+    fn hold(&self, key: &[u8], chunk: &Chunk) -> impl Future<Output = Result<(), Failed>> + Send;
+
+    /// The chunk named `name` held beside the shard that holds `key`, if
+    /// it is held there.
+    fn chunk(
+        &self,
+        key: &[u8],
+        name: ChunkName,
+    ) -> impl Future<Output = Result<Option<Chunk>, Failed>> + Send;
 }
 
 /// Why a catalog did not do what it was asked.
@@ -102,7 +117,7 @@ pub enum Refused {
     /// The object does not exist.
     #[error("no such key")]
     NoSuchKey,
-    /// The body is longer than the catalog keeps ([`MOST_INLINE`]).
+    /// The body is longer than one put takes ([`MOST_BODY`]).
     #[error("the body is too long")]
     TooLarge,
     /// The metadata is longer than [`crate::MOST_METADATA`].
@@ -114,6 +129,12 @@ pub enum Refused {
     /// What the catalog holds does not decode.
     #[error("the catalog holds what does not decode")]
     Corrupt,
+    /// A chunk of the body is held nowhere it was asked for.
+    #[error("a chunk of the body is lost")]
+    Lost,
+    /// The range of the body asked for lies outside it.
+    #[error("the range lies outside the body")]
+    Outside,
     /// The store failed.
     #[error(transparent)]
     Store(#[from] Failed),
@@ -361,14 +382,25 @@ impl<S: Store> Catalog<S> {
         when: When,
         now: SystemTime,
     ) -> Result<Entry, Refused> {
-        if upload.len() > MOST_INLINE {
+        if upload.len() > MOST_BODY {
             return Err(Refused::TooLarge);
         }
         if upload.overnoted() == Overnoted::Over {
             return Err(Refused::MetadataTooLarge);
         }
         self.exists(bucket).await?;
-        let entry = upload.entry(Moment::of(now));
+        let entry = if upload.len() > MOST_INLINE {
+            let at = keys_of(bucket, key.as_str());
+            let mut names = Vec::new();
+            for piece in upload.body().chunks(MOST_CHUNK) {
+                let chunk = Chunk::new(piece.to_vec()).ok_or(Refused::TooLarge)?;
+                self.store.hold(&at, &chunk).await?;
+                names.push(chunk.name());
+            }
+            upload.chunked(Moment::of(now), names)
+        } else {
+            upload.entry(Moment::of(now))
+        };
         self.record((bucket, key), entry, when).await
     }
 
@@ -386,7 +418,56 @@ impl<S: Store> Catalog<S> {
         Err(Refused::NoSuchKey)
     }
 
-    /// Deletes the object at `key` in `bucket`, if there is one.
+    /// The bytes of `range` of the body of `entry`, the entry of `key` in
+    /// `bucket`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Outside`] for a range that does not lie in the body,
+    /// [`Refused::Lost`] when a chunk it needs is held nowhere,
+    /// [`Refused::Corrupt`] when one is not as long as it should be, or the
+    /// store failed.
+    pub async fn read(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+        entry: &Entry,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, Refused> {
+        if range.start > range.end || range.end > entry.size() {
+            return Err(Refused::Outside);
+        }
+        let start = usize::try_from(range.start).map_err(|_| Refused::Outside)?;
+        let end = usize::try_from(range.end).map_err(|_| Refused::Outside)?;
+        let names = match entry.body() {
+            Body::Inline(body) => {
+                return body
+                    .get(start..end)
+                    .map(<[u8]>::to_vec)
+                    .ok_or(Refused::Corrupt);
+            }
+            Body::Chunks(names) => names,
+        };
+        let at = keys_of(bucket, key.as_str());
+        let mut read = Vec::new();
+        let first = start.div_euclid(MOST_CHUNK);
+        for (index, name) in names.iter().enumerate().skip(first) {
+            let from = index.saturating_mul(MOST_CHUNK);
+            if from >= end {
+                break;
+            }
+            let chunk = self.store.chunk(&at, *name).await?.ok_or(Refused::Lost)?;
+            let within = start.saturating_sub(from)..end.saturating_sub(from).min(MOST_CHUNK);
+            read.extend_from_slice(chunk.as_bytes().get(within).ok_or(Refused::Corrupt)?);
+        }
+        if read.len() == end.saturating_sub(start) {
+            Ok(read)
+        } else {
+            Err(Refused::Corrupt)
+        }
+    }
+
+    /// Deletes the object at `key` in `bucket`, if there is one. The
+    /// chunks its body lies in stay where they are held.
     ///
     /// # Errors
     ///
@@ -411,6 +492,17 @@ impl<S: Store> Catalog<S> {
     ) -> Result<Entry, Refused> {
         let entry = self.get(from.0, from.1).await?;
         self.exists(to.0).await?;
+        if let Body::Chunks(names) = entry.body() {
+            // The copy's shard may hold none of them.
+            let (at, to_key) = (
+                keys_of(from.0, from.1.as_str()),
+                keys_of(to.0, to.1.as_str()),
+            );
+            for name in names {
+                let chunk = self.store.chunk(&at, *name).await?.ok_or(Refused::Lost)?;
+                self.store.hold(&to_key, &chunk).await?;
+            }
+        }
         self.record(to, entry.copied(Moment::of(now)), When::Always)
             .await
     }

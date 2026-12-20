@@ -1,6 +1,6 @@
 //! A namespace's keys, reached through a client, as a catalog's store.
 
-use oleaph_client::{Direct, Error, Shards};
+use oleaph_client::{Chunk, ChunkName, Direct, Error, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Abort, Failure, Op, Script, When as Writing};
 
@@ -64,6 +64,22 @@ impl<S: Shards + Sync> Store for Keys<'_, S> {
             Err(Error::Refused(Abort::Failed(Failure::Taken(_)))) => Ok(Put::Present),
             Err(error) => Err(failed(&error)),
         }
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        let _name = self
+            .direct
+            .hold(self.namespace, key, chunk)
+            .await
+            .map_err(|error| failed(&error))?;
+        Ok(())
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        self.direct
+            .chunk(self.namespace, key, name)
+            .await
+            .map_err(|error| failed(&error))
     }
 
     async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {

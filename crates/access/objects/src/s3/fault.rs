@@ -59,7 +59,8 @@ impl Fault {
                 Refused::TooLarge => (StatusCode::BAD_REQUEST, "EntityTooLarge"),
                 Refused::MetadataTooLarge => (StatusCode::BAD_REQUEST, "MetadataTooLarge"),
                 Refused::Precondition => (StatusCode::PRECONDITION_FAILED, "PreconditionFailed"),
-                Refused::Corrupt | Refused::Store(_) => {
+                Refused::Outside => (StatusCode::RANGE_NOT_SATISFIABLE, "InvalidRange"),
+                Refused::Corrupt | Refused::Lost | Refused::Store(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
                 }
             },

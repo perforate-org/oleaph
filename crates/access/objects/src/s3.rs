@@ -40,8 +40,8 @@ use crate::catalog::{Catalog, Store};
 use crate::entry::MOST_INLINE;
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
-use crate::s3::reply::Reply;
-use crate::s3::request::Asked;
+use crate::s3::reply::{Carried, Reply};
+use crate::s3::request::{Asked, Read};
 use crate::s3::sigv4::Signed;
 
 /// The most bytes a request's body may hold as it is sent: a body the
@@ -173,7 +173,19 @@ async fn run<S: Store>(
             reply::copied(&catalog.copy(from, (&to_bucket, &to_key), now).await?)
         }
         Asked::GetObject((bucket, key), read, range) => {
-            reply::object(&catalog.get(&bucket, &key).await?, read, range)?
+            let entry = catalog.get(&bucket, &key).await?;
+            let within = range
+                .map(|range| range.of(entry.size()).ok_or(Fault::InvalidRange))
+                .transpose()?;
+            let part = match read {
+                Read::Get => {
+                    let (start, end) = within.unwrap_or_else(|| (0, entry.size()));
+                    let at = (&bucket, &key);
+                    Carried::Bytes(catalog.read(at, &entry, start..end).await?)
+                }
+                Read::Head => Carried::Nothing,
+            };
+            reply::object(&entry, part, within)
         }
         Asked::DeleteObject((bucket, key)) => {
             catalog.delete(&bucket, &key).await?;

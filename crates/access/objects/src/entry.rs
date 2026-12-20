@@ -5,6 +5,7 @@ use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use md5::{Digest as _, Md5};
+use oleaph_client::{ChunkName, MOST_CHUNK};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 /// The most bytes an object's body may hold to lie in the catalog
@@ -20,6 +21,16 @@ const FORMAT: u8 = 1;
 
 /// The tag of a body that lies in the entry itself.
 const INLINE: u8 = 0;
+
+/// The tag of a body that lies in chunks.
+const CHUNKS: u8 = 1;
+
+/// The most bytes one put's body may hold: 256 MiB, in 256 chunks, whose
+/// names take 8 KiB of the entry.
+pub const MOST_BODY: usize = 256 << 20;
+
+/// The most chunks a body lies in.
+const MOST_CHUNKS: usize = MOST_BODY.div_ceil(MOST_CHUNK);
 
 /// A moment, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,6 +84,10 @@ impl fmt::Display for ETag {
 pub enum Body {
     /// In the catalog's entry itself, at most [`MOST_INLINE`] bytes.
     Inline(Vec<u8>),
+    /// In chunks the replicas of the entry's shard hold beside it, in
+    /// order: each of [`MOST_CHUNK`] bytes but the last, which holds the
+    /// rest.
+    Chunks(Vec<ChunkName>),
 }
 
 /// What is put in a bucket: a body, its type and the user's metadata.
@@ -131,17 +146,38 @@ impl Upload {
         self.body.len()
     }
 
-    /// The entry that records it, as put at `created`.
-    pub(crate) fn entry(self, created: Moment) -> Entry {
+    /// Its body.
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// The entry that records it, as put at `created`, with its body in
+    /// the entry.
+    pub(crate) fn entry(mut self, created: Moment) -> Entry {
+        let body = std::mem::take(&mut self.body);
+        let measured = measure(&body);
+        self.recorded(created, measured, Body::Inline(body))
+    }
+
+    /// The entry that records it, as put at `created`, with its body in
+    /// the chunks `names` names.
+    pub(crate) fn chunked(mut self, created: Moment, names: Vec<ChunkName>) -> Entry {
+        let measured = measure(&std::mem::take(&mut self.body));
+        self.recorded(created, measured, Body::Chunks(names))
+    }
+
+    /// The entry that records it with a body of `size` bytes tagged
+    /// `etag`, which lies as `body` says.
+    fn recorded(self, created: Moment, (size, etag): (u64, ETag), body: Body) -> Entry {
         let mut metadata = self.metadata;
         metadata.sort();
         Entry {
-            size: u64::try_from(self.body.len()).unwrap_or(u64::MAX),
+            size,
             content_type: self.content_type,
-            etag: ETag::of(&self.body),
+            etag,
             metadata,
             created,
-            body: Body::Inline(self.body),
+            body,
         }
     }
 }
@@ -226,6 +262,14 @@ impl Entry {
                 out.push(INLINE);
                 put_bytes(&mut out, body)?;
             }
+            Body::Chunks(names) => {
+                out.push(CHUNKS);
+                let chunks = u32::try_from(names.len()).map_err(io::Error::other)?;
+                out.extend_from_slice(&chunks.to_le_bytes());
+                for name in names {
+                    out.extend_from_slice(name.as_bytes());
+                }
+            }
         }
         Ok(out)
     }
@@ -254,9 +298,13 @@ impl Entry {
         let created = Moment(reader.read::<u64>()?);
         let body = match reader.read::<u8>()? {
             INLINE => Body::Inline(reader.bytes()?.to_vec()),
+            CHUNKS => Body::Chunks(read_names(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;
+        if !fits(size, &body) {
+            return Err(DecodeError::Invalid);
+        }
         Ok(Self {
             size,
             content_type,
@@ -304,6 +352,38 @@ impl Bucket {
         reader.finish()?;
         Ok(Self { created })
     }
+}
+
+/// The length of `body`, and its tag.
+fn measure(body: &[u8]) -> (u64, ETag) {
+    (
+        u64::try_from(body.len()).unwrap_or(u64::MAX),
+        ETag::of(body),
+    )
+}
+
+/// Whether `body` holds `size` bytes: all of an inline body, or as many
+/// chunks as so many bytes fill.
+fn fits(size: u64, body: &Body) -> bool {
+    let Ok(size) = usize::try_from(size) else {
+        return false;
+    };
+    match body {
+        Body::Inline(bytes) => bytes.len() == size,
+        Body::Chunks(names) => names.len() == size.div_ceil(MOST_CHUNK),
+    }
+}
+
+/// The names of a body's chunks, after its tag: as many as the size
+/// they hold calls for.
+fn read_names(reader: &mut Reader<'_>) -> Result<Vec<ChunkName>, DecodeError> {
+    let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
+    if count == 0 || count > MOST_CHUNKS {
+        return Err(DecodeError::Invalid);
+    }
+    (0..count)
+        .map(|_| Ok(ChunkName::from_bytes(reader.read()?)))
+        .collect()
 }
 
 /// `bytes` as UTF-8 text.

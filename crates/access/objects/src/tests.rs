@@ -1,18 +1,19 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
 use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
 use crate::{
-    BucketName, Catalog, Failed, Listing, MOST_INLINE, MOST_METADATA, ObjectKey, Put, Refused,
-    Store, When,
+    Body, BucketName, Catalog, Failed, Listing, MOST_BODY, MOST_INLINE, MOST_METADATA, ObjectKey,
+    Put, Refused, Store, When,
 };
 
 /// Keys in memory, as a namespace would hold them.
-#[derive(Debug, Default)]
-struct Memory(Mutex<BTreeMap<Vec<u8>, Vec<u8>>>);
+#[derive(Debug, Default, Clone)]
+struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>);
 
 impl Memory {
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
@@ -52,6 +53,27 @@ impl Store for Memory {
         let _earlier = self.held().remove(&key);
         Ok(())
     }
+
+    /// Kept beside the keys, past every key of the catalog, by name.
+    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        let _earlier = self
+            .held()
+            .insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
+        Ok(())
+    }
+
+    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        Ok(self
+            .held()
+            .get(&chunk_key(name))
+            .cloned()
+            .and_then(Chunk::new))
+    }
+}
+
+/// Where [`Memory`] keeps the chunk named `name`.
+fn chunk_key(name: ChunkName) -> Vec<u8> {
+    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
 }
 
 const NOW: u64 = 1_800_000_000_000;
@@ -181,6 +203,28 @@ proptest! {
     }
 
     #[test]
+    fn a_body_in_chunks_decodes_with_as_many_names_as_it_fills(
+        len in MOST_INLINE + 1..MOST_CHUNK * 3,
+        seed in any::<u8>(),
+        off in prop_oneof![Just(-1_i8), Just(1_i8)],
+    ) {
+        let names = |count: usize| {
+            (0..count)
+                .map(|at| ChunkName::of(&[seed, u8::try_from(at).unwrap_or(0)]))
+                .collect::<Vec<_>>()
+        };
+        let count = len.div_ceil(MOST_CHUNK);
+        let upload = || Upload::of(vec![seed; len]);
+        let entry = upload().chunked(Moment::of(moment(0)), names(count));
+        let encoded = entry.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(Entry::decode(&encoded), Ok(entry));
+        let wrong = count.saturating_add_signed(isize::from(off));
+        let miscounted = upload().chunked(Moment::of(moment(0)), names(wrong));
+        let wrongly = miscounted.encode().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert!(Entry::decode(&wrongly).is_err(), "{} names for {} bytes", wrong, len);
+    }
+
+    #[test]
     fn a_bucket_decodes_as_it_was_encoded(millis in 0..1_u64 << 50) {
         let record = Bucket::new(Moment::of(moment(millis)));
         prop_assert_eq!(Bucket::decode(&record.encode()), Ok(record));
@@ -250,7 +294,7 @@ async fn an_object_put_is_got_with_what_was_put() {
         ]
     );
     assert_eq!(entry.created().millis(), 1_800_000_000_000);
-    assert_eq!(entry.body(), &crate::Body::Inline(b"hello".to_vec()));
+    assert_eq!(entry.body(), &Body::Inline(b"hello".to_vec()));
 }
 
 #[tokio::test]
@@ -258,9 +302,7 @@ async fn a_put_is_refused_what_the_catalog_does_not_keep() {
     let catalog = catalog_with(&["notes"]).await;
     let at = (&bucket("notes"), &key("a"));
     let now = moment(NOW);
-    let longest = Upload::of(vec![0; MOST_INLINE]);
-    assert!(catalog.put(at, longest, When::Always, now).await.is_ok());
-    let longer = Upload::of(vec![0; MOST_INLINE.saturating_add(1)]);
+    let longer = Upload::of(vec![0; MOST_BODY.saturating_add(1)]);
     assert_eq!(
         catalog.put(at, longer, When::Always, now).await,
         Err(Refused::TooLarge)
@@ -420,4 +462,115 @@ async fn a_listing_resumes_where_the_last_one_stopped() {
     }
     assert_eq!(seen, ["a", "b/", "c", "d"]);
     assert_eq!(pages, 2);
+}
+
+/// A body of `len` bytes that differ from their neighbours.
+fn varied(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_body_past_the_entry_lies_in_chunks_of_a_mebibyte() {
+    let catalog = catalog_with(&["notes", "other"]).await;
+    let now = moment(NOW);
+    let (notes, short, long) = (bucket("notes"), key("short"), key("long"));
+    let inline = catalog
+        .put(
+            (&notes, &short),
+            Upload::of(varied(MOST_INLINE)),
+            When::Always,
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(inline.body(), Body::Inline(_)),
+        "as long as an entry keeps"
+    );
+    let body = varied(MOST_CHUNK * 2 + 5);
+    let entry = catalog
+        .put((&notes, &long), Upload::of(body.clone()), When::Always, now)
+        .await
+        .unwrap();
+    let Body::Chunks(names) = entry.body() else {
+        panic!("not in chunks: {entry:?}");
+    };
+    assert_eq!(names.len(), 3, "two whole chunks and the rest");
+    assert_eq!(entry.etag(), crate::ETag::of(&body), "the whole body's");
+    assert_eq!(
+        catalog.get(&notes, &long).await,
+        Ok(entry.clone()),
+        "recorded"
+    );
+    let size = entry.size();
+    let at = (&notes, &long);
+    assert_eq!(
+        catalog.read(at, &entry, 0..size).await,
+        Ok(body.clone()),
+        "whole"
+    );
+    let chunk = u64::try_from(MOST_CHUNK).unwrap();
+    let across = chunk - 2..chunk * 2 + 1;
+    let expected = body[MOST_CHUNK - 2..=MOST_CHUNK * 2].to_vec();
+    assert_eq!(
+        catalog.read(at, &entry, across).await,
+        Ok(expected),
+        "across chunks"
+    );
+    assert_eq!(
+        catalog.read(at, &entry, size..size).await,
+        Ok(Vec::new()),
+        "nothing at its end"
+    );
+    assert_eq!(
+        catalog.read(at, &entry, 0..size + 1).await,
+        Err(Refused::Outside),
+        "past its end"
+    );
+    let copy = (&bucket("other"), &key("copy"));
+    let copied = catalog.copy(at, copy, now).await.unwrap();
+    assert_eq!(
+        catalog.read(copy, &copied, 0..size).await,
+        Ok(body),
+        "the copy's"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_or_short_chunk_is_told() {
+    let memory = Memory::default();
+    let catalog = Catalog::new(memory.clone());
+    catalog.create(&bucket("notes"), moment(NOW)).await.unwrap();
+    let at = (&bucket("notes"), &key("long"));
+    let body = varied(MOST_CHUNK + 1);
+    let entry = catalog
+        .put(at, Upload::of(body), When::Always, moment(NOW))
+        .await
+        .unwrap();
+    let Body::Chunks(names) = entry.body() else {
+        panic!("not in chunks: {entry:?}");
+    };
+    let [first, last] = names.as_slice() else {
+        panic!("not two chunks: {names:?}");
+    };
+    let (first, last) = (chunk_key(*first), chunk_key(*last));
+    let _short = memory.held().insert(first, vec![1; 10]);
+    assert_eq!(
+        catalog.read(at, &entry, 0..2).await,
+        Ok(vec![1, 1]),
+        "as held"
+    );
+    assert_eq!(
+        catalog.read(at, &entry, 0..20).await,
+        Err(Refused::Corrupt),
+        "too short"
+    );
+    let _lost = memory.held().remove(&last);
+    let size = entry.size();
+    assert_eq!(
+        catalog.read(at, &entry, size - 1..size).await,
+        Err(Refused::Lost)
+    );
 }

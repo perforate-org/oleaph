@@ -20,6 +20,8 @@ use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
 use super::text::{aws_encode, base64_decode, base64_encode, http_date, iso8601, percent_decode};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
+use oleaph_client::{Chunk, ChunkName};
+
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::Moment;
 
@@ -60,6 +62,24 @@ impl Store for Memory {
         drop(held);
         Ok(())
     }
+
+    /// Kept beside the keys, past every key of the catalog.
+    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
+        let _earlier = held.insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
+        drop(held);
+        Ok(())
+    }
+
+    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
+        Ok(held.get(&chunk_key(name)).cloned().and_then(Chunk::new))
+    }
+}
+
+/// Where [`Memory`] keeps the chunk named `name`.
+fn chunk_key(name: ChunkName) -> Vec<u8> {
+    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
 }
 
 fn moment(seconds: u64) -> SystemTime {
@@ -97,9 +117,19 @@ struct Answer {
     status: StatusCode,
     headers: HeaderMap,
     text: String,
+    bytes: Vec<u8>,
 }
 
 impl Answer {
+    fn of(parts: hyper::http::response::Parts, bytes: &[u8]) -> Self {
+        Self {
+            status: parts.status,
+            headers: parts.headers,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
@@ -130,11 +160,7 @@ async fn ran(
         .await
         .map(Collected::to_bytes)
         .unwrap_or_default();
-    Answer {
-        status: parts.status,
-        headers: parts.headers,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
+    Answer::of(parts, &bytes)
 }
 
 /// The example of AWS's documentation: `GET /test.txt` of
@@ -595,7 +621,7 @@ async fn a_listing_starts_after_a_key_under_a_prefix() {
 async fn a_put_too_long_or_over_an_object_is_refused() {
     let catalog = Catalog::new(Memory::default());
     let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
-    let long = vec![0; crate::MOST_INLINE + 1];
+    let long = vec![0; crate::MOST_BODY + 1];
     let large = ran(&catalog, (Method::PUT, "/notes/a"), &[], &long).await;
     assert_eq!(large.status, StatusCode::BAD_REQUEST);
     assert!(large.says("EntityTooLarge"), "{}", large.text);
@@ -636,6 +662,14 @@ impl Store for &Memory {
 
     async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
         (**self).delete(key).await
+    }
+
+    async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
+        (**self).hold(key, chunk).await
+    }
+
+    async fn chunk(&self, key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        (**self).chunk(key, name).await
     }
 }
 
@@ -718,11 +752,7 @@ async fn sent(address: SocketAddr, request: hyper::Request<Full<Bytes>>) -> Answ
         .await
         .map(Collected::to_bytes)
         .unwrap_or_default();
-    Answer {
-        status: parts.status,
-        headers: parts.headers,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
+    Answer::of(parts, &bytes)
 }
 
 #[tokio::test]
@@ -846,4 +876,38 @@ fn a_keyring_reads_a_key_on_each_line() {
         "A notes 0123456789abcdef\nA logs 0123456789abcdef".parse::<Keyring>(),
         Err(Unreadable::Twice(2))
     );
+}
+
+#[tokio::test]
+async fn a_body_past_the_entry_is_read_back_from_its_chunks() {
+    let catalog = Catalog::new(Memory::default());
+    let _made = ran(&catalog, (Method::PUT, "/notes"), &[], b"").await;
+    let body: Vec<u8> = (0..crate::MOST_INLINE + 3)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let put = ran(&catalog, (Method::PUT, "/notes/long"), &[], &body).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.text);
+    let got = ran(&catalog, (Method::GET, "/notes/long"), &[], b"").await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.bytes, body, "whole");
+    let tail = ran(
+        &catalog,
+        (Method::GET, "/notes/long"),
+        &[("range", "bytes=-3")],
+        b"",
+    )
+    .await;
+    assert_eq!(tail.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        tail.bytes,
+        body.get(crate::MOST_INLINE..).unwrap_or_default(),
+        "its tail"
+    );
+    let head = ran(&catalog, (Method::HEAD, "/notes/long"), &[], b"").await;
+    assert_eq!(
+        head.header("content-length"),
+        Some(body.len().to_string().as_str()),
+        "the length, without the body"
+    );
+    assert!(head.bytes.is_empty(), "no body");
 }
