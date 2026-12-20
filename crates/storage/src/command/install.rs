@@ -17,13 +17,17 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 
+mod curb;
 mod destinations;
 mod grants;
+mod limits;
 mod searchable;
 mod settings;
 
+pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use grants::{BadGrant, Grant, Grants};
+pub use limits::{BadLimits, Limits};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 
@@ -291,6 +295,23 @@ pub enum Install {
         /// What it may reach.
         grants: Grants,
     },
+    /// What curbs the app from now on, for what it spent beyond what its
+    /// namespace lets it.
+    Curb {
+        /// The app.
+        app: AppName,
+        /// What curbs it.
+        curb: Curb,
+    },
+    /// What the app's namespace lets it spend from now on. The meta shard
+    /// records it, and judges by it what the app spent: a shard takes no
+    /// notice.
+    Limits {
+        /// The app.
+        app: AppName,
+        /// What it may spend.
+        limits: Limits,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -307,6 +328,10 @@ const DESTINATIONS: u8 = 4;
 const SEARCHABLE: u8 = 5;
 /// The tag of [`Install::Grants`].
 const GRANTS: u8 = 6;
+/// The tag of [`Install::Curb`].
+const CURB: u8 = 7;
+/// The tag of [`Install::Limits`].
+const LIMITS: u8 = 8;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -314,6 +339,8 @@ impl Install {
     /// may run, `4 | destinations` for where apps may call out to, or
     /// `5 | searchable` for whether replicas index values, or
     /// `6 | name | grants` for what an app may reach outside its space,
+    /// `7 | name | curb` for what curbs it, or `8 | name | stored u64 |
+    /// burned u64` for what it may spend,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -351,6 +378,16 @@ impl Install {
                 app.encode(out)?;
                 grants.encode(out)?;
             }
+            Self::Curb { app, curb } => {
+                out.push(CURB);
+                app.encode(out)?;
+                curb.encode(out);
+            }
+            Self::Limits { app, limits } => {
+                out.push(LIMITS);
+                app.encode(out)?;
+                limits.encode(out);
+            }
         }
         Ok(())
     }
@@ -374,6 +411,14 @@ impl Install {
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,
                 grants: Grants::decode(reader)?,
+            }),
+            CURB => Ok(Self::Curb {
+                app: AppName::decode(reader)?,
+                curb: Curb::decode(reader)?,
+            }),
+            LIMITS => Ok(Self::Limits {
+                app: AppName::decode(reader)?,
+                limits: Limits::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }

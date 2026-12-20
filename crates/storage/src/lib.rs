@@ -58,8 +58,9 @@ pub use command::call::{
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
 pub use command::install::{
-    AppName, BadAppName, BadDestination, BadFuel, BadGrant, BadSearchable, BadWriters, Destination,
-    Destinations, Fuel, Grant, Grants, Install, Searchable, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
+    BadWriters, Curb, Destination, Destinations, Fuel, Grant, Grants, Install, Limits, Searchable,
+    Writers, is_label,
 };
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::kept::usage::Spent;

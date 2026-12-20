@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Announcement, Meta, MetaError, Placement, Spending};
+use oleaph_meta::{Announcement, Day, Meta, MetaError, Placement, Spending};
 use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
@@ -62,13 +62,14 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         .replicas()
         .into_iter()
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine);
+    let today = Day::today();
     for replica in leading {
         let _reported = meta.report(&Placement::of(&replica)).await?;
         let shard = replica.shard_id();
         let spending = replica.read_local(|state| {
             let kv = state.kv();
             let apps = kv.usage().map(|(app, spent)| (app.clone(), spent));
-            Spending::new(state.shard().namespace(), shard, apps)
+            Spending::new((state.shard().namespace(), shard), today, apps)
         });
         if beats.spent.get(&shard) != Some(&spending) {
             let _spent = meta.spend(spending.clone()).await?;

@@ -9,11 +9,12 @@ use oleaph_storage::Install;
 use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
+use crate::apps::Spending;
 use crate::apps::{self, Installing};
-use crate::durability::Durability;
-use crate::mix::Mix;
+use crate::namespace::durability::Durability;
+use crate::namespace::mix::Mix;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
-use crate::placement::{Placement, Reported, Spending};
+use crate::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };

@@ -68,20 +68,21 @@ use oleaph_wal::Protection;
 
 use crate::announcement::Announcement;
 use crate::apps::Installing;
+use crate::apps::Spending;
 use crate::client::{
     Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
     registry, report, spend,
 };
-use crate::durability::Durability;
-use crate::mix::Mix;
 #[cfg(doc)]
 use crate::moving::Flushed;
 use crate::moving::operator::{Handover, Operating};
 use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
+use crate::namespace::durability::Durability;
+use crate::namespace::mix::Mix;
 use crate::namespace::{Namespace, NamespaceName};
-use crate::placement::{Placement, Reported, Spending};
+use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::signing;
 use crate::{MetaError, Result};
@@ -1037,14 +1038,12 @@ mod tests {
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
     use oleaph_storage::{AppName, Install, ParcelDigest, Span, Spent, Writers};
 
-    use crate::placement::Spending;
+    use crate::apps::{Day, Spending};
 
     use crate::announcement::tests::announcements;
     use crate::announcement::tests::gateways;
     use crate::apps::Installing;
     use crate::client::{Created, Keeping, Mixing, Protecting};
-    use crate::durability::tests::durabilities;
-    use crate::mix::tests::mixes;
     use crate::moving::operator::tests::{operator, signer};
     use crate::moving::operator::{Handover, Operating, Unhanded};
     use crate::moving::tests::stages;
@@ -1052,6 +1051,8 @@ mod tests {
         Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
         Ordered, Unordered,
     };
+    use crate::namespace::durability::tests::durabilities;
+    use crate::namespace::mix::tests::mixes;
     use crate::namespace::tests::{names, namespaces};
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
@@ -1084,7 +1085,7 @@ mod tests {
         // No namespaces, mixes, durabilities, signers, apps, guarded
         // namespaces, fuels, destinations, searchable namespaces, grants
         // or spending.
-        out.extend_from_slice(&[0; 44]);
+        out.extend_from_slice(&[0; 48]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);
@@ -1139,9 +1140,10 @@ mod tests {
         (
             any::<u32>(),
             any::<u64>(),
+            any::<u64>(),
             proptest::collection::vec(("[a-z]{1,8}", any::<u64>(), any::<u64>()), 0..4),
         )
-            .prop_map(|(namespace, shard, apps)| {
+            .prop_map(|(namespace, shard, day, apps)| {
                 let apps = apps
                     .into_iter()
                     .map(|(name, fuel, stored)| {
@@ -1149,7 +1151,11 @@ mod tests {
                         (app, Spent::new(fuel, stored))
                     })
                     .collect::<Vec<_>>();
-                Spending::new(NamespaceId::new(namespace), ShardId::new(shard), apps)
+                Spending::new(
+                    (NamespaceId::new(namespace), ShardId::new(shard)),
+                    Day::new(day),
+                    apps,
+                )
             })
     }
 

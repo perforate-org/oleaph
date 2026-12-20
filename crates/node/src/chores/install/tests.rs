@@ -122,3 +122,35 @@ fn grants_follow_their_records_and_none_recorded_takes_them_away() {
         "as recorded"
     );
 }
+
+#[test]
+fn curbs_follow_the_meta_shards_judgement_and_none_frees() {
+    use oleaph_storage::Curb;
+    let curbs = |curbed: &[(&str, Curb)]| {
+        curbed
+            .iter()
+            .map(|&(name, curb)| (app(name), curb))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let recorded = Shape {
+        curbs: curbs(&[("cart", Curb::Exhausted), ("shop", Curb::Full)]),
+        ..with(&[])
+    };
+    let installed = Shape {
+        curbs: curbs(&[("old", Curb::Full), ("shop", Curb::Full)]),
+        ..with(&[])
+    };
+    assert_eq!(
+        changes(recorded, &installed, found),
+        [
+            Install::Curb {
+                app: app("cart"),
+                curb: Curb::Exhausted,
+            },
+            Install::Curb {
+                app: app("old"),
+                curb: Curb::Free,
+            },
+        ]
+    );
+}

@@ -151,9 +151,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         out.extend_from_slice(&fuel.get().to_le_bytes());
-        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&[0; 20]);
     } else {
-        out.extend_from_slice(&[0; 28]);
+        out.extend_from_slice(&[0; 32]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());

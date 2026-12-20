@@ -11,7 +11,7 @@ use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
-use crate::command::install::{Destinations, Searchable};
+use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
@@ -111,6 +111,12 @@ impl<M> KvStateOn<M> {
     /// may reach.
     pub fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.procedures.grants()
+    }
+
+    /// The apps installed here that spent more than their namespace lets
+    /// them, each with what curbs it.
+    pub fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
+        self.procedures.curbs()
     }
 
     /// How much fuel a call may burn here.

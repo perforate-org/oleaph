@@ -2,8 +2,9 @@
 //!
 //! The operator records the apps of a namespace, who may write it, the
 //! fuel a call in it may burn, where its apps may call out to, whether
-//! its replicas index its values for search and what its apps may reach
-//! outside their spaces, in the meta shard. The leader of each shard compares what its shard has
+//! its replicas index its values for search, what its apps may reach
+//! outside their spaces and what they may spend, in the meta shard,
+//! which judges by the latter what curbs each app. The leader of each shard compares what its shard has
 //! installed with those records every
 //! [`KEPT_EVERY`](crate::namespace::KEPT_EVERY), and proposes an
 //! [`Install`] for each difference: every replica of the shard then
@@ -13,11 +14,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Registry, module};
+use oleaph_meta::{Day, Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    AppName, Command, Destinations, Digest, Fuel, Grants, Install, Outcome, Searchable, Writers,
+    AppName, Command, Curb, Destinations, Digest, Fuel, Grants, Install, Outcome, Searchable,
+    Writers,
 };
 
 /// Proposes what makes the apps, the writers and the fuel of each shard
@@ -70,6 +72,7 @@ async fn install_on(
                 .grants()
                 .map(|(app, grants)| (app.clone(), grants.clone()))
                 .collect(),
+            curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
         };
         (state.shard().namespace(), installed)
     });
@@ -85,6 +88,10 @@ async fn install_on(
         grants: registry
             .grants(namespace)
             .map(|(app, grants)| (app.clone(), grants.clone()))
+            .collect(),
+        curbs: registry
+            .curbs(namespace, Day::today())
+            .map(|(app, curb)| (app.clone(), curb))
             .collect(),
     };
     let mut applied = 0_usize;
@@ -112,6 +119,8 @@ struct Shape {
     searchable: Searchable,
     /// What each app granted any keys outside its space may reach.
     grants: BTreeMap<AppName, Grants>,
+    /// What curbs each app that spent more than its limits let it.
+    curbs: BTreeMap<AppName, Curb>,
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
@@ -162,6 +171,18 @@ fn changes(
         (grants != installed.grants.get(app)).then(|| Install::Grants {
             app: app.clone(),
             grants: grants.cloned().unwrap_or_default(),
+        })
+    }));
+    let curbed: BTreeSet<&AppName> = recorded
+        .curbs
+        .keys()
+        .chain(installed.curbs.keys())
+        .collect();
+    changes.extend(curbed.into_iter().filter_map(|app| {
+        let curb = recorded.curbs.get(app).copied().unwrap_or_default();
+        (curb != installed.curbs.get(app).copied().unwrap_or_default()).then(|| Install::Curb {
+            app: app.clone(),
+            curb,
         })
     }));
     changes

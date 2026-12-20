@@ -66,6 +66,10 @@ const UNGRANTED: u8 = 20;
 const REINSTALLED: u8 = 21;
 const EXPIRED: u8 = 22;
 const EARLY: u8 = 23;
+/// The tag of [`Abort::Full`].
+const FULL: u8 = 24;
+/// The tag of [`Abort::Exhausted`].
+const EXHAUSTED: u8 = 25;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -382,6 +386,16 @@ pub enum Abort {
     /// it is due at: the timer stays, and fires on a later try.
     #[error("the timer is not due yet")]
     Early,
+    /// A call of an app whose space stores more than its namespace lets it
+    /// wrote: it wrote nothing. Running it again fails the same way until
+    /// the app deletes keys or the operator lets it store more.
+    #[error("the app stores more than its namespace lets it")]
+    Full,
+    /// A call of an app that burned the fuel its namespace gives it for
+    /// the period: it ran nothing. Running it again fails the same way
+    /// until the next period, or until the operator gives it more.
+    #[error("the app burned the fuel its namespace gives it for the period")]
+    Exhausted,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -488,6 +502,8 @@ impl Abort {
             Self::Reinstalled => out.push(REINSTALLED),
             Self::Expired => out.push(EXPIRED),
             Self::Early => out.push(EARLY),
+            Self::Full => out.push(FULL),
+            Self::Exhausted => out.push(EXHAUSTED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -542,6 +558,8 @@ impl Abort {
             REINSTALLED => Self::Reinstalled,
             EXPIRED => Self::Expired,
             EARLY => Self::Early,
+            FULL => Self::Full,
+            EXHAUSTED => Self::Exhausted,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -807,6 +825,8 @@ mod tests {
             Just(Abort::Reinstalled),
             Just(Abort::Expired),
             Just(Abort::Early),
+            Just(Abort::Full),
+            Just(Abort::Exhausted),
         ]
     }
 

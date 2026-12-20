@@ -795,3 +795,57 @@ fn an_apps_calls_count_the_fuel_they_burn() {
         .map(|(_, spent)| spent.stored());
     assert_eq!(stored, Some(0), "it wrote nothing");
 }
+
+#[test]
+fn a_curbed_app_runs_only_what_its_curb_lets_it() {
+    use oleaph_storage::{Abort, AppName, Curb, Install};
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let mut at = 0_u64;
+    let mut command = |command: Command| {
+        interpreting();
+        at = at.saturating_add(1);
+        state
+            .apply(Version::new(at), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(Command::Install(install));
+    let curbing = |curb| {
+        Command::Install(Install::Curb {
+            app: shop.clone(),
+            curb,
+        })
+    };
+    let set = |value: &[u8]| {
+        Command::Call(Call::app(
+            shop.clone(),
+            b"set-get".to_vec(),
+            vec![b"k".to_vec()],
+            vec![value.to_vec()],
+        ))
+    };
+    let echo = || {
+        Command::Call(Call::app(
+            shop.clone(),
+            b"echo".to_vec(),
+            Vec::new(),
+            vec![b"hi".to_vec()],
+        ))
+    };
+    assert_eq!(command(set(b"v")), called(2, b"v"), "free");
+    let _full = command(curbing(Curb::Full));
+    assert_eq!(command(set(b"w")), Outcome::Aborted(Abort::Full));
+    assert_eq!(
+        command(echo()),
+        called(5, b"hi"),
+        "but runs what writes nothing"
+    );
+    let _exhausted = command(curbing(Curb::Exhausted));
+    assert_eq!(command(echo()), Outcome::Aborted(Abort::Exhausted));
+    let _freed = command(curbing(Curb::Free));
+    assert_eq!(command(set(b"x")), called(9, b"x"), "freed");
+}
