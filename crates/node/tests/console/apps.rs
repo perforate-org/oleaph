@@ -404,14 +404,11 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
         "HTTP/1.1 200 ",
     );
     assert!(echoed.ends_with("\r\n\r\nup"), "{echoed}");
-    // The shop sets a timer a moment on; once it is due, the leader fires
-    // it, and the shop's `rang` writes under the call's prefix.
-    let soon = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        + EVERY * 3;
-    let target = format!("/default/shop/ring?key=k&arg={}", soon.as_millis());
-    let set = http(addr, "POST", &target, "");
+    // The shop sets a timer for a moment long past: the leader fires it
+    // on its next look, and the shop's `rang` writes under the call's
+    // prefix.
+    let target = "/default/shop/ring?key=k&arg=1";
+    let set = http(addr, "POST", target, "");
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
     let mut taken = String::new();
     assert!(

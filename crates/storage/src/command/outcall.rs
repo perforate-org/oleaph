@@ -54,8 +54,7 @@ impl Method {
     ];
 
     /// Its name in a request line.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -220,14 +219,6 @@ pub struct Outcall {
 }
 
 impl Outcall {
-    /// `method` to `url`, with no headers or body, whose answer may hold
-    /// up to `limit` bytes and goes to the procedure `handler`, which
-    /// declares no keys and is given no context.
-    #[must_use]
-    pub fn new(method: Method, url: &str, limit: u32, handler: &[u8]) -> Self {
-        Self::to(Recipient::Web(Request::new(method, url, limit)), handler)
-    }
-
     /// What reaches `to`, whose answer goes to the procedure `handler`,
     /// which declares no keys and is given no context.
     #[must_use]
@@ -254,28 +245,20 @@ impl Outcall {
         self
     }
 
-    /// The HTTP request it is, if it goes to the web.
+    /// Where it is to be sent by `now`: none yet for a timer whose
+    /// moment the clock has not reached.
     #[must_use]
-    pub const fn request(&self) -> Option<&Request> {
-        match &self.to {
-            Recipient::Web(request) => Some(request),
-            Recipient::App(_) | Recipient::Later(_) => None,
-        }
-    }
-
-    /// The message it is, if it goes to an app.
-    #[must_use]
-    pub const fn message(&self) -> Option<&Message> {
-        match &self.to {
-            Recipient::App(message) => Some(message),
-            Recipient::Web(_) | Recipient::Later(_) => None,
+    pub fn sending(&self, now: Deadline) -> Option<Recipient> {
+        match self.due() {
+            Some(due) if now < due => None,
+            _ => Some(self.to.clone()),
         }
     }
 
     /// The moment it is due at, if it is a timer: no answer to it applies
     /// before the shard's clock reaches it.
     #[must_use]
-    pub const fn due(&self) -> Option<Deadline> {
+    pub(crate) const fn due(&self) -> Option<Deadline> {
         match &self.to {
             Recipient::Later(due) => Some(*due),
             Recipient::Web(_) | Recipient::App(_) => None,
@@ -305,7 +288,7 @@ impl Outcall {
     /// Appends `0 | request`, `1 | message` or `2 | due u64`, then
     /// `handler | count u32 | prefix* | context`, each handler, prefix and
     /// context length prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match &self.to {
             Recipient::Web(request) => {
                 out.push(TO_WEB);
@@ -330,7 +313,7 @@ impl Outcall {
     }
 
     /// Reads what [`Outcall::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let to = match reader.read::<u8>()? {
             TO_WEB => Recipient::Web(Request::decode(reader)?),
             TO_APP => Recipient::App(Message::decode(reader)?),
@@ -637,12 +620,6 @@ impl Sent {
     /// `outcall`, which `app` asked for.
     pub(crate) const fn new(app: AppName, outcall: Outcall) -> Self {
         Self { app, outcall }
-    }
-
-    /// The app that asked for it.
-    #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
     }
 
     /// The request.

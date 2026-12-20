@@ -24,7 +24,7 @@ use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
-    Replied, Request, Unanswered,
+    Recipient, Replied, Unanswered,
 };
 use tokio::time::Interval;
 
@@ -69,9 +69,9 @@ impl Sending {
         for replica in replicas {
             let (namespace, destinations, outbox) = replica.read_local(|state| {
                 let kv = state.kv();
-                let outbox: Vec<(OutcallId, Awaited)> = kv
+                let outbox: Vec<(OutcallId, Recipient)> = kv
                     .outbox()
-                    .filter_map(|(id, sent)| Some((id, Awaited::of(sent.outcall(), now)?)))
+                    .filter_map(|(id, sent)| Some((id, sent.outcall().sending(now)?)))
                     .collect();
                 (state.shard().namespace(), kv.destinations().clone(), outbox)
             });
@@ -96,30 +96,29 @@ impl Sending {
         &self,
         replica: Arc<Replica>,
         (namespace, id): (NamespaceId, OutcallId),
-        awaited: Awaited,
+        awaited: Recipient,
         allowed: &Destinations,
     ) {
         let flying = self.flying.clone();
         let landing = (replica.shard_id(), id);
-        let replied = match awaited {
-            Awaited::Request(request) => {
-                let sender = self.sender.clone();
-                let allowed = allowed.clone();
-                tokio::spawn(async move {
-                    Some(Outcalled::new(
-                        id,
-                        sender.send(id, &request, &allowed).await,
-                    ))
-                })
-            }
-            Awaited::Message(message) => {
-                let client = Arc::clone(&self.client);
-                tokio::spawn(async move {
-                    let reply = deliver(&client, namespace, &message).await?;
-                    Some(Outcalled::replied(id, reply))
-                })
-            }
-            Awaited::Due => tokio::spawn(async move { Some(Outcalled::fired(id)) }),
+        let replied = if let Recipient::Web(request) = awaited {
+            let sender = self.sender.clone();
+            let allowed = allowed.clone();
+            tokio::spawn(async move {
+                Some(Outcalled::new(
+                    id,
+                    sender.send(id, &request, &allowed).await,
+                ))
+            })
+        } else if let Recipient::App(message) = awaited {
+            let client = Arc::clone(&self.client);
+            tokio::spawn(async move {
+                let reply = deliver(&client, namespace, &message).await?;
+                Some(Outcalled::replied(id, reply))
+            })
+        } else {
+            // A timer whose moment came.
+            tokio::spawn(async move { Some(Outcalled::fired(id)) })
         };
         drop(tokio::spawn(async move {
             if let Ok(Some(outcalled)) = replied.await {
@@ -169,33 +168,6 @@ async fn deliver(
     replied(Direct::new(client).run_call(namespace, &call).await)
 }
 
-/// An outcall a shard awaits the answer to, as this node sends it.
-#[derive(Debug, PartialEq, Eq)]
-enum Awaited {
-    Request(Request),
-    Message(Message),
-    /// A timer whose moment came.
-    Due,
-}
-
-impl Awaited {
-    /// What this node sends for `outcall` at `now`: nothing yet for a
-    /// timer whose moment has not come.
-    fn of(outcall: &oleaph_storage::Outcall, now: Deadline) -> Option<Self> {
-        if let Some(due) = outcall.due() {
-            return (due <= now).then_some(Self::Due);
-        }
-        outcall
-            .request()
-            .map(|request| Self::Request(request.clone()))
-            .or_else(|| {
-                outcall
-                    .message()
-                    .map(|message| Self::Message(message.clone()))
-            })
-    }
-}
-
 /// What a delivery of a message that `ran` came to tells its sender, or
 /// `None` when it is to be delivered again: what the procedure replied,
 /// [`Unanswered::Expired`] when it came too late, and
@@ -241,23 +213,7 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Awaited, Flying, replied, sends};
-
-    #[test]
-    fn a_timer_is_fired_once_its_moment_comes() {
-        use oleaph_storage::{Deadline, Method, Outcall, Recipient};
-        let timer = Outcall::to(Recipient::Later(Deadline::new(100)), b"rang");
-        assert_eq!(Awaited::of(&timer, Deadline::new(99)), None, "not yet");
-        assert_eq!(Awaited::of(&timer, Deadline::new(100)), Some(Awaited::Due));
-        let request = Outcall::new(Method::Get, "https://x", 1, b"h");
-        assert!(
-            matches!(
-                Awaited::of(&request, Deadline::new(0)),
-                Some(Awaited::Request(_))
-            ),
-            "a request is sent whenever"
-        );
-    }
+    use super::{Flying, replied, sends};
 
     #[test]
     fn a_delivery_tells_its_sender_what_it_came_to_or_is_made_again() {

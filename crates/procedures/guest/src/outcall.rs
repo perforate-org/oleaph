@@ -261,7 +261,7 @@ pub struct Timer(outcalls::Timer);
 impl Timer {
     /// A call of the procedure `handler` once the shard's clock reaches
     /// `at`, in milliseconds since the Unix epoch as
-    /// [`now`](crate::Call::now) gives it; the handler declares no
+    /// [`now`](crate::Query::now) gives it; the handler declares no
     /// prefixes and is given no context.
     #[must_use]
     pub fn new(at: u64, handler: &str) -> Self {

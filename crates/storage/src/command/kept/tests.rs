@@ -5,7 +5,7 @@ use super::Procedures;
 use crate::across::Deadline;
 use crate::command::call::Digest;
 use crate::command::install::{AppName, Fuel, Install, Searchable};
-use crate::command::outcall::{Method, Outcall, OutcallId, Recipient};
+use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::Abort;
 use crate::version::Version;
 
@@ -154,7 +154,11 @@ fn a_shard_burns_the_fuel_installed_last() {
 fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     let mut procedures = Procedures::EMPTY;
     let asked = |prefix: &[u8]| {
-        Outcall::new(Method::Get, "https://x", 1, b"h").with_prefixes(vec![prefix.to_vec()])
+        Outcall::to(
+            Recipient::Web(Request::new(Method::Get, "https://x", 1)),
+            b"h",
+        )
+        .with_prefixes(vec![prefix.to_vec()])
     };
     procedures.send(
         (Version::new(3), Deadline::new(0)),
@@ -164,7 +168,10 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     procedures.send(
         (Version::new(4), Deadline::new(0)),
         (&"cart".parse::<AppName>().unwrap(), b""),
-        vec![Outcall::new(Method::Get, "", 1, b"h")],
+        vec![Outcall::to(
+            Recipient::Web(Request::new(Method::Get, "", 1)),
+            b"h",
+        )],
     );
     let ids: Vec<OutcallId> = procedures.outbox().map(|(id, _)| id).collect();
     let (first, second, third) = (
@@ -189,7 +196,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     );
     assert_eq!(awaited(&high), [second]);
     let taken = procedures.answered(second, Deadline::new(0)).unwrap();
-    assert_eq!(taken.app().as_str(), "shop");
+    assert_eq!(taken, Sent::new("shop".parse().unwrap(), asked(b"m")));
     assert_eq!(
         procedures.answered(second, Deadline::new(0)),
         Err(Abort::Unawaited),
