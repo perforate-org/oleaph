@@ -858,17 +858,6 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
         "{}",
         checked.text
     );
-    let configured = b"<CreateBucketConfiguration/>";
-    let beside = sent(address, signed((Method::PUT, "/other"), SECRET, configured)).await;
-    assert_eq!(
-        beside.status,
-        StatusCode::OK,
-        "a short body beside: {}",
-        beside.text
-    );
-    let aside = vec![0; super::MOST_ASIDE + 1];
-    let large = sent(address, signed((Method::PUT, "/another"), SECRET, &aside)).await;
-    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
     // An object's body is taken as it comes, a chunk at a time.
     let long: Vec<u8> = (0..oleaph_client::MOST_CHUNK * 2 + 7)
         .map(|at| u8::try_from(at % 253).unwrap_or(0))
@@ -922,6 +911,23 @@ fn a_keyring_reads_a_key_on_each_line() {
         "A notes 0123456789abcdef\nA logs 0123456789abcdef".parse::<Keyring>(),
         Err(Unreadable::Twice(2))
     );
+}
+
+#[tokio::test]
+async fn a_body_beside_the_request_is_taken_up_to_a_bound() {
+    let catalog = Catalog::new(Memory::default());
+    let mut configured = b"<CreateBucketConfiguration/>".to_vec();
+    configured.resize(super::MOST_ASIDE, b' ');
+    let beside = ran(&catalog, (Method::PUT, "/other"), &[], &configured).await;
+    assert_eq!(
+        beside.status,
+        StatusCode::OK,
+        "the longest: {}",
+        beside.text
+    );
+    let aside = vec![0; super::MOST_ASIDE + 1];
+    let large = ran(&catalog, (Method::PUT, "/another"), &[], &aside).await;
+    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
 }
 
 #[tokio::test]
