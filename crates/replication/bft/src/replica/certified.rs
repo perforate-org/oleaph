@@ -1411,6 +1411,24 @@ mod tests {
     }
 
     #[test]
+    fn pages_of_two_slots_are_two_leaves() {
+        let kv = ShardState::default();
+        let id = |first: u8| IngressId::new([first; 32]);
+        let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
+        let mut both = Receipts::new();
+        let _first = both.keep(id(4), Time::new(5), Receipt::Unapplied);
+        let _second = both.keep(id(4), later, Receipt::Forbidden);
+        let mut one = Receipts::new();
+        let _only = one.keep(id(4), later, Receipt::Forbidden);
+        let root = |receipts: &Receipts| {
+            StateTree::of(kv.kv(), receipts, &Imports::default())
+                .tree
+                .root()
+        };
+        assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
+    }
+
+    #[test]
     fn a_proof_tells_a_receipt_from_its_absence() {
         let ledger = ledger();
         let root = ledger.attested();
