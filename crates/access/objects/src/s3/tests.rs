@@ -103,13 +103,8 @@ fn uri(text: &str) -> Uri {
 }
 
 /// What `request` (`method`, `target`, `headers`, `body`) asks.
-fn asked(
-    method: &Method,
-    target: &str,
-    pairs: &[(&str, &str)],
-    body: &[u8],
-) -> Result<Asked, Fault> {
-    Asked::new(method, &uri(target), &headers(pairs), body.to_vec())
+fn asked(method: &Method, target: &str, pairs: &[(&str, &str)]) -> Result<Asked, Fault> {
+    Asked::new(method, &uri(target), &headers(pairs))
 }
 
 /// What a request was answered: its status, headers and body as text.
@@ -148,8 +143,14 @@ async fn ran(
     body: &[u8],
 ) -> Answer {
     let now = moment(1_800_000_000);
-    let reply = match asked(&method, target, pairs, body) {
-        Ok(asked) => super::run(catalog, asked, now).await,
+    let reply = match asked(&method, target, pairs) {
+        Ok(asked) => {
+            let sent = super::Sent::new(
+                Full::new(Bytes::copy_from_slice(body)),
+                Payload::Unsigned.opening(),
+            );
+            super::run(catalog, asked, sent, now).await
+        }
         Err(fault) => Err(fault),
     };
     let (parts, sent) = reply
@@ -325,19 +326,49 @@ fn a_request_without_a_signature_is_denied() {
 #[test]
 fn a_body_is_what_its_payload_says() {
     let hashed = Payload::Hashed(Sha256::digest(b"abc").to_vec());
-    assert_eq!(hashed.body(b"abc".to_vec()), Ok(b"abc".to_vec()));
-    assert_eq!(hashed.body(b"abd".to_vec()), Err(Fault::ContentMismatch));
-    assert_eq!(Payload::Unsigned.body(b"abd".to_vec()), Ok(b"abd".to_vec()));
+    assert_eq!(hashed.body(b"abc"), Ok(b"abc".to_vec()));
+    assert_eq!(hashed.body(b"abd"), Err(Fault::ContentMismatch));
+    assert_eq!(Payload::Unsigned.body(b"abd"), Ok(b"abd".to_vec()));
     let chunked = b"5\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
     assert_eq!(
-        Payload::UnsignedChunks.body(chunked.to_vec()),
+        Payload::UnsignedChunks.body(chunked),
         Ok(b"hello world".to_vec())
     );
     let cut = b"5\r\nhel";
     assert_eq!(
-        Payload::UnsignedChunks.body(cut.to_vec()),
+        Payload::UnsignedChunks.body(cut),
         Err(Fault::InvalidArgument)
     );
+}
+
+#[test]
+fn a_chunked_body_opens_however_it_is_cut() {
+    let chunked = b"5;chunk-signature=x\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
+    for cut in 1..=chunked.len() {
+        let mut opening = Payload::UnsignedChunks.opening();
+        let mut body = Vec::new();
+        for piece in chunked.chunks(cut) {
+            body.extend(opening.take(piece).unwrap());
+        }
+        opening.finish().unwrap();
+        assert_eq!(body, b"hello world", "in pieces of {cut}");
+    }
+    let unended = b"5\r\nhelloXY0\r\n\r\n";
+    assert_eq!(
+        Payload::UnsignedChunks.body(unended),
+        Err(Fault::InvalidArgument),
+        "no line end"
+    );
+    let mut opening = Payload::UnsignedChunks.opening();
+    assert_eq!(
+        opening.take(&[b'1'; 4097]),
+        Err(Fault::InvalidArgument),
+        "a line too long"
+    );
+    let mut hashed = Payload::Hashed(Sha256::digest(b"abc").to_vec()).opening();
+    assert_eq!(hashed.take(b"ab"), Ok(b"ab".to_vec()));
+    assert_eq!(hashed.take(b"c"), Ok(b"c".to_vec()));
+    assert_eq!(hashed.finish(), Ok(()), "hashed as it came");
 }
 
 #[test]
@@ -360,50 +391,42 @@ fn moments_are_written_as_s3_writes_them() {
 
 #[test]
 fn a_request_is_read_as_the_operation_it_asks() {
-    assert_eq!(asked(&Method::GET, "/", &[], b""), Ok(Asked::ListBuckets));
+    assert_eq!(asked(&Method::GET, "/", &[]), Ok(Asked::ListBuckets));
+    assert_eq!(asked(&Method::PUT, "/", &[]), Err(Fault::MethodNotAllowed));
     assert_eq!(
-        asked(&Method::PUT, "/", &[], b""),
-        Err(Fault::MethodNotAllowed)
-    );
-    assert_eq!(
-        asked(&Method::PUT, "/Bad_Name", &[], b""),
+        asked(&Method::PUT, "/Bad_Name", &[]),
         Err(Fault::InvalidBucketName)
     );
     assert!(matches!(
-        asked(&Method::GET, "/notes/a%20b.txt", &[("range", "bytes=-3")], b""),
+        asked(&Method::GET, "/notes/a%20b.txt", &[("range", "bytes=-3")]),
         Ok(Asked::GetObject((_, key), Read::Get, Some(Range::Last(3)))) if key.as_str() == "a b.txt"
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[("x-amz-copy-source", "/other/a%2Fb")], b""),
+        asked(&Method::PUT, "/notes/b", &[("x-amz-copy-source", "/other/a%2Fb")]),
         Ok(Asked::CopyObject((from, key), _)) if from.to_string() == "other" && key.as_str() == "a/b"
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[("if-none-match", "*")], b""),
+        asked(&Method::PUT, "/notes/b", &[("if-none-match", "*")]),
         Ok(Asked::PutObject(_, _, When::Absent))
     ));
     assert!(matches!(
-        asked(&Method::PUT, "/notes/b", &[], b""),
+        asked(&Method::PUT, "/notes/b", &[]),
         Ok(Asked::PutObject(_, _, When::Always))
     ));
     assert_eq!(
-        asked(
-            &Method::PUT,
-            "/notes/b",
-            &[("if-none-match", "\"5eb6\"")],
-            b""
-        ),
+        asked(&Method::PUT, "/notes/b", &[("if-none-match", "\"5eb6\"")]),
         Err(Fault::NotImplemented)
     );
     assert_eq!(
-        asked(&Method::GET, "/notes?versions", &[], b""),
+        asked(&Method::GET, "/notes?versions", &[]),
         Err(Fault::NotImplemented)
     );
     assert!(matches!(
-        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")], b""),
+        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-5")]),
         Ok(Asked::GetObject(_, Read::Get, Some(Range::Within(5, 5))))
     ));
     assert_eq!(
-        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")], b""),
+        asked(&Method::GET, "/notes/a", &[("range", "bytes=5-2")]),
         Err(Fault::InvalidRange)
     );
 }
@@ -828,13 +851,21 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
         "{}",
         checked.text
     );
-    let long = vec![0; super::MOST_SENT + 1];
-    let large = sent(
+    let aside = vec![0; super::MOST_ASIDE + 1];
+    let large = sent(address, signed((Method::PUT, "/other"), SECRET, &aside)).await;
+    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
+    // An object's body is taken as it comes, a chunk at a time.
+    let long: Vec<u8> = (0..oleaph_client::MOST_CHUNK * 2 + 7)
+        .map(|at| u8::try_from(at % 253).unwrap_or(0))
+        .collect();
+    let put_long = sent(
         address,
-        signed((Method::PUT, "/notes/c.txt"), SECRET, &long),
+        signed((Method::PUT, "/notes/c.bin"), SECRET, &long),
     )
     .await;
-    assert!(large.says("<Code>EntityTooLarge</Code>"), "{}", large.text);
+    assert_eq!(put_long.status, StatusCode::OK, "{}", put_long.text);
+    let got_long = sent(address, signed((Method::GET, "/notes/c.bin"), SECRET, b"")).await;
+    assert_eq!(got_long.bytes, long, "read back whole");
     let gone = sent(
         address,
         signed((Method::DELETE, "/notes/a.txt"), SECRET, b""),

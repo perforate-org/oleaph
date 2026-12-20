@@ -6,7 +6,9 @@ use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
 
-use crate::entry::{Body, Bucket, Entry, MOST_BODY, MOST_INLINE, Moment, Overnoted, Upload};
+use crate::entry::{
+    Body, Bucket, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
+};
 use crate::name::{BucketName, ObjectKey};
 
 /// Where every key of the catalog starts.
@@ -388,20 +390,96 @@ impl<S: Store> Catalog<S> {
         if upload.overnoted() == Overnoted::Over {
             return Err(Refused::MetadataTooLarge);
         }
+        let (upload, body) = upload.take_body();
+        let mut filling = self.filling((bucket, key)).await?;
+        self.fill(&mut filling, &body).await?;
+        self.finish(filling, upload, when, now).await
+    }
+
+    /// A body to put in `bucket` at `key` a piece at a time, with
+    /// [`Catalog::fill`] and then [`Catalog::finish`], so that no more of
+    /// it than a chunk is held at once.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NoSuchBucket`], or the store failed.
+    pub async fn filling(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+    ) -> Result<Filling, Refused> {
         self.exists(bucket).await?;
-        let entry = if upload.len() > MOST_INLINE {
-            let at = keys_of(bucket, key.as_str());
-            let mut names = Vec::new();
-            for piece in upload.body().chunks(MOST_CHUNK) {
-                let chunk = Chunk::new(piece.to_vec()).ok_or(Refused::TooLarge)?;
-                self.store.hold(&at, &chunk).await?;
-                names.push(chunk.name());
-            }
-            upload.chunked(Moment::of(now), names)
+        Ok(Filling {
+            at: (bucket.clone(), key.clone()),
+            pending: Vec::new(),
+            names: Vec::new(),
+            measuring: Measuring::default(),
+        })
+    }
+
+    /// Takes `piece`, the next bytes of the body `filling` puts: each
+    /// whole chunk is held as it fills.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::TooLarge`] once the body passes [`MOST_BODY`], or the
+    /// store failed.
+    pub async fn fill(&self, filling: &mut Filling, piece: &[u8]) -> Result<(), Refused> {
+        filling.measuring.update(piece);
+        if filling.measuring.size() > u64::try_from(MOST_BODY).unwrap_or(u64::MAX) {
+            return Err(Refused::TooLarge);
+        }
+        filling.pending.extend_from_slice(piece);
+        while filling.pending.len() >= MOST_CHUNK {
+            let rest = filling.pending.split_off(MOST_CHUNK);
+            let whole = std::mem::replace(&mut filling.pending, rest);
+            self.held(filling, whole).await?;
+        }
+        Ok(())
+    }
+
+    /// Puts the body `filling` took, with the type and metadata of
+    /// `upload`, whose own body is not used, at `now`, as `when` says: the
+    /// entry that records it. A body that fits lies in the entry; a
+    /// longer one in the chunks that hold it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::MetadataTooLarge`], [`Refused::Precondition`] when
+    /// `when` is [`When::Absent`] and the key holds an object, or the
+    /// store failed.
+    pub async fn finish(
+        &self,
+        mut filling: Filling,
+        upload: Upload,
+        when: When,
+        now: SystemTime,
+    ) -> Result<Entry, Refused> {
+        if upload.overnoted() == Overnoted::Over {
+            return Err(Refused::MetadataTooLarge);
+        }
+        let rest = std::mem::take(&mut filling.pending);
+        let body = if filling.names.is_empty() && rest.len() <= MOST_INLINE {
+            Body::Inline(rest)
         } else {
-            upload.entry(Moment::of(now))
+            if !rest.is_empty() {
+                self.held(&mut filling, rest).await?;
+            }
+            Body::Chunks(std::mem::take(&mut filling.names))
         };
-        self.record((bucket, key), entry, when).await
+        let (bucket, key) = filling.at;
+        let entry = upload.recorded(Moment::of(now), filling.measuring.finish(), body);
+        self.record((&bucket, &key), entry, when).await
+    }
+
+    /// Holds `bytes`, the next chunk of the body `filling` puts.
+    async fn held(&self, filling: &mut Filling, bytes: Vec<u8>) -> Result<(), Refused> {
+        let chunk = Chunk::new(bytes).ok_or(Refused::TooLarge)?;
+        let (bucket, key) = &filling.at;
+        self.store
+            .hold(&keys_of(bucket, key.as_str()), &chunk)
+            .await?;
+        filling.names.push(chunk.name());
+        Ok(())
     }
 
     /// The entry of `key` in `bucket`.
@@ -576,6 +654,17 @@ impl<S: Store> Catalog<S> {
             Put::Present => Err(Refused::Precondition),
         }
     }
+}
+
+/// A body being put a piece at a time: see [`Catalog::filling`].
+#[derive(Debug)]
+pub struct Filling {
+    at: (BucketName, ObjectKey),
+    /// What it took past the last chunk it held.
+    pending: Vec<u8>,
+    /// The chunks it held, in order.
+    names: Vec<ChunkName>,
+    measuring: Measuring,
 }
 
 /// The key of the record of `bucket`.

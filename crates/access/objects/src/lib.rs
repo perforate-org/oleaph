@@ -30,7 +30,8 @@ mod name;
 pub mod s3;
 
 pub use catalog::{
-    Catalog, Failed, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store, When,
+    Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
+    When,
 };
 pub use depot::Depot;
 pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};

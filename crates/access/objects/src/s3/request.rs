@@ -114,14 +114,9 @@ impl Shown {
 }
 
 impl Asked {
-    /// What a request of `method` to `uri` with `headers` and `body`
-    /// asks.
-    pub(crate) fn new(
-        method: &Method,
-        uri: &Uri,
-        headers: &HeaderMap,
-        body: Vec<u8>,
-    ) -> Result<Self, Fault> {
+    /// What a request of `method` to `uri` with `headers` asks. An
+    /// object put is put with the body as it comes.
+    pub(crate) fn new(method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<Self, Fault> {
         let path = uri.path().strip_prefix('/').unwrap_or_default();
         let (bucket, key) = match path.split_once('/') {
             Some((bucket, key)) => (bucket, Some(key)),
@@ -151,7 +146,7 @@ impl Asked {
             Method::DELETE => Ok(Self::DeleteObject(at)),
             Method::PUT => match headers.get(COPY_SOURCE) {
                 Some(source) => Ok(Self::CopyObject(source_of(source.as_bytes())?, at)),
-                None => Ok(Self::PutObject(at, upload(headers, body)?, when(headers)?)),
+                None => Ok(Self::PutObject(at, upload(headers)?, when(headers)?)),
             },
             _ => Err(Fault::MethodNotAllowed),
         }
@@ -247,8 +242,8 @@ fn source_of(source: &[u8]) -> Result<At, Fault> {
 }
 
 /// What a `PUT` of an object uploads.
-fn upload(headers: &HeaderMap, body: Vec<u8>) -> Result<Upload, Fault> {
-    let mut upload = Upload::of(body);
+fn upload(headers: &HeaderMap) -> Result<Upload, Fault> {
+    let mut upload = Upload::of(Vec::new());
     if let Some(content_type) = headers.get(CONTENT_TYPE) {
         let content_type = content_type.to_str().map_err(|_| Fault::InvalidArgument)?;
         upload = upload.typed(content_type);

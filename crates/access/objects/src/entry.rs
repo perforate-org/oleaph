@@ -146,13 +146,15 @@ impl Upload {
         self.body.len()
     }
 
-    /// Its body.
-    pub(crate) fn body(&self) -> &[u8] {
-        &self.body
+    /// Its body, taken, and what is left of it: its type and metadata.
+    pub(crate) fn take_body(mut self) -> (Self, Vec<u8>) {
+        let body = std::mem::take(&mut self.body);
+        (self, body)
     }
 
     /// The entry that records it, as put at `created`, with its body in
     /// the entry.
+    #[cfg(test)]
     pub(crate) fn entry(mut self, created: Moment) -> Entry {
         let body = std::mem::take(&mut self.body);
         let measured = measure(&body);
@@ -161,6 +163,7 @@ impl Upload {
 
     /// The entry that records it, as put at `created`, with its body in
     /// the chunks `names` names.
+    #[cfg(test)]
     pub(crate) fn chunked(mut self, created: Moment, names: Vec<ChunkName>) -> Entry {
         let measured = measure(&std::mem::take(&mut self.body));
         self.recorded(created, measured, Body::Chunks(names))
@@ -168,7 +171,7 @@ impl Upload {
 
     /// The entry that records it with a body of `size` bytes tagged
     /// `etag`, which lies as `body` says.
-    fn recorded(self, created: Moment, (size, etag): (u64, ETag), body: Body) -> Entry {
+    pub(crate) fn recorded(self, created: Moment, (size, etag): (u64, ETag), body: Body) -> Entry {
         let mut metadata = self.metadata;
         metadata.sort();
         Entry {
@@ -355,11 +358,38 @@ impl Bucket {
 }
 
 /// The length of `body`, and its tag.
+#[cfg(test)]
 fn measure(body: &[u8]) -> (u64, ETag) {
-    (
-        u64::try_from(body.len()).unwrap_or(u64::MAX),
-        ETag::of(body),
-    )
+    let mut measuring = Measuring::default();
+    measuring.update(body);
+    measuring.finish()
+}
+
+/// The length and tag of a body taken a piece at a time.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Measuring {
+    size: u64,
+    md5: Md5,
+}
+
+impl Measuring {
+    /// Takes the next `piece` of the body.
+    pub(crate) fn update(&mut self, piece: &[u8]) {
+        self.size = self
+            .size
+            .saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+        self.md5.update(piece);
+    }
+
+    /// How many bytes it took.
+    pub(crate) const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The body's length, and its tag.
+    pub(crate) fn finish(self) -> (u64, ETag) {
+        (self.size, ETag(self.md5.finalize().into()))
+    }
 }
 
 /// Whether `body` holds `size` bytes: all of an inline body, or as many

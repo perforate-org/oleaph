@@ -31,6 +31,8 @@ pub(crate) enum Fault {
     NotImplemented,
     /// The body is longer than the entry point takes.
     EntityTooLarge,
+    /// The body broke off before it ended.
+    IncompleteBody,
     /// The catalog refused.
     Refused(Refused),
 }
@@ -51,6 +53,7 @@ impl Fault {
             Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed"),
             Self::NotImplemented => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
             Self::EntityTooLarge => (StatusCode::BAD_REQUEST, "EntityTooLarge"),
+            Self::IncompleteBody => (StatusCode::BAD_REQUEST, "IncompleteBody"),
             Self::Refused(refused) => match refused {
                 Refused::NoSuchBucket => (StatusCode::NOT_FOUND, "NoSuchBucket"),
                 Refused::BucketExists => (StatusCode::CONFLICT, "BucketAlreadyOwnedByYou"),
@@ -82,7 +85,8 @@ impl Fault {
             | Self::InvalidRange
             | Self::MethodNotAllowed
             | Self::NotImplemented
-            | Self::EntityTooLarge => self.status_code().1.to_owned(),
+            | Self::EntityTooLarge
+            | Self::IncompleteBody => self.status_code().1.to_owned(),
         }
     }
 }
