@@ -18,7 +18,7 @@ use super::fault::Fault;
 use super::reply;
 use super::request::{Asked, Range, Read};
 use super::sigv4::{Payload, Signed};
-use super::text::{aws_encode, base64_encode, http_date, iso8601};
+use super::text::{aws_encode, base64_decode, base64_encode, http_date, iso8601, percent_decode};
 use super::{Access, Gate, Keyed, Keyring, Unreadable, serve};
 use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::Moment;
@@ -158,6 +158,15 @@ const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
 /// 2013-05-24T00:00:00Z.
 const SIGNED_AT: u64 = 1_369_353_600;
 
+/// The `authorization` header of `headers`, as text.
+fn authorization(headers: &HeaderMap) -> String {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[test]
 fn the_example_of_aws_is_signed_by_its_key() {
     let headers = headers(&EXAMPLE);
@@ -220,6 +229,35 @@ fn the_example_of_aws_is_signed_by_its_key() {
         });
         assert_eq!(check, Err(Fault::SignatureDoesNotMatch), "{stamp}");
     }
+    // A signature's bytes all count: two that differ alike do not cancel.
+    let mut twice = headers.clone();
+    let altered = authorization(&twice).replace("Signature=f0e8", "Signature=f1e9");
+    if let Ok(value) = HeaderValue::from_str(&altered) {
+        let _earlier = twice.insert("authorization", value);
+    }
+    let cancelled = Signed::of(&twice).and_then(|resigned| {
+        let asked_for = (&Method::GET, &uri("/test.txt"), &twice);
+        resigned
+            .check(SECRET, asked_for, moment(SIGNED_AT))
+            .cloned()
+    });
+    assert_eq!(cancelled, Err(Fault::SignatureDoesNotMatch));
+    // A leap day, dated as it is: not as signed, but not skewed either.
+    let mut leap = headers.clone();
+    if let Ok(value) = HeaderValue::from_str("20000229T000000Z") {
+        let _earlier = leap.insert("x-amz-date", value);
+    }
+    let releaped = authorization(&leap).replace("/20130524/", "/20000229/");
+    if let Ok(value) = HeaderValue::from_str(&releaped) {
+        let _earlier = leap.insert("authorization", value);
+    }
+    let check = Signed::of(&leap).and_then(|leaping| {
+        let asked_for = (&Method::GET, &uri("/test.txt"), &leap);
+        leaping
+            .check(SECRET, asked_for, moment(951_782_400))
+            .cloned()
+    });
+    assert_eq!(check, Err(Fault::SignatureDoesNotMatch));
 }
 
 #[test]
@@ -253,6 +291,12 @@ fn moments_are_written_as_s3_writes_them() {
     assert_eq!(iso8601(moment), "2027-01-15T08:00:00.000Z");
     assert_eq!(http_date(moment), "Fri, 15 Jan 2027 08:00:00 GMT");
     assert_eq!(base64_encode(b"hello"), "aGVsbG8");
+    assert_eq!(base64_decode("aGVsbG8"), Some(b"hello".to_vec()));
+    assert_eq!(base64_decode("not base64!"), None);
+    assert_eq!(
+        percent_decode("%2f%2F%e3%83%8E"),
+        Some("//ノ".as_bytes().to_vec())
+    );
     assert_eq!(aws_encode(b"a b/c~-._+"), "a%20b%2Fc~-._%2B");
     assert_eq!(aws_encode("ノ".as_bytes()), "%E3%83%8E");
     let leap = Moment::of(UNIX_EPOCH + Duration::from_millis(951_782_400_123));

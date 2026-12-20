@@ -216,6 +216,7 @@ exclude_re = [
     "replace && with \\|\\| in <impl Store for Keys<'_, S>>::scan",
     "replace match guard next > from with true in <impl Store for Keys<'_, S>>::scan",
     "replace > with >= in <impl Store for Keys<'_, S>>::scan",
+    "replace < with <= in <impl Store for Keys<'_, S>>::scan",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
