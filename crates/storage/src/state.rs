@@ -437,9 +437,11 @@ impl<M: Keys> KvStateOn<M> {
                 continue;
             };
             noted(Noted::Key(&key));
-            let due = &mut self.due;
+            let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
+                let held = history.at(history.newest()).map(<[u8]>::len);
+                procedures.wrote(&key, held, value.as_ref().map(Vec::len));
                 history.write(version, value);
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());
@@ -588,13 +590,15 @@ impl<M: Keys> KvStateOn<M> {
     {
         // The held version's keys are no longer all here.
         self.held = None;
+        let keys = self.keys.split_off(at, into, self.version)?;
+        let moved = holding::spaces_held(&keys, self.version)?;
         Ok(Self {
-            keys: self.keys.split_off(at, into, self.version)?,
+            keys,
             version: self.version,
             retention: self.retention,
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
-            procedures: self.procedures.split_off(at),
+            procedures: self.procedures.split_off(at, moved),
             held: None,
             due: self.due.split_off(at),
         })

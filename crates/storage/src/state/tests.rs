@@ -465,8 +465,8 @@ fn malformed_states_are_rejected() {
         out.extend_from_slice(&[0; 25]);
         out.extend_from_slice(&100_000_000_u64.to_le_bytes());
         // No destinations an app may call, not searchable, no outcalls
-        // awaited, no grants, and no messages taken.
-        out.extend_from_slice(&[0; 17]);
+        // awaited, no grants, no messages taken, and nothing spent.
+        out.extend_from_slice(&[0; 21]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");
@@ -1544,6 +1544,7 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
 }
 
 mod expiry;
+mod usage;
 
 #[test]
 fn a_clear_removes_what_the_state_holds_of_its_members() {

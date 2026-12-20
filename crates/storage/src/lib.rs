@@ -62,6 +62,7 @@ pub use command::install::{
     Destinations, Fuel, Grant, Grants, Install, Searchable, Writers, is_label,
 };
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
+pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{

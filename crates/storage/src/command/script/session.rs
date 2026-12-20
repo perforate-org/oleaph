@@ -24,6 +24,7 @@ pub struct Session<'held, H: ?Sized> {
     keys: Overlay<'held, H>,
     now: Deadline,
     outcalls: Vec<Outcall>,
+    burned: u64,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -42,6 +43,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             keys: Overlay::new(holding),
             now,
             outcalls: Vec::new(),
+            burned: 0,
         }
     }
 
@@ -210,6 +212,17 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     /// Asks for `outcall` once the session's writes apply.
     pub fn call_out(&mut self, outcall: Outcall) {
         self.outcalls.push(outcall);
+    }
+
+    /// Counts `fuel` burned by the interpreter that runs the session.
+    pub const fn burn(&mut self, fuel: u64) {
+        self.burned = self.burned.saturating_add(fuel);
+    }
+
+    /// The fuel the interpreter that runs the session burned so far.
+    #[must_use]
+    pub const fn burned(&self) -> u64 {
+        self.burned
     }
 
     /// What the operations run so far wrote, and the outcalls asked for.
