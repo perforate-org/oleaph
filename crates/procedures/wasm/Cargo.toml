@@ -18,10 +18,12 @@ oleaph-storage.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 wasmtime.workspace = true
+wasmparser.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
+wasm-encoder.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 

@@ -2704,6 +2704,8 @@ dependencies = [
  "oleaph-storage",
  "rand 0.10.4",
  "thiserror",
+ "wasm-encoder 0.263.0",
+ "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",

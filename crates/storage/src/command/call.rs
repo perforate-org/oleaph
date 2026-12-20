@@ -923,6 +923,16 @@ pub trait Interpret: Send + Sync {
         Err(b"ERR the language has no HTTP handlers".to_vec())
     }
 
+    /// Whether `body` keeps the limits of the language, read before an
+    /// app of it is installed: all of them unless the language says.
+    ///
+    /// # Errors
+    ///
+    /// When it does not: which limit it breaks.
+    fn admit(&self, _body: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
     /// How `body` meets the web: by its procedures, unless it exports an
     /// HTTP handler. A language with no handlers meets it by procedures.
     fn face(&self, _body: Body<'_>) -> Face {
@@ -1028,6 +1038,45 @@ pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalo
 #[must_use]
 pub fn face(language: Language, body: Body<'_>) -> Face {
     interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
+}
+
+/// The most bytes the body of an app may hold.
+///
+/// The Internet Computer takes modules of up to 100 MiB, uploaded in
+/// chunks. An app's body travels whole in one command of the log, so it
+/// is held smaller until bodies are uploaded in chunks.
+pub const MOST_BODY: usize = 32 << 20;
+
+/// Whether `body`, of `language`, may be installed as an app's: no
+/// larger than [`MOST_BODY`], and within the limits the process's
+/// interpreter of the language sets.
+///
+/// # Errors
+///
+/// As [`Unadmitted`] says.
+pub fn admit(language: Language, body: &[u8]) -> Result<(), Unadmitted> {
+    if body.len() > MOST_BODY {
+        return Err(Unadmitted::TooLarge(body.len()));
+    }
+    interpreter(language)
+        .ok_or(Unadmitted::Uninterpreted)?
+        .admit(body)
+        .map_err(Unadmitted::Unfit)
+}
+
+/// Why a body may not be installed as an app's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unadmitted {
+    /// It holds this many bytes, more than [`MOST_BODY`].
+    #[error("the body holds {0} bytes, more than {MOST_BODY}")]
+    TooLarge(usize),
+    /// The process has no interpreter of its language.
+    #[error("the process runs no procedures of the language")]
+    Uninterpreted,
+    /// It breaks a limit of its language, as this says.
+    #[error("{0}")]
+    Unfit(String),
 }
 
 /// Why the cards of a body could not be read.

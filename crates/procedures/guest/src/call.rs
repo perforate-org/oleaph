@@ -106,9 +106,7 @@ impl Call {
 #[must_use]
 pub const fn handling() -> Update<'static> {
     Update {
-        query: Query {
-            _call: PhantomData,
-        },
+        query: Query { _call: PhantomData },
     }
 }
 

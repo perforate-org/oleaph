@@ -854,3 +854,21 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
 }
 
 mod web;
+
+#[test]
+fn only_a_component_within_the_limits_is_admitted() {
+    interpreting();
+    assert_eq!(oleaph_storage::admit(Language::Wasm, GUEST), Ok(()));
+    assert!(
+        matches!(
+            oleaph_storage::admit(Language::Wasm, b"\0asm\x01\0\0\0"),
+            Err(oleaph_storage::Unadmitted::Unfit(_))
+        ),
+        "a core module is no component"
+    );
+    let large = vec![0; oleaph_storage::MOST_BODY + 1];
+    assert_eq!(
+        oleaph_storage::admit(Language::Wasm, &large),
+        Err(oleaph_storage::Unadmitted::TooLarge(large.len()))
+    );
+}

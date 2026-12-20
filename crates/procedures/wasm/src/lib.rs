@@ -17,6 +17,7 @@
 //! stops at each host call; the caller serves the call on the session and
 //! resumes it.
 
+mod admit;
 mod cards;
 mod components;
 mod host;
@@ -33,7 +34,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use oleaph_storage::{
-    Body, Call, Calling, Card, Deadline, Face, Incoming, Interpret, Interpreted, Library, Response,
+    Body, Call, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted, Library,
+    Response,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -232,6 +234,14 @@ impl Interpret for Wasm {
         session: &mut Calling<'_, '_>,
     ) -> Result<Response, Vec<u8>> {
         self.serve(body, call, incoming, session).map_err(Ran::said)
+    }
+
+    fn admit(&self, body: &[u8]) -> Result<(), String> {
+        admit::admitted(body).map_err(|unfit| unfit.to_string())?;
+        self.components
+            .get(Digest::of(body), body)
+            .map(drop)
+            .map_err(|_| Refused::NotAComponent.says().to_owned())
     }
 
     fn face(&self, body: Body<'_>) -> Face {

@@ -503,6 +503,15 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
     let addr = addr.as_str();
+    let bogus = dir.path().join("bogus.wasm");
+    std::fs::write(&bogus, b"not wasm").unwrap();
+    let unfit = ask_for(
+        &mut console,
+        &format!("install default site {}", bogus.display()),
+        1,
+        "error: ",
+    );
+    assert!(unfit.ends_with("the body is not Wasm"), "{unfit}");
     drop(ask_for(
         &mut console,
         &format!("install default site {WEB_GUEST}"),

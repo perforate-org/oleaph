@@ -53,8 +53,8 @@ mod version;
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, Target, Uncatalogued,
-    Unread, Unregistered, catalog, face, interpret_with, register,
+    Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, MOST_BODY, Target,
+    Unadmitted, Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, register,
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
 pub use command::install::{
