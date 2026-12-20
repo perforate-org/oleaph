@@ -975,6 +975,7 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
     assert_eq!(parts(), 2, "the parts nothing reads are deleted");
     assert_eq!(marks.len(), 3, "{marks:?}");
     assert!(!marks.is_empty());
+    assert!(Marks::default().is_empty(), "no chunk named");
 }
 
 #[tokio::test]
