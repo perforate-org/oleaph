@@ -268,6 +268,28 @@ fn the_example_of_aws_is_signed_by_its_key() {
 }
 
 #[test]
+fn a_month_or_a_day_no_calendar_has_is_no_date() {
+    let headers = headers(&EXAMPLE);
+    for day in ["20131324", "20130532"] {
+        let mut misdated = headers.clone();
+        if let Ok(value) = HeaderValue::from_str(&format!("{day}T000000Z")) {
+            let _earlier = misdated.insert("x-amz-date", value);
+        }
+        let rescoped = authorization(&misdated).replace("/20130524/", &format!("/{day}/"));
+        if let Ok(value) = HeaderValue::from_str(&rescoped) {
+            let _earlier = misdated.insert("authorization", value);
+        }
+        let check = Signed::of(&misdated).and_then(|rescoped_signed| {
+            let asked_for = (&Method::GET, &uri("/test.txt"), &misdated);
+            rescoped_signed
+                .check(SECRET, asked_for, moment(SIGNED_AT))
+                .cloned()
+        });
+        assert_eq!(check, Err(Fault::AccessDenied), "{day}");
+    }
+}
+
+#[test]
 fn a_request_without_a_signature_is_denied() {
     assert_eq!(Signed::of(&headers(&[])), Err(Fault::AccessDenied));
     let unsigned = [("authorization", "AWS sometoken")];
