@@ -5,12 +5,16 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::Bound;
 
-use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
+use oleaph_graph::Partitions;
+use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
+pub(in crate::state) use self::checkpoints::split;
+pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, Keep, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
 use super::{Footprint, Version, Versions};
 
+mod checkpoints;
 mod cow;
 mod due;
 
@@ -301,6 +305,17 @@ pub trait Medium: Keys {
     /// its keys in a store that has one.
     fn checkpointed(&self) -> Option<&[u8]> {
         None
+    }
+
+    /// The graph kept beside its keys, read from its store as the
+    /// checkpoint the store opened at holds it, if it keeps its keys in a
+    /// store that keeps one.
+    ///
+    /// # Errors
+    ///
+    /// When the graph cannot be read.
+    fn read_graph(&mut self) -> Result<Option<Partitions>, Self::Error> {
+        Ok(None)
     }
 
     /// Its keys as its store's newest checkpoint holds them, to read as

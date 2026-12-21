@@ -17,7 +17,7 @@ use crate::version::{Retention, Version};
 
 /// Pages in a new store in `dir`.
 fn pages(dir: &Path) -> Paged {
-    Paged::new(oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir).unwrap()).unwrap())
+    Paged::open(dir).unwrap()
 }
 
 fn retention(kept: u64) -> Retention {
@@ -55,7 +55,12 @@ fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let mut checkpoints = state.checkpoints().unwrap().unwrap();
-    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
+    let written = checkpoints
+        .freeze(head, &oleaph_graph::Partitions::default())
+        .unwrap()
+        .unwrap()
+        .write()
+        .unwrap();
     checkpoints.install(written).unwrap();
 }
 

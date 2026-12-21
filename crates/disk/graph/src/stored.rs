@@ -23,7 +23,7 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::Memory as _;
 use lara_graph::{Graph, OpenError};
 use oleaph_codec::{DecodeError, Format};
-use oleaph_pages::{Freezing, PageId, Pages, PagesError, Written};
+use oleaph_pages::{Freezing, Merged, Merging, PageId, Pages, PagesError, Written};
 
 use crate::id::Vgp;
 use crate::memory::{PAGE, SharedMemory};
@@ -93,19 +93,20 @@ pub struct Stored {
     free: BTreeSet<u32>,
     /// One past the highest region ever held.
     end: u32,
-    /// Each partition's memory as the last checkpoint wrote it.
-    written: BTreeMap<Vgp, SharedMemory>,
+    /// The partitions as the last checkpoint wrote them, once read or
+    /// frozen: what the next one writes the changes to.
+    checkpointed: Partitions,
 }
 
 impl Stored {
     /// Opens the graph in `dir` at its checkpoint `seq`, as the shard's
-    /// keys name it (see [`Pages::open_at`]), with its partitions.
+    /// keys name it (see [`Pages::open_at`]), to be [read](Stored::read).
     ///
     /// # Errors
     ///
     /// When the space cannot be opened at `seq` or read, its directory
     /// does not decode, or a partition's pages do not open.
-    pub fn open_at(dir: &Path, seq: u64) -> Result<(Self, Partitions), StoredError> {
+    pub fn open_at(dir: &Path, seq: u64) -> Result<Self, StoredError> {
         Self::open_pages(Pages::open_at(dir, seq)?)
     }
 
@@ -115,11 +116,11 @@ impl Stored {
     /// # Errors
     ///
     /// As [`Stored::open_at`].
-    pub fn open(dir: &Path) -> Result<(Self, Partitions), StoredError> {
+    pub fn open(dir: &Path) -> Result<Self, StoredError> {
         Self::open_pages(Pages::open(dir)?)
     }
 
-    fn open_pages(pages: Pages) -> Result<(Self, Partitions), StoredError> {
+    fn open_pages(pages: Pages) -> Result<Self, StoredError> {
         let placed = match pages.checkpointed() {
             None => BTreeMap::new(),
             Some(meta) => decode(meta).map_err(StoredError::Directory)?,
@@ -130,23 +131,30 @@ impl Stored {
             .collect();
         let end = held.last().map_or(0, |last| last.saturating_add(1));
         let free = (0..end).filter(|region| !held.contains(region)).collect();
-        let mut partitions = Partitions::default();
-        let mut written = BTreeMap::new();
-        for (&vgp, place) in &placed {
-            let memory = read(&pages, place)?;
-            let graph = Graph::open_checked(memory.clone())
-                .map_err(|source| StoredError::Graph { vgp, source })?;
-            partitions.take(vgp, graph)?;
-            drop(written.insert(vgp, memory));
-        }
-        let stored = Self {
+        Ok(Self {
             pages,
             placed,
             free,
             end,
-            written,
-        };
-        Ok((stored, partitions))
+            checkpointed: Partitions::default(),
+        })
+    }
+
+    /// Reads the partitions from the space, as the checkpoint it opened at
+    /// holds them, and writes the next checkpoint as changes to them.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read, or a partition's pages do not open.
+    pub fn read(&mut self) -> Result<Partitions, StoredError> {
+        let mut partitions = Partitions::default();
+        for (&vgp, place) in &self.placed {
+            let graph = Graph::open_checked(read(&self.pages, place)?)
+                .map_err(|source| StoredError::Graph { vgp, source })?;
+            partitions.take(vgp, graph)?;
+        }
+        self.checkpointed = partitions.clone();
+        Ok(partitions)
     }
 
     /// The checkpoint the space is at: 0 before the first.
@@ -176,16 +184,13 @@ impl Stored {
             if let Some(place) = self.placed.remove(&vgp) {
                 self.free.extend(place.regions);
             }
-            drop(self.written.remove(&vgp));
         }
         for vgp in partitions.held() {
-            let Some(graph) = partitions.graph(vgp) else {
-                continue;
-            };
-            let memory = LowLevel::new(graph).memory();
-            self.write(vgp, memory)?;
-            drop(self.written.insert(vgp, memory.clone()));
+            if let Some(graph) = partitions.graph(vgp) {
+                self.write(vgp, LowLevel::new(graph).memory())?;
+            }
         }
+        self.checkpointed = partitions.clone();
         Ok(self.pages.freeze(encode(&self.placed)))
     }
 
@@ -209,6 +214,21 @@ impl Stored {
         Ok(self.pages.settle()?)
     }
 
+    /// A merge of the space's files, once enough piled up; see
+    /// [`Pages::merging`].
+    pub fn merging(&mut self) -> Option<Merging> {
+        self.pages.merging()
+    }
+
+    /// Installs a merge; see [`Pages::install_merge`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::install_merge`].
+    pub fn install_merge(&mut self, merged: Merged) -> Result<(), StoredError> {
+        Ok(self.pages.install_merge(merged)?)
+    }
+
     /// Writes the pages of `memory`, partition `vgp`'s, that differ from
     /// what the last checkpoint wrote, holding regions as it grew.
     fn write(&mut self, vgp: Vgp, memory: &SharedMemory) -> Result<(), StoredError> {
@@ -220,7 +240,10 @@ impl Stored {
             let region = self.hold_region()?;
             place.regions.push(region);
         }
-        let last = self.written.get(&vgp);
+        let last = self
+            .checkpointed
+            .graph(vgp)
+            .map(|graph| LowLevel::new(graph).memory());
         let result = (0..count).try_for_each(|page| {
             let index = usize::try_from(page).map_err(|_| StoredError::Full)?;
             if last.is_some_and(|last| last.shares(memory, index)) {

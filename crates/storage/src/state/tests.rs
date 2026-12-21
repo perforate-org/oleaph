@@ -1127,8 +1127,8 @@ fn every_key_lists_the_versions_it_still_reads() {
 
 /// A state on pages in a new store in `dir`.
 fn paged(dir: &std::path::Path, kept: u64) -> PagedState {
-    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir).unwrap()).unwrap();
-    PagedState::on(Paged::new(tree), retention(kept))
+    let tree = Paged::open(dir).unwrap();
+    PagedState::on(tree, retention(kept))
 }
 
 /// Everything a state reads: every key's versions and its encoding.
@@ -1188,8 +1188,8 @@ proptest! {
             }
         }
         let right_dir = tempfile::tempdir().unwrap();
-        let right_tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
-        let right_pages = pages.split_off(&[at], Paged::new(right_tree)).unwrap();
+        let right_tree = Paged::open(right_dir.path()).unwrap();
+        let right_pages = pages.split_off(&[at], right_tree).unwrap();
         let right_memory = memory.split_off(&[at], Memory::default()).sure();
         prop_assert_eq!(everything(&pages), everything(&memory), "left half");
         prop_assert_eq!(everything(&right_pages), everything(&right_memory), "right half");
@@ -1232,10 +1232,9 @@ fn a_state_on_pages_sweeps_and_splits_many_keys() {
     }
     assert_eq!(everything(&pages), everything(&memory), "swept");
     let right_dir = tempfile::tempdir().unwrap();
-    let right_tree =
-        oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
+    let right_tree = Paged::open(right_dir.path()).unwrap();
     let at = 1_000_u32.to_be_bytes();
-    let right = pages.split_off(&at, Paged::new(right_tree)).unwrap();
+    let right = pages.split_off(&at, right_tree).unwrap();
     let right_memory = memory.split_off(&at, Memory::default()).sure();
     assert_eq!(everything(&pages), everything(&memory), "left");
     assert_eq!(everything(&right), everything(&right_memory), "right");
@@ -1274,9 +1273,7 @@ fn a_batch_lasts_unless_a_value_it_sets_expires() {
 /// splits into one of its own.
 #[test]
 fn a_state_splits_into_a_medium_of_the_other_kind() {
-    let tree = |dir: &tempfile::TempDir| {
-        Paged::new(oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap())
-    };
+    let tree = |dir: &tempfile::TempDir| Paged::open(dir.path()).unwrap();
     let write = (0_u8..40).fold(WriteBatch::new(), |batch, key| batch.put([key], [key]));
     let mut whole = KvState::new(retention(2));
     let _put = whole
@@ -1405,7 +1402,12 @@ where
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let mut checkpoints = state.checkpoints().unwrap().unwrap();
-    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
+    let written = checkpoints
+        .freeze(head, &oleaph_graph::Partitions::default())
+        .unwrap()
+        .unwrap()
+        .write()
+        .unwrap();
     checkpoints.install(written).unwrap();
 }
 
@@ -1440,9 +1442,9 @@ fn media_tell_where_they_keep_their_keys() {
         Keeping::InMemory,
         "any, in memory"
     );
-    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap();
+    let tree = Paged::open(dir.path()).unwrap();
     assert_eq!(
-        any(AnyMedium::from(Paged::new(tree))),
+        any(AnyMedium::from(tree)),
         Keeping::InPages,
         "any, in strata"
     );
@@ -1452,8 +1454,8 @@ fn media_tell_where_they_keep_their_keys() {
 #[test]
 fn any_medium_on_pages_gives_its_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap();
-    let mut state = KvStateOn::on(AnyMedium::from(Paged::new(tree)), retention(2));
+    let tree = Paged::open(dir.path()).unwrap();
+    let mut state = KvStateOn::on(AnyMedium::from(tree), retention(2));
     assert!(state.checkpointed_keys().unwrap().is_none(), "none yet");
     let _put = state
         .apply(

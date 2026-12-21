@@ -2631,6 +2631,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-graph",
  "oleaph-metrics",
  "oleaph-shard",
  "oleaph-storage",
