@@ -122,6 +122,7 @@ where an app needs more or less:
   `exit` throws.
 - `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
   `@noble/hashes`, random bytes from the call's seed.
+- `fs` and `fs/promises`: the files `--files` bundled, read only (below).
 - `zlib`: none, so a compressed request body is refused.
 - `stream` and `events`: `readable-stream` and `events`, Node's own.
 - `iconv-lite`: the encodings `TextDecoder` knows (UTF-8, UTF-16LE,
@@ -129,7 +130,25 @@ where an app needs more or less:
   `mime-db` keeps only the types a lookup finds.
 
 Middleware that works on the request and response alone (body parsers,
-cookies, CORS, security headers, routers) runs as on Node. Middleware that
-keeps a socket open (WebSockets), reads files (`express.static`), or
-connects to a database over TCP does not yet. A `setInterval` does not
+cookies, CORS, security headers, routers) runs as on Node, and so does
+middleware that reads the app's own files (`express.static`, templates).
+Middleware that keeps a socket open (use `sockets` for WebSockets) or
+connects to a database over TCP does not. A `setInterval` does not
 outlive its call: declare an `every` job instead.
+
+### Files
+
+An app has no disk: the files it reads are bundled into it.
+
+```sh
+oleaph-js build app.ts app.wasm --files public --files views
+```
+
+bundles every file under `public` and `views`, at its path under the
+directory the build runs in, which is the app's working directory `/`:
+`express.static("public")` serves `public/css/site.css` at
+`/css/site.css`, and `fs.readFileSync("views/index.html")` reads it. `fs`
+reads them (`stat`, `readFile`, `readdir`, `createReadStream` with ranges,
+their callbacks, promises and `Sync` forms) and refuses every write with
+`EROFS`: an app keeps what it writes in its space. A response is at most
+1 MiB, and so is a file served whole.

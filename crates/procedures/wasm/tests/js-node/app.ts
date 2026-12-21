@@ -2,6 +2,7 @@
 // `listen` names the handler Oleaph calls. Built to tests/js-node.wasm by
 // build.sh.
 
+import { readFileSync } from "node:fs";
 import express from "express";
 import { Map, db, keys, procedures, values } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
@@ -11,6 +12,10 @@ const counts = Map.named("counts", keys.text, values.i64);
 
 const app = express();
 app.use(express.json());
+app.use("/static", express.static("public"));
+app.get("/files", (req, res) => {
+  res.type("text").send(readFileSync("public/hello.txt", "utf8"));
+});
 app.get("/", (req, res) => {
   res.send("hello from express");
 });
@@ -25,6 +30,9 @@ app.get("/count", (req, res) => {
 });
 app.post("/count", (req, res) => {
   res.type("text").send(String(db.add(counts, "count", 1n)));
+});
+app.get("/nothing", (req, res) => {
+  res.status(204).end();
 });
 app.get("/away", (req, res) => {
   res.cookie("seen", "yes").redirect("/");

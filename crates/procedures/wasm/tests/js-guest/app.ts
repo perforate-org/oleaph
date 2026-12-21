@@ -37,6 +37,7 @@ const room = sockets({
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
+app.get("/empty", (c) => c.body(null, 204));
 app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
 app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));

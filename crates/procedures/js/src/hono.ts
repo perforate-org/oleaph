@@ -11,9 +11,9 @@
  * ```
  */
 
-import { fire } from "@bytecodealliance/jco-std/wasi/0.2.6/http/adapters/hono/server";
+import { answer } from "./fire.ts";
 
-export { incomingHandler } from "@bytecodealliance/jco-std/wasi/0.2.6/http/adapters/hono/server";
+export { incomingHandler } from "./fire.ts";
 
 /** What a Hono app gives `serve`: its `fetch`. */
 type Fetching = { fetch(request: Request): Response | Promise<Response> };
@@ -38,5 +38,5 @@ export function serve(app: Fetching, warm: string[] = []): void {
       // A route that fails while warming fails no call.
     }
   }
-  fire(app as Parameters<typeof fire>[0]);
+  answer((request) => app.fetch(request));
 }

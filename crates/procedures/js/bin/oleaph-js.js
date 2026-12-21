@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Builds an Oleaph app written in JS into a Wasm component:
 //
-//   oleaph-js build <entry.js|ts> <out.wasm>
+//   oleaph-js build <entry.js|ts> <out.wasm> [--files <dir>]...
 //
 // It bundles the entry and what it imports into one module, then
 // componentizes it as the `oleaph:app/app` world: the `oleaph:db`
 // imports, an HTTP handler and the procedures.
+//
+// The files under each `--files` directory are bundled too, for `fs` to
+// read: each at its path under the directory the build runs in, which is
+// the app's working directory, `/`.
 //
 // Node's builtins are bundled as an app has them: unenv's, with node/
 // in their place where an app needs more (an HTTP server, hashes) or
@@ -13,8 +17,8 @@
 
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import { rolldown } from "rolldown";
@@ -26,6 +30,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const wit = join(root, "wit");
 const sdk = createRequire(import.meta.url);
 const MIME_DB_UNPACKED = join(root, "node", "mime-db.cjs");
+const FILES = join(root, "node", "files.cjs");
 
 /** The builtins and packages bundled in place of what an app imports. */
 function aliases() {
@@ -34,6 +39,8 @@ function aliases() {
   const own = {
     crypto: node("crypto.mjs"),
     events: sdk.resolve("events/events.js"),
+    fs: node("fs.cjs"),
+    "fs/promises": node("fs-promises.cjs"),
     http: node("http.cjs"),
     process: node("process.cjs"),
     stream,
@@ -77,7 +84,55 @@ const mimeDb = {
   },
 };
 
-async function build(entry, out) {
+/** Every file under `directory`, following links, as absolute paths. */
+async function walked(directory) {
+  const found = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const at = join(directory, entry.name);
+    if ((await stat(at)).isDirectory()) {
+      found.push(...(await walked(at)));
+    } else {
+      found.push(at);
+    }
+  }
+  return found;
+}
+
+/**
+ * The files under `directories`, as node/fs.cjs reads them: each at its
+ * path under the working directory, which must hold it.
+ */
+async function gathered(directories) {
+  const files = [];
+  for (const directory of directories) {
+    for (const at of await walked(resolve(directory))) {
+      const under = relative(process.cwd(), at);
+      if (under.startsWith("..") || resolve(under) !== at) {
+        throw new Error(`${at} lies outside the directory the build runs in`);
+      }
+      const { mtimeMs } = await stat(at);
+      const bytes = await readFile(at);
+      files.push([`/${under.split(sep).join("/")}`, Math.floor(mtimeMs), bytes.toString("base64")]);
+    }
+  }
+  return files.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+}
+
+/** node/fs.cjs's files: those `--files` names, in place of none. */
+function files(held) {
+  return {
+    name: "oleaph-files",
+    load: {
+      filter: { id: /[\\/]node[\\/]files\.cjs$/ },
+      handler(id) {
+        if (id !== FILES) return null;
+        return { code: `module.exports = ${JSON.stringify(held)};`, moduleType: "js" };
+      },
+    },
+  };
+}
+
+async function build(entry, out, directories) {
   const scratch = await mkdtemp(join(tmpdir(), "oleaph-js-"));
   try {
     const bundle = await rolldown({
@@ -86,7 +141,7 @@ async function build(entry, out) {
       resolve: { mainFields: ["module", "main"], alias: aliases() },
       transform: { inject: { ...unenv.inject, process: join(root, "node", "process.cjs") } },
       external: [/^oleaph:/, /^wasi:/],
-      plugins: [engineCompatPlugin(), mimeDb],
+      plugins: [engineCompatPlugin(), mimeDb, files(await gathered(directories))],
     });
     const bundled = join(scratch, "app.js");
     await bundle.write({ file: bundled, format: "esm", minify: true });
@@ -106,9 +161,21 @@ async function build(entry, out) {
   }
 }
 
-const [command, entry, out] = process.argv.slice(2);
-if (command !== "build" || entry === undefined || out === undefined) {
-  console.error("usage: oleaph-js build <entry> <out.wasm>");
+/** The command line: `build <entry> <out.wasm> [--files <dir>]...`. */
+function parsed(args) {
+  const [command, entry, out, ...rest] = args;
+  if (command !== "build" || entry === undefined || out === undefined) return undefined;
+  const directories = [];
+  for (let at = 0; at < rest.length; at += 2) {
+    if (rest[at] !== "--files" || rest[at + 1] === undefined) return undefined;
+    directories.push(rest[at + 1]);
+  }
+  return { entry, out, directories };
+}
+
+const asked = parsed(process.argv.slice(2));
+if (asked === undefined) {
+  console.error("usage: oleaph-js build <entry> <out.wasm> [--files <dir>]...");
   process.exit(2);
 }
-await build(entry, out);
+await build(asked.entry, asked.out, asked.directories);
