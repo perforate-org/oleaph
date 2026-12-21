@@ -273,6 +273,28 @@ mod tests {
     use crate::partitions::leaves::{Leaf, Seen};
 
     #[test]
+    fn the_tracer_lends_what_it_holds_and_notes_the_page_lent() {
+        let (partitions, hub) = hub(3);
+        let Some(graph) = partitions.graph(hub.vgp()) else {
+            panic!("partition 1 is held");
+        };
+        let memory = LowLevel::new(graph).memory().clone();
+        let read = RefCell::new(BTreeSet::new());
+        let tracer = Tracer {
+            memory: memory.clone(),
+            read: &read,
+        };
+        let at = u64::try_from(PAGE).unwrap_or(u64::MAX).saturating_add(8);
+        assert_eq!(tracer.slice(at, 16), memory.slice(at, 16), "as it holds");
+        assert!(tracer.slice(at, 16).is_some(), "lent in place");
+        assert_eq!(
+            read.into_inner(),
+            BTreeSet::from([1]),
+            "the page it lent from"
+        );
+    }
+
+    #[test]
     fn the_memories_a_read_runs_on_refuse_to_grow() {
         let (partitions, hub) = hub(3);
         let read = RefCell::new(BTreeSet::new());
