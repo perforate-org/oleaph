@@ -9,7 +9,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
-use oleaph_shard::{Applied, Mark, Shard, ShardId, ShardState, Split, Unsplit};
+use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
     Command, Decision, KvState, Memory, NamespaceId, Noted, PartDigest, TxnId, Version,
 };
@@ -992,6 +992,12 @@ impl Ledger {
     #[must_use]
     pub const fn kv(&self) -> &KvState {
         self.state.kv()
+    }
+
+    /// What a read sees of the shard's state, its keys and its graph.
+    #[must_use]
+    pub fn reading(&self) -> Reading<'_, Memory> {
+        Reading::from(&self.state)
     }
 
     /// The key an import's sender last asked the shard split at, while

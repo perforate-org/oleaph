@@ -477,7 +477,7 @@ async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Re
 /// [`MetaError::Consensus`] when `meta` is not the leader, and
 /// [`MetaError::Record`] when a record does not decode.
 pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
-    Ok(meta.read(Registry::read).await??)
+    Ok(meta.read(|state| Registry::read(state.kv())).await??)
 }
 
 #[cfg(test)]

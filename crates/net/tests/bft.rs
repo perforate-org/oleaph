@@ -228,7 +228,7 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
     for node in nodes.values() {
         until(&node.replica, async || {
             node.replica
-                .read(|kv| kv.get(key.as_bytes()).sure().is_some())
+                .read(|state| state.kv().get(key.as_bytes()).sure().is_some())
                 .await
                 .unwrap()
         })

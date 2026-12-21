@@ -1784,3 +1784,52 @@ fn a_change_to_partitions_on_two_shards_or_none_is_refused_unsent() {
     );
     assert!(shards.calls.lock().is_empty(), "nothing sent");
 }
+
+#[test]
+fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
+    let vertex = oleaph_graph::GlobalVertexId::new(
+        oleaph_graph::Vgp::new(3),
+        lara_graph::NodeId::from(1_u32),
+    );
+    let read = oleaph_graph::Neighbors::new(
+        vertex,
+        lara_graph::EdgeLabel::new(0),
+        lara_graph::Direction::Outgoing,
+    );
+    let shards = Scripted::new([misrouted(), Reply::Neighbors(Ok(vec![vertex]))]);
+    let found = Direct::new(&shards)
+        .neighbors(NamespaceId::DEFAULT, read)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(found, Ok(Ok(vec![vertex])), "found");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::LatestNeighbors(read), Call::LatestNeighbors(read)],
+        "tried again past a split"
+    );
+    let beyond = oleaph_graph::Neighbors::new(
+        oleaph_graph::GlobalVertexId::new(
+            oleaph_graph::Vgp::new(u16::MAX),
+            lara_graph::NodeId::from(1_u32),
+        ),
+        lara_graph::EdgeLabel::new(0),
+        lara_graph::Direction::Outgoing,
+    );
+    let unsent = Scripted::new([]);
+    let refused = Direct::new(&unsent)
+        .neighbors(NamespaceId::DEFAULT, beyond)
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
+    assert!(unsent.calls.lock().is_empty(), "nothing sent");
+    let failed = Scripted::new([Reply::Failed("down".to_owned())]);
+    let answered = Direct::new(&failed)
+        .neighbors(NamespaceId::DEFAULT, read)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(
+        answered,
+        Err(Error::Failed("down".to_owned())),
+        "not tried again"
+    );
+}

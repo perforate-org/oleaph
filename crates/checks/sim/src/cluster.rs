@@ -610,7 +610,7 @@ impl Cluster {
         read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> Option<R> {
         let replica = self.leader_replica(shard)?;
-        SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
+        SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(|state| read(state.kv())))
             .await
             .ok()?
             .ok()
@@ -640,7 +640,7 @@ impl Cluster {
         read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> Option<R> {
         let (_, replica) = self.replicas(ShardId::FIRST).find(|(on, _)| *on == id)?;
-        SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
+        SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(|state| read(state.kv())))
             .await
             .ok()?
             .ok()
@@ -1195,7 +1195,11 @@ impl Cluster {
         let Some(replica) = self.leader_replica(shard) else {
             return false;
         };
-        let read = SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(KvStateOn::version)).await;
+        let read = SimRuntime::timeout(
+            CLIENT_TIMEOUT,
+            replica.read(|state| KvStateOn::version(state.kv())),
+        )
+        .await;
         matches!(read, Ok(Ok(_)))
     }
 

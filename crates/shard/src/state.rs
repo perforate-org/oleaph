@@ -163,6 +163,46 @@ pub struct ShardStateOn<M> {
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
+/// What a read sees of a shard's state: its keys and its graph, as they
+/// are while the read runs.
+#[derive(Debug)]
+pub struct Reading<'s, M> {
+    kv: &'s KvStateOn<M>,
+    graph: &'s Partitions,
+}
+
+impl<M> Clone for Reading<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Reading<'_, M> {}
+
+impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
+    /// What a read sees of `state`.
+    fn from(state: &'s ShardStateOn<M>) -> Self {
+        Self {
+            kv: &state.kv,
+            graph: &state.graph,
+        }
+    }
+}
+
+impl<'s, M> Reading<'s, M> {
+    /// The shard's keys.
+    #[must_use]
+    pub const fn kv(self) -> &'s KvStateOn<M> {
+        self.kv
+    }
+
+    /// The shard's graph.
+    #[must_use]
+    pub const fn graph(self) -> &'s Partitions {
+        self.graph
+    }
+}
+
 impl ShardStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone, see [`KvStateOn::share`], and the pages of its graph.

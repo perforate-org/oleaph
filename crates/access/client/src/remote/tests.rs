@@ -10,7 +10,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
-use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Version,
     WriteBatch,
@@ -29,7 +29,7 @@ use super::{Hit, Search};
 /// not.
 #[derive(Debug)]
 struct Fake {
-    state: Mutex<KvState>,
+    state: Mutex<ShardState>,
     route: Route,
     shard: Shard,
 }
@@ -67,19 +67,32 @@ fn left() -> Shard {
 
 impl Fake {
     fn new(route: Route) -> Self {
-        Self {
-            state: Mutex::new(KvState::default()),
-            route,
-            shard: left(),
-        }
+        Self::of(left(), route)
     }
 
     /// A replica of every key.
     fn whole(route: Route) -> Self {
+        Self::of(Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)), route)
+    }
+
+    fn of(shard: Shard, route: Route) -> Self {
         Self {
-            shard: Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)),
-            ..Self::new(route)
+            state: Mutex::new(ShardState::new(shard.clone(), KvState::default())),
+            route,
+            shard,
         }
+    }
+
+    /// Applies `command` as the next version.
+    fn apply(&self, command: Command) -> Outcome {
+        let mut state = self.state.lock().unwrap();
+        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
+        let applied = state.apply(next, command).sure();
+        drop(state);
+        let Applied::Data(outcome) = applied else {
+            panic!("not applied: {applied:?}")
+        };
+        outcome
     }
 
     fn leads(&self) -> oleaph_consensus::Result<()> {
@@ -125,10 +138,12 @@ impl Replicated for Fake {
 
     async fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvState) -> R + Send,
+        read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
-        Ok(read(&self.state.lock().unwrap()))
+        Ok(read(oleaph_shard::Reading::from(
+            &*self.state.lock().unwrap(),
+        )))
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
@@ -138,9 +153,7 @@ impl Replicated for Fake {
                 shard: Box::new(self.shard.clone()),
             });
         }
-        let mut state = self.state.lock().unwrap();
-        let next = Version::new(state.version().get().checked_add(1).unwrap());
-        Ok(state.apply(next, command).sure())
+        Ok(self.apply(command))
     }
 
     /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
@@ -316,6 +329,73 @@ fn a_leader_reads_a_list_as_it_is_now() {
     );
 }
 
+/// Vertex `node` of partition `vgp`.
+fn vertex(vgp: u16, node: u32) -> oleaph_graph::GlobalVertexId {
+    oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), lara_graph::NodeId::new(node))
+}
+
+#[test]
+fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
+    let replica = Fake::whole(Route::Here);
+    let label = lara_graph::EdgeLabel::new(2);
+    let graph = |change| {
+        let outcome = replica.apply(Command::Graph(change));
+        let Outcome::Graphed {
+            answer: oleaph_graph::Answer::Applied(applied),
+            ..
+        } = outcome
+        else {
+            panic!("not applied: {outcome:?}")
+        };
+        applied
+    };
+    let add = || {
+        let applied = graph(oleaph_graph::Change::AddNode {
+            vgp: oleaph_graph::Vgp::new(7),
+            labels: Vec::new(),
+        });
+        let oleaph_graph::Applied::Added(vertex) = applied else {
+            panic!("not added: {applied:?}")
+        };
+        vertex
+    };
+    let (from, to) = (add(), add());
+    assert_eq!(
+        graph(oleaph_graph::Change::AddEdge(oleaph_graph::Ends::new(
+            from, label, to,
+        ))),
+        oleaph_graph::Applied::Linked,
+        "linked"
+    );
+    let read = |vertex| {
+        Call::LatestNeighbors(oleaph_graph::Neighbors::new(
+            vertex,
+            label,
+            lara_graph::Direction::Outgoing,
+        ))
+    };
+    assert_eq!(
+        ask(&replica, read(from)),
+        Reply::Neighbors(Ok(vec![to])),
+        "the other end"
+    );
+    assert_eq!(
+        ask(&replica, read(vertex(8, 0))),
+        Reply::Neighbors(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
+            8
+        )))),
+        "a partition the replica does not hold"
+    );
+    // The left half holds no slot: every slot's keys start past it.
+    let half = Fake::new(Route::Here);
+    assert_eq!(ask(&half, read(from)), Reply::Misrouted(left()));
+    let follower = Fake::whole(Route::Leader(NodeId::new(2)));
+    assert_eq!(
+        ask(&follower, read(from)),
+        Reply::NotLeader(Some(NodeId::new(2)))
+    );
+}
+
 /// A write of `value` to the member of `list` at `place`.
 fn put_member(list: &oleaph_storage::Members, place: u8, value: &str) -> Call {
     let key = list.member(&[place]).key().to_vec();
@@ -481,6 +561,13 @@ fn call() -> impl Strategy<Value = Call> {
             Place::Ahead(at),
             Place::Behind(at)
         ))),
+        (any::<u16>(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
+            Call::LatestNeighbors(oleaph_graph::Neighbors::new(
+                vertex(vgp, node),
+                lara_graph::EdgeLabel::new(label),
+                lara_graph::Direction::Incoming,
+            ))
+        }),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
@@ -564,6 +651,15 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u64>().prop_map(|count| Reply::Ranked(Ranked::Count(count))),
         (any::<u64>(), proptest::collection::vec(bytes(), 0..3))
             .prop_map(|(length, values)| Reply::Indexed(Indexed::Window { length, values })),
+        proptest::collection::vec((any::<u16>(), any::<u32>()), 0..3).prop_map(|ends| {
+            Reply::Neighbors(Ok(ends
+                .into_iter()
+                .map(|(partition, number)| vertex(partition, number))
+                .collect()))
+        }),
+        any::<u16>().prop_map(|vgp| Reply::Neighbors(Err(oleaph_graph::Refusal::Unheld(
+            oleaph_graph::Vgp::new(vgp)
+        )))),
         proptest::collection::vec((bytes(), any::<u16>(), ".{0,8}", any::<u64>()), 0..3).prop_map(
             |hits| Reply::Found(
                 left(),
@@ -931,7 +1027,7 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
 
 /// The version `replica` applied last.
 fn applied(replica: &Fake) -> Version {
-    replica.state.lock().unwrap().version()
+    replica.state.lock().unwrap().kv().version()
 }
 
 #[test]

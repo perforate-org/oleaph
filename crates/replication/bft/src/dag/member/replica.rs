@@ -15,9 +15,9 @@ use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, Shard, Split};
+use oleaph_shard::{Applied, Ceiling, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
-use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Memory, Outcome, Span, Version};
+use oleaph_storage::{Command, Draft, Finished, KeyValue, Memory, Outcome, Span, Version};
 use parking_lot::Mutex;
 
 use self::foresight::Foresight;
@@ -923,7 +923,10 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn begin(&self) -> Result<Txn<'_, H>> {
         let inner = self.inner.lock();
-        let (shard, read_at) = (inner.member.shard(), inner.member.read(KvState::version));
+        let (shard, read_at) = (
+            inner.member.shard(),
+            inner.member.read(|state| state.kv().version()),
+        );
         drop(inner);
         Ok(Txn {
             replica: self,
@@ -932,7 +935,7 @@ impl<H: Host> Replicated for Replica<H> {
         })
     }
 
-    async fn read<R: Send>(&self, read: impl FnOnce(&KvState) -> R + Send) -> Result<R> {
+    async fn read<R: Send>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R + Send) -> Result<R> {
         Ok(self.inner.lock().member.read(read))
     }
 
@@ -969,7 +972,10 @@ impl<H: Host> Transaction for Txn<'_, H> {
             return Err(misrouted(self.shard.clone()));
         }
         let inner = self.replica.inner.lock();
-        let value = inner.member.read(|kv| self.draft.get(kv, key)).sure();
+        let value = inner
+            .member
+            .read(|state| self.draft.get(state.kv(), key))
+            .sure();
         drop(inner);
         Ok(value.map_err(oleaph_storage::Error::from)?)
     }
@@ -977,7 +983,9 @@ impl<H: Host> Transaction for Txn<'_, H> {
     fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
         let (start, end) = self.shard.span().clip(start, end);
         let inner = self.replica.inner.lock();
-        let read = inner.member.read(|kv| self.draft.range(kv, start, end));
+        let read = inner
+            .member
+            .read(|state| self.draft.range(state.kv(), start, end));
         drop(inner);
         Ok(read.sure().map_err(oleaph_storage::Error::from)?)
     }
@@ -995,7 +1003,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
             Finished::Writes(transaction) => transaction,
             Finished::Reads(read) => {
                 let inner = self.replica.inner.lock();
-                let confirmed = inner.member.read(|kv| kv.confirm(&read)).sure();
+                let confirmed = inner.member.read(|state| state.kv().confirm(&read)).sure();
                 drop(inner);
                 return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
             }

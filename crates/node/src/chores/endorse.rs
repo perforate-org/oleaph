@@ -114,7 +114,7 @@ pub async fn replace(
     } else {
         // A shard that follows no registry may keep one: it reads its own
         // keys, as it decided them.
-        let own = replica.read(Standby::kept).await?;
+        let own = replica.read(|state| Standby::kept(state.kv())).await?;
         if !own.records(shard) {
             return Err(Unendorsed::Unfollowing(shard));
         }

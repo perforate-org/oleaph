@@ -18,7 +18,7 @@ use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
 use oleaph_consensus::GivenUp;
-use oleaph_graph::{Answer as GraphAnswer, Change};
+use oleaph_graph::{Answer as GraphAnswer, Change, Neighboring, Neighbors};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
@@ -620,6 +620,39 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             let error = if let Reply::Indexed(indexed) = reply {
                 return Ok(indexed);
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// The neighbors `neighbors` reads in the graph of `namespace`, as the
+    /// shard that holds the vertex's partition applied it last: on a
+    /// Byzantine fault tolerant shard, as enough of its members answer
+    /// alike. Why the graph read none, as a refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] when the vertex's partition names no slot, and as
+    /// [`Direct::range`].
+    pub async fn neighbors(
+        self,
+        namespace: NamespaceId,
+        neighbors: Neighbors,
+    ) -> Result<Neighboring, Error> {
+        let start = KeySlot::new(neighbors.vgp().get())
+            .map(KeySlot::start)
+            .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))?;
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, &start)?;
+            let reply = self.call(shard, Call::LatestNeighbors(neighbors)).await?;
+            let error = if let Reply::Neighbors(found) = reply {
+                return Ok(found);
             } else {
                 misrouted(Error::of(reply))?
             };

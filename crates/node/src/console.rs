@@ -688,7 +688,7 @@ async fn register(committees: &Committees, file: &Path) -> String {
     };
     match replica.issue(command).await {
         Ok(Settled::Applied(Applied::Data(Outcome::Committed(_)))) => {
-            let version = replica.read(Registry::version).await;
+            let version = replica.read(|state| Registry::version(state.kv())).await;
             match version {
                 Ok(Ok(version)) => format!("ok: the registry is at version {version}"),
                 Ok(Err(refusal)) => format!("error: {refusal}"),
@@ -707,7 +707,10 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
     let Some(replica) = committees.get(&shard) else {
         return format!("error: no replica of {shard} here");
     };
-    match replica.read(Registry::recorded_shards).await {
+    match replica
+        .read(|state| Registry::recorded_shards(state.kv()))
+        .await
+    {
         Ok(Ok(shards)) if shards.is_empty() => "none recorded".to_owned(),
         Ok(Ok(shards)) => shards
             .iter()
@@ -758,7 +761,7 @@ async fn replacements(committees: &Committees, registry: ShardId) -> String {
         let tracks = replica.tracks();
         let committee = replica.vouchers().committee().clone();
         match keeper
-            .read(move |kv| replacing(kv, &tracks, &committee))
+            .read(move |state| replacing(state.kv(), &tracks, &committee))
             .await
         {
             Ok(Ok(found)) => lines.extend(found.into_iter().map(|line| format!("{shard} {line}"))),
@@ -1008,6 +1011,7 @@ async fn get(replica: &Replica, key: &str) -> String {
     let read = replica
         .read(|state| {
             state
+                .kv()
                 .get(key.as_bytes())
                 .map(|value| value.map(|value| one_line(&value)))
         })
