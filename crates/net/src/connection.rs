@@ -25,6 +25,7 @@ use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transport};
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
+use tokio::time::Instant;
 
 use crate::frame::{self, MAX_MESSAGE};
 use crate::steer::{Steer, Steered};
@@ -91,6 +92,16 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The server name sent in the handshake. Peers are known by key, not
 /// name, so it is the same for all.
 const SERVER_NAME: &str = "oleaph";
+
+/// How long a link that failed to post waits before it shakes hands with
+/// its peer again.
+const REDIAL: Duration = Duration::from_secs(1);
+
+/// Whether a link whose post failed `since` ago still waits before it
+/// dials again.
+fn resting(since: Option<Duration>) -> bool {
+    since.is_some_and(|since| since < REDIAL)
+}
 
 /// Opens [`QuicLink`]s from one endpoint.
 #[derive(Debug, Clone)]
@@ -187,6 +198,7 @@ impl Transport for Quic {
             peer: peer.clone(),
             connection: None,
             posting: None,
+            broke: None,
         }
     }
 }
@@ -204,6 +216,9 @@ pub struct QuicLink {
     connection: Option<quinn::Connection>,
     /// The stream it posts Raft messages on, in order, over `connection`.
     posting: Option<quinn::SendStream>,
+    /// When a post last failed on it other than by running out of time:
+    /// the peer went away, or turned the stream down.
+    broke: Option<Instant>,
 }
 
 impl QuicLink {
@@ -262,19 +277,28 @@ impl QuicLink {
     /// Writes `message` after those posted on `channel` before it, within
     /// `deadline`. One it could not write in time breaks the stream, and
     /// the connection with it: the next opens new ones, as a peer may have
-    /// gone away or come back. A link posts on one channel only.
+    /// gone away or come back. One that failed otherwise does too, but
+    /// those posted within [`REDIAL`] after it are lost, as the network
+    /// may lose them. A link posts on one channel only.
     async fn posted(
         &mut self,
         channel: Channel,
         message: &[u8],
         deadline: Duration,
     ) -> io::Result<()> {
+        // A peer that turned the last stream down, as one that does not
+        // know this node yet does, would turn the next down too: the link
+        // does not shake hands again for every message, only once a while.
+        if self.posting.is_none() && resting(self.broke.map(|broke| broke.elapsed())) {
+            return Err(io::Error::from(io::ErrorKind::NotConnected));
+        }
         let written = tokio::time::timeout(deadline, self.write_posted(channel, message)).await;
         match written {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.posting = None;
                 self.connection = None;
+                self.broke = Some(Instant::now());
                 Err(error)
             }
             Err(_) => {
@@ -388,3 +412,6 @@ impl Reach for Quic {
         Reply::decode(&reply?).map_err(io::Error::other)
     }
 }
+
+#[cfg(test)]
+mod tests;
