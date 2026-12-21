@@ -5,7 +5,7 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Answer, Assembly, Partitions, Vgp};
+use oleaph_graph::{Answer, Partitions, Vgp};
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
@@ -155,8 +155,6 @@ pub struct ShardStateOn<M> {
     shard: Shard,
     kv: KvStateOn<M>,
     graph: Partitions,
-    /// A partition part way in from its chunks.
-    incoming: Assembly,
 }
 
 /// One shard's state in memory.
@@ -171,7 +169,6 @@ impl ShardStateOn<AnyMedium> {
             shard: self.shard.clone(),
             kv: self.kv.share()?,
             graph: self.graph.clone(),
-            incoming: Assembly::default(),
         })
     }
 }
@@ -190,7 +187,6 @@ impl<M: Keys> ShardStateOn<M> {
             shard,
             kv,
             graph: Partitions::default(),
-            incoming: Assembly::default(),
         }
     }
 
@@ -317,7 +313,6 @@ impl<M: Keys> ShardStateOn<M> {
             shard: halves.right().clone(),
             kv,
             graph,
-            incoming: Assembly::default(),
         };
         Ok(Ok((halves, right)))
     }
@@ -376,7 +371,7 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// The chunks of the graph's pages alone, after `after`, as
     /// [`ShardStateOn::chunks_after`] cuts them after the keys.
-    pub fn pages_after(
+    fn pages_after(
         &self,
         mut after: Option<oleaph_graph::Mark>,
     ) -> impl Iterator<Item = (Vec<u8>, oleaph_graph::Mark)> + '_ {
@@ -662,7 +657,7 @@ impl<M: Keys> ShardStateOn<M> {
         for chunk in chunks {
             last = Some(state.take_chunk(chunk, last.as_ref()).sure()?);
         }
-        if !state.incoming.is_idle() {
+        if state.graph.is_assembling() {
             return Err(DecodeError::Truncated);
         }
         Ok(state)
@@ -679,7 +674,7 @@ impl<M: Keys> ShardStateOn<M> {
     ///
     /// The outer error when the medium fails. The inner one,
     /// [`DecodeError`], as [`KvStateOn::take_chunk`] and
-    /// [`oleaph_graph::Assembly::take`], when a key lies outside the span
+    /// [`Partitions::take_chunk`], when a key lies outside the span
     /// or the shard does not hold a partition, or keys come after pages;
     /// the chunks it put in before stay.
     pub fn take_chunk(
@@ -711,16 +706,9 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
     fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
-        let (mark, whole) = self.incoming.take(pages)?;
-        if let Some((vgp, graph)) = whole {
-            if !holds_partition(self.shard.span(), vgp) {
-                return Err(DecodeError::Invalid);
-            }
-            self.graph
-                .take(vgp, graph)
-                .map_err(|_| DecodeError::Invalid)?;
-        }
-        Ok(mark)
+        let span = self.shard.span();
+        self.graph
+            .take_chunk(pages, |vgp| holds_partition(span, vgp))
     }
 }
 

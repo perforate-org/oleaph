@@ -468,12 +468,13 @@ impl Ledger {
                 Some((_, Some(Mark::Pages(_) | _) | None)) | None => Ok(None),
             }
         })?);
-        // The graph's pages are cut afresh each time.
-        pieces.extend(
-            state
-                .pages_after(None)
-                .map(|(bytes, _)| Piece::fresh(bytes)),
-        );
+        // The graph's pages, after the last key, are cut afresh each time.
+        let end = self.recut.end().map(|key| Mark::Key(key.to_vec()));
+        for chunk in state.chunks_after(end.as_ref()) {
+            if let (bytes, Some(Mark::Pages(_))) = chunk? {
+                pieces.push(Piece::fresh(bytes));
+            }
+        }
         let snapshot = Snapshot::of(self.height, pieces);
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)

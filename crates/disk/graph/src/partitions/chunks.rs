@@ -63,6 +63,36 @@ impl Mark {
 }
 
 impl Partitions<SharedMemory> {
+    /// Puts the chunk `chunk` in, as [`Partitions::chunk_after`] cut it,
+    /// after the chunks put in before it: a partition is held once its
+    /// last page is in, opened and checked whole, if `holds` lets it be.
+    /// Hands back its mark.
+    ///
+    /// # Errors
+    ///
+    /// As [`Assembly::take`], and [`DecodeError::Invalid`] when the
+    /// partition is one `holds` refuses or is held already.
+    pub fn take_chunk(
+        &mut self,
+        chunk: &[u8],
+        holds: impl FnOnce(Vgp) -> bool,
+    ) -> Result<Mark, DecodeError> {
+        let (mark, whole) = self.incoming.take(chunk)?;
+        if let Some((vgp, graph)) = whole {
+            if !holds(vgp) {
+                return Err(DecodeError::Invalid);
+            }
+            self.take(vgp, graph).map_err(|_| DecodeError::Invalid)?;
+        }
+        Ok(mark)
+    }
+
+    /// Whether a partition is part way in from its chunks.
+    #[must_use]
+    pub const fn is_assembling(&self) -> bool {
+        !self.incoming.is_idle()
+    }
+
     /// How many chunks [`Self::chunk_after`] cuts them into.
     #[must_use]
     pub fn chunk_count(&self) -> u64 {
