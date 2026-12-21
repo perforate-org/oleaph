@@ -39,6 +39,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
+use oleaph_graph::{Leaf as GraphLeaf, Seen, Vgp};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -64,6 +65,8 @@ const RECEIPT: u8 = b'r';
 const TXN: u8 = b't';
 /// What the label of an open import starts with.
 const IMPORT: u8 = b'i';
+/// What the label of a leaf of the graph starts with.
+const GRAPH: u8 = b'g';
 /// The context of an attested root.
 const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
@@ -108,6 +111,15 @@ fn page_label(page: Page) -> Vec<u8> {
 /// The label of the transaction across shards `id` in the tree.
 fn txn_label(id: TxnId) -> Vec<u8> {
     [&[TXN][..], &id.get().to_be_bytes()].concat()
+}
+
+/// Sets the leaf of the graph `leaf` names.
+fn set_graph(batch: &mut Batch<'_>, leaf: &GraphLeaf<'_>) {
+    set(
+        batch,
+        &[&[GRAPH][..], &leaf.name()].concat(),
+        leaf.content(),
+    );
 }
 
 /// The label of import `id` in the tree.
@@ -357,6 +369,7 @@ pub(crate) struct Touched {
     txns: BTreeSet<TxnId>,
     moments: BTreeSet<Version>,
     imports: BTreeSet<ImportId>,
+    partitions: BTreeSet<Vgp>,
 }
 
 impl Touched {
@@ -386,6 +399,11 @@ impl Touched {
     pub(crate) fn import(&mut self, id: ImportId) {
         let _new = self.imports.insert(id);
     }
+
+    /// The leaves of partition `vgp` of the graph.
+    pub(crate) fn partition(&mut self, vgp: Vgp) {
+        let _new = self.partitions.insert(vgp);
+    }
 }
 
 /// Sets `label`'s leaf to the digest of `content`, or takes it out.
@@ -400,10 +418,13 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
 /// reads against the state a committee certified while it applies more.
 const RECENT: usize = 32;
 
-/// The tree a ledger keeps over its keys and receipts, as they change.
+/// The tree a ledger keeps over its keys, its graph and its receipts,
+/// as they change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateTree {
     tree: Tree,
+    /// The graph as the tree last saw it.
+    seen: Seen,
     /// The trees of the last heights, oldest first, each with what its
     /// attested root says besides.
     recent: VecDeque<(Height, Sealed, Summary)>,
@@ -419,10 +440,12 @@ impl PartialEq for StateTree {
 impl Eq for StateTree {}
 
 impl StateTree {
-    /// The tree of everything `kv`, `receipts` and `imports` hold.
-    pub(crate) fn of(kv: &KvState, receipts: &Receipts, imports: &Imports) -> Self {
+    /// The tree of everything `state`, `receipts` and `imports` hold.
+    pub(crate) fn of(state: &ShardState, receipts: &Receipts, imports: &Imports) -> Self {
+        let kv = state.kv();
         let mut tree = Tree::new();
         let mut batch = tree.batch();
+        Seen::all(state.graph(), |leaf| set_graph(&mut batch, &leaf));
         for (key, versions) in kv.all_versions().map(Sure::sure) {
             let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
@@ -445,6 +468,7 @@ impl StateTree {
         drop(batch);
         Self {
             tree,
+            seen: Seen::of(state.graph()),
             recent: VecDeque::new(),
         }
     }
@@ -522,13 +546,13 @@ impl StateTree {
         Some(Shown { witness, contents })
     }
 
-    /// Brings every leaf `touched` names up to date with `kv`, `receipts`
-    /// and `imports`, all together: a branch above many of them is hashed
-    /// once.
+    /// Brings every leaf `touched` names up to date with `state`,
+    /// `receipts` and `imports`, all together: a branch above many of them
+    /// is hashed once.
     pub(crate) fn update(
         &mut self,
         touched: Touched,
-        kv: &KvState,
+        state: &ShardState,
         (receipts, imports): (&Receipts, &Imports),
     ) {
         let Touched {
@@ -537,8 +561,15 @@ impl StateTree {
             txns,
             moments,
             imports: opened,
+            partitions,
         } = touched;
+        let kv = state.kv();
         let mut batch = self.tree.batch();
+        for vgp in partitions {
+            self.seen
+                .changes(state.graph(), vgp, |leaf| set_graph(&mut batch, &leaf));
+            self.seen.catch_up(state.graph(), vgp);
+        }
         for key in keys {
             let content = kv
                 .versions(&key)
@@ -1172,15 +1203,15 @@ mod tests {
     fn trees_of_other_states_differ() {
         let ledger = ledger();
         let receipts = Receipts::new();
-        let tree = StateTree::of(ledger.kv(), &receipts, &Imports::default());
+        let tree = StateTree::of(ledger.state(), &receipts, &Imports::default());
         assert_eq!(
             tree,
-            StateTree::of(ledger.kv(), &receipts, &Imports::default()),
+            StateTree::of(ledger.state(), &receipts, &Imports::default()),
             "the same state"
         );
         assert_ne!(
             tree,
-            StateTree::of(&KvState::default(), &receipts, &Imports::default()),
+            StateTree::of(&ShardState::default(), &receipts, &Imports::default()),
             "an empty state"
         );
     }
@@ -1238,7 +1269,7 @@ mod tests {
         // A proof whose range starts at version 2, which has no moment of
         // its own, shows none, as if no version before it had one.
         let kv = ledger.kv();
-        let tree = StateTree::of(kv, &Receipts::new(), &Imports::default());
+        let tree = StateTree::of(ledger.state(), &Receipts::new(), &Imports::default());
         let mut forged = tree.prove_keys(older.summary().clone(), kv, &Span::FULL, second);
         let label = moment_label(second);
         let range = (
@@ -1259,7 +1290,7 @@ mod tests {
         let ledger = ledger();
         let summary = ledger.prove_keys(&Span::FULL).summary().clone();
         let kv = ledger.kv();
-        let mut tree = StateTree::of(kv, &Receipts::new(), &Imports::default());
+        let mut tree = StateTree::of(ledger.state(), &Receipts::new(), &Imports::default());
         let newest = u64::try_from(RECENT).unwrap() + 1;
         for height in 1..=newest {
             tree.seal(Height::new(height), summary.clone());
@@ -1421,7 +1452,7 @@ mod tests {
         let mut one = Receipts::new();
         let _only = one.keep(id(4), later, Receipt::Forbidden);
         let root = |receipts: &Receipts| {
-            StateTree::of(kv.kv(), receipts, &Imports::default())
+            StateTree::of(&kv, receipts, &Imports::default())
                 .tree
                 .root()
         };

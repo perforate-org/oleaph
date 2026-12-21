@@ -594,6 +594,37 @@ mod tests {
     }
 
     #[test]
+    fn a_split_takes_the_leaves_of_the_partitions_it_hands_on() {
+        let shard = Shard::new(
+            NamespaceId::DEFAULT,
+            ShardId::new(7),
+            Span::new("", End::Unbounded).unwrap(),
+            Epoch::new(0),
+        );
+        let mut state = ShardState::new(shard, KvState::default());
+        let added = state.apply(
+            Version::new(1),
+            Command::Graph(oleaph_graph::Change::AddNode {
+                vgp: oleaph_graph::Vgp::new(2),
+                labels: Vec::new(),
+            }),
+        );
+        assert!(added.is_ok(), "added");
+        let mut ledger = Ledger::new(state)
+            .on(believing().with(Setting::Follow(ShardId::new(1))))
+            .listed(Arc::new(Toy));
+        let before = ledger.attested();
+        // A partition's keys sort after every other key: the right half
+        // takes it.
+        let once = registry(&["dir/split/0/m"]);
+        let Settled::Listed(1, _parted) = take(&mut ledger, &listed(&once, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
+        assert_ne!(ledger.attested(), before, "the graph went");
+        assert_eq!(ledger.attested(), ledger.afresh(), "the tree follows");
+    }
+
+    #[test]
     fn a_follower_splits_its_span_as_the_registry_records() {
         let mut ledger = holding(&["a", "g", "m", "z"], 0);
         let twice = registry(&["dir/split/0/m", "dir/split/1/g"]);

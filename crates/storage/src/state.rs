@@ -67,6 +67,10 @@ pub enum Noted<'key> {
     /// The moment this version was made at, which the state marks or
     /// forgets: see [`KvState::moment_of`].
     Moment(Version),
+    /// A partition of the graph a [`Command::Graph`] changed. The keys
+    /// do not hold the graph: the shard's state, which holds both, tells
+    /// it.
+    Partition(oleaph_graph::Vgp),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at
