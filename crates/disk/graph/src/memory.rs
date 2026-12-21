@@ -41,6 +41,20 @@ impl Default for SharedMemory {
     }
 }
 
+/// Two memories are equal when they hold the same bytes, shared or not.
+impl PartialEq for SharedMemory {
+    fn eq(&self, other: &Self) -> bool {
+        self.pages.len() == other.pages.len()
+            && self
+                .pages
+                .iter()
+                .zip(&other.pages)
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+    }
+}
+
+impl Eq for SharedMemory {}
+
 impl SharedMemory {
     /// How many pages it holds.
     #[must_use]

@@ -17,9 +17,8 @@
 //!
 //! const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 //!
-//! let mut partitions = Partitions::default();
-//! partitions.hold_new(Vgp::new(1))?;
-//! partitions.hold_new(Vgp::new(2))?;
+//! // A change holds the partitions it names, empty, if they are not yet.
+//! let mut partitions: Partitions = Partitions::default();
 //! let add = |vgp| Change::AddNode { vgp: Vgp::new(vgp), labels: Vec::new() };
 //! let (Applied::Added(alice), Applied::Added(bob)) =
 //!     (partitions.apply(&add(1))?, partitions.apply(&add(2))?)
@@ -32,11 +31,13 @@
 //! # Ok::<(), oleaph_graph::Error>(())
 //! ```
 
+mod answer;
 mod change;
 mod id;
 mod memory;
 mod partitions;
 
+pub use answer::{Answer, Failure, Refusal};
 pub use change::{Change, Ends, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
 pub use memory::{PAGE, SharedMemory};

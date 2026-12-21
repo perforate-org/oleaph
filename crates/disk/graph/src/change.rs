@@ -84,6 +84,18 @@ impl Ends {
 }
 
 impl Change {
+    /// The partitions it changes, each once, ascending.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
+        let (first, second) = match self {
+            Self::AddNode { vgp, .. } => (*vgp, None),
+            Self::AddEdge(ends) | Self::RemoveEdge(ends) => {
+                let (from, to) = (ends.from.vgp(), ends.to.vgp());
+                (from.min(to), (from != to).then(|| from.max(to)))
+            }
+        };
+        core::iter::once(first).chain(second)
+    }
+
     /// Appends the change to `out`.
     ///
     /// ```text
