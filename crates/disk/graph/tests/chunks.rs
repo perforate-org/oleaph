@@ -95,6 +95,13 @@ fn partitions_come_back_from_their_chunks() {
         "partition 3 is part way in"
     );
     assert!(!partial.is_idle(), "nor is the assembly idle");
+    assert_eq!(
+        Assembly::default()
+            .take(second)
+            .map(|(_, taken)| taken.is_some()),
+        Err(DecodeError::Invalid),
+        "a partition's second chunk without its first"
+    );
     // The second chunk's header alone, carrying no page.
     let mut bare = second.clone();
     bare.truncate(14);
