@@ -1861,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=693f5d58086e1374c998fcfc9d1f805bba43df24#693f5d58086e1374c998fcfc9d1f805bba43df24"
+source = "git+https://github.com/perforate-org/lara?rev=806ea7a90d240b5a85c6f0b5a7446debd4105383#806ea7a90d240b5a85c6f0b5a7446debd4105383"
 
 [[package]]
 name = "leb128fmt"
