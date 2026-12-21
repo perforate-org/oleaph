@@ -1,0 +1,10 @@
+{
+  "name": "oleaph-wasm-js-node",
+  "private": true,
+  "description": "An Express app the tests of oleaph-wasm call: built to tests/js-node.wasm by build.sh",
+  "type": "module",
+  "dependencies": {
+    "@oleaph/app": "file:../../../js",
+    "express": "5.3.0"
+  }
+}
