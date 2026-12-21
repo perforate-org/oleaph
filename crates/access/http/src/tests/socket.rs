@@ -27,7 +27,11 @@ pub(super) fn chat() -> AppName {
 pub(super) fn chatted(args: &[u8]) -> Interpreted {
     let (_, _, asked, body) = Incoming::try_from(args).unwrap().into_parts();
     let has = |name: &str| asked.iter().any(|(given, _)| &**given == name);
-    assert!(has(CONNECTION_ID), "each event names its connection");
+    if !has(CONNECTION_ID) {
+        // Not an event: a page.
+        let response = Response::new(200, Vec::new(), b"page".to_vec());
+        return Interpreted::Replied(Vec::try_from(&response).unwrap());
+    }
     assert!(!has("upgrade") && !has("sec-websocket-key"));
     if has("x-grip") {
         return gripped(&body);
@@ -114,11 +118,20 @@ async fn served(apps: &Arc<Echo>) -> std::net::SocketAddr {
 /// A client's connection to the server at `addr`, as [`opened`] makes
 /// it.
 async fn opened_at(addr: std::net::SocketAddr, headers: &str) -> (String, TcpStream) {
+    asked_at(
+        addr,
+        &format!(
+            "GET /games/chat/room HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
+             sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n{headers}\r\n"
+        ),
+    )
+    .await
+}
+
+/// A client's connection to the server at `addr` that sent `request`:
+/// the head of the server's answer, and the stream after it.
+async fn asked_at(addr: std::net::SocketAddr, request: &str) -> (String, TcpStream) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!(
-        "GET /games/chat/room HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
-         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n{headers}\r\n"
-    );
     stream.write_all(request.as_bytes()).await.unwrap();
     // Up to the end of the head, a byte at a time: what follows is the
     // socket's.
@@ -200,6 +213,32 @@ async fn a_websocket_carries_each_message_to_the_handler_and_its_answer_back() {
             b"TEXT 3\r\nbye\r\n"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_request_that_does_not_ask_for_all_of_an_upgrade_is_asked_as_it_is() {
+    let apps = Arc::new(Echo::default());
+    let addr = served(&apps).await;
+    let whole = [
+        "GET",
+        "upgrade: websocket\r\n",
+        "connection: Upgrade\r\n",
+        "sec-websocket-version: 13\r\n",
+    ];
+    for lacking in 0..whole.len() {
+        let mut parts = whole;
+        parts[lacking] = if lacking == 0 { "PUT" } else { "" };
+        let [method, upgrade, connection, version] = parts;
+        let request = format!(
+            "{method} /games/chat/room HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n{upgrade}{connection}\
+             sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n{version}\r\n"
+        );
+        let (head, _stream) = asked_at(addr, &request).await;
+        assert!(
+            head.starts_with("HTTP/1.1 200"),
+            "without {lacking}: {head}"
+        );
+    }
 }
 
 #[tokio::test]
