@@ -236,9 +236,16 @@ mod tests {
 
     use oleaph_shard::NamespaceId;
 
-    use super::{Channel, Channels, Heard, MOST_WAITING};
+    use super::{Channel, Channels, Ears, Heard, MOST_WAITING};
     use crate::asked::Visit;
     use crate::socket::events::Event;
+
+    /// What `ears` hear next, which must come within ten seconds.
+    async fn heard(ears: &mut Ears) -> Heard {
+        tokio::time::timeout(std::time::Duration::from_secs(10), ears.hear())
+            .await
+            .expect("nothing heard in time")
+    }
 
     fn room(name: &str) -> Channel {
         in_room(NamespaceId::new(1), name)
@@ -258,7 +265,7 @@ mod tests {
         ears.listen(room("a"));
         channels.publish(&room("b"), &said);
         channels.publish(&room("a"), &said);
-        assert_eq!(ears.hear().await, Heard::Message(Arc::clone(&said)));
+        assert_eq!(heard(&mut ears).await, Heard::Message(Arc::clone(&said)));
         let other = in_room(NamespaceId::new(2), "a");
         assert_ne!(other, room("a"), "another namespace's app");
         ears.leave(&room("a"));
@@ -301,7 +308,10 @@ mod tests {
         for _ in 0..(MOST_WAITING >> 20) {
             channels.publish(&room("a"), &mebibyte);
         }
-        assert_eq!(ears.hear().await, Heard::Message(Arc::clone(&mebibyte)));
+        assert_eq!(
+            heard(&mut ears).await,
+            Heard::Message(Arc::clone(&mebibyte))
+        );
         channels.publish(&room("a"), &mebibyte);
         assert!(
             !channels.listening.lock().is_empty(),
@@ -310,8 +320,11 @@ mod tests {
         channels.publish(&room("a"), &mebibyte);
         assert!(channels.listening.lock().is_empty(), "cut off");
         for _ in 0..(MOST_WAITING >> 20) {
-            assert_eq!(ears.hear().await, Heard::Message(Arc::clone(&mebibyte)));
+            assert_eq!(
+                heard(&mut ears).await,
+                Heard::Message(Arc::clone(&mebibyte))
+            );
         }
-        assert_eq!(ears.hear().await, Heard::Cut);
+        assert_eq!(heard(&mut ears).await, Heard::Cut);
     }
 }

@@ -974,7 +974,9 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Buckets, Duration, Inside, Tidying, Web, local, origin, seen, stays};
+    use super::{
+        Buckets, Duration, Inside, Plane, Spread, Tidying, Web, local, mpsc, origin, seen, stays,
+    };
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
@@ -989,6 +991,34 @@ mod tests {
         assert!(!stays(&here, Some(&peer(1, 7002))), "moved");
         assert!(!stays(&here, Some(&peer(2, 7001))), "another key");
         assert!(!stays(&here, None), "no longer aimed at");
+    }
+
+    #[tokio::test]
+    async fn what_apps_publish_spreads_to_each_node_aimed_at() {
+        let secret = oleaph_crypto::NodeSecret::from_seed([3; 32]);
+        let endpoint = oleaph_net::Endpoint::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            &secret,
+            std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let spread = Spread::new(Plane::Apps, endpoint.transport());
+        let (sender, mut receiver) = mpsc::channel(1);
+        let peer = oleaph_consensus::Peer::new(
+            SocketAddr::from(([127, 0, 0, 1], 7001)),
+            secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+        );
+        let _queued = spread
+            .queues
+            .lock()
+            .unwrap()
+            .insert(NodeId::new(2), (peer, sender));
+        oleaph_http::Relay::relay(&spread, b"room", b"hi");
+        let (channel, message) = receiver.try_recv().unwrap();
+        assert_eq!((&*channel, &*message), (&b"room"[..], &b"hi"[..]));
+        oleaph_resp::Relay::relay(&spread, b"news", b"yo");
+        let (channel, _) = receiver.try_recv().unwrap();
+        assert_eq!(&*channel, b"news", "Redis clients' too");
     }
 
     #[test]

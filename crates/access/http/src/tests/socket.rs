@@ -146,8 +146,11 @@ async fn asked_at(addr: std::net::SocketAddr, request: &str) -> (String, TcpStre
     (String::from_utf8(head).unwrap(), stream)
 }
 
+/// The next message on `socket`, which must be text and come within ten
+/// seconds.
 async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
-    match socket.next().await.unwrap().unwrap() {
+    let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next());
+    match next.await.expect("no message in time").unwrap().unwrap() {
         Message::Text(text) => text.as_str().to_owned(),
         other @ (Message::Binary(_)
         | Message::Ping(_)
@@ -180,6 +183,9 @@ async fn a_websocket_carries_each_message_to_the_handler_and_its_answer_back() {
         (frame.code, frame.reason.as_str()),
         (CloseCode::Normal, "bye")
     );
+    // Once the handler closed it, it is asked nothing more, not even about
+    // the close the client answers with.
+    while socket.next().await.is_some() {}
     let bodies: Vec<_> = apps
         .calls
         .lock()
