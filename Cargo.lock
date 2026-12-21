@@ -2377,6 +2377,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-objects",
  "oleaph-shard",
  "oleaph-storage",
  "serde_json",

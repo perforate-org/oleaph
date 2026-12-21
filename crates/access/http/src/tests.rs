@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Answered, Error, Hit, Quality, Search};
+use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
+use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -14,6 +16,71 @@ use super::{Apps, MOST_AHEAD, MOST_BODY, Signer, serve};
 #[derive(Debug, Default)]
 struct Echo {
     calls: Mutex<Vec<(NamespaceId, Call)>>,
+    objects: Kept,
+}
+
+/// Keys in memory, as a namespace holds them, reached by `app`'s calls
+/// or from outside the apps.
+#[derive(Debug, Default, Clone)]
+struct Kept {
+    keys: Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>,
+    app: Option<AppName>,
+}
+
+impl Kept {
+    /// The same keys, as `app`'s calls reach them.
+    fn of_app(&self, app: &str) -> Self {
+        Self {
+            keys: Arc::clone(&self.keys),
+            app: Some(app.parse().unwrap()),
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Store for Kept {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        Ok(self.held().get(key).cloned())
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        Ok(self
+            .held()
+            .range(start.to_vec()..end.to_vec())
+            .take(most)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        let mut held = self.held();
+        let present = when == When::Absent && held.contains_key(&key);
+        if !present {
+            let _before = held.insert(key, value);
+        }
+        drop(held);
+        Ok(if present { Put::Present } else { Put::Stored })
+    }
+
+    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
+        let _before = self.held().remove(&key);
+        Ok(())
+    }
+
+    async fn hold(&self, _key: &[u8], _chunk: &Chunk) -> Result<(), Failed> {
+        Err(Failed::new("bodies here lie in their entries"))
+    }
+
+    async fn chunk(&self, _key: &[u8], _name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        Ok(None)
+    }
+
+    fn app(&self) -> Option<&AppName> {
+        self.app.as_ref()
+    }
 }
 
 /// The app of `games` with an HTTP handler: `site`, whose handler
@@ -27,6 +94,12 @@ fn site() -> AppName {
 const NOW: u64 = 1_800_000_000_000;
 
 impl Apps for Echo {
+    type Objects<'apps> = Kept;
+
+    fn objects(&self, _namespace: NamespaceId) -> Kept {
+        self.objects.clone()
+    }
+
     fn now(&self) -> std::time::SystemTime {
         std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_millis(NOW))
@@ -516,3 +589,5 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
         "{refused}"
     );
 }
+
+mod objects;

@@ -146,6 +146,11 @@ impl Signing {
         Ok(Some(Self { sender, delivery }))
     }
 
+    /// Who signed the request.
+    pub(crate) const fn sender(&self) -> &Principal {
+        &self.sender
+    }
+
     /// `call` as the signer makes it: by the signer, and, when it is an
     /// update, delivered once, until the request expires.
     pub(crate) fn sign(self, call: Call, method: &Method) -> Call {

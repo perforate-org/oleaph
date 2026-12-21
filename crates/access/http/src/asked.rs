@@ -310,7 +310,7 @@ fn fields(query: &str) -> Result<Fields, Unasked> {
 }
 
 /// `escaped` percent-decoded, as UTF-8.
-fn text(escaped: &str) -> Option<String> {
+pub(crate) fn text(escaped: &str) -> Option<String> {
     String::from_utf8(unescaped(escaped)?).ok()
 }
 
