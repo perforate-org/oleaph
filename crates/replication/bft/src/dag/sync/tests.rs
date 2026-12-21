@@ -562,6 +562,18 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
 }
 
 #[test]
+fn a_member_hears_how_far_each_other_holds_its_own_blocks() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    let mut reach = Reach::default();
+    assert_eq!(reach.said().count(), 0);
+    let held = table.cores[1].holds();
+    let _sent = reach.told(&table.cores[0], node(1), &held);
+    let said: Vec<(NodeId, Round)> = reach.said().collect();
+    assert_eq!(said, [(node(1), table.cores[1].round())]);
+}
+
+#[test]
 fn what_a_member_missed_comes_a_burst_at_a_time() {
     let mut table = Table::new();
     table.run(&[0, 1, 2], 40);

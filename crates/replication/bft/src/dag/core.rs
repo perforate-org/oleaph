@@ -562,6 +562,8 @@ pub struct Core {
     first: BTreeMap<(Round, NodeId), BlockId>,
     /// Its own last block.
     own: BlockId,
+    /// The round of its last block that a commit took in.
+    taken: Round,
     /// The rounds up to this one have waited for their leaders long
     /// enough.
     expired: Round,
@@ -621,6 +623,7 @@ impl Core {
         let drain = Drain::new(members, config.tolerance());
         Self {
             own: BlockId::genesis(domain, config.epoch, config.node),
+            taken: Round::FIRST,
             dag: Dag::founded(first)
                 .within(config.quota)
                 .reaching(config.depth),
@@ -702,7 +705,7 @@ impl Core {
         }
         let held = core.blocks.keys().copied();
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
-        core.drain.committed(&done);
+        core.drain.settled(&done);
         core
     }
 
@@ -779,16 +782,33 @@ impl Core {
         abreast.is_some_and(|round| round.get() >= own)
     }
 
-    /// Whether it keeps up with the rounds the others make: it is
-    /// behind while as many members as include one honest one sent
-    /// blocks 32 rounds (`LAGGING`) or more past those its DAG takes in
-    /// ([`Dag::reach`]), which wait.
+    /// Whether it keeps up with the rounds the others make, when each
+    /// of `said` is a member and the round to which it said it holds
+    /// its own blocks. It is behind while its last block is 32 rounds
+    /// (`LAGGING`) or more past the last of its blocks a commit took in,
+    /// and while as many members as include one honest one are that far
+    /// past the rounds its DAG takes in ([`Dag::reach`]), by the blocks
+    /// of theirs that wait or by what they said.
+    ///
+    /// A member far behind is shown the earliest of the blocks it lacks
+    /// and not the new ones, and what the others say comes after them:
+    /// it may take itself to be abreast while what it hears is old. The
+    /// commands its blocks carry then would commit late or never: only
+    /// once the others take its blocks in is it abreast.
     #[must_use]
-    pub fn standing(&self) -> Standing {
+    pub fn standing(&self, said: impl IntoIterator<Item = (NodeId, Round)>) -> Standing {
         let far = Round::new(self.dag.reach().get().saturating_add(LAGGING));
-        // A faulty member may send a block of any round: it takes as
-        // many as one honest member does to say the others are that far.
-        if self.waiting.authors_from(far) >= self.config.tolerance().one_honest() {
+        let mut ahead = self.waiting.authors_from(far);
+        ahead.extend(
+            said.into_iter()
+                .filter(|(_, round)| round.ge(&far))
+                .map(|(member, _)| member),
+        );
+        let untaken = self.round().get() > self.taken.get().saturating_add(LAGGING);
+        // A faulty member may send a block of any round, or say it holds
+        // one: it takes as many as one honest member does to say the
+        // others are that far.
+        if untaken || ahead.len() >= self.config.tolerance().one_honest() {
             Standing::Behind
         } else {
             Standing::Abreast
@@ -799,6 +819,13 @@ impl Core {
     #[must_use]
     pub fn round(&self) -> Round {
         self.dag.get(self.own).map_or(Round::FIRST, Header::round)
+    }
+
+    /// Whether this member took the block `id` in, or keeps it until
+    /// it can: either way it checked the block already.
+    #[must_use]
+    pub fn knows(&self, id: BlockId) -> bool {
+        self.blocks.contains_key(&id) || self.waiting.contains(id)
     }
 
     /// The block `id` as it came, if this member took it in.
@@ -1112,7 +1139,7 @@ impl Core {
         // One committed before the state it started again from comes
         // after: its commands wait for no leader block.
         if self.ledger.holds(id) {
-            self.drain.committed(&[id]);
+            self.drain.settled(&[id]);
         }
         let _none = self.blocks.insert(id, block);
     }
@@ -1401,7 +1428,15 @@ impl Core {
         step.decided.extend(fresh);
         let committed = self.ledger.commit(&self.dag, &self.blocks, fresh);
         for subdag in &committed {
-            self.drain.committed(subdag.blocks());
+            self.drain.settled(subdag.blocks());
+            let own = subdag
+                .blocks()
+                .iter()
+                .filter_map(|id| self.dag.get(*id))
+                .filter(|header| header.author() == self.config.node)
+                .map(Header::round)
+                .max();
+            self.taken = self.taken.max(own.unwrap_or(Round::FIRST));
         }
         self.owed.extend(committed.iter().cloned());
         step.committed.extend(committed);
@@ -1516,6 +1551,7 @@ impl Core {
         };
         let old = self.dag.forget(from, self.own);
         self.ledger.forget(&old);
+        self.drain.settled(&old);
         self.witnesses.forget(&old.iter().copied().collect());
         for id in &old {
             let named = self

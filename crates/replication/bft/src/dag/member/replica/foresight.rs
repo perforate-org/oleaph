@@ -8,11 +8,13 @@
 //! already ([`oleaph_crypto`] remembers the good ones lately checked):
 //! what the member decides is the same, only sooner.
 
+use std::collections::BTreeSet;
+
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
 
 use crate::committee::Vouchers;
-use crate::dag::{Member, Message};
+use crate::dag::{BlockId, Member, Message};
 use crate::order::Order;
 use crate::vertex::Block;
 use crate::view::Time;
@@ -41,12 +43,43 @@ impl Foresight {
         matches!(message, Message::Blocks(_) | Message::Parcel(_))
     }
 
+    /// The names of the blocks `messages` carry.
+    pub(super) fn named<'m>(messages: impl IntoIterator<Item = &'m Message>) -> BTreeSet<BlockId> {
+        let blocks = messages.into_iter().filter_map(|message| match message {
+            Message::Blocks(blocks) => Some(blocks),
+            Message::Parcel(_)
+            | Message::Want(_)
+            | Message::Round(..)
+            | Message::All(_)
+            | Message::Holds(_)
+            | Message::Need(_)
+            | Message::State(_)
+            | Message::Part(..)
+            | Message::Manifest(..)
+            | Message::Chunk(..)
+            | Message::Sits(_)
+            | Message::Succeeded(_)
+            | Message::Awaits => None,
+        });
+        blocks.flatten().map(|block| block.header().id()).collect()
+    }
+
     /// Checks the signatures `message` carries: of its blocks, and of
-    /// the ingresses they or it carry. A parcel's ingresses are checked
-    /// as of `now`. It counts the good ones.
-    pub(super) fn message(&self, message: &Message, now: Time) -> usize {
+    /// the ingresses they or it carry, but for the blocks in `checked`,
+    /// to which it adds those it checks. A parcel's ingresses are
+    /// checked as of `now`. It counts the good ones.
+    pub(super) fn message(
+        &self,
+        message: &Message,
+        now: Time,
+        checked: &mut BTreeSet<BlockId>,
+    ) -> usize {
         if let Message::Blocks(blocks) = message {
-            blocks.iter().map(|block| self.block(block)).sum()
+            blocks
+                .iter()
+                .filter(|block| checked.insert(block.header().id()))
+                .map(|block| self.block(block))
+                .sum()
         } else if let Message::Parcel(parcel) = message {
             self.order(parcel.as_bytes(), now)
         } else {

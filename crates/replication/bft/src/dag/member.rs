@@ -38,8 +38,8 @@ use oleaph_wal::Options;
 
 use super::sync::{Namer, Transfer};
 use super::{
-    Applied, Attested, Base, Block, Certificate, Command, Config, Core, Event, Handover, Journal,
-    Message, Parcel, Reach, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
+    Applied, Attested, Base, Block, BlockId, Certificate, Command, Config, Core, Event, Handover,
+    Journal, Message, Parcel, Reach, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
 use crate::checkpoint::{Height, Milestone, Part, Succession};
@@ -330,6 +330,12 @@ impl Member {
         read(self.ledger.kv())
     }
 
+    /// Whether it checked the block `id` already ([`Core::knows`]).
+    #[must_use]
+    pub fn knows(&self, id: BlockId) -> bool {
+        self.core.knows(id)
+    }
+
     /// Who decides its epoch: the committee, in the epoch's domain.
     #[must_use]
     pub const fn vouchers(&self) -> &Vouchers {
@@ -458,13 +464,14 @@ impl Member {
 
     /// Whether it keeps up with the rounds the others make: not while
     /// it awaits a state, nor while it takes in blocks of rounds long
-    /// past ([`Core::standing`]).
+    /// past, by the blocks it was sent and what the others said they
+    /// hold ([`Core::standing`]).
     #[must_use]
     pub fn standing(&self) -> Standing {
         if self.awaits() {
             Standing::Behind
         } else {
-            self.core.standing()
+            self.core.standing(self.reach.said())
         }
     }
 

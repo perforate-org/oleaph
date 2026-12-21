@@ -492,6 +492,14 @@ impl Reach {
         }
     }
 
+    /// Each peer, and the round to which it holds its own blocks, as
+    /// far as it said so or sent them.
+    pub fn said(&self) -> impl Iterator<Item = (NodeId, Round)> + '_ {
+        self.peers
+            .iter()
+            .filter_map(|(peer, held)| held.get(peer).map(|round| (*peer, *round)))
+    }
+
     /// What `core`'s member answers `peer`, which sent it `asked`: what
     /// it missed, to one that says how far it holds blocks
     /// ([`Reach::told`]), and else the blocks asked for ([`answer`]).
