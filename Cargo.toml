@@ -7,7 +7,6 @@ members = [
     "crates/consensus",
     "crates/crypto",
     "crates/disk/*",
-    "crates/graph",
     "crates/procedures/*",
     "crates/meta",
     "crates/metrics",
@@ -59,7 +58,7 @@ oleaph-objects = { path = "crates/access/objects" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-pages = { path = "crates/disk/pages" }
-oleaph-graph = { path = "crates/graph" }
+oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-infer = { path = "crates/search/infer" }
 oleaph-judge = { path = "crates/search/judge" }
@@ -78,7 +77,7 @@ glev-judge = { git = "https://github.com/perforate-org/glev", rev = "5b830552e2f
 concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 # sextant's distance kernels, the same on every target.
-# One virtual graph partition of a shard is one lara-graph (crates/graph).
+# One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "693f5d58086e1374c998fcfc9d1f805bba43df24", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 unicode-normalization = "0.1"
