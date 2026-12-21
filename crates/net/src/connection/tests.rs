@@ -5,7 +5,7 @@ use std::time::Duration;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
 
-use super::{Channel, REDIAL};
+use super::{Channel, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
 
@@ -68,4 +68,13 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     );
     drop(server);
     store.shutdown().unwrap();
+}
+
+#[test]
+fn a_link_waits_until_a_whole_redial_passed() {
+    assert!(!resting(None), "nothing failed");
+    assert!(resting(Some(Duration::ZERO)), "it just failed");
+    let almost = REDIAL.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert!(resting(Some(almost)), "not quite a while later");
+    assert!(!resting(Some(REDIAL)), "a while later");
 }

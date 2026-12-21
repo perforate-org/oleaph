@@ -97,6 +97,12 @@ const SERVER_NAME: &str = "oleaph";
 /// its peer again.
 const REDIAL: Duration = Duration::from_secs(1);
 
+/// Whether a link whose post failed `since` ago still waits before it
+/// dials again.
+fn resting(since: Option<Duration>) -> bool {
+    since.is_some_and(|since| since < REDIAL)
+}
+
 /// Opens [`QuicLink`]s from one endpoint.
 #[derive(Debug, Clone)]
 pub struct Quic {
@@ -283,7 +289,7 @@ impl QuicLink {
         // A peer that turned the last stream down, as one that does not
         // know this node yet does, would turn the next down too: the link
         // does not shake hands again for every message, only once a while.
-        if self.posting.is_none() && self.broke.is_some_and(|broke| broke.elapsed() < REDIAL) {
+        if self.posting.is_none() && resting(self.broke.map(|broke| broke.elapsed())) {
             return Err(io::Error::from(io::ErrorKind::NotConnected));
         }
         let written = tokio::time::timeout(deadline, self.write_posted(channel, message)).await;
