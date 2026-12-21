@@ -2687,7 +2687,9 @@ dependencies = [
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
+ "lara-graph",
  "oleaph-codec",
+ "oleaph-graph",
  "oleaph-storage",
  "proptest",
  "thiserror",
@@ -2722,8 +2724,10 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "criterion",
+ "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-graph",
  "oleaph-itf",
  "oleaph-pages",
  "oleaph-tree",

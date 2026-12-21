@@ -332,6 +332,9 @@ impl<M: Keys> KvStateOn<M> {
                 self.procedures.install(install);
                 WriteBatch::new()
             }
+            // The shard's graph applies it; the keys only move to its
+            // version.
+            Command::Graph(_) => WriteBatch::new(),
         };
         self.write(version, writes, noted)
     }
