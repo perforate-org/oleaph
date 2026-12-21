@@ -67,6 +67,10 @@ pub enum NodeError {
     /// No node told the client where the shards are.
     #[error("no node answered")]
     Unreached,
+    /// A node that waits to be added names no peer to trust, holds no
+    /// shard yet and keeps no BFT shard: no leader could ever add it.
+    #[error("a node that joins needs --peer, --found or --restore")]
+    Unpeered,
     /// The cluster has no namespace of that name.
     #[error("there is no namespace {0}")]
     NoNamespace(oleaph_meta::NamespaceName),
@@ -831,6 +835,13 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         oleaph_raft::Settings::default().awaiting(settings.waiting()),
         endpoint.transport(),
     )?;
+    // A node that waits to be added trusts only its peers until then: with
+    // none, no charter and nothing kept, it would turn every leader down.
+    let alone = settings.peers().is_empty() && settings.charters().is_empty();
+    if matches!(settings.start(), Start::Wait) && alone && store.replicas().is_empty() {
+        store.shutdown()?;
+        return Err(NodeError::Unpeered);
+    }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;

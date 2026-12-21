@@ -528,7 +528,11 @@ fn operator_flushes_keys(console: &mut Console) {
 #[test]
 fn a_node_that_holds_no_shard_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let mut console = Console::start(&["--id", "2", "--listen", "127.0.0.1:0"], dir.path());
+    // A peer to trust, which does not run: the node waits to be added.
+    let founder = tempfile::tempdir().unwrap();
+    let peer = format!("1=127.0.0.1:9,{}", key_of(founder.path()));
+    let args = ["--id", "2", "--listen", "127.0.0.1:0", "--peer", &peer];
+    let mut console = Console::start(&args, dir.path());
     for line in ["get k", "put k v", "del k", "split k"] {
         assert_eq!(
             console.ask(line, 1),
@@ -542,6 +546,20 @@ fn a_node_that_holds_no_shard_says_so() {
         "no registry to read"
     );
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_that_joins_with_no_peer_to_trust_will_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(OLEAPH)
+        .args(["run", "--id", "2", "--listen", "127.0.0.1:0", "--dir"])
+        .arg(dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "fails");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("needs --peer"), "explains: {stderr}");
 }
 
 /// The key `oleaph key` prints for `dir`.
