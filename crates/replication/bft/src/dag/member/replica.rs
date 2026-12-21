@@ -27,7 +27,7 @@ use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Division, Domain, Endorsement, Signatures, Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Round, Wait};
+use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
@@ -340,6 +340,14 @@ impl<H: Host> Replica<H> {
                 self.host.send(to, &message);
             }
         }
+    }
+
+    /// Whether the replica keeps up with the rounds the others make
+    /// ([`Member::standing`]): one behind holds what it is given until it
+    /// catches up, so a client gives it to another.
+    #[must_use]
+    pub fn standing(&self) -> Standing {
+        self.inner.lock().member.standing()
     }
 
     /// The epoch the replica follows.

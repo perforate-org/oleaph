@@ -23,7 +23,7 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Member, Message, Round};
+use oleaph_bft::dag::{Host, Member, Message, Round, Standing};
 use oleaph_bft::{Pace, Parted};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -334,6 +334,12 @@ impl Replicas {
         let Some(replica) = self.get(shard) else {
             return Err(call);
         };
+        // A member that is behind would hold a write until it catches
+        // up, and does not know yet what became of one: it answers as
+        // one without a replica would, and the client asks another.
+        if replica.standing() == Standing::Behind {
+            return Ok(Reply::NoReplica);
+        }
         let Call::Watch {
             within,
             ref ingresses,

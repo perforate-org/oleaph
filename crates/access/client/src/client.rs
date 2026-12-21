@@ -1067,7 +1067,13 @@ impl<R: Reach, T: Time> Client<R, T> {
         request: Request,
         slots: Vec<usize>,
     ) -> (NodeId, Vec<usize>, Result<Reply, Missed>) {
-        let answer = self.ask_once(id, peer, &request).await;
+        // A member that holds no replica of the shard, or is behind and
+        // answers as one, is asked again no sooner than one that did not
+        // answer: the write goes to another meanwhile.
+        let answer = match self.ask_once(id, peer, &request).await {
+            Ok(Reply::NoReplica) => Err(Missed::Unanswered),
+            answer => answer,
+        };
         match &answer {
             Ok(_) => self.absent.answered(id),
             Err(_) => self.absent.missed(id, self.time.now()),

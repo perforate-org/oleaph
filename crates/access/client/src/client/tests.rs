@@ -1200,6 +1200,34 @@ fn a_write_handed_in_unanswered_is_asked_after() {
     assert!(watched, "watched, not asked");
 }
 
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
+    let client = signing(&[
+        (1, Node::says(Reply::NoReplica)),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    let applied = agreed(&client, write());
+    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(handed, [1, 3, 2], "the next at once, one more later");
+    let rounds = u32::try_from(super::HAND_AGAIN).unwrap();
+    assert_eq!(
+        *client.time.pauses.lock(),
+        rounds,
+        "a round saved: the one it was handed to first did not count"
+    );
+}
+
 /// A proof of what the fixture's ledger of [`ledger`] holds at `a`.
 #[cfg(feature = "bft")]
 fn proof() -> Vec<u8> {

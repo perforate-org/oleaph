@@ -48,6 +48,14 @@ impl Waiting {
         Some(removed)
     }
 
+    /// How many members made blocks that wait of round `from` or later.
+    pub(super) fn authors_from(&self, from: Round) -> usize {
+        let made = self.by_round.range((from, BlockId::new([0; 32]))..);
+        let authors =
+            made.filter_map(|(_, id)| self.by_id.get(id).map(|(_, header)| header.author()));
+        authors.collect::<BTreeSet<_>>().len()
+    }
+
     /// The headers of those that wait.
     pub(super) fn headers(&self) -> impl Iterator<Item = &Header> {
         self.by_id.values().map(|(_, header)| header)
