@@ -13,11 +13,13 @@ categories.workspace = true
 [dependencies]
 lara-graph.workspace = true
 oleaph-codec.workspace = true
+oleaph-pages.workspace = true
 thiserror.workspace = true
 vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true
 
 [features]
 # Verification builds only (verus/check.sh): lara-graph compiles under
