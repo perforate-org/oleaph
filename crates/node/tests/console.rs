@@ -739,10 +739,12 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
         ));
     }
     // Six keys of about 120 bytes: the node splits at the middle, d, on its
-    // next check, and the halves are under the ceiling.
+    // next check, and the halves are under the ceiling. A check comes every
+    // ten seconds, so a few rounds are a minute: a node that never splits
+    // fails here instead of running out the test's clock.
     let mut shards = String::new();
     assert!(
-        console.rounds_until("check", |console| {
+        console.rounds_within("check", 6, |console| {
             shards = console.ask("shards", 1);
             shards.starts_with("s1 [, d) at e1 in ns0")
         }),
