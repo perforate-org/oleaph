@@ -2375,7 +2375,6 @@ dependencies = [
  "oleaph-codec",
  "proptest",
  "thiserror",
- "verus_builtin_macros",
  "vstd",
 ]
 

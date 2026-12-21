@@ -14,7 +14,6 @@ categories.workspace = true
 lara-graph.workspace = true
 oleaph-codec.workspace = true
 thiserror.workspace = true
-verus_builtin_macros.workspace = true
 vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
