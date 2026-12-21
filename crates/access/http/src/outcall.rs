@@ -219,7 +219,7 @@ fn request(id: OutcallId, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Byt
 }
 
 /// The method `method` names, if this sender knows it.
-const fn verb(method: Method) -> Option<Verb> {
+fn verb(method: Method) -> Option<Verb> {
     Some(match method {
         Method::Get => Verb::GET,
         Method::Head => Verb::HEAD,
@@ -227,6 +227,7 @@ const fn verb(method: Method) -> Option<Verb> {
         Method::Put => Verb::PUT,
         Method::Patch => Verb::PATCH,
         Method::Delete => Verb::DELETE,
+        Method::Query => Verb::from_bytes(b"QUERY").ok()?,
         _ => return None,
     })
 }

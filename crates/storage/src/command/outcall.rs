@@ -43,16 +43,20 @@ pub enum Method {
     Patch,
     /// `DELETE`.
     Delete,
+    /// `QUERY`: a request that only reads, like `GET`, but carries what it
+    /// asks in its body (the IETF's HTTP QUERY method).
+    Query,
 }
 
 impl Method {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Get,
         Self::Head,
         Self::Post,
         Self::Put,
         Self::Patch,
         Self::Delete,
+        Self::Query,
     ];
 
     /// Its name in a request line.
@@ -64,6 +68,7 @@ impl Method {
             Self::Put => "PUT",
             Self::Patch => "PATCH",
             Self::Delete => "DELETE",
+            Self::Query => "QUERY",
         }
     }
 
@@ -76,6 +81,7 @@ impl Method {
             Self::Put => 3,
             Self::Patch => 4,
             Self::Delete => 5,
+            Self::Query => 6,
         }
     }
 

@@ -192,6 +192,11 @@ fn each_method_goes_as_its_own_verb() {
         ]
         .map(Some)
     );
+    assert_eq!(
+        verb(Method::Query).as_ref().map(Verb::as_str),
+        Some("QUERY"),
+        "a method of its own"
+    );
 }
 
 #[test]

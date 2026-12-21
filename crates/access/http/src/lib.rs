@@ -29,8 +29,9 @@
 //! headers but those of the connection, and its body. The header
 //! [`MOUNTED`], `x-forwarded-prefix: /<namespace>/<app>`, tells it where
 //! it is mounted, so that a page it serves can link there; the node sets
-//! it in place of any the client sent. `GET` and `HEAD` are queries;
-//! `POST`, `PUT`, `PATCH` and `DELETE` are updates; another method
+//! it in place of any the client sent. `GET`, `HEAD` and `QUERY` (a
+//! read that carries what it asks in its body) are queries; `POST`,
+//! `PUT`, `PATCH` and `DELETE` are updates; another method
 //! answers `405`. A handler that traps, or gives no whole
 //! response, answers `500` and says why.
 //!
