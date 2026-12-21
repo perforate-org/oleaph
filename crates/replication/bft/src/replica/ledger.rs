@@ -553,6 +553,13 @@ impl Ledger {
         StateTree::of(&self.state, &self.receipts, &Imports::default()).attested(&self.summary())
     }
 
+    /// As [`Ledger::afresh`], as if the shard held no graph.
+    #[cfg(test)]
+    pub(crate) fn afresh_without_graph(&self) -> Digest {
+        let bare = ShardState::new(self.state.shard().clone(), self.state.kv().clone());
+        StateTree::of(&bare, &self.receipts, &self.imports).attested(&self.summary())
+    }
+
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
     #[cfg(test)]
     pub(crate) fn encoded(&self) -> Vec<u8> {
@@ -1179,6 +1186,11 @@ mod tests {
             let root = ledger.attested();
             assert!(!roots.contains(&root), "a new root");
             assert_eq!(root, ledger.afresh(), "as a fresh tree");
+            assert_ne!(
+                root,
+                ledger.afresh_without_graph(),
+                "the graph is in the root"
+            );
             roots.push(root);
         }
     }
