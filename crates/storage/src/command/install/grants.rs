@@ -103,6 +103,11 @@ impl Grants {
         })
     }
 
+    /// The prefixes of the keys it opens, in order.
+    pub(crate) fn prefixes(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().map(|grant| grant.prefix.as_slice())
+    }
+
     /// Appends `count u32 | (tag u8 | prefix)*`, each prefix length
     /// prefixed.
     ///

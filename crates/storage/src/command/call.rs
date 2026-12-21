@@ -247,6 +247,21 @@ impl Call {
         self
     }
 
+    /// The call of an app's HTTP handler, which also touches the keys
+    /// that begin with one of `prefixes`, which its app's grants open: a
+    /// request names no keys, so the shard opens what the namespace
+    /// granted the app as it runs the call, as a binding of a platform's
+    /// storage to a function does.
+    #[must_use]
+    pub(crate) fn opened(self, prefixes: Vec<Vec<u8>>) -> Self {
+        self.with_shared(prefixes)
+    }
+
+    /// Whether it calls an app's HTTP handler.
+    pub(crate) const fn is_web(&self) -> bool {
+        matches!(self.callee, Callee::Web)
+    }
+
     /// The call of an app made by `caller`, as the node that took it in
     /// names them: a call by digest is made by no one, and is as it was.
     #[must_use]
