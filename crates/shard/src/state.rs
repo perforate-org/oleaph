@@ -5,7 +5,7 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Answer, Partitions, Vgp};
+use oleaph_graph::{Answer, Partitions, StoredError, Vgp};
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
@@ -81,6 +81,9 @@ pub enum Unheld {
     /// Their checkpoint's meta does not decode.
     #[error(transparent)]
     Damaged(#[from] DecodeError),
+    /// The graph kept beside them was not checkpointed.
+    #[error(transparent)]
+    Graph(#[from] StoredError),
 }
 
 /// Where cutting a state into chunks got to, to cut the chunks after it:
@@ -465,7 +468,9 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Start::Held(self.hold()?));
         };
         meta.extend_from_slice(&head);
-        let freezing = checkpoints.freeze(meta)?.ok_or(PagesError::Stale)?;
+        let freezing = checkpoints
+            .freeze(meta, &self.graph)?
+            .ok_or(PagesError::Stale)?;
         Ok(Start::Frozen(freezing, head, Box::new(self.graph.clone())))
     }
 
@@ -554,14 +559,23 @@ impl<M: Keys> ShardStateOn<M> {
             return Self::refilled(keys, meta, state);
         }
         let tail = head.rest();
+        let mut keys = keys;
+        let graph = keys
+            .read_graph()
+            .map_err(Unopened::Medium)?
+            .unwrap_or_default();
         let pinned = keys
             .checkpointed_keys()?
             .map(|pinned| {
-                ShardStateOn::reopen(&mut Reader::new(tail), PagedCheckpoint::new(pinned))
-                    .map(Box::new)
+                let mut pinned =
+                    ShardStateOn::reopen(&mut Reader::new(tail), PagedCheckpoint::new(pinned))?;
+                pinned.graph = graph.clone();
+                Ok::<_, DecodeError>(Box::new(pinned))
             })
             .transpose()?;
-        Ok((kept, Self::reopen(&mut Reader::new(tail), keys)?, pinned))
+        let mut opened = Self::reopen(&mut Reader::new(tail), keys)?;
+        opened.graph = graph;
+        Ok((kept, opened, pinned))
     }
 
     /// `state` as of `meta`, its keys kept in `keys`.

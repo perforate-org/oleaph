@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_tree::{Checkpoints, TreeError};
+use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
@@ -33,8 +33,11 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+pub use self::medium::{
+    Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Record,
+    Sure, Swept, Written,
+};
 use self::medium::{Due, Forgetting, Reached, is_ordered};
-pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
-use oleaph_storage::{AnyMedium, Paged, PagedError, Pages, Tree};
+use oleaph_storage::{AnyMedium, Paged, PagedError};
 
 use crate::codec::Meta;
 use crate::error::{Error, Result};
@@ -107,9 +107,7 @@ impl<T: Meta + Clone> Staging<T> {
     /// The state whose head is `head`, in new pages.
     fn headed(&self, head: &[u8]) -> Result<ShardStateOn<AnyMedium>> {
         let state = ShardState::assemble([head]).map_err(damaged)?;
-        let pages = Pages::open(&self.dir).map_err(Error::from)?;
-        let tree = Tree::open(pages).map_err(Error::from)?;
-        let keys = AnyMedium::from(Paged::new(tree));
+        let keys = AnyMedium::from(Paged::open(&self.dir).map_err(Error::Medium)?);
         let (_, opened, _) =
             ShardStateOn::open(keys, (self.meta.clone(), state), T::read, |_, _| false)
                 .map_err(Error::from)?;

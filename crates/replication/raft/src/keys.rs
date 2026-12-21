@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Taken};
-use oleaph_storage::{AnyMedium, Budget, KvState, Layering, Paged, Pages, Restrata, Spans, Tree};
+use oleaph_storage::{AnyMedium, Budget, KvState, Layering, Paged, Restrata, Spans};
 use parking_lot::Mutex;
 
 use crate::codec::Meta;
@@ -33,8 +33,8 @@ pub(crate) fn restrata(
         return Ok(step);
     }
     let dir = home.fresh_pages()?;
-    let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
-    let layering = Layering::new(&clipped, Budget::STEP).with_pages(Paged::new(tree));
+    let layering =
+        Layering::new(&clipped, Budget::STEP).with_pages(Paged::open(&dir).map_err(Error::Medium)?);
     state.restrata(layering).map_err(Error::Medium)
 }
 
@@ -67,8 +67,7 @@ pub(crate) fn keys_at(home: &Home) -> Result<AnyMedium> {
 ///
 /// When the pages cannot be read.
 pub(crate) fn paged_at(dir: &Path) -> Result<AnyMedium> {
-    let tree = Tree::open(Pages::open(dir).map_err(Error::from)?).map_err(Error::from)?;
-    Ok(AnyMedium::from(Paged::new(tree)))
+    Ok(AnyMedium::from(Paged::open(dir).map_err(Error::Medium)?))
 }
 
 /// Checkpoints `right`, the right half of a split in pages, as of

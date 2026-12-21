@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use criterion as _;
 use oleaph_codec as _;
 use oleaph_crypto as _;
-use oleaph_storage::{Command, Cut, KvStateOn, Paged, Pages, Retention, Tree, Version, WriteBatch};
+use oleaph_storage::{Command, Cut, KvStateOn, Paged, Retention, Version, WriteBatch};
 use proptest as _;
 
 /// Keys per batch.
@@ -27,7 +27,7 @@ fn key(index: u64) -> Vec<u8> {
 }
 
 fn pages(dir: &std::path::Path) -> Paged {
-    Paged::new(Tree::open(Pages::open(dir).unwrap()).unwrap())
+    Paged::open(dir).unwrap()
 }
 
 /// Checkpoints `state`: how long it took to write the checkpoint, and
@@ -37,7 +37,12 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> (Duration, Duration) {
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
     let mut checkpoints = state.checkpoints().unwrap().unwrap();
-    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
+    let written = checkpoints
+        .freeze(head, &oleaph_graph::Partitions::default())
+        .unwrap()
+        .unwrap()
+        .write()
+        .unwrap();
     checkpoints.install(written).unwrap();
     let installed = start.elapsed();
     if let Some(merging) = checkpoints.merging() {

@@ -40,14 +40,17 @@ fn checkpoint(stored: &mut Stored, partitions: &Partitions) -> u64 {
 }
 
 fn reopened(dir: &Path, seq: u64) -> Partitions {
-    Stored::open_at(dir, seq).unwrap().1
+    Stored::open_at(dir, seq).unwrap().read().unwrap()
 }
 
 #[test]
 fn a_graph_comes_back_as_each_checkpoint_left_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut stored, empty) = Stored::open(dir.path()).unwrap();
-    assert!(empty == Partitions::default(), "a new space holds nothing");
+    let mut stored = Stored::open(dir.path()).unwrap();
+    assert!(
+        stored.read().unwrap() == Partitions::default(),
+        "a new space holds nothing"
+    );
     let mut partitions = Partitions::default();
     let hub = add(&mut partitions, 4);
     for i in 0..3_000_u16 {
@@ -70,8 +73,11 @@ fn a_graph_comes_back_as_each_checkpoint_left_it() {
         "taken back for good"
     );
 
-    let (mut again, back) = Stored::open(dir.path()).unwrap();
-    assert!(back == before, "opened at the newest checkpoint");
+    let mut again = Stored::open(dir.path()).unwrap();
+    assert!(
+        again.read().unwrap() == before,
+        "opened at the newest checkpoint"
+    );
     let third = checkpoint(&mut again, &partitions);
     again.settle().unwrap();
     drop(again);
@@ -81,7 +87,7 @@ fn a_graph_comes_back_as_each_checkpoint_left_it() {
 #[test]
 fn the_regions_of_a_partition_let_go_hold_another() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut stored, _) = Stored::open(dir.path()).unwrap();
+    let mut stored = Stored::open(dir.path()).unwrap();
     let mut partitions = Partitions::default();
     let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
     link(&mut partitions, a, b);
@@ -103,7 +109,7 @@ fn the_regions_of_a_partition_let_go_hold_another() {
 #[test]
 fn a_reopened_space_hands_out_only_regions_no_one_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut stored, _) = Stored::open(dir.path()).unwrap();
+    let mut stored = Stored::open(dir.path()).unwrap();
     let mut partitions = Partitions::default();
     let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
     link(&mut partitions, a, b);
@@ -116,8 +122,8 @@ fn a_reopened_space_hands_out_only_regions_no_one_holds() {
     stored.settle().unwrap();
     drop(stored);
 
-    let (mut again, back) = Stored::open_at(dir.path(), seq).unwrap();
-    assert!(back == partitions, "partition 1 alone");
+    let mut again = Stored::open_at(dir.path(), seq).unwrap();
+    assert!(again.read().unwrap() == partitions, "partition 1 alone");
     let c = add(&mut partitions, 3);
     link(&mut partitions, a, c);
     let last = checkpoint(&mut again, &partitions);
