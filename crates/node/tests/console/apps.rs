@@ -22,11 +22,17 @@ const WEB_GUEST: &str = concat!(
 
 /// Sends `method` to `target` at `addr`, with `body`: the whole response.
 pub(super) fn http(addr: &str, method: &str, target: &str, body: &str) -> String {
+    http_to(addr, "oleaph", (method, target), body)
+}
+
+/// Sends `method` to `target` at `addr`, for `host`, with `body`: the
+/// whole response.
+fn http_to(addr: &str, host: &str, (method, target): (&str, &str), body: &str) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
         stream,
-        "{method} {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+        "{method} {target} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -553,5 +559,52 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     );
     let unrouted = http(addr, "GET", "/default/site/nowhere", "");
     assert!(unrouted.starts_with("HTTP/1.1 404 "), "{unrouted}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--http-apps",
+            "http://apps.test",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let moved = http_until(
+        &mut console,
+        (addr, "GET", "/default/site/count"),
+        "HTTP/1.1 308 ",
+    );
+    assert!(
+        moved
+            .to_ascii_lowercase()
+            .contains("\r\nlocation: http://site.default.apps.test/count\r\n"),
+        "{moved}"
+    );
+    let hello = http_to(addr, "site.default.apps.test", ("GET", "/"), "");
+    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    let added = http(addr, "POST", "/default/site/count", "");
+    assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
     assert!(console.quit().is_empty(), "nothing more");
 }
