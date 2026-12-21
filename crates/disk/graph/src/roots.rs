@@ -287,6 +287,8 @@ impl Paged {
 
 #[cfg(test)]
 mod tests {
+    use lara_graph::{Direction, EdgeLabel};
+
     use crate::change::Change;
     use crate::id::GlobalVertexId;
     use crate::partitions::Applied;
@@ -337,5 +339,35 @@ mod tests {
         assert!(root_of(&alone, 3).is_some(), "held");
         assert_eq!(root_of(&alone, 3), root_of(&beside, 3), "the same root");
         assert_ne!(alone.root(), beside.root(), "though the shards differ");
+    }
+
+    #[test]
+    fn a_read_is_shown_by_its_pages_and_by_no_others() {
+        let mut graph = Partitions::default();
+        let vertex = add(&mut graph, 3);
+        let trees = Roots::of(&graph);
+        let read = Neighbors::new(vertex, EdgeLabel::new(0), Direction::Outgoing);
+        let paged = trees.prove(&graph, &read);
+        let mut bytes = Vec::new();
+        paged.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(Paged::decode(&mut reader).unwrap(), paged, "round trip");
+        reader.finish().unwrap();
+        assert_eq!(
+            paged.neighbors(trees.root(), &read),
+            Ok(read.read(&graph)),
+            "as read"
+        );
+        let read_from = &paged.shown.as_ref().unwrap().pages;
+        assert!(!read_from.is_empty(), "it reads some page");
+        assert_eq!(paged.shown(), read_from.len(), "each counted");
+        for at in 0..paged.shown() {
+            assert_eq!(paged.without(at).shown() + 1, paged.shown(), "one fewer");
+            assert_ne!(paged.changed(at), paged, "changed {at}");
+            assert_eq!(paged.changed(at).changed(at), paged, "and back {at}");
+            for forged in [paged.without(at), paged.changed(at)] {
+                assert!(forged.neighbors(trees.root(), &read).is_err(), "{at}");
+            }
+        }
     }
 }
