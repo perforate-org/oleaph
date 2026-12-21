@@ -99,3 +99,31 @@ fn the_regions_of_a_partition_let_go_hold_another() {
     assert!(back == partitions, "partition 3 where partition 2 was");
     assert_eq!(back.held().collect::<Vec<_>>(), [Vgp::new(1), Vgp::new(3)]);
 }
+
+#[test]
+fn a_reopened_space_hands_out_only_regions_no_one_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stored, _) = Stored::open(dir.path()).unwrap();
+    let mut partitions = Partitions::default();
+    let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
+    link(&mut partitions, a, b);
+    let _: u64 = checkpoint(&mut stored, &partitions);
+    stored.settle().unwrap();
+    let moved = partitions.split_off(Vgp::new(2));
+    assert_eq!(moved.held().count(), 1);
+    let seq = checkpoint(&mut stored, &partitions);
+    stored.settle().unwrap();
+    drop(stored);
+
+    let (mut again, back) = Stored::open_at(dir.path(), seq).unwrap();
+    assert!(back == partitions, "partition 1 alone");
+    let c = add(&mut partitions, 3);
+    link(&mut partitions, a, c);
+    let last = checkpoint(&mut again, &partitions);
+    again.settle().unwrap();
+    drop(again);
+    assert!(
+        reopened(dir.path(), last) == partitions,
+        "partition 3 beside partition 1, not over it"
+    );
+}
