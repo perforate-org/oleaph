@@ -1,5 +1,8 @@
 //! Components compiled once, kept by their digest.
 
+mod cache;
+mod parted;
+
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -10,10 +13,10 @@ use wasmtime::{Engine, Module};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
-use crate::cache::{Cache, Named};
 use crate::host::{Host, Procedures, ProceduresPre};
-use crate::parted::Parted;
 use crate::web::{self, Visitor};
+use cache::{Cache, Named};
+use parted::Parted;
 
 /// How many bytes of compiled code it keeps: a component past them drops
 /// those used longest ago.
@@ -364,9 +367,9 @@ mod tests {
 
     use oleaph_storage::{Digest, Readiness};
 
+    use super::parted::Parted;
     use super::{Components, Kept};
     use crate::limits::Limits;
-    use crate::parted::Parted;
 
     const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
 

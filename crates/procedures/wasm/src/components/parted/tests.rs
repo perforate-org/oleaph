@@ -13,7 +13,7 @@ use wasmparser::{Parser, Payload};
 use super::Parted;
 
 /// The procedures of `tests/guest/src/lib.rs`, built by its `build.sh`.
-const GUEST: &[u8] = include_bytes!("../../tests/guest.wasm");
+const GUEST: &[u8] = include_bytes!("../../../tests/guest.wasm");
 
 /// How the main module of [`component`] is made.
 #[derive(Clone, Copy)]

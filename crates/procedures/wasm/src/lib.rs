@@ -20,14 +20,12 @@
 //! resumes it.
 
 mod admit;
-mod cache;
 mod cards;
 mod components;
 mod host;
 mod limits;
 mod mailbox;
 mod objects;
-mod parted;
 mod serve;
 mod slots;
 mod web;

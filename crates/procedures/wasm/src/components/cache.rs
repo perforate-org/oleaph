@@ -144,7 +144,7 @@ enum Read {
 pub(crate) enum Named<'a> {
     /// The component whose body has this digest, compiled whole.
     Whole(Digest),
-    /// That component parted from its code ([`crate::parted`]).
+    /// That component parted from its code ([`crate::components::parted`]).
     Parted(Digest),
     /// The code of parted components, by the name they import it as.
     Code(&'a str),
@@ -167,7 +167,7 @@ mod tests {
     use super::{Cache, Named};
     use crate::limits::Limits;
 
-    const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
+    const GUEST: &[u8] = include_bytes!("../../tests/guest.wasm");
 
     fn engine() -> Engine {
         Engine::new(&Limits::default().config()).unwrap()
@@ -200,7 +200,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine();
         let cache = Cache::new(dir.path().to_path_buf(), &engine);
-        let parted = crate::parted::Parted::of(GUEST).unwrap();
+        let parted = crate::components::parted::Parted::of(GUEST).unwrap();
         let named = Named::Code(parted.name());
         assert!(cache.code(&engine, named).is_none(), "none kept yet");
         let code = wasmtime::Module::new(&engine, parted.code()).unwrap();
