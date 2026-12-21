@@ -48,8 +48,48 @@ npx oleaph-js build app.ts app.wasm
   `setInterval` or node-cron do on one server. Each run is a call of its
   own, so a job that throws fails that run alone; a run late by more than
   a period skips to the next moment due.
+- `sockets(handlers)` answers the events of WebSockets opened to the
+  handler (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
+
+## WebSockets
+
+A node keeps each WebSocket opened to an app's handler and asks the
+handler about each thing that happens on it: a `POST` of the path it was
+opened at, whose body lists the events (`application/websocket-events`,
+Pushpin's WebSocket-over-HTTP). `sockets` reads them and answers with what
+the handlers said, speaking GRIP: a connection subscribes to the app's
+channels, and a message published on one reaches each connection that
+listens, on every node.
+
+```ts
+import { Hono } from "hono";
+import { Map, db, keys, sockets, values } from "@oleaph/app";
+
+const counts = Map.named("counts", keys.text, values.i64);
+const room = sockets({
+  open(socket) {
+    socket.subscribe("room");
+    socket.send(`welcome, ${db.add(counts, "room", 1n)} here`);
+  },
+  message(socket, said) {
+    socket.publish("room", said);
+  },
+  close() {
+    db.add(counts, "room", -1n);
+  },
+});
+
+const app = new Hono();
+app.post("/room", (c) => room(c.req.raw));
+```
+
+Each event is an update of its own, run on every replica, so a handler
+keeps what a connection needs between events in a map, under
+`socket.id`. `open` refuses a connection by returning `false`. A message is
+published at most once, to the connections that listen then; one that
+falls 32 MiB behind is closed.
 
 ## Node handlers: Express and the like
 

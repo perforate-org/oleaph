@@ -16,5 +16,6 @@ export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswe
 export type { Message, Method, Request, Timer } from "./outcalls.ts";
 export { procedures, type Procedure } from "./procedures.ts";
 export { every, Every, type Due, type Job } from "./every.ts";
+export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
 export { Refused, shared, type Caller, type Refusal } from "./db.ts";
