@@ -69,6 +69,7 @@ fn methods_read_as_they_are_written() {
         Method::Put,
         Method::Patch,
         Method::Delete,
+        Method::Query,
     ] {
         assert_eq!(method.to_string().parse(), Ok(method));
     }
@@ -77,7 +78,7 @@ fn methods_read_as_they_are_written() {
 }
 
 #[test]
-fn a_get_or_head_only_reads_and_the_rest_write() {
+fn a_get_head_or_query_only_reads_and_the_rest_write() {
     for (method, access) in [
         (Method::Get, Access::Read),
         (Method::Head, Access::Read),
@@ -85,6 +86,7 @@ fn a_get_or_head_only_reads_and_the_rest_write() {
         (Method::Put, Access::Write),
         (Method::Patch, Access::Write),
         (Method::Delete, Access::Write),
+        (Method::Query, Access::Read),
     ] {
         let call = Call::web(shop(), &incoming(method)).unwrap();
         assert_eq!(call.access(), access, "{method}");
