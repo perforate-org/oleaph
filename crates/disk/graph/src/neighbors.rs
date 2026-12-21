@@ -10,8 +10,13 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
+pub(crate) mod shown;
+
+use self::shown::{Traced, Unshown};
+
 use crate::answer::{Refusal, vertex};
 use crate::id::{GlobalVertexId, Vgp};
+use crate::memory::PAGE;
 use crate::partitions::Partitions;
 
 const OUTGOING: u8 = 1;
@@ -52,6 +57,21 @@ impl Neighbors {
         }
     }
 
+    /// The vertex whose neighbors it reads.
+    pub(crate) const fn vertex(&self) -> GlobalVertexId {
+        self.vertex
+    }
+
+    /// The label of the edges it follows.
+    pub(crate) const fn label(&self) -> EdgeLabel {
+        self.label
+    }
+
+    /// The direction it follows them in.
+    pub(crate) const fn direction(&self) -> Direction {
+        self.direction
+    }
+
     /// The partition that holds the vertex: where the read goes.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
@@ -67,6 +87,29 @@ impl Neighbors {
         partitions
             .neighbors(self.vertex, self.label, self.direction)
             .map_err(Refusal::from)
+    }
+
+    /// Reads them in `partitions` as [`Neighbors::read`] does, noting
+    /// the pages of the vertex's partition it reads; `None` when the
+    /// partition is not held, which no page shows.
+    #[must_use]
+    pub fn trace(&self, partitions: &Partitions) -> Option<Traced> {
+        shown::trace(self, partitions)
+    }
+
+    /// Runs the read on `pages` alone, the pages a replica showed of the
+    /// vertex's partition, which holds `count` pages: what the replica
+    /// found, if `pages` are what it read.
+    ///
+    /// # Errors
+    ///
+    /// [`Unshown`] when the read reaches for a page it was not shown.
+    pub fn read_shown(
+        &self,
+        count: u32,
+        pages: impl IntoIterator<Item = (u32, [u8; PAGE])>,
+    ) -> Result<Neighboring, Unshown> {
+        shown::read_shown(self, count, pages)
     }
 
     /// Appends the read as the module docs write it.
