@@ -626,6 +626,10 @@ impl Ledger {
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
+            Claim::Neighbors(neighbors) => {
+                self.tree
+                    .prove_neighbors(self.summary(), self.state.graph(), neighbors)
+            }
             Claim::State => {
                 let start = self.shard().span().start();
                 let first = Span::new(start, End::Before([start, &[0]].concat()));
@@ -655,7 +659,7 @@ impl Ledger {
                 let span = first.unwrap_or(Span::FULL);
                 self.tree.prove_keys_back(height, kv, &span, None)
             }
-            Claim::Receipt(..) | Claim::Txn(_) => None,
+            Claim::Receipt(..) | Claim::Txn(_) | Claim::Neighbors(_) => None,
         }
     }
 

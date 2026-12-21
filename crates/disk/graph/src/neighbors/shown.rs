@@ -25,12 +25,13 @@ use crate::answer::{Failure, Refusal};
 use crate::memory::{PAGE, SharedMemory};
 use crate::partitions::{Partitions, neighbors_in};
 
-/// A read as a replica ran it: what it found, and the pages of its
-/// partition it read to find it.
+/// A read as a replica ran it: what it found, how many pages its
+/// partition holds, and the pages it read to find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Traced {
     found: Neighboring,
-    pages: BTreeSet<u32>,
+    count: u32,
+    pages: BTreeMap<u32, [u8; PAGE]>,
 }
 
 impl Traced {
@@ -39,9 +40,15 @@ impl Traced {
         &self.found
     }
 
-    /// The numbers of the pages it read, ascending.
-    pub fn pages(&self) -> impl Iterator<Item = u32> + '_ {
-        self.pages.iter().copied()
+    /// How many pages the partition holds.
+    #[must_use]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The pages it read, by number, ascending.
+    pub fn pages(&self) -> impl Iterator<Item = (u32, &[u8; PAGE])> + '_ {
+        self.pages.iter().map(|(&page, bytes)| (page, bytes))
     }
 }
 
@@ -55,16 +62,25 @@ pub struct Unshown(pub u32);
 /// the pages of the vertex's partition it reads; `None` when the
 /// partition is not held, which no page shows.
 pub(crate) fn trace(neighbors: &Neighbors, partitions: &Partitions) -> Option<Traced> {
-    let graph = partitions.graph(neighbors.vgp())?;
+    let memory = LowLevel::new(partitions.graph(neighbors.vgp())?).memory();
     let read = RefCell::default();
     let tracer = Tracer {
-        memory: LowLevel::new(graph).memory().clone(),
+        memory: memory.clone(),
         read: &read,
     };
     let found = run(neighbors, tracer);
+    let pages = read
+        .into_inner()
+        .into_iter()
+        .filter_map(|page| {
+            let bytes = memory.page(usize::try_from(page).ok()?)?;
+            Some((page, *bytes))
+        })
+        .collect();
     Some(Traced {
         found,
-        pages: read.into_inner(),
+        count: u32::try_from(memory.pages()).unwrap_or(u32::MAX),
+        pages,
     })
 }
 
@@ -312,27 +328,32 @@ mod tests {
                 "every edge"
             );
             let (count, pages) = pages_of(&partitions, Vgp::new(1));
+            assert_eq!(traced.count(), count, "the partition's pages");
             assert!(
                 traced.pages().count() < pages.len() || pages.len() <= 2,
-                "a few pages of {}: {:?}",
+                "a few pages of {}",
                 pages.len(),
-                traced.pages().collect::<Vec<_>>()
             );
-            let shown = traced
-                .pages()
-                .map(|page| (page, pages.get(&page).copied().unwrap_or([0; PAGE])));
+            assert!(
+                traced
+                    .pages()
+                    .all(|(page, bytes)| pages.get(&page) == Some(bytes)),
+                "the partition's own"
+            );
+            let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
             assert_eq!(
                 read.read_shown(count, shown),
                 Ok(traced.found().clone()),
                 "the same, from the pages alone"
             );
-            for left_out in traced.pages() {
+            for (left_out, _) in traced.pages() {
                 let fewer = traced
                     .pages()
-                    .filter(|&page| page != left_out)
-                    .map(|page| (page, pages.get(&page).copied().unwrap_or([0; PAGE])));
-                assert!(
-                    read.read_shown(count, fewer).is_err(),
+                    .filter(|&(page, _)| page != left_out)
+                    .map(|(page, bytes)| (page, *bytes));
+                assert_eq!(
+                    read.read_shown(count, fewer),
+                    Err(Unshown(left_out)),
                     "without page {left_out}"
                 );
             }
@@ -355,10 +376,10 @@ mod tests {
         let read = Neighbors::new(ghost, EdgeLabel::new(2), Direction::Incoming);
         let traced = read.trace(&partitions).unwrap_or_else(|| panic!("held"));
         assert_eq!(traced.found(), &Err(Refusal::Ghost(ghost)), "a ghost");
-        let (count, pages) = pages_of(&partitions, Vgp::new(4));
-        let shown = traced
-            .pages()
-            .map(|page| (page, pages.get(&page).copied().unwrap_or([0; PAGE])));
-        assert_eq!(read.read_shown(count, shown), Ok(traced.found().clone()));
+        let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
+        assert_eq!(
+            read.read_shown(traced.count(), shown),
+            Ok(traced.found().clone())
+        );
     }
 }

@@ -70,6 +70,14 @@ pub(crate) fn answer(
                 Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
             })
         }
+        Call::LatestNeighbors(neighbors) => {
+            // As fresh as a read of the newest keys.
+            let at = vouched.state().ok()?.version();
+            if !fresh || at < floor {
+                return None;
+            }
+            Some(Reply::Neighbors(vouched.neighbors(neighbors).ok()?))
+        }
         Call::Status { ingress, expiry } => {
             let lookup = vouched
                 .status(IngressId::new(*ingress), Time::new(*expiry))
@@ -81,7 +89,6 @@ pub(crate) fn answer(
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::LatestNeighbors(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
