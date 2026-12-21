@@ -145,6 +145,13 @@ fn an_app_is_refused_what_its_call_does_not_declare_or_may_not_write() {
         called(9, b"fault: Undeclared"),
         "a call by digest reaches no key outside a space"
     );
+    let most = vec![b'x'; 16 * 1024];
+    let fits = of(&notes, "attach", &[b"attached", b"most", &most]);
+    let _fitted = apply(&mut state, 10, fits);
+    assert!(
+        state.get(b"objects/attached/k/most").unwrap().is_some(),
+        "a body of 16 KiB lies in the catalog"
+    );
 }
 
 #[test]
