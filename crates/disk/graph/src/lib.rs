@@ -34,8 +34,10 @@
 
 mod change;
 mod id;
+mod memory;
 mod partitions;
 
 pub use change::{Change, Ends, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
+pub use memory::{PAGE, SharedMemory};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
