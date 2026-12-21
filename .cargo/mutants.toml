@@ -15,6 +15,9 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # So too for a bucket's operations on objects.
     "procedures/guest/src/objects.rs.*Bucket::",
+    # A call's catalog neither holds nor reads chunks: it puts only bodies
+    # that lie in the entry and reads only those, so nothing asks these.
+    "replace <impl Store for Shared>::(hold|chunk) ",
     # A server reads the libraries again once FRESH passed; reading them
     # again at the very instant FRESH passes is the same, as no clock
     # tells the two apart.
