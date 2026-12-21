@@ -586,6 +586,45 @@ fn what_a_member_missed_comes_a_burst_at_a_time() {
 }
 
 #[test]
+fn members_send_one_far_behind_a_burst_each_and_the_earliest_once_it_holds_no_more() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 60);
+    let nothing = table.cores[3].holds();
+    let mut first = Reach::default();
+    let mut second = Reach::default();
+    assert_eq!(first.told(&table.cores[0], node(3), &nothing), None);
+    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
+    // Each sends a burst of its own: the first the earliest, the second
+    // those after.
+    let earliest = first.told(&table.cores[0], node(3), &nothing).unwrap();
+    let after = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&earliest).len(), BURST);
+    assert_eq!(rounds(&earliest).first(), Some(&1));
+    assert!(
+        rounds(&after).first() >= rounds(&earliest).last(),
+        "{after:?}"
+    );
+    // It holds no more than it did: the first's burst did not come. The
+    // second sends the earliest too.
+    let again = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&again).first(), Some(&1));
+    // A new block shows it a burst of each member's share too.
+    let shown = |core: &Core| {
+        let own = core.made(core.node(), core.round()).next().unwrap();
+        Reach::default()
+            .show(core, node(3), own.header().id())
+            .unwrap()
+    };
+    let first_shown = shown(&table.cores[0]);
+    let second_shown = shown(&table.cores[1]);
+    assert_eq!(rounds(&first_shown).first(), Some(&1));
+    assert!(
+        rounds(&second_shown).first() >= rounds(&first_shown).last(),
+        "{second_shown:?}"
+    );
+}
+
+#[test]
 fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     let mut table = Table::new();
     table.run(&[0, 1, 2], 6);

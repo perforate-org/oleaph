@@ -774,6 +774,11 @@ impl Core {
         self.config.node
     }
 
+    /// The members of its committee, in order.
+    pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.config.vouchers.committee().members()
+    }
+
     /// Whether the others are [`BEHIND`] rounds or more past its last
     /// block: the DAG holds a quorum's blocks of a round that far on.
     fn behind(&self) -> bool {

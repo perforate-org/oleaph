@@ -474,6 +474,8 @@ pub struct Reach {
     aged: BTreeMap<NodeId, Held>,
     /// What each block reaches, of those asked about.
     reached: BTreeMap<BlockId, Held>,
+    /// What each peer said it holds when it was last sent a burst.
+    sent: BTreeMap<NodeId, Held>,
 }
 
 impl Reach {
@@ -513,7 +515,9 @@ impl Reach {
     /// Notes that `peer` says it holds each author's blocks as far as
     /// `held` has it, and returns what `core`'s member sends it: the
     /// blocks beyond that the member held when `peer` last said so, the
-    /// earliest first, a burst at most.
+    /// earliest first, a burst at most: its own share of them,
+    /// a burst after a burst for each member before it, unless `peer` holds no more than when it was
+    /// last sent some, when it is sent the earliest.
     ///
     /// A block that came since then does not go: its author shows it,
     /// and it may be on its way, or have come after `peer` said so. One
@@ -523,6 +527,14 @@ impl Reach {
         let mine = core.holds();
         let lowest = mine.keys().copied().map(from).min()?;
         let aged = self.aged.insert(peer, mine).unwrap_or_default();
+        // One that holds no more than when it was last sent a burst may
+        // lack a share whose sender is down: every member sends it the
+        // earliest then.
+        let skip = if self.sent.get(&peer) == Some(held) {
+            0
+        } else {
+            share(core, peer)
+        };
         // What it says stands for what its blocks showed: after a
         // loss of power it holds less than it sent.
         let _before = self.peers.insert(peer, held.clone());
@@ -533,6 +545,7 @@ impl Reach {
                 let reached = aged.get(&block.header().author());
                 reached.is_some_and(|reached| block.header().round().le(reached))
             })
+            .skip(skip)
             .take(BURST)
             .cloned()
             .collect();
@@ -540,7 +553,11 @@ impl Reach {
         for block in &blocks {
             raise(shown, block.header().author(), block.header().round());
         }
-        (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+        if blocks.is_empty() {
+            return None;
+        }
+        let _last = self.sent.insert(peer, held.clone());
+        Some(Message::Blocks(blocks))
     }
 
     /// The message that shows `peer` the block `name` of `core`: the
@@ -577,7 +594,19 @@ impl Reach {
                 let _none = news.insert((header.round(), header.author(), next), block);
             }
         }
-        let blocks: Vec<Block> = news.values().take(BURST).copied().cloned().collect();
+        // More than a burst: the others send the shares after its own.
+        let skip = if news.len() > BURST {
+            share(core, peer)
+        } else {
+            0
+        };
+        let blocks: Vec<Block> = news
+            .values()
+            .skip(skip)
+            .take(BURST)
+            .copied()
+            .cloned()
+            .collect();
         let sent = self.shown.entry(peer).or_default();
         for block in &blocks {
             raise(sent, block.header().author(), block.header().round());
@@ -630,6 +659,20 @@ impl Reach {
 
 /// Notes in `held` that `author`'s blocks are held up to `round`, if
 /// they were not held further.
+/// How many of the blocks `peer` lacks `core`'s member passes over
+/// before the burst it sends: a burst for each member before it, of the
+/// committee but `peer`. A member far behind is sent as many bursts at
+/// once as it has others, each another, and not the same burst by each.
+fn share(core: &Core, peer: NodeId) -> usize {
+    let node = core.node();
+    let before = core
+        .members()
+        .filter(|member| *member != peer)
+        .take_while(|member| *member != node)
+        .count();
+    before.saturating_mul(BURST)
+}
+
 fn raise(held: &mut Held, author: NodeId, round: Round) {
     let reached = held.entry(author).or_insert(round);
     *reached = round.max(*reached);
