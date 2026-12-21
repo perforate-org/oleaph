@@ -12,10 +12,12 @@ categories.workspace = true
 
 [dependencies]
 oleaph-codec.workspace = true
+oleaph-graph.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+lara-graph.workspace = true
 proptest.workspace = true
 
 [lints]

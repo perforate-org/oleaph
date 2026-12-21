@@ -13,6 +13,7 @@ pub(crate) mod two_phase;
 pub(crate) mod txn;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::Change;
 
 use crate::command::batch::WriteBatch;
 use crate::command::call::Call;
@@ -22,6 +23,7 @@ use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
+use crate::group::holds_partition;
 use crate::span::{NamespaceId, Reach, Span};
 
 /// Everything that can be written to the log.
@@ -54,6 +56,9 @@ pub enum Command {
     /// The answer to an outcall the shard awaits, for the procedure that
     /// takes it.
     Outcalled(Outcalled),
+    /// A change to the shard's graph: its keys note only the version it
+    /// applies at.
+    Graph(Change),
 }
 
 /// A [`Command`] together with its log payload, ready to be committed.
@@ -109,6 +114,7 @@ const KIND_SCRIPT: u8 = 6;
 const KIND_CALL: u8 = 7;
 const KIND_INSTALL: u8 = 8;
 const KIND_OUTCALLED: u8 = 9;
+const KIND_GRAPH: u8 = 10;
 
 impl Command {
     /// Whether everything the command reads or writes is in `span` of
@@ -128,6 +134,9 @@ impl Command {
             // keys its handler declares: a split leaves the outcall with
             // the half that holds the first of them.
             Self::Decide(_) | Self::Collect(_) | Self::Install(_) | Self::Outcalled(_) => true,
+            // A partition is the slot of the same number: the shard whose
+            // span the slot's keys begin in holds it.
+            Self::Graph(change) => change.vgps().all(|vgp| holds_partition(span, vgp)),
         }
     }
 
@@ -145,7 +154,8 @@ impl Command {
             | Self::Decide(_)
             | Self::Collect(_)
             | Self::Install(_)
-            | Self::Outcalled(_) => None,
+            | Self::Outcalled(_)
+            | Self::Graph(_) => None,
         }
     }
 
@@ -153,14 +163,14 @@ impl Command {
     /// write batch, as [`WriteBatch`] encodes it, kind 2 a transaction,
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
-    /// kind 7 a [`Call`], kind 8 an [`Install`] and kind 9 an
-    /// [`Outcalled`].
+    /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
+    /// [`Outcalled`] and kind 10 a graph [`Change`].
     ///
     /// # Errors
     ///
     /// [`Error::EmptyBatch`] when a write batch or a transaction writes
     /// nothing or a script does nothing, and [`Error::BatchTooLarge`] when the payload does not fit
-    /// one record.
+    /// one record, as a vertex given more labels than a `u32` counts.
     pub fn encode(self) -> Result<Encoded> {
         Self::encoding(self, Written::Something)
     }
@@ -224,6 +234,12 @@ impl Command {
                 payload.push(KIND_OUTCALLED);
                 outcalled.encode(&mut payload)?;
             }
+            Self::Graph(change) => {
+                payload.push(KIND_GRAPH);
+                change
+                    .encode(&mut payload)
+                    .map_err(|_| Error::BatchTooLarge)?;
+            }
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::BatchTooLarge);
@@ -256,6 +272,7 @@ impl Command {
             KIND_CALL => Self::Call(Call::decode(&mut reader)?),
             KIND_INSTALL => Self::Install(Install::decode(&mut reader)?),
             KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
+            KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -468,6 +485,41 @@ mod tests {
             ),
             "too large"
         );
+    }
+
+    #[test]
+    fn a_graph_change_roundtrips_and_fits_where_its_slots_begin() {
+        use lara_graph::EdgeLabel;
+        use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
+
+        use crate::group::Slot;
+        use crate::span::{End, Span};
+
+        let vertex = |vgp: u64| GlobalVertexId::from_bits(vgp << 32).unwrap();
+        let edge = Command::Graph(Change::AddEdge(Ends::new(
+            vertex(1),
+            EdgeLabel::new(3),
+            vertex(9000),
+        )));
+        let encoded = edge.clone().encode().unwrap();
+        assert_eq!(Command::decode(encoded.payload()), Ok(edge.clone()));
+        let middle = Slot::new(8192).unwrap().start().to_vec();
+        let left = Span::new("", End::Before(middle.clone())).unwrap();
+        let right = Span::new(middle, End::Unbounded).unwrap();
+        assert!(edge.fits(NamespaceId::DEFAULT, &Span::FULL), "whole");
+        assert!(
+            !edge.fits(NamespaceId::DEFAULT, &left),
+            "an end on the right"
+        );
+        assert!(
+            !edge.fits(NamespaceId::DEFAULT, &right),
+            "an end on the left"
+        );
+        let past = Command::Graph(Change::AddNode {
+            vgp: Vgp::new(Slot::COUNT),
+            labels: Vec::new(),
+        });
+        assert!(!past.fits(NamespaceId::DEFAULT, &Span::FULL), "no slot");
     }
 
     proptest! {

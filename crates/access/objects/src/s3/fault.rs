@@ -70,6 +70,7 @@ impl Fault {
                 Refused::InvalidPart => (StatusCode::BAD_REQUEST, "InvalidPart"),
                 Refused::InvalidPartOrder => (StatusCode::BAD_REQUEST, "InvalidPartOrder"),
                 Refused::EntityTooSmall => (StatusCode::BAD_REQUEST, "EntityTooSmall"),
+                Refused::Owned | Refused::Unvouched => (StatusCode::FORBIDDEN, "AccessDenied"),
                 Refused::Corrupt | Refused::Lost | Refused::Store(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "InternalError")
                 }

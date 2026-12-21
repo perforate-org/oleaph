@@ -1,0 +1,80 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_raft::{Member, NodeId, Settings, Transport as _};
+
+use super::{Channel, REDIAL, resting};
+use crate::Endpoint;
+use crate::Store;
+
+const LOOPBACK: &str = "127.0.0.1:0";
+
+fn secret(id: u8) -> NodeSecret {
+    NodeSecret::from_seed([id; 32])
+}
+
+/// A node that trusts no other: it turns down whatever another posts.
+fn alone() -> (Store, crate::Server, oleaph_raft::Peer, tempfile::TempDir) {
+    let member = Member::new(NodeId::new(1), secret(1));
+    let trusted = BTreeMap::from([(NodeId::new(1), secret(1).public_key(KeyPurpose::Transport))]);
+    let endpoint = Endpoint::bind(LOOPBACK.parse().unwrap(), member.secret(), trusted).unwrap();
+    let peer = member.peer(endpoint.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let located = member.at(peer.addr());
+    let store = Store::open(
+        located,
+        dir.path(),
+        Settings::default(),
+        endpoint.transport(),
+    )
+    .unwrap();
+    let server = endpoint.serve(store.inbox()).unwrap();
+    (store, server, peer, dir)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
+    let (store, server, peer, _dir) = alone();
+    let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let mut link = stranger.transport().connect(NodeId::new(1), &peer);
+    let deadline = Duration::from_secs(2);
+    // What it writes may go out before the peer turns the stream down:
+    // it posts until a post fails.
+    let mut turned_down = None;
+    for _ in 0..10_000 {
+        if let Err(error) = link.posted(Channel::Raft, b"mail", deadline).await {
+            turned_down = Some(error.kind());
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let turned_down = turned_down.unwrap();
+    assert_ne!(turned_down, io::ErrorKind::NotConnected, "it tried");
+    let resting = link.posted(Channel::Raft, b"mail", deadline).await;
+    assert_eq!(
+        resting.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotConnected),
+        "it does not shake hands again at once"
+    );
+    // A while later, as if the post failed that long ago.
+    link.broke = link.broke.and_then(|broke| broke.checked_sub(REDIAL));
+    let again = link.posted(Channel::Raft, b"mail", deadline).await;
+    assert_ne!(
+        again.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotConnected),
+        "it tries again after a while"
+    );
+    drop(server);
+    store.shutdown().unwrap();
+}
+
+#[test]
+fn a_link_waits_until_a_whole_redial_passed() {
+    assert!(!resting(None), "nothing failed");
+    assert!(resting(Some(Duration::ZERO)), "it just failed");
+    let almost = REDIAL.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert!(resting(Some(almost)), "not quite a while later");
+    assert!(!resting(Some(REDIAL)), "a while later");
+}

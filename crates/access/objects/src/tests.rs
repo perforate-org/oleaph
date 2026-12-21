@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+use oleaph_storage::AppName;
 use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
+use crate::{Access, Holder, LEAST_SECRET, NotASecret, Secret, Voucher, VoucherId, Vouchers};
 use crate::{
     Body, BucketName, Catalog, ETag, Failed, GRACE, LEAST_PART, Listing, MOST_BODY, MOST_INLINE,
     MOST_METADATA, MOST_PARTS, Marking, Marks, ObjectKey, Parts, Put, Refused, Store, UploadId,
@@ -15,9 +17,14 @@ use crate::{
 
 /// Keys in memory, as a namespace would hold them.
 #[derive(Debug, Default, Clone)]
-struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>);
+struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
 
 impl Memory {
+    /// The same keys, as the calls of the app `name` reach them.
+    fn of_app(&self, name: &str) -> Self {
+        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
         self.0
             .lock()
@@ -70,6 +77,10 @@ impl Store for Memory {
             .get(&chunk_key(name))
             .cloned()
             .and_then(Chunk::new))
+    }
+
+    fn app(&self) -> Option<&AppName> {
+        self.1.as_ref()
     }
 }
 
@@ -303,9 +314,17 @@ proptest! {
     }
 
     #[test]
-    fn a_bucket_decodes_as_it_was_encoded(millis in 0..1_u64 << 50) {
-        let record = Bucket::new(Moment::of(moment(millis)));
-        prop_assert_eq!(Bucket::decode(&record.encode()), Ok(record));
+    fn a_bucket_decodes_as_it_was_encoded(
+        millis in 0..1_u64 << 50,
+        owner in proptest::option::of("[a-z][a-z0-9-]{0,20}"),
+    ) {
+        let owner = owner.map(|name| name.parse().map_err(|_| TestCaseError::reject("not a name"))).transpose()?;
+        let record = Bucket::new(Moment::of(moment(millis)), owner);
+        let encoded = record.encode();
+        prop_assert_eq!(Bucket::decode(&encoded), Ok(record));
+        let mut longer = encoded;
+        longer.push(0);
+        prop_assert!(Bucket::decode(&longer).is_err());
     }
 }
 
@@ -1003,4 +1022,395 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
     assert_eq!(depot.sweep(notes, &marks, ages_hence).unwrap(), 1);
     assert!(depot.chunk(notes, ChunkName::of(&kept)).unwrap().is_some());
     assert_eq!(depot.chunk(notes, ChunkName::of(&gone)).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_bucket_an_app_made_opens_to_that_app_alone() {
+    let memory = Memory::default();
+    let mine = Catalog::new(memory.of_app("notes"));
+    let theirs = Catalog::new(memory.of_app("other"));
+    let outside = Catalog::new(memory.clone());
+    let (attached, open) = (bucket("attached"), bucket("open"));
+    mine.create(&attached, moment(NOW)).await.unwrap();
+    outside.create(&open, moment(NOW)).await.unwrap();
+    let at = (&attached, &key("a.png"));
+    let put = mine
+        .put(at, Upload::of(b"png".to_vec()), When::Always, moment(NOW))
+        .await
+        .unwrap();
+    assert_eq!(mine.get(at.0, at.1).await, Ok(put));
+    assert_eq!(
+        mine.bucket(&attached).await.unwrap().owner(),
+        Some(&"notes".parse().unwrap())
+    );
+    for closed in [&theirs, &outside] {
+        assert_eq!(closed.bucket(&attached).await, Err(Refused::Owned));
+        assert_eq!(closed.get(at.0, at.1).await, Err(Refused::Owned));
+        assert_eq!(closed.delete(at.0, at.1).await, Err(Refused::Owned));
+        assert_eq!(
+            closed.list(&attached, Listing::all()).await.map(drop),
+            Err(Refused::Owned)
+        );
+        let upload = Upload::of(b"over".to_vec());
+        assert_eq!(
+            closed
+                .put(at, upload, When::Always, moment(NOW))
+                .await
+                .map(drop),
+            Err(Refused::Owned)
+        );
+    }
+    assert_eq!(
+        mine.bucket(&open).await.unwrap().owner(),
+        None,
+        "a bucket no app made opens to every app"
+    );
+    let held = memory
+        .held()
+        .get(b"objects/attached/k/a.png".as_slice())
+        .cloned()
+        .unwrap();
+    let (charge, _entry) = oleaph_storage::Charge::split(&held);
+    assert_eq!(
+        charge,
+        Some(oleaph_storage::Charge::new("notes".parse().unwrap(), 3)),
+        "charged to the app that owns the bucket"
+    );
+    let unowned = (&open, &key("b"));
+    let _put = mine
+        .put(
+            unowned,
+            Upload::of(b"b".to_vec()),
+            When::Always,
+            moment(NOW),
+        )
+        .await
+        .unwrap();
+    let plain = memory
+        .held()
+        .get(b"objects/open/k/b".as_slice())
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        oleaph_storage::Charge::split(&plain).0,
+        None,
+        "charged to no one"
+    );
+    let every = outside.buckets().await.unwrap();
+    assert_eq!(
+        outside
+            .get(&open, &key("b"))
+            .await
+            .map(|entry| entry.size()),
+        Ok(1)
+    );
+    assert_eq!(every.len(), 2, "every bucket is listed, for marking");
+    assert_eq!(
+        mine.get(at.0, at.1).await.map(|entry| entry.size()),
+        Ok(3),
+        "kept from the others"
+    );
+}
+
+/// A principal of `byte`s, for a test.
+fn principal(byte: u8) -> oleaph_crypto::Principal {
+    oleaph_crypto::Principal::from_bytes(&[byte; 29]).unwrap()
+}
+
+/// A secret of `byte`s, for a test.
+fn secret(byte: u8) -> Secret {
+    Secret::from_bytes(&[byte; LEAST_SECRET]).unwrap()
+}
+
+proptest! {
+    #[test]
+    fn a_voucher_decodes_as_it_was_encoded(
+        prefix in "[a-z/]{0,40}",
+        write in any::<bool>(),
+        until in any::<u64>(),
+        made in any::<u64>(),
+        holder in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..=29)),
+    ) {
+        let access = if write { Access::Write } else { Access::Read };
+        let holder = holder.map_or(Holder::Bearer, |bytes| {
+            Holder::Principal(oleaph_crypto::Principal::from_bytes(&bytes).unwrap())
+        });
+        let voucher =
+            Voucher::new(prefix.clone(), access, Moment::from_millis(until), holder).unwrap();
+        prop_assert_eq!(voucher.prefix(), prefix.as_str());
+        let made = Moment::from_millis(made);
+        prop_assert_eq!(Voucher::decode(&voucher.encode(made)), Ok((made, voucher)));
+    }
+}
+
+#[test]
+fn a_secret_is_16_to_64_bytes_of_url_safe_base64() {
+    assert!(Secret::from_bytes(&[0; 15]).is_none());
+    assert!(Secret::from_bytes(&[0; 16]).is_some());
+    assert!(Secret::from_bytes(&[0; 64]).is_some());
+    assert!(Secret::from_bytes(&[0; 65]).is_none());
+    let text = "AAAAAAAAAAAAAAAAAAAAAA";
+    assert_eq!(text.parse::<Secret>(), Ok(secret(0)));
+    assert_eq!("AAAA+AAAAAAAAAAAAAAAAA".parse::<Secret>(), Err(NotASecret));
+    assert_eq!(format!("{:?}", secret(7)), "Secret(..)");
+    let id = secret(0).id();
+    assert_eq!(id.to_string().len(), 64);
+    assert_ne!(id, secret(1).id());
+    assert_eq!(VoucherId::from_bytes(id.as_bytes()), Some(id));
+    assert_eq!(VoucherId::from_bytes(&[0; 31]), None);
+    assert_eq!(format!("{id:?}"), format!("VoucherId({id})"));
+    assert!(
+        Voucher::new(
+            "k".repeat(1025),
+            Access::Read,
+            Moment::from_millis(0),
+            Holder::Bearer
+        )
+        .is_err()
+    );
+    assert!(
+        Voucher::new(
+            "k".repeat(1024),
+            Access::Read,
+            Moment::from_millis(0),
+            Holder::Bearer
+        )
+        .is_ok()
+    );
+}
+
+/// An app's bucket `attached` holding `a/x.png`, and the catalog of the
+/// app, `notes`, and of everyone outside the apps.
+async fn vouching() -> (Catalog<Memory>, Catalog<Memory>) {
+    let memory = Memory::default();
+    let mine = Catalog::new(memory.of_app("notes"));
+    let outside = Catalog::new(memory);
+    mine.create(&bucket("attached"), moment(NOW)).await.unwrap();
+    let _put = put(&mine, ("attached", "a/x.png"), b"png").await;
+    (mine, outside)
+}
+
+/// Whether `secret` redeems, in the bucket `attached` of `outside`, to
+/// do `asked` with `key`, for `signer` at `now`.
+async fn redeems(
+    outside: &Catalog<Memory>,
+    (secret, key): (Secret, &str),
+    asked: Access,
+    (signer, now): (Option<oleaph_crypto::Principal>, u64),
+) -> Result<(), Refused> {
+    let at = (&bucket("attached"), &self::key(key));
+    Vouchers::of(outside)
+        .redeem(at, &secret, asked, (signer.as_ref(), moment(now)))
+        .await
+        .map(drop)
+}
+
+/// Has the app vouch, in its bucket `attached`, `voucher` by `secret`.
+async fn vouch(mine: &Catalog<Memory>, secret: &Secret, voucher: &Voucher) {
+    Vouchers::of(mine)
+        .vouch(&bucket("attached"), secret.id(), voucher)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
+    let (mine, outside) = vouching().await;
+    let attached = bucket("attached");
+    let until = Moment::from_millis(NOW.saturating_add(1000));
+    let voucher = Voucher::new("a/", Access::Read, until, Holder::Principal(principal(1))).unwrap();
+    vouch(&mine, &secret(1), &voucher).await;
+    let at = (&attached, &key("a/x.png"));
+    let reach = Vouchers::of(&outside)
+        .redeem(
+            at,
+            &secret(1),
+            Access::Read,
+            (Some(&principal(1)), moment(NOW)),
+        )
+        .await
+        .unwrap();
+    let entry = reach.get().await.unwrap();
+    assert_eq!(reach.read(&entry, 0..3).await.unwrap(), b"png");
+    assert_eq!(
+        reach
+            .put(Upload::of(b"over".to_vec()), When::Always, moment(NOW))
+            .await
+            .map(drop),
+        Err(Refused::Unvouched),
+        "a voucher to read puts nothing"
+    );
+    assert_eq!(reach.filling().await.map(drop), Err(Refused::Unvouched));
+    assert_eq!(
+        outside.get(&attached, &key("a/x.png")).await.map(drop),
+        Err(Refused::Owned),
+        "the bucket stays closed but by the voucher"
+    );
+}
+
+#[tokio::test]
+async fn a_voucher_lets_its_holder_reach_the_keys_it_names_until_it_expires() {
+    let (mine, outside) = vouching().await;
+    let until = Moment::from_millis(NOW.saturating_add(1000));
+    let voucher = Voucher::new("a/", Access::Read, until, Holder::Principal(principal(1))).unwrap();
+    vouch(&mine, &secret(1), &voucher).await;
+    let refused = Err(Refused::Unvouched);
+    let (read, signed) = (Access::Read, Some(principal(1)));
+    let cases = [
+        (
+            (secret(2), "a/x.png"),
+            read,
+            (signed, NOW),
+            refused.clone(),
+            "another secret",
+        ),
+        (
+            (secret(1), "b/x.png"),
+            read,
+            (signed, NOW),
+            refused.clone(),
+            "another key",
+        ),
+        (
+            (secret(1), "a/x.png"),
+            Access::Write,
+            (signed, NOW),
+            refused.clone(),
+            "to write",
+        ),
+        (
+            (secret(1), "a/x.png"),
+            read,
+            (None, NOW),
+            refused.clone(),
+            "unsigned",
+        ),
+        (
+            (secret(1), "a/x.png"),
+            read,
+            (Some(principal(2)), NOW),
+            refused.clone(),
+            "another signer",
+        ),
+        (
+            (secret(1), "a/y"),
+            read,
+            (signed, NOW.saturating_add(999)),
+            Ok(()),
+            "before it expires",
+        ),
+        (
+            (secret(1), "a/x.png"),
+            read,
+            (signed, NOW.saturating_add(1000)),
+            refused.clone(),
+            "expired",
+        ),
+    ];
+    for (asked, access, by, expected, why) in cases {
+        assert_eq!(
+            redeems(&outside, asked, access, by).await,
+            expected,
+            "{why}"
+        );
+    }
+    Vouchers::of(&mine)
+        .revoke(&bucket("attached"), secret(1).id())
+        .await
+        .unwrap();
+    assert_eq!(
+        redeems(&outside, (secret(1), "a/x.png"), read, (signed, NOW)).await,
+        refused,
+        "revoked"
+    );
+}
+
+#[tokio::test]
+async fn a_voucher_to_write_puts_the_object_charged_to_the_bucket_owner() {
+    let (mine, outside) = vouching().await;
+    let attached = bucket("attached");
+    let until = Moment::from_millis(NOW.saturating_add(1000));
+    let voucher = Voucher::new("", Access::Write, until, Holder::Bearer).unwrap();
+    vouch(&mine, &secret(3), &voucher).await;
+    let at = (&attached, &key("b"));
+    let reach = Vouchers::of(&outside)
+        .redeem(at, &secret(3), Access::Write, (None, moment(NOW)))
+        .await
+        .unwrap();
+    let entry = reach
+        .put(Upload::of(b"body".to_vec()), When::Absent, moment(NOW))
+        .await
+        .unwrap();
+    assert_eq!(reach.get().await, Ok(entry));
+    assert_eq!(
+        mine.get(&attached, &key("b")).await.map(|e| e.size()),
+        Ok(4)
+    );
+    let mut filling = reach.filling().await.unwrap();
+    reach.fill(&mut filling, b"again").await.unwrap();
+    let refilled = reach
+        .finish(filling, Upload::of(Vec::new()), (When::Always, moment(NOW)))
+        .await
+        .unwrap();
+    assert_eq!(refilled.size(), 5);
+    let long = varied(MOST_INLINE + 1);
+    let held = reach
+        .put(Upload::of(long.clone()), When::Always, moment(NOW))
+        .await
+        .unwrap();
+    assert_eq!(
+        reach.read(&held, 0..held.size()).await.unwrap(),
+        long,
+        "a body in chunks, held and read as the owner"
+    );
+    let elsewhere = Catalog::new(Memory::default());
+    elsewhere.create(&attached, moment(NOW)).await.unwrap();
+    let stray = elsewhere.filling((&attached, &key("c"))).await.unwrap();
+    assert_eq!(
+        reach
+            .finish(stray, Upload::of(Vec::new()), (When::Always, moment(NOW)))
+            .await
+            .map(drop),
+        Err(Refused::Unvouched),
+        "a body for another key"
+    );
+    let theirs = Catalog::new(Memory::default().of_app("other"));
+    assert_eq!(
+        Vouchers::of(&theirs)
+            .vouch(&attached, secret(4).id(), &voucher)
+            .await,
+        Err(Refused::NoSuchBucket)
+    );
+}
+
+#[tokio::test]
+async fn a_voucher_lets_nothing_in_a_bucket_made_again_by_its_name() {
+    let (mine, outside) = vouching().await;
+    let attached = bucket("attached");
+    let until = Moment::from_millis(NOW.saturating_add(1000));
+    let voucher = Voucher::new("", Access::Read, until, Holder::Bearer).unwrap();
+    vouch(&mine, &secret(5), &voucher).await;
+    assert_eq!(
+        Vouchers::of(&outside)
+            .vouch(&attached, secret(6).id(), &voucher)
+            .await,
+        Err(Refused::Owned),
+        "only the owner vouches"
+    );
+    mine.delete(&attached, &key("a/x.png")).await.unwrap();
+    mine.remove(&attached).await.unwrap();
+    let at = (&attached, &key("a/x.png"));
+    let gone = Vouchers::of(&outside)
+        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .await
+        .map(drop);
+    assert_eq!(gone, Err(Refused::Unvouched), "no bucket");
+    mine.create(&attached, moment(NOW.saturating_add(1)))
+        .await
+        .unwrap();
+    let again = Vouchers::of(&outside)
+        .redeem(at, &secret(5), Access::Read, (None, moment(NOW)))
+        .await
+        .map(drop);
+    assert_eq!(again, Err(Refused::Unvouched), "made again");
 }

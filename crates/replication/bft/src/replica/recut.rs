@@ -93,6 +93,12 @@ impl Recut {
         Ok(pieces)
     }
 
+    /// The last key of the last chunk the last cut made: `None` when it
+    /// made none.
+    pub(crate) fn end(&self) -> Option<&[u8]> {
+        self.end.as_deref()
+    }
+
     /// The chunk that begins after `from`, kept or cut afresh by `after`,
     /// as [`Recut::cut`] says: `None` past the last.
     fn next(

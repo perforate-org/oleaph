@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_tree::{Checkpoints, TreeError};
+use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
@@ -33,8 +33,11 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+pub use self::medium::{
+    Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Record,
+    Sure, Swept, Written,
+};
 use self::medium::{Due, Forgetting, Reached, is_ordered};
-pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
@@ -332,6 +335,9 @@ impl<M: Keys> KvStateOn<M> {
                 self.procedures.install(install);
                 WriteBatch::new()
             }
+            // The shard's graph applies it; the keys only move to its
+            // version.
+            Command::Graph(_) => WriteBatch::new(),
         };
         self.write(version, writes, noted)
     }
@@ -440,8 +446,8 @@ impl<M: Keys> KvStateOn<M> {
             let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
-                let held = history.at(history.newest()).map(<[u8]>::len);
-                procedures.wrote(&key, held, value.as_ref().map(Vec::len));
+                let held = history.at(history.newest());
+                procedures.wrote(&key, held, value.as_deref());
                 history.write(version, value);
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());

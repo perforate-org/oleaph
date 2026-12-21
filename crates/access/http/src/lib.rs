@@ -26,10 +26,28 @@
 //!
 //! Its handler is asked for `/<rest>?<query>`, with the request's method,
 //! headers and body, and its response is the answer: its status, its
-//! headers but those of the connection, and its body. `GET` and `HEAD`
-//! are queries; `POST`, `PUT`, `PATCH` and `DELETE` are updates; another
-//! method answers `405`. A handler that traps, or gives no whole
+//! headers but those of the connection, and its body. The header
+//! [`MOUNTED`], `x-forwarded-prefix: /<namespace>/<app>`, tells it where
+//! it is mounted, so that a page it serves can link there; the node sets
+//! it in place of any the client sent. `GET`, `HEAD` and `QUERY` (a
+//! read that carries what it asks in its body) are queries; `POST`,
+//! `PUT`, `PATCH` and `DELETE` are updates; another method
+//! answers `405`. A handler that traps, or gives no whole
 //! response, answers `500` and says why.
+//!
+//! A server given a [`Hosting`] serves each app at an origin of its own
+//! instead, so that what one app's pages keep in a browser (storage,
+//! cookies, keys) is no other app's:
+//!
+//! ```text
+//! <any method> <scheme>://<app>.<namespace>.<base>/<path>?<query>
+//! ```
+//!
+//! Its handler is asked for the whole path, and [`MOUNTED`] says `/`. A
+//! `GET` or `HEAD` of `/<namespace>/<app>/<rest>` is sent there (`308`);
+//! other methods, as a client's calls make, are answered where they are
+//! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
+//! object of its namespace as below.
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
@@ -56,6 +74,27 @@
 //! hits of a search for the question as above; `answer` says how it was
 //! answered.
 //!
+//! A request under a namespace's `_objects` fetches an object of one of
+//! its buckets (Oleaph Storage) by a voucher the bucket's app issued
+//! (`oleaph_objects::Vouchers`):
+//!
+//! ```text
+//! GET  /<namespace>/_objects/<bucket>/<key>?voucher=<secret>
+//! HEAD /<namespace>/_objects/<bucket>/<key>
+//! PUT  /<namespace>/_objects/<bucket>/<key>
+//! ```
+//!
+//! The voucher's secret, in unpadded base64url, is the `voucher` field of
+//! the query, as a link shares it, or an `oleaph-voucher` cookie, as an
+//! app hands one to its pages. A voucher issued to a principal lets only
+//! a request that principal signs (the headers below). `GET` answers the
+//! body, or one range of it (`Range: bytes=…`, `206`), `304` when
+//! `If-None-Match` names its tag; `HEAD` what describes it; `PUT` puts the
+//! request's body, of its `Content-Type`. The answer carries the object's
+//! type and `ETag`, and keeps a browser from sniffing another type or
+//! running what it holds as a page of the origin (`nosniff`, a sandbox).
+//! No voucher answers `401`, one that does not let the request `403`.
+//!
 //! Each `key` and `arg` may repeat, and is percent-decoded into bytes
 //! (`+` stays `+`). A body that is not empty is the last argument. `GET`
 //! is a query: the call may only read, so a node that leads the shard
@@ -72,10 +111,12 @@
 //! | `oleaph-expiry` | the moment after which the request is not taken, in milliseconds since the Unix epoch |
 //!
 //! The first two are in unpadded base64url, the last in decimal. The
-//! chain's last key signs `oleaph 2026-12 http request`, then the method
-//! and the path with its query, each length prefixed (`u32`
+//! chain's last key signs `oleaph 2026-12 http request`, then the method,
+//! the host as the `Host` header names it (in lowercase, with its port if
+//! it names one) and the path with its query, each length prefixed (`u32`
 //! little-endian), then the SHA-256 of the body, then the expiry (`u64`
-//! little-endian). Headers that are partial, do not decode or do not
+//! little-endian). The host binds the request to the app as much as the
+//! path does: at the apps' own origins, the path no longer names it. Headers that are partial, do not decode or do not
 //! check out ([`Apps::trust`]), or a request that expired or expires
 //! more than [`MOST_AHEAD`] ahead, answer `401`.
 //!
@@ -108,6 +149,8 @@
 
 mod answer;
 mod asked;
+mod fetched;
+mod hosted;
 mod outcall;
 mod signed;
 
@@ -118,8 +161,9 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
+use hyper::http::request::Parts;
 use hyper::service::service_fn;
-use hyper::{Request, Response};
+use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
@@ -129,9 +173,12 @@ use oleaph_storage::{AppName, Call, Face, Interpreted};
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
+pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
+use crate::fetched::Fetch;
 use crate::signed::Signing;
 
+pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{MOST_AHEAD, Signer};
 
@@ -155,10 +202,27 @@ pub trait Apps: Send + Sync + 'static {
         &KEYS_ONLY
     }
 
+    /// Where it serves each app at an origin of its own, if it does: then
+    /// a browser that asks for an app's handler at `/<namespace>/<app>/`
+    /// is sent there.
+    fn hosting(&self) -> Option<&Hosting> {
+        None
+    }
+
     /// The moment it is, which a signed request must not have expired by.
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
+
+    /// The keys of a namespace, as the catalog of its objects lies in
+    /// them.
+    type Objects<'apps>: oleaph_objects::Store
+    where
+        Self: 'apps;
+
+    /// The keys of `namespace`, which a request for an object reaches by
+    /// a voucher.
+    fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_>;
 
     /// The namespace called `name`, if there is one.
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
@@ -233,12 +297,35 @@ async fn answer<A: Apps>(
         Ok(signing) => signing,
         Err(forged) => return Ok(Answer::forged(forged).into_response()),
     };
-    let visit = Visit::of(&parts.uri);
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
+    let fetch = match &hosted {
+        Some((namespace, _)) => Fetch::hosted(namespace, &parts.method, &parts.uri, &parts.headers),
+        None => Fetch::of(&parts.method, &parts.uri, &parts.headers),
+    };
+    if let Some(fetch) = fetch {
+        let answer = match fetch {
+            Ok(fetch) => {
+                let signer = signing.as_ref().map(Signing::sender);
+                fetch.answer(apps, signer, body).await
+            }
+            Err(unfetched) => fetched::unfetched(unfetched),
+        };
+        return Ok(answer.into_response());
+    }
+    let visit = match hosted {
+        Some((namespace, app)) => Some(Visit::hosted(namespace, app, &parts.uri)),
+        None => Visit::of(&parts.uri),
+    };
     let handled = match &visit {
         Some(visit) => visit.handled(apps).await,
         None => None,
     };
     if let (Some(visit), Some(namespace)) = (visit, handled) {
+        if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
+            return Ok(Answer::moved(&moved).into_response());
+        }
         let answer = match visit.call(&parts.method, &parts.headers, body) {
             Ok(call) => {
                 let call = match signing {
@@ -256,6 +343,21 @@ async fn answer<A: Apps>(
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
+}
+
+/// Where a browser that visits an app's handler at
+/// `/<namespace>/<app>/` with a `GET` or `HEAD` of `parts` goes instead,
+/// when the server serves each app at an origin of its own: there. A page
+/// the shared origin served would share what it stores with every other
+/// app's. Other methods, as a client's calls make, are answered where
+/// they are asked.
+fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<String> {
+    let hosting = hosting?;
+    let reading = parts.method == Method::GET || parts.method == Method::HEAD;
+    if !reading || hosting.hosted(&parts.uri, &parts.headers).is_some() {
+        return None;
+    }
+    Some(visit.moved(hosting))
 }
 
 /// The answer to `asked` that `apps` gives.

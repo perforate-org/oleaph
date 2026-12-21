@@ -1,19 +1,88 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::{Answered, Error, Hit, Quality, Search};
+use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
+use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOST_BODY, Signer, serve};
+use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
 #[derive(Debug, Default)]
 struct Echo {
     calls: Mutex<Vec<(NamespaceId, Call)>>,
+    objects: Kept,
+    /// Where it serves each app at an origin of its own, once a test says.
+    hosting: std::sync::OnceLock<super::Hosting>,
+}
+
+/// Keys in memory, as a namespace holds them, reached by `app`'s calls
+/// or from outside the apps.
+#[derive(Debug, Default, Clone)]
+struct Kept {
+    keys: Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>,
+    app: Option<AppName>,
+}
+
+impl Kept {
+    /// The same keys, as `app`'s calls reach them.
+    fn of_app(&self, app: &str) -> Self {
+        Self {
+            keys: Arc::clone(&self.keys),
+            app: Some(app.parse().unwrap()),
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Store for Kept {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        Ok(self.held().get(key).cloned())
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        Ok(self
+            .held()
+            .range(start.to_vec()..end.to_vec())
+            .take(most)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
+        let mut held = self.held();
+        let present = when == When::Absent && held.contains_key(&key);
+        if !present {
+            let _before = held.insert(key, value);
+        }
+        drop(held);
+        Ok(if present { Put::Present } else { Put::Stored })
+    }
+
+    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
+        let _before = self.held().remove(&key);
+        Ok(())
+    }
+
+    async fn hold(&self, _key: &[u8], _chunk: &Chunk) -> Result<(), Failed> {
+        Err(Failed::new("bodies here lie in their entries"))
+    }
+
+    async fn chunk(&self, _key: &[u8], _name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        Ok(None)
+    }
+
+    fn app(&self) -> Option<&AppName> {
+        self.app.as_ref()
+    }
 }
 
 /// The app of `games` with an HTTP handler: `site`, whose handler
@@ -27,6 +96,16 @@ fn site() -> AppName {
 const NOW: u64 = 1_800_000_000_000;
 
 impl Apps for Echo {
+    type Objects<'apps> = Kept;
+
+    fn objects(&self, _namespace: NamespaceId) -> Kept {
+        self.objects.clone()
+    }
+
+    fn hosting(&self) -> Option<&super::Hosting> {
+        self.hosting.get()
+    }
+
     fn now(&self) -> std::time::SystemTime {
         std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_millis(NOW))
@@ -268,6 +347,7 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             ("host".into(), b"x".to_vec()),
             ("connection".into(), b"close".to_vec()),
             ("content-length".into(), body.len().to_string().into_bytes()),
+            (MOUNTED.into(), b"/games/site".to_vec()),
         ];
         Call::web(
             site(),
@@ -277,6 +357,7 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
     };
     let _bare = exchange(&apps, &request("GET", "/games/site", "")).await;
     let _head = exchange(&apps, &request("HEAD", "/games/site/", "")).await;
+    let _query = exchange(&apps, &request("QUERY", "/games/site/preview", "= hi")).await;
     let calls = apps.calls.lock().unwrap().clone();
     assert_eq!(
         calls,
@@ -287,8 +368,37 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             ),
             (NamespaceId::new(7), incoming(Method::Get, "/", b"")),
             (NamespaceId::new(7), incoming(Method::Head, "/", b"")),
+            (
+                NamespaceId::new(7),
+                incoming(Method::Query, "/preview", b"= hi")
+            ),
         ],
-        "the handler sees the path under the app's"
+        "the handler sees the path under the app's, and where it lies"
+    );
+}
+
+#[tokio::test]
+async fn a_handler_is_told_where_it_is_mounted_whatever_the_client_says() {
+    let apps = Arc::new(Echo::default());
+    let mut headers = hyper::HeaderMap::new();
+    drop(headers.insert(MOUNTED, "/elsewhere".parse().unwrap()));
+    let _answer = exchange(&apps, &request_with("GET", "/g%61mes/site/a", "", &headers)).await;
+    let calls = apps.calls.lock().unwrap().clone();
+    let [(_, call)] = calls.as_slice() else {
+        panic!("one call: {calls:?}");
+    };
+    let (_, _, told, _) = Incoming::try_from(call.args().concat().as_slice())
+        .unwrap()
+        .into_parts();
+    let mounts: Vec<_> = told
+        .iter()
+        .filter(|(name, _)| &**name == MOUNTED)
+        .map(|(_, value)| value.as_slice())
+        .collect();
+    assert_eq!(
+        mounts,
+        [b"/g%61mes/site".as_slice()],
+        "the node's, as the path spells it, in place of the client's"
     );
 }
 
@@ -351,7 +461,7 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
     let (signer, principal) = signer_of(1);
     let target = "/games/shop/buy?arg=7";
     let headers = signer
-        .headers((&Method::POST, target), b"", soon())
+        .headers((&Method::POST, "x", target), b"", soon())
         .unwrap();
     let buying = request_with("POST", target, "", &headers);
     for _ in 0..2 {
@@ -369,7 +479,9 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
 
     // Another signer's same request is another delivery.
     let (other, _) = signer_of(2);
-    let headed = other.headers((&Method::POST, target), b"", soon()).unwrap();
+    let headed = other
+        .headers((&Method::POST, "x", target), b"", soon())
+        .unwrap();
     let _response = exchange(&apps, &request_with("POST", target, "", &headed)).await;
     let (_, theirs) = apps.calls.lock().unwrap().last().unwrap().clone();
     assert_ne!(theirs.delivery(), Some(delivery));
@@ -382,7 +494,9 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     let apps = Arc::new(Echo::default());
     let (signer, principal) = signer_of(1);
     let target = "/games/shop/stock?arg=7";
-    let headers = signer.headers((&Method::GET, target), b"", soon()).unwrap();
+    let headers = signer
+        .headers((&Method::GET, "x", target), b"", soon())
+        .unwrap();
     let _signed = exchange(&apps, &request_with("GET", target, "", &headers)).await;
     let _unsigned = exchange(&apps, &request("GET", target, "")).await;
     let calls = apps.calls.lock().unwrap().clone();
@@ -401,7 +515,7 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
     let (signer, _) = signer_of(1);
     let target = "/games/shop/buy?arg=7";
     let headers = signer
-        .headers((&Method::POST, target), b"", soon())
+        .headers((&Method::POST, "x", target), b"", soon())
         .unwrap();
     let mut partial = headers.clone();
     let _expiry = partial.remove("oleaph-expiry");
@@ -417,7 +531,7 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
         use oleaph_crypto::{Algorithm, Chain, SigningKey};
         let key = SigningKey::from_seed(Algorithm::Ed25519, [3; 32]);
         Signer::new(Chain::direct(key.verifying_key()), key)
-            .headers((&Method::POST, target), b"", soon())
+            .headers((&Method::POST, "x", target), b"", soon())
             .unwrap()
     };
     for request in [
@@ -431,13 +545,17 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
             "POST",
             target,
             "",
-            &signer.headers((&Method::POST, target), b"", past).unwrap(),
+            &signer
+                .headers((&Method::POST, "x", target), b"", past)
+                .unwrap(),
         ),
         request_with(
             "POST",
             target,
             "",
-            &signer.headers((&Method::POST, target), b"", far).unwrap(),
+            &signer
+                .headers((&Method::POST, "x", target), b"", far)
+                .unwrap(),
         ),
         // A classical key, which the server does not trust.
         request_with("POST", target, "", &classical),
@@ -461,7 +579,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
         oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
     let (signer, _) = signer_of(1);
     let at_most = signer
-        .headers((&Method::POST, target), b"", latest)
+        .headers((&Method::POST, "x", target), b"", latest)
         .unwrap();
     let root = SigningKey::from_seed(Algorithm::MlDsa65, [4; 32]);
     let session = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
@@ -473,7 +591,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
             vec![SignedDelegation::sign(&root, delegation)],
         );
         Signer::new(chain, session.clone())
-            .headers((&Method::POST, target), b"", soon())
+            .headers((&Method::POST, "x", target), b"", soon())
             .unwrap()
     };
     for (headers, status) in [
@@ -497,7 +615,7 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     let (signer, principal) = signer_of(1);
     let target = "/games/site/notes";
     let headers = signer
-        .headers((&Method::POST, target), b"hi", soon())
+        .headers((&Method::POST, "x", target), b"hi", soon())
         .unwrap();
     let response = exchange(&apps, &request_with("POST", target, "hi", &headers)).await;
     assert!(
@@ -516,3 +634,6 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
         "{refused}"
     );
 }
+
+mod hosted;
+mod objects;

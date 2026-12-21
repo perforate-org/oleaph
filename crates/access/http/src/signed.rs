@@ -46,7 +46,8 @@ impl Signer {
     }
 
     /// The headers that name the caller of a request of `method` to
-    /// `target`, its path and query, with `body`, which expires at
+    /// `host` (its `Host` header, with the port if it names one) and
+    /// `target` (its path and query), with `body`, which expires at
     /// `expiry`.
     ///
     /// # Errors
@@ -54,11 +55,13 @@ impl Signer {
     /// When the chain or the signature does not encode.
     pub fn headers(
         &self,
-        (method, target): (&Method, &str),
+        (method, host, target): (&Method, &str, &str),
         body: &[u8],
         expiry: Deadline,
     ) -> io::Result<HeaderMap> {
-        let signature = self.session.sign(&signed(method, target, body, expiry)?);
+        let signature = self
+            .session
+            .sign(&signed((method, host, target), body, expiry)?);
         let mut chain = Vec::new();
         self.chain.encode(&mut chain)?;
         let mut signed = Vec::new();
@@ -137,13 +140,20 @@ impl Signing {
         let nanos = at.millis().saturating_mul(1_000_000);
         let session = chain.session(nanos, trust).map_err(Forged::Broken)?;
         let target = uri.path_and_query().map_or("/", |target| target.as_str());
-        let message = signed(method, target, body, expiry).map_err(|_| Forged::Malformed)?;
+        let host = crate::hosted::host(uri, headers).unwrap_or_default();
+        let message =
+            signed((method, host, target), body, expiry).map_err(|_| Forged::Malformed)?;
         if !session.verify(&message, &signature) {
             return Err(Forged::Signature);
         }
         let sender = chain.sender();
         let delivery = Delivery::of(&named(&sender, message), expiry);
         Ok(Some(Self { sender, delivery }))
+    }
+
+    /// Who signed the request.
+    pub(crate) const fn sender(&self) -> &Principal {
+        &self.sender
     }
 
     /// `call` as the signer makes it: by the signer, and, when it is an
@@ -158,11 +168,18 @@ impl Signing {
     }
 }
 
-/// The bytes the session key signs for a request of `method` to `target`
-/// with `body`, which expires at `expiry`.
-fn signed(method: &Method, target: &str, body: &[u8], expiry: Deadline) -> io::Result<Vec<u8>> {
+/// The bytes the session key signs for a request of `method` to `host`
+/// and `target` with `body`, which expires at `expiry`. The host names
+/// the app as much as the path does, once apps are served at origins of
+/// their own: a request signed for one app is not another's.
+fn signed(
+    (method, host, target): (&Method, &str, &str),
+    body: &[u8],
+    expiry: Deadline,
+) -> io::Result<Vec<u8>> {
     let mut out = DOMAIN.to_vec();
-    for part in [method.as_str(), target] {
+    let host = host.to_ascii_lowercase();
+    for part in [method.as_str(), &host, target] {
         let len = u32::try_from(part.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(part.as_bytes());

@@ -3,38 +3,53 @@
 
 use std::borrow::Cow;
 use std::ops::Bound;
+use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tally, Tree, TreeError};
+use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
+use oleaph_pages::Pages;
+use oleaph_tree::{Checkpointed, Removed, Stored, Tally, Tree, TreeError};
 
-use super::medium::{Keeping, Keys, Medium, Record, Swept};
+use super::medium::{Checkpoints, Keeping, Keys, Medium, Record, Swept, split};
 use super::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
 /// [`Versions::encode`] writes them, in a [`Tree`].
+///
+/// Beside them is the shard's graph, in a page space of its own that
+/// checkpoints with them as one: see [`Checkpoints`].
 ///
 /// What it changes stays in the tree's page store in memory until the
 /// store's next checkpoint.
 #[derive(Debug)]
 pub struct Paged {
     tree: Tree,
+    graph: StoredGraph,
 }
+
+/// The directory, in that of the keys' pages, of the graph's.
+const GRAPH: &str = "graph";
 
 /// How many keys a sweep reads before it writes what it changed: what it
 /// holds in memory at once.
 const SWEEP_BATCH: usize = 1024;
 
 impl Paged {
-    /// The keys `tree` keeps.
-    #[must_use]
-    pub const fn new(tree: Tree) -> Self {
-        Self { tree }
-    }
-
-    /// The tree the keys are kept in.
-    #[must_use]
-    pub fn into_tree(self) -> Tree {
-        self.tree
+    /// The keys kept in the pages in `dir`, and their graph, as of their
+    /// newest checkpoint; none in a new `dir`.
+    ///
+    /// # Errors
+    ///
+    /// When the pages cannot be read, or the keys' checkpoint names no
+    /// checkpoint of the graph that the graph's pages hold.
+    pub fn open(dir: &Path) -> Result<Self, PagedError> {
+        let tree = Tree::open(Pages::open(dir).map_err(TreeError::from)?)?;
+        let seq = match tree.checkpointed() {
+            None => 0,
+            Some(meta) => split(meta).ok_or(PagedError::Unpaired)?.1,
+        };
+        let graph = StoredGraph::open_at(&dir.join(GRAPH), seq)?;
+        Ok(Self { tree, graph })
     }
 
     /// How many batches of [`SWEEP_BATCH`] keys a walk over every key
@@ -130,6 +145,12 @@ pub enum PagedError {
     /// A key's versions are too long to encode.
     #[error("a key's versions do not encode: {0}")]
     Encode(std::io::Error),
+    /// The graph kept beside the keys failed.
+    #[error(transparent)]
+    Graph(#[from] StoredError),
+    /// The keys' checkpoint names no checkpoint of their graph.
+    #[error("the keys' checkpoint names no checkpoint of their graph")]
+    Unpaired,
 }
 
 /// `versions` as [`Versions::encode`] writes them.
@@ -223,7 +244,8 @@ impl PagedCheckpoint {
     /// The owner's bytes of the checkpoint.
     #[must_use]
     pub fn meta(&self) -> &[u8] {
-        self.tree.meta()
+        let meta = self.tree.meta();
+        split(meta).map_or(meta, |(meta, _)| meta)
     }
 }
 
@@ -327,16 +349,27 @@ impl Medium for Paged {
 
     /// Forks the pages into `into`'s store and cuts each tree at `at`:
     /// no key is copied; see [`Tree::split_off`].
+    /// The graph does not move: the shard's state moves its partitions.
     fn split_off(&mut self, at: &[u8], into: Self, _newest: Version) -> Result<Self, PagedError> {
-        Ok(Self::new(self.tree.split_off(at, into.tree)?))
+        Ok(Self {
+            tree: self.tree.split_off(at, into.tree)?,
+            graph: into.graph,
+        })
     }
 
     fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
-        Ok(Some(self.tree.checkpoints()))
+        Ok(Some(Checkpoints::new(
+            self.tree.checkpoints(),
+            &mut self.graph,
+        )))
     }
 
     fn checkpointed(&self) -> Option<&[u8]> {
-        self.tree.checkpointed()
+        Some(split(self.tree.checkpointed()?)?.0)
+    }
+
+    fn read_graph(&mut self) -> Result<Option<Partitions>, PagedError> {
+        Ok(Some(self.graph.read()?))
     }
 
     fn checkpointed_keys(&self) -> Result<Option<Checkpointed>, TreeError> {

@@ -121,3 +121,45 @@ proptest! {
         prop_assert_eq!(summed, whole, "together, the whole");
     }
 }
+
+#[test]
+fn an_objects_entry_counts_the_bytes_it_charges_its_buckets_app() {
+    use crate::command::kept::charge::Charge;
+    let charged = |app: &str, bytes: u64, rest: &[u8]| {
+        let mut value = Vec::new();
+        Charge::new(app.parse().unwrap(), bytes).encode(&mut value);
+        value.extend_from_slice(rest);
+        value
+    };
+    let mut state = KvState::default();
+    let mut apply = |version: u64, batch: WriteBatch| {
+        let _applied = state
+            .apply(Version::new(version), Command::Kv(batch))
+            .sure();
+        (stored(&state), recounted(&state))
+    };
+    let (one, again) = apply(
+        1,
+        WriteBatch::new()
+            .put("objects/attached/k/a", charged("notes", 500, b"entry"))
+            .put("objects/attached/u/x/0001", charged("notes", 700, b"part"))
+            .put("objects/_/attached", charged("notes", 900, b"bucket")),
+    );
+    assert_eq!(one.get("notes"), Some(&500), "an object's entry alone");
+    assert_eq!(one, again, "a split counts the same");
+    let (other, _) = apply(
+        2,
+        WriteBatch::new().put("objects/attached/k/a", charged("other", 40, b"entry")),
+    );
+    assert_eq!(other.get("notes"), None, "the old charge is gone");
+    assert_eq!(other.get("other"), Some(&40));
+    let (plain, _) = apply(3, WriteBatch::new().put("objects/attached/k/a", "entry"));
+    assert!(plain.is_empty(), "an entry that charges no one: {plain:?}");
+    let (back, _) = apply(
+        4,
+        WriteBatch::new().put("objects/attached/k/b", charged("notes", 8, b"entry")),
+    );
+    let (gone, recount) = apply(5, WriteBatch::new().delete("objects/attached/k/b"));
+    assert_eq!(back.get("notes"), Some(&8));
+    assert!(gone.is_empty() && recount.is_empty(), "{gone:?}");
+}

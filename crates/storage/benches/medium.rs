@@ -15,8 +15,7 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use oleaph_codec::Reader;
 use oleaph_crypto as _;
 use oleaph_storage::{
-    Command, Cut, KvState, KvStateOn, Medium, Paged, Pages, Retention, Sure as _, Tree, Version,
-    WriteBatch,
+    Command, Cut, KvState, KvStateOn, Medium, Paged, Retention, Sure as _, Version, WriteBatch,
 };
 use proptest as _;
 
@@ -37,7 +36,7 @@ fn batch(first: u64) -> WriteBatch {
 
 /// Fresh pages under `dir`.
 fn pages(dir: &Path) -> Paged {
-    Paged::new(Tree::open(Pages::open(dir).unwrap()).unwrap())
+    Paged::open(dir).unwrap()
 }
 
 /// `state` filled with `keys` keys, a batch to a version.
@@ -60,7 +59,12 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
     let mut checkpoints = state.checkpoints().unwrap().unwrap();
-    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
+    let written = checkpoints
+        .freeze(head, &oleaph_graph::Partitions::default())
+        .unwrap()
+        .unwrap()
+        .write()
+        .unwrap();
     checkpoints.install(written).unwrap();
     if let Some(merging) = checkpoints.merging() {
         checkpoints.install_merge(merging.write().unwrap()).unwrap();

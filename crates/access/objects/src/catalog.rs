@@ -6,25 +6,28 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+use oleaph_storage::{AppName, Charge, ENTRIES, OBJECTS};
 
 use crate::entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
 };
 use crate::name::{BucketName, ObjectKey};
 use crate::upload::{Parts, UploadId};
-
-/// Where every key of the catalog starts.
-const OBJECTS: &[u8] = b"objects/";
+use crate::voucher::VoucherId;
 
 /// Where the keys of the buckets start, after [`OBJECTS`]: `_` starts
 /// no bucket's name.
 const BUCKETS: &[u8] = b"_/";
 
-/// Where the keys of a bucket's objects start, after its name.
-const KEYS: &[u8] = b"/k/";
+/// Where the keys of a bucket's objects start, after its name: the
+/// shard counts what their entries charge ([`Charge`]).
+const KEYS: &[u8] = ENTRIES;
 
 /// Where the keys of a bucket's uploads in parts start, after its name.
 const UPLOADS: &[u8] = b"/u/";
+
+/// Where the keys of a bucket's vouchers start, after its name.
+const VOUCHERS: &[u8] = b"/g/";
 
 /// The most buckets a namespace lists.
 const MOST_BUCKETS: usize = 10_000;
@@ -106,6 +109,14 @@ pub trait Store: Send + Sync {
         key: &[u8],
         name: ChunkName,
     ) -> impl Future<Output = Result<Option<Chunk>, Failed>> + Send;
+
+    /// The app whose call reaches the keys by it, if an app's call does:
+    /// a bucket an app makes is its own, and closed to every other
+    /// store. None reaches them from outside the namespace's apps, as an
+    /// S3 client does.
+    fn app(&self) -> Option<&AppName> {
+        None
+    }
 }
 
 /// Why a catalog did not do what it was asked.
@@ -155,6 +166,14 @@ pub enum Refused {
     /// A part but the last is smaller than [`crate::LEAST_PART`].
     #[error("a part is too small")]
     EntityTooSmall,
+    /// An app made the bucket, and it is closed to everyone else.
+    #[error("the bucket is another's")]
+    Owned,
+    /// No voucher lets what was asked: the bucket holds none for the
+    /// secret, or it lets another key, another access or another holder,
+    /// or it expired.
+    #[error("no voucher lets it")]
+    Unvouched,
     /// The store failed.
     #[error(transparent)]
     Store(#[from] Failed),
@@ -312,24 +331,29 @@ impl Listed {
 /// |-----|-------|
 /// | `objects/_/<bucket>` | the bucket ([`Bucket`]) |
 /// | `objects/<bucket>/k/<key>` | the object ([`Entry`]) |
+///
+/// Uploads in parts ([`crate::Uploads`]) and vouchers
+/// ([`crate::Vouchers`]) lie beside a bucket's objects.
 #[derive(Debug, Clone)]
 pub struct Catalog<S> {
     store: S,
 }
 
 impl<S: Store> Catalog<S> {
-    /// The catalog that lies in `store`.
+    /// The catalog that lies in `store`: a bucket an app made opens only
+    /// to the store that app's calls reach the keys by.
     pub const fn new(store: S) -> Self {
         Self { store }
     }
 
-    /// Makes `bucket`, at `now`.
+    /// Makes `bucket`, at `now`: an app's own, for a catalog an app
+    /// reaches.
     ///
     /// # Errors
     ///
     /// [`Refused::BucketExists`], or the store failed.
     pub async fn create(&self, bucket: &BucketName, now: SystemTime) -> Result<(), Refused> {
-        let record = Bucket::new(Moment::of(now)).encode();
+        let record = Bucket::new(Moment::of(now), self.store.app().cloned()).encode();
         match self
             .store
             .put(bucket_key(bucket), record, When::Absent)
@@ -356,7 +380,7 @@ impl<S: Store> Catalog<S> {
         Ok(self.store.delete(bucket_key(bucket)).await?)
     }
 
-    /// Every bucket, by name.
+    /// Every bucket, by name, the ones closed to it too.
     ///
     /// # Errors
     ///
@@ -379,12 +403,15 @@ impl<S: Store> Catalog<S> {
     ///
     /// # Errors
     ///
-    /// [`Refused::NoSuchBucket`], [`Refused::Corrupt`], or the store
-    /// failed.
+    /// [`Refused::NoSuchBucket`], [`Refused::Owned`] when an app owns it
+    /// that the catalog does not act for, [`Refused::Corrupt`], or the
+    /// store failed.
     pub async fn bucket(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
-        let held = self.store.get(&bucket_key(bucket)).await?;
-        let held = held.ok_or(Refused::NoSuchBucket)?;
-        Bucket::decode(&held).map_err(|_| Refused::Corrupt)
+        let record = self.recorded(bucket).await?;
+        match record.owner() {
+            Some(owner) if Some(owner) != self.store.app() => Err(Refused::Owned),
+            Some(_) | None => Ok(record),
+        }
     }
 
     /// Puts `upload` in `bucket` at `key`, at `now`, as `when` says: the
@@ -518,11 +545,10 @@ impl<S: Store> Catalog<S> {
     /// [`Refused::NoSuchKey`], [`Refused::NoSuchBucket`],
     /// [`Refused::Corrupt`], or the store failed.
     pub async fn get(&self, bucket: &BucketName, key: &ObjectKey) -> Result<Entry, Refused> {
-        if let Some(held) = self.store.get(&keys_of(bucket, key.as_str())).await? {
-            return Entry::decode(&held).map_err(|_| Refused::Corrupt);
-        }
         self.exists(bucket).await?;
-        Err(Refused::NoSuchKey)
+        let held = self.store.get(&keys_of(bucket, key.as_str())).await?;
+        let held = held.ok_or(Refused::NoSuchKey)?;
+        Entry::decode(&held).map_err(|_| Refused::Corrupt)
     }
 
     /// The bytes of `range` of the body of `entry`, the entry of `key` in
@@ -742,19 +768,31 @@ impl<S: Store> Catalog<S> {
         }
     }
 
-    /// Whether `bucket` exists.
+    /// The record of `bucket`, whoever owns it.
+    pub(crate) async fn recorded(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
+        let held = self.store.get(&bucket_key(bucket)).await?;
+        let held = held.ok_or(Refused::NoSuchBucket)?;
+        Bucket::decode(&held).map_err(|_| Refused::Corrupt)
+    }
+
+    /// Whether `bucket` exists, open to the catalog.
     pub(crate) async fn exists(&self, bucket: &BucketName) -> Result<(), Refused> {
         self.bucket(bucket).await.map(drop)
     }
 
-    /// Records `entry` at `key` in `bucket`, as `when` says.
+    /// Records `entry` at `key` in `bucket`, as `when` says: charged to
+    /// the app that owns the bucket, if one does.
     pub(crate) async fn record(
         &self,
         (bucket, key): (&BucketName, &ObjectKey),
         entry: Entry,
         when: When,
     ) -> Result<Entry, Refused> {
-        let value = entry.encode().map_err(|_| Refused::TooLarge)?;
+        let mut value = Vec::new();
+        if let Some(owner) = self.bucket(bucket).await?.owner() {
+            Charge::new(owner.clone(), entry.size()).encode(&mut value);
+        }
+        value.extend(entry.encode().map_err(|_| Refused::TooLarge)?);
         match self
             .store
             .put(keys_of(bucket, key.as_str()), value, when)
@@ -790,6 +828,11 @@ impl Filling {
     }
 
     /// The bucket and key of the object it is a body of.
+    pub(crate) const fn object(&self) -> (&BucketName, &ObjectKey) {
+        (&self.at.0, &self.at.1)
+    }
+
+    /// The bucket and key of the object it is a body of.
     pub(crate) fn into_at(self) -> (BucketName, ObjectKey) {
         self.at
     }
@@ -822,6 +865,17 @@ pub(crate) fn upload_key(bucket: &BucketName, id: UploadId) -> Vec<u8> {
 pub(crate) fn part_key(bucket: &BucketName, id: UploadId, number: NonZeroU16) -> Vec<u8> {
     let at = upload_key(bucket, id);
     [at.as_slice(), format!("/{:04x}", number.get()).as_bytes()].concat()
+}
+
+/// The key of the voucher `id` of `bucket`.
+pub(crate) fn voucher_key(bucket: &BucketName, id: VoucherId) -> Vec<u8> {
+    [
+        OBJECTS,
+        bucket.as_bytes(),
+        VOUCHERS,
+        id.to_string().as_bytes(),
+    ]
+    .concat()
 }
 
 /// The first key after `key`.

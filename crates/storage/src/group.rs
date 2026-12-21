@@ -122,6 +122,13 @@ impl Slot {
     }
 }
 
+/// Whether a shard of `span` holds graph partition `vgp`: the slot of
+/// the same number, if the slot's keys begin in the span.
+#[must_use]
+pub fn holds_partition(span: &Span, vgp: oleaph_graph::Vgp) -> bool {
+    Slot::new(vgp.get()).is_some_and(|slot| span.contains(&slot.start()))
+}
+
 /// The slots a span of keys holds whole: those whose keys begin in it, as
 /// the slots of a shard that splits only where slots begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

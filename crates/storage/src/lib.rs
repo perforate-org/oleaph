@@ -63,6 +63,7 @@ pub use command::install::{
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
     Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
+pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
 pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};
@@ -87,16 +88,17 @@ pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use lifetime::{Lifetime, Stored};
 pub use oleaph_codec::DecodeError;
-pub use oleaph_pages::{Checkpoint, Freezing, Merged, Merging, Pages, PagesError, Written};
-pub use oleaph_tree::{Checkpoints, Tree, TreeError};
+pub use oleaph_pages::{Checkpoint, Pages, PagesError};
+pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
 
 pub use span::{End, NamespaceId, Reach, Span};
 pub use state::{
-    AnyMedium, AnyRange, Budget, Chunk, Chunks, Cut, Entry, Expired, Export, Footprint, Held,
-    Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Noted, Paged,
-    PagedCheckpoint, PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record, Restrata,
-    Spans, Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Uncut, Versions, View,
+    AnyMedium, AnyRange, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired, Export,
+    Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
+    MemoryRange, Merged, Merging, Noted, Paged, PagedCheckpoint, PagedError, PagedRange,
+    PagedState, Parcel, ParcelDigest, Record, Restrata, Spans, Stage, Standing, Strata,
+    StrataRange, Stratified, Sure, Swept, Uncut, Versions, View, Written,
 };
 pub use version::{Retention, Unreadable, Version};

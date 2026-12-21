@@ -1,0 +1,33 @@
+[package]
+name = "oleaph-graph"
+description = "OleaphDB's native graph: a shard's virtual graph partitions, each one lara-graph, and the changes replicas apply to them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+oleaph-codec.workspace = true
+oleaph-pages.workspace = true
+thiserror.workspace = true
+vstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[features]
+# Verification builds only (verus/check.sh): lara-graph compiles under
+# Verus with its specifications, which need its vstd.
+verify = ["lara-graph/verus", "dep:vstd"]
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

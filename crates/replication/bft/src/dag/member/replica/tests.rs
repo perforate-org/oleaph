@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::ops::Bound;
@@ -28,7 +28,7 @@ use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Vouchers,
 };
-use crate::dag::{Config, Depth, Member, Message, Parcel, Round};
+use crate::dag::{BlockId, Config, Depth, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
 use crate::order::{Order, SignedIngress};
 use crate::rejection::Rejection;
@@ -417,15 +417,31 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     }
     let blocks = carried.unwrap_or_default();
     let count = blocks.len();
+    let first = blocks.first().map(crate::vertex::Block::header);
+    let (author, id) = first.map(|header| (header.author(), header.id())).unwrap();
+    let made = cluster.replica(author.get());
+    assert!(made.inner.lock().member.knows(id), "its author's");
+    assert!(!made.inner.lock().member.knows(BlockId::new([7; 32])));
     let message = Message::Blocks(blocks);
     assert!(Foresight::signed(&message));
+    let mut checked = BTreeSet::new();
     assert_eq!(
-        foresight.message(&message, Time::ZERO),
+        foresight.message(&message, Time::ZERO, &mut checked),
         count.saturating_add(1),
         "each block's, and the ingress's"
     );
+    assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
+    assert_eq!(
+        foresight.message(&message, Time::ZERO, &mut checked),
+        0,
+        "none again"
+    );
     assert!(!Foresight::signed(&Message::Awaits));
-    assert_eq!(foresight.message(&Message::Awaits, Time::ZERO), 0);
+    assert!(Foresight::named([&Message::Awaits]).is_empty());
+    assert_eq!(
+        foresight.message(&Message::Awaits, Time::ZERO, &mut checked),
+        0
+    );
 }
 
 #[test]

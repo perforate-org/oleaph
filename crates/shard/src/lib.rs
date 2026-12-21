@@ -49,6 +49,6 @@ pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Shard, Split};
 pub use state::{
-    Admission, Applied, Opened, ShardCheckpoint, ShardState, ShardStateOn, Taken, Unheld, Unopened,
-    Unsplit,
+    Admission, Applied, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn, Taken, Unheld,
+    Unopened, Unsplit,
 };

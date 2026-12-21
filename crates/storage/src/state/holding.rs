@@ -12,12 +12,14 @@ use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
+use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
+use crate::span::End;
 use crate::version::Version;
 
 /// The newest version's keys, with what each holds: alive or not.
@@ -90,7 +92,8 @@ impl<M> KvStateOn<M> {
             | Command::Script(_)
             | Command::Call(_)
             | Command::Install(_)
-            | Command::Outcalled(_) => return false,
+            | Command::Outcalled(_)
+            | Command::Graph(_) => return false,
         };
         self.procedures.guards(writes)
     }
@@ -263,15 +266,16 @@ impl<M: Medium> KvStateOn<M> {
 }
 
 /// The bytes each app's space holds among `keys`, whose newest version is
-/// `newest`: what a half of a split counts.
+/// `newest`, and those the catalog of objects charges each app: what a
+/// half of a split counts.
 pub(super) fn spaces_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, M::Error> {
-    // Past every app's space: `/` is followed by `0`.
-    const PAST_APPS: &[u8] = b"app0";
     let mut usage = Usage::EMPTY;
-    for record in keys.range(Bound::Included(APPS), Bound::Excluded(PAST_APPS), newest) {
-        let (key, history) = record?;
-        let held = history.at(history.newest()).map(<[u8]>::len);
-        usage.wrote(&key, None, held);
+    for prefix in [APPS, OBJECTS] {
+        let past = End::past_prefix(prefix);
+        for record in keys.range(Bound::Included(prefix), past.bound(), newest) {
+            let (key, history) = record?;
+            usage.wrote(&key, None, history.at(history.newest()));
+        }
     }
     Ok(usage)
 }

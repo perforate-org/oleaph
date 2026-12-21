@@ -57,12 +57,16 @@ fn set(reply: &mut Reply, name: HeaderName, value: &str) {
     }
 }
 
-/// The response to `ListBuckets`.
+/// The response to `ListBuckets`: the buckets no app owns, as an app's
+/// own are closed to S3 clients.
 pub(crate) fn buckets(buckets: &[(BucketName, Bucket)]) -> Reply {
     let mut body = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListAllMyBucketsResult xmlns=\"{XMLNS}\"><Owner><ID>oleaph</ID></Owner><Buckets>"
     );
-    for (name, bucket) in buckets {
+    for (name, bucket) in buckets
+        .iter()
+        .filter(|(_, bucket)| bucket.owner().is_none())
+    {
         let _written = write!(
             body,
             "<Bucket><Name>{}</Name><CreationDate>{}</CreationDate></Bucket>",

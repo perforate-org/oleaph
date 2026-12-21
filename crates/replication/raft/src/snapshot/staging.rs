@@ -8,8 +8,8 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
-use oleaph_shard::{ShardState, ShardStateOn, Taken, Unheld};
-use oleaph_storage::{AnyMedium, Paged, PagedError, Pages, Tree};
+use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
+use oleaph_storage::{AnyMedium, Paged, PagedError};
 
 use crate::codec::Meta;
 use crate::error::{Error, Result};
@@ -26,8 +26,8 @@ pub(crate) struct Staging<T> {
     meta: T,
     /// The state, once its head is in.
     state: Option<Taking>,
-    /// The last key of the last chunk put in.
-    last: Option<Vec<u8>>,
+    /// Where the last chunk put in ends.
+    last: Option<Mark>,
     /// Bytes put in since the last checkpoint.
     unsaved: u64,
 }
@@ -75,7 +75,7 @@ impl<T: Meta + Clone> Staging<T> {
             None => self.state = Some(Taking(self.headed(chunk)?)),
             Some(Taking(state)) => {
                 let last = state
-                    .take_chunk(chunk, self.last.as_deref())
+                    .take_chunk(chunk, self.last.as_ref())
                     .map_err(Error::Medium)?
                     .map_err(damaged)?;
                 self.last = Some(last);
@@ -107,9 +107,7 @@ impl<T: Meta + Clone> Staging<T> {
     /// The state whose head is `head`, in new pages.
     fn headed(&self, head: &[u8]) -> Result<ShardStateOn<AnyMedium>> {
         let state = ShardState::assemble([head]).map_err(damaged)?;
-        let pages = Pages::open(&self.dir).map_err(Error::from)?;
-        let tree = Tree::open(pages).map_err(Error::from)?;
-        let keys = AnyMedium::from(Paged::new(tree));
+        let keys = AnyMedium::from(Paged::open(&self.dir).map_err(Error::Medium)?);
         let (_, opened, _) =
             ShardStateOn::open(keys, (self.meta.clone(), state), T::read, |_, _| false)
                 .map_err(Error::from)?;

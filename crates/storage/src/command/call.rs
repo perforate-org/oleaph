@@ -228,7 +228,7 @@ impl Call {
         };
         call.reach = call.reached();
         Ok(match incoming.method() {
-            Method::Get | Method::Head => call.with_access(Access::Read),
+            Method::Get | Method::Head | Method::Query => call.with_access(Access::Read),
             Method::Post | Method::Put | Method::Patch | Method::Delete => call,
         })
     }

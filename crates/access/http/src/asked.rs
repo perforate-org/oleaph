@@ -6,7 +6,7 @@ use oleaph_client::{Quality, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming};
 
-use crate::Apps;
+use crate::{Apps, Hosting};
 
 use crate::signed::Signing;
 
@@ -153,9 +153,20 @@ impl Asked {
 pub(crate) struct Visit {
     namespace: String,
     app: AppName,
+    /// Where the app is mounted, `/<namespace>/<app>` as the path spells
+    /// it: the handler is told in [`MOUNTED`].
+    mount: String,
     /// What the handler is asked for: `/<rest>`, and the query.
     target: String,
 }
+
+/// The header that tells an app's handler where the node mounts it.
+///
+/// Its value is `/<namespace>/<app>`, as a reverse proxy tells an app
+/// below a path: what the handler sees of a request's path lies under it,
+/// and a page the handler serves links there. The node sets it, in place
+/// of any the client sent.
+pub const MOUNTED: &str = "x-forwarded-prefix";
 
 impl Visit {
     /// The visit `uri` would be of an app with a handler, if its path
@@ -165,6 +176,7 @@ impl Visit {
         let (Some(""), Some(namespace), Some(app)) = (path.next(), path.next(), path.next()) else {
             return None;
         };
+        let mount = format!("/{namespace}/{app}");
         let namespace = text(namespace)?;
         let app: AppName = text(app)?.parse().ok()?;
         let rest = path.next().unwrap_or_default();
@@ -174,8 +186,32 @@ impl Visit {
         Some(Self {
             namespace,
             app,
+            mount,
             target,
         })
+    }
+
+    /// The visit of a request to `uri` at the origin of the app `app` of
+    /// `namespace` ([`Hosting`](crate::Hosting)): the app is mounted at
+    /// `/`, and asked for the whole path.
+    pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
+        let target = uri.path_and_query().map_or("/", |target| target.as_str());
+        Self {
+            namespace,
+            app,
+            mount: "/".to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    /// Where the same request goes at the origin `hosting` gives its app:
+    /// what the handler is asked for, below it.
+    pub(crate) fn moved(&self, hosting: &Hosting) -> String {
+        format!(
+            "{}{}",
+            hosting.origin(&self.namespace, &self.app),
+            self.target
+        )
     }
 
     /// The namespace it is to, as `apps` knows it, if its app answers
@@ -186,7 +222,7 @@ impl Visit {
     }
 
     /// The call of the app's handler with the request of `method`, with
-    /// `headers` and `body`.
+    /// `headers` and `body`, and [`MOUNTED`] in place of any it has.
     ///
     /// # Errors
     ///
@@ -202,7 +238,9 @@ impl Visit {
         let method = method.as_str().parse().map_err(|_| Unasked::Method)?;
         let headers = headers
             .iter()
+            .filter(|(name, _)| name.as_str() != MOUNTED)
             .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
+            .chain([(MOUNTED.into(), self.mount.into_bytes())])
             .collect();
         let incoming = Incoming::new(method, &self.target, headers, body);
         Call::web(self.app, &incoming).map_err(|_| Unasked::Malformed)
@@ -310,7 +348,7 @@ fn fields(query: &str) -> Result<Fields, Unasked> {
 }
 
 /// `escaped` percent-decoded, as UTF-8.
-fn text(escaped: &str) -> Option<String> {
+pub(crate) fn text(escaped: &str) -> Option<String> {
     String::from_utf8(unescaped(escaped)?).ok()
 }
 

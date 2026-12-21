@@ -205,6 +205,7 @@ impl From<Unheld> for Error {
             Unheld::Pages(error) => Self::from(error),
             Unheld::Tree(error) => Self::from(error),
             Unheld::Damaged(error) => Self::Medium(PagedError::Damaged(error)),
+            Unheld::Graph(error) => Self::Medium(PagedError::Graph(error)),
             other => Self::from(io::Error::other(other)),
         }
     }

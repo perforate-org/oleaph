@@ -12,6 +12,7 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
+pub(crate) mod charge;
 pub(crate) mod modules;
 mod received;
 pub(crate) mod usage;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::charge::Charge;
 use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
@@ -159,14 +161,20 @@ impl Procedures {
     }
 
     /// Whether `writes` holds a key outside the space of `app` that its
-    /// grants do not open.
+    /// grants do not open, or a value that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
         let (space, grants) = (app.space(), self.granted(app));
-        writes
-            .ops()
-            .iter()
-            .map(KvOp::key)
-            .any(|key| !key.starts_with(&space) && !grants.admits(key, Access::Write))
+        writes.ops().iter().any(|op| {
+            let key = op.key();
+            let outside = !key.starts_with(&space) && !grants.admits(key, Access::Write);
+            let charges_another = match op {
+                KvOp::Put { value, .. } => {
+                    Charge::of(key, value).is_some_and(|charge| charge.app() != app)
+                }
+                KvOp::Delete { .. } => false,
+            };
+            outside || charges_another
+        })
     }
 
     /// Whether a part of a transaction across shards that a call of `app`
@@ -363,9 +371,9 @@ impl Procedures {
         }
     }
 
-    /// Counts a write of `key`, whose newest value took `before` bytes,
-    /// or none, and now takes `after`.
-    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<usize>, after: Option<usize>) {
+    /// Counts a write of `key`, whose newest value was `before`, or none,
+    /// and now is `after`.
+    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>) {
         self.usage.wrote(key, before, after);
     }
 

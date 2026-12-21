@@ -541,3 +541,50 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right), sown, "the state the seed holds");
 }
+
+/// An order that adds a vertex to partition `vgp`.
+fn vertex(vgp: u16) -> Vec<u8> {
+    let change = oleaph_graph::Change::AddNode {
+        vgp: oleaph_graph::Vgp::new(vgp),
+        labels: Vec::new(),
+    };
+    Order::Command(Proposal::new(Command::Graph(change), Deadline::new(1)).unwrap())
+        .encode()
+        .unwrap()
+}
+
+/// What the machine holds of its graph.
+fn graph(machine: &ShardMachine) -> oleaph_graph::Partitions {
+    machine.read(|state| state.graph().clone())
+}
+
+#[test]
+fn pages_open_with_the_graph_their_checkpoint_held() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 2);
+    for (index, vgp) in (5..).zip([3, 3, 8]) {
+        assert!(matches!(
+            machine.apply(Index::new(index), &vertex(vgp)),
+            Ok(Applied::Data(Outcome::Graphed { .. }))
+        ));
+    }
+    let first = graph(&machine);
+    let _image = machine.image(machine.applied()).unwrap();
+    // Changed after the checkpoint: gone once the pages open again.
+    assert!(machine.apply(Index::new(8), &vertex(9)).is_ok());
+    drop(machine);
+    let mut opened = replica.open();
+    assert!(graph(&opened) == first, "as the checkpoint held it");
+    assert_eq!(keys(&opened).kv().len(), Ok(2));
+
+    assert!(opened.apply(Index::new(8), &vertex(3)).is_ok());
+    let second = graph(&opened);
+    let _again = opened.image(opened.applied()).unwrap();
+    drop(opened);
+    let again = replica.open();
+    assert!(graph(&again) == second, "the second checkpoint");
+    assert_eq!(
+        second.held().collect::<Vec<_>>(),
+        [3, 8].map(oleaph_graph::Vgp::new)
+    );
+}

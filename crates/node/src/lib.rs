@@ -677,7 +677,12 @@ async fn http(
     let listener = TcpListener::bind(addr).await?;
     let client = inside(settings, me, server)?;
     let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
-    Ok(Some(client::Web::start(listener, client, trust)?))
+    Ok(Some(client::Web::start(
+        listener,
+        client,
+        trust,
+        settings.http_apps().cloned(),
+    )?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys

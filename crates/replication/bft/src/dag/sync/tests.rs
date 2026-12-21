@@ -562,6 +562,18 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
 }
 
 #[test]
+fn a_member_hears_how_far_each_other_holds_its_own_blocks() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    let mut reach = Reach::default();
+    assert_eq!(reach.said().count(), 0);
+    let held = table.cores[1].holds();
+    let _sent = reach.told(&table.cores[0], node(1), &held);
+    let said: Vec<(NodeId, Round)> = reach.said().collect();
+    assert_eq!(said, [(node(1), table.cores[1].round())]);
+}
+
+#[test]
 fn what_a_member_missed_comes_a_burst_at_a_time() {
     let mut table = Table::new();
     table.run(&[0, 1, 2], 40);
@@ -570,6 +582,42 @@ fn what_a_member_missed_comes_a_burst_at_a_time() {
     assert_eq!(reach.told(&table.cores[0], node(3), &nothing), None);
     let sent = reach.told(&table.cores[0], node(3), &nothing).unwrap();
     assert_eq!(rounds(&sent).len(), BURST);
+    assert_eq!(rounds(&sent).first(), Some(&1));
+}
+
+#[test]
+fn members_send_one_far_behind_a_burst_each_and_the_earliest_once_it_holds_no_more() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 60);
+    let nothing = table.cores[3].holds();
+    let mut first = Reach::default();
+    let mut second = Reach::default();
+    assert_eq!(first.told(&table.cores[0], node(3), &nothing), None);
+    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
+    // Each sends a burst of its own: the first the earliest, the second
+    // those after.
+    let earliest = first.told(&table.cores[0], node(3), &nothing).unwrap();
+    let after = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&earliest).len(), BURST);
+    assert_eq!(rounds(&earliest).first(), Some(&1));
+    assert!(
+        rounds(&after).first() >= rounds(&earliest).last(),
+        "{after:?}"
+    );
+    // It holds no more than it did: the first's burst did not come. The
+    // second sends the earliest too.
+    let again = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&again).first(), Some(&1));
+}
+
+#[test]
+fn one_that_lacks_no_more_than_the_shares_before_is_sent_the_earliest() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 4);
+    let nothing = table.cores[3].holds();
+    let mut second = Reach::default();
+    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
+    let sent = second.told(&table.cores[1], node(3), &nothing).unwrap();
     assert_eq!(rounds(&sent).first(), Some(&1));
 }
 

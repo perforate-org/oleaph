@@ -16,6 +16,8 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::command::install::AppName;
+use crate::command::kept::charge::Charge;
+use crate::lifetime::Stored;
 
 /// What an app spent on a shard: see the module docs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,20 +72,25 @@ impl Usage {
         spent.fuel = spent.fuel.saturating_add(fuel);
     }
 
-    /// Counts a write of `key`, whose newest value took `before` bytes,
-    /// or none, and now takes `after`: a change to the bytes of the app
-    /// whose space holds it, if one does.
-    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<usize>, after: Option<usize>) {
-        let Some(app) = owner(key) else {
-            return;
-        };
-        let weight = |value: Option<usize>| value.map_or(0, |value| weigh(key, value));
-        let (before, after) = (weight(before), weight(after));
+    /// Counts a write of `key`, whose newest value was `before`, or none,
+    /// and now is `after`: a change to the bytes of the app whose space
+    /// holds it, if one does, or of the app a value charges.
+    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>) {
+        let (before, after) = (
+            before.and_then(|value| weight(key, value)),
+            after.and_then(|value| weight(key, value)),
+        );
         if before == after {
             return;
         }
-        let spent = self.0.entry(app).or_default();
-        spent.stored = spent.stored.saturating_sub(before).saturating_add(after);
+        if let Some((app, bytes)) = before {
+            let spent = self.0.entry(app).or_default();
+            spent.stored = spent.stored.saturating_sub(bytes);
+        }
+        if let Some((app, bytes)) = after {
+            let spent = self.0.entry(app).or_default();
+            spent.stored = spent.stored.saturating_add(bytes);
+        }
         self.prune();
     }
 
@@ -147,14 +154,17 @@ impl Usage {
     }
 }
 
-/// The app whose space holds `key`, if one may.
-fn owner(key: &[u8]) -> Option<AppName> {
-    AppName::owning(key)?.parse().ok()
-}
-
-/// The bytes `key` and a value of `value` bytes take.
-fn weigh(key: &[u8], value: usize) -> u64 {
-    u64::try_from(key.len().saturating_add(value)).unwrap_or(u64::MAX)
+/// The app `key` and `value`, as the state stores it ([`Stored`]), count
+/// against, and how many bytes: those of the key and the stored value in
+/// an app's space, or those an entry of the catalog of objects charges
+/// ([`Charge`]).
+fn weight(key: &[u8], value: &[u8]) -> Option<(AppName, u64)> {
+    if let Some(app) = AppName::owning(key).and_then(|name| name.parse().ok()) {
+        let bytes = u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX);
+        return Some((app, bytes));
+    }
+    let value = Stored::read(value)?.value();
+    Charge::of(key, value).map(|charge| (charge.app().clone(), charge.bytes()))
 }
 
 #[cfg(test)]
@@ -167,7 +177,7 @@ mod tests {
     fn usage_decodes_once_each_in_order_and_never_empty() {
         let mut usage = Usage::EMPTY;
         usage.burned(&"cart".parse().unwrap(), 7);
-        usage.wrote(b"app/shop/k", None, Some(1));
+        usage.wrote(b"app/shop/k", None, Some(b"v"));
         usage.burned(&"idle".parse().unwrap(), 0);
         let mut out = Vec::new();
         usage.encode(&mut out).unwrap();

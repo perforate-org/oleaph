@@ -4,7 +4,10 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
-use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
+use oleaph_graph::Partitions;
+use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
+
+use super::medium::Checkpoints;
 
 use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError};
@@ -235,6 +238,13 @@ impl Medium for AnyMedium {
         match self {
             Self::Memory(memory) => memory.checkpointed(),
             Self::Strata(paged) => paged.checkpointed(),
+        }
+    }
+
+    fn read_graph(&mut self) -> Result<Option<Partitions>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.read_graph().sure()),
+            Self::Strata(paged) => paged.read_graph(),
         }
     }
 

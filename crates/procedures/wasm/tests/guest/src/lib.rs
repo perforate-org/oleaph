@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Call, Caller, Card, Error, Failed, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Error, Failed, Fault, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
 
 struct Guest;
 
@@ -51,6 +51,11 @@ fn said(error: Error) -> Vec<u8> {
 }
 
 /// `Ok` of what `result` came to, or of what its error says.
+/// A fault, as the reply that tells it.
+fn faulted(fault: Fault) -> Result<Vec<u8>, Failed> {
+    Ok(format!("fault: {fault:?}").into_bytes())
+}
+
 fn replied(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failed> {
     Ok(result.unwrap_or_else(said))
 }
@@ -172,6 +177,65 @@ impl Procedures for Guest {
                     let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
                     Ok(moved.into_iter().chain(listed.into_iter().flat_map(|(_, value)| value)).collect())
                 })())
+            }
+            // Makes the bucket the first argument names.
+            "bucket" => {
+                let bucket = Bucket::named(call.text(0)?);
+                bucket.create(&mut call.update()).map(|()| Vec::new()).or_else(faulted)
+            }
+            // Puts the third argument, as text, at the key the second names
+            // in the bucket the first names, where no object is: its tag.
+            "attach" => {
+                let (bucket, key, body) = (Bucket::named(call.text(0)?), call.text(1)?, call.arg(2)?.to_vec());
+                let upload = Upload::of(body).typed("text/plain").noting("By", "guest");
+                let put = bucket.put(&mut call.update(), &key, &upload, When::Absent);
+                put.map(|object| object.etag().as_bytes().to_vec()).or_else(faulted)
+            }
+            // The body of the object at the key the second argument names in
+            // the bucket the first names, its type, size and metadata.
+            "attached" => {
+                let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
+                let query = call.query();
+                (|| {
+                    let object = bucket.head(&query, &key)?;
+                    let body = bucket.read(&query, &key)?;
+                    let noted: Vec<String> = object.metadata().iter().map(|(name, value)| format!("{name}={value}")).collect();
+                    Ok([body, format!(" {} {} {}", object.content_type(), object.size(), noted.join(",")).into_bytes()].concat())
+                })()
+                .or_else(faulted)
+            }
+            // Deletes the object at the key the second argument names in the
+            // bucket the first names.
+            "detach" => {
+                let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
+                bucket.delete(&mut call.update(), &key).map(|()| Vec::new()).or_else(faulted)
+            }
+            // The keys of the bucket the first argument names, after the one
+            // the second names.
+            "attachments" => {
+                let (bucket, after) = (Bucket::named(call.text(0)?), call.text(1)?);
+                let listed = bucket.list(&call.query(), "", &after, 1000);
+                listed.map(|listed| listed.into_iter().map(|(key, _)| key).collect::<Vec<_>>().join(",").into_bytes()).or_else(faulted)
+            }
+            // Vouches, in the bucket the first argument names, by the id the
+            // second holds, to read the keys under the third until 10 s
+            // from now, for the caller when it signed and for the bearer
+            // otherwise.
+            "vouch" => {
+                let (bucket, id, prefix) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec(), call.text(2)?);
+                let mut update = call.update();
+                let voucher = Voucher::reading(prefix, update.now().saturating_add(10_000));
+                let voucher = match update.caller() {
+                    Caller::Principal(principal) => voucher.held_by(&principal),
+                    _ => voucher,
+                };
+                bucket.vouch(&mut update, &id, &voucher).map(|()| Vec::new()).or_else(faulted)
+            }
+            // Revokes, in the bucket the first argument names, the voucher
+            // whose id the second holds.
+            "revoke" => {
+                let (bucket, id) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec());
+                bucket.revoke(&mut call.update(), &id).map(|()| Vec::new()).or_else(faulted)
             }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),

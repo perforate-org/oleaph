@@ -308,10 +308,18 @@ impl<H: Host> Replica<H> {
             .iter()
             .any(|(_, message)| Foresight::signed(message))
         {
-            let foresight = Foresight::of(&self.inner.lock().member);
+            // A block it checked already, or that came twice, is not
+            // checked again: a member that catches up is sent the same
+            // blocks by each of the others.
+            let mut checked = Foresight::named(messages.iter().map(|(_, message)| message));
+            let foresight = {
+                let inner = self.inner.lock();
+                checked.retain(|id| inner.member.knows(*id));
+                Foresight::of(&inner.member)
+            };
             let now = self.host.now();
             for (_, message) in &messages {
-                let _good = foresight.message(message, now);
+                let _good = foresight.message(message, now, &mut checked);
             }
         }
         let inner = &mut self.inner.lock();

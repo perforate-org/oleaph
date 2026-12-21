@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
 
-use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
+use oleaph_graph::Partitions;
+use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
+
+use super::medium::Checkpoints;
 
 use super::medium::{
     Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept, middle_of_all,
@@ -515,6 +518,10 @@ impl Medium for Strata {
 
     fn checkpointed(&self) -> Option<&[u8]> {
         self.pages.checkpointed()
+    }
+
+    fn read_graph(&mut self) -> Result<Option<Partitions>, PagedError> {
+        self.pages.read_graph()
     }
 
     fn checkpointed_keys(&self) -> Result<Option<CheckpointedTree>, TreeError> {

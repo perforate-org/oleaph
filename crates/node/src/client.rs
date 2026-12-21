@@ -220,9 +220,10 @@ impl Web {
         listener: TcpListener,
         client: Client<Near, Wall>,
         trust: oleaph_crypto::Trust,
+        hosting: Option<oleaph_http::Hosting>,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps::new(client, trust));
+        let apps = Arc::new(Apps::new(client, trust, hosting));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -403,17 +404,25 @@ impl Gate for Keyholder {
 struct Apps {
     client: Client<Near, Wall>,
     trust: oleaph_crypto::Trust,
+    /// Where each app has an origin of its own, if anywhere.
+    hosting: Option<oleaph_http::Hosting>,
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
 }
 
 impl Apps {
-    /// The apps `client` reaches, whose callers' chains `trust` checks.
-    const fn new(client: Client<Near, Wall>, trust: oleaph_crypto::Trust) -> Self {
+    /// The apps `client` reaches, whose callers' chains `trust` checks,
+    /// at their own origins under `hosting` if given.
+    const fn new(
+        client: Client<Near, Wall>,
+        trust: oleaph_crypto::Trust,
+        hosting: Option<oleaph_http::Hosting>,
+    ) -> Self {
         Self {
             client,
             trust,
+            hosting,
             faces: Mutex::new(BTreeMap::new()),
         }
     }
@@ -442,8 +451,18 @@ async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
 }
 
 impl oleaph_http::Apps for Apps {
+    type Objects<'apps> = Keys<'apps, Client<Near, Wall>>;
+
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.trust
+    }
+
+    fn hosting(&self) -> Option<&oleaph_http::Hosting> {
+        self.hosting.as_ref()
+    }
+
+    fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_> {
+        Keys::of(&self.client, namespace)
     }
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
