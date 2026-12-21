@@ -1135,7 +1135,9 @@ proptest! {
         let holder = holder.map_or(Holder::Bearer, |bytes| {
             Holder::Principal(oleaph_crypto::Principal::from_bytes(&bytes).unwrap())
         });
-        let voucher = Voucher::new(prefix, access, Moment::from_millis(until), holder).unwrap();
+        let voucher =
+            Voucher::new(prefix.clone(), access, Moment::from_millis(until), holder).unwrap();
+        prop_assert_eq!(voucher.prefix(), prefix.as_str());
         let made = Moment::from_millis(made);
         prop_assert_eq!(Voucher::decode(&voucher.encode(made)), Ok((made, voucher)));
     }

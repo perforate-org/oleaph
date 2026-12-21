@@ -124,6 +124,9 @@ async fn a_shared_link_reads_the_object_it_names() {
     )]);
     let kept = exchange(&apps, &request_with("GET", &target, "", &cached)).await;
     assert_eq!(status(&kept), "304", "{kept}");
+    let stale = headers(&[("if-none-match", "\"other\"")]);
+    let fresh = exchange(&apps, &request_with("GET", &target, "", &stale)).await;
+    assert_eq!(status(&fresh), "200", "another tag: {fresh}");
 }
 
 #[tokio::test]
@@ -151,6 +154,16 @@ async fn a_request_without_a_voucher_that_lets_it_reads_nothing() {
             format!("/games/_objects/attached/a/x.txt?voucher={text}&x=1"),
             "400",
             "another field",
+        ),
+        (
+            format!("/games/_objects/attached/a/x.txt?voucher={text}&x"),
+            "400",
+            "a field without a value",
+        ),
+        (
+            format!("/games/_objects/attached/a/x.txt?&voucher={text}&"),
+            "200",
+            "empty fields",
         ),
         (
             "/games/_objects/attached/a/x.txt?voucher=short".to_owned(),

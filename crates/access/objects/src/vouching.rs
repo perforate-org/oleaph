@@ -217,8 +217,12 @@ impl<S: Store> Vouched<'_, S> {
     }
 }
 
+/// Why a vouched object's store refuses to list or delete.
+const UNLET: &str = "a voucher lets no listing or deleting";
+
 /// A store as an app reaches it, or as everyone outside the namespace's
-/// apps does.
+/// apps does, for one vouched object: it reads and writes, but lists and
+/// deletes nothing, which no voucher lets.
 struct Acting<'s, S> {
     store: &'s S,
     app: Option<&'s AppName>,
@@ -229,16 +233,16 @@ impl<S: Store> Store for Acting<'_, S> {
         self.store.get(key).await
     }
 
-    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
-        self.store.scan(start, end, most).await
+    async fn scan(&self, _: &[u8], _: &[u8], _: usize) -> Result<Found, Failed> {
+        Err(Failed::new(UNLET))
     }
 
     async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
         self.store.put(key, value, when).await
     }
 
-    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
-        self.store.delete(key).await
+    async fn delete(&self, _: Vec<u8>) -> Result<(), Failed> {
+        Err(Failed::new(UNLET))
     }
 
     async fn hold(&self, key: &[u8], chunk: &Chunk) -> Result<(), Failed> {

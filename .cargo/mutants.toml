@@ -269,6 +269,9 @@ exclude_re = [
     # tested together in oleaph-objects.
     "replace Chunks::tidy_once with \\(\\)",
     "replace Chunks::tidy -> Tidying with ",
+    # A vouched object's store refuses to list or delete, and nothing a
+    # voucher lets asks it to: the refusals guard code yet to come.
+    "replace <impl Store for Acting<'_, S>>::(scan|delete) -> ",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
