@@ -296,7 +296,7 @@ impl<M: Keys> ShardStateOn<M> {
         version: Version,
         moment: Deadline,
         command: Command,
-        noted: impl FnMut(Noted<'_>),
+        mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Applied, M::Error>
     where
         M: Medium,
@@ -319,12 +319,13 @@ impl<M: Keys> ShardStateOn<M> {
         };
         let change = change.clone();
         // The keys move to the version, then the graph changes at it.
-        let outcome = self.kv.apply_noting(version, moment, command, noted)?;
+        let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
         Ok(Applied::Data(if let Outcome::Committed(at) = outcome {
-            Outcome::Graphed {
-                at,
-                answer: Answer::from(self.graph.apply(&change)),
-            }
+            let answer = Answer::from(self.graph.apply(&change));
+            // A change that failed took back what it made, but may have
+            // left a bare ghost: its partitions are noted either way.
+            change.vgps().for_each(|vgp| noted(Noted::Partition(vgp)));
+            Outcome::Graphed { at, answer }
         } else {
             outcome
         }))

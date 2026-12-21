@@ -229,7 +229,7 @@ impl Ledger {
     #[must_use]
     pub fn new(state: ShardState) -> Self {
         Self {
-            tree: StateTree::of(state.kv(), &Receipts::new(), &Imports::default()),
+            tree: StateTree::of(&state, &Receipts::new(), &Imports::default()),
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
@@ -352,7 +352,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::of(state.kv(), &receipts, &imports),
+            tree: StateTree::of(&state, &receipts, &imports),
             state,
             receipts,
             imports,
@@ -408,7 +408,7 @@ impl Ledger {
             .collect();
         self.tree.update(
             mem::take(&mut self.touched),
-            self.state.kv(),
+            &self.state,
             (&self.receipts, &self.imports),
         );
         self.tree.seal(self.height, self.summary());
@@ -508,7 +508,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
-        self.tree = StateTree::of(shard.kv(), &receipts, &imports);
+        self.tree = StateTree::of(&shard, &receipts, &imports);
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
@@ -534,18 +534,30 @@ impl Ledger {
         self.tree.outline(self.summary())
     }
 
+    /// The state it holds, its keys and its graph.
+    #[cfg(test)]
+    pub(crate) const fn state(&self) -> &ShardState {
+        &self.state
+    }
+
     /// The attested root of a tree made afresh from what it holds, which
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
-        StateTree::of(self.state.kv(), &self.receipts, &self.imports).attested(&self.summary())
+        StateTree::of(&self.state, &self.receipts, &self.imports).attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if no import were open.
     #[cfg(test)]
     pub(crate) fn afresh_without_imports(&self) -> Digest {
-        StateTree::of(self.state.kv(), &self.receipts, &Imports::default())
-            .attested(&self.summary())
+        StateTree::of(&self.state, &self.receipts, &Imports::default()).attested(&self.summary())
+    }
+
+    /// As [`Ledger::afresh`], as if the shard held no graph.
+    #[cfg(test)]
+    pub(crate) fn afresh_without_graph(&self) -> Digest {
+        let bare = ShardState::new(self.state.shard().clone(), self.state.kv().clone());
+        StateTree::of(&bare, &self.receipts, &self.imports).attested(&self.summary())
     }
 
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
@@ -952,6 +964,7 @@ impl Ledger {
         let mut keys = BTreeSet::new();
         let mut txns = BTreeSet::new();
         let mut moments = BTreeSet::new();
+        let mut partitions = BTreeSet::new();
         let now = moment(self.receipts.now());
         let applied = self
             .state
@@ -959,6 +972,7 @@ impl Ledger {
                 Noted::Key(key) => drop(keys.insert(key.to_vec())),
                 Noted::Txn(txn) => drop(txns.insert(txn)),
                 Noted::Moment(version) => drop(moments.insert(version)),
+                Noted::Partition(vgp) => drop(partitions.insert(vgp)),
                 _ => {}
             })
             .sure();
@@ -971,6 +985,9 @@ impl Ledger {
         }
         for txn in txns {
             self.touched.txn(txn);
+        }
+        for vgp in partitions {
+            self.touched.partition(vgp);
         }
         Some(applied)
     }
@@ -1089,6 +1106,10 @@ fn part(
                 touched.key(&key);
                 recut.write(&key);
             }
+            // The partitions the right half took are gone from this one.
+            for vgp in right.graph().held() {
+                touched.partition(vgp);
+            }
             Ok(Some(right))
         }
         Err(Unsplit::Locked) => Err(Unlisted::Locked),
@@ -1137,6 +1158,41 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
         let command = command.unwrap().payload().to_vec();
         order(&ingress(1, 0, command))
+    }
+
+    /// An ingress that adds a vertex to partition `vgp`.
+    fn add_vertex(vgp: u16, nonce: u8) -> Vec<u8> {
+        let command = Command::Graph(oleaph_graph::Change::AddNode {
+            vgp: oleaph_graph::Vgp::new(vgp),
+            labels: Vec::new(),
+        })
+        .encode();
+        order(&ingress(1, nonce, command.unwrap().payload().to_vec()))
+    }
+
+    #[test]
+    fn the_attested_root_covers_the_graph_as_it_changes() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let mut roots = vec![ledger.attested()];
+        for (nonce, vgp) in [(0, 3), (1, 3), (2, 9)] {
+            let settled = ledger.apply(&Tick::untimed(vec![add_vertex(vgp, nonce)]), &vouchers());
+            assert!(
+                matches!(
+                    settled.as_slice(),
+                    [Settled::Applied(Applied::Data(Outcome::Graphed { .. }))]
+                ),
+                "{settled:?}"
+            );
+            let root = ledger.attested();
+            assert!(!roots.contains(&root), "a new root");
+            assert_eq!(root, ledger.afresh(), "as a fresh tree");
+            assert_ne!(
+                root,
+                ledger.afresh_without_graph(),
+                "the graph is in the root"
+            );
+            roots.push(root);
+        }
     }
 
     #[test]
@@ -1752,7 +1808,7 @@ mod tests {
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),
-                    StateTree::of(ledger.kv(), &ledger.receipts, &ledger.imports).attested(&ledger.summary())
+                    StateTree::of(&ledger.state, &ledger.receipts, &ledger.imports).attested(&ledger.summary())
                 );
             }
         }

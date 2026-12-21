@@ -8,6 +8,7 @@ use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod chunks;
+pub(crate) mod leaves;
 
 use crate::change::{Change, Ends};
 use crate::id::{GlobalVertexId, Vgp};
