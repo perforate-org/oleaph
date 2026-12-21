@@ -74,6 +74,24 @@ fn partitions_come_back_from_their_chunks() {
         "{} chunks of at most {CHUNK_PAGES} pages, {pages} pages",
         chunks.len()
     );
+    // The second chunk of partition 3, said to be of partition 9.
+    let [first, second, ..] = chunks.as_slice() else {
+        panic!("partition 3 takes several chunks")
+    };
+    let mut astray = second.clone();
+    if let Some(vgp) = astray.get_mut(0..2) {
+        vgp.copy_from_slice(&9_u16.to_le_bytes());
+    }
+    let mut partial = Assembly::default();
+    assert!(
+        partial.take(first).unwrap().1.is_none(),
+        "partition 3 is part way in"
+    );
+    assert_eq!(
+        partial.take(&astray).map(|(_, taken)| taken.is_some()),
+        Err(DecodeError::Invalid),
+        "a chunk of another partition part way through one"
+    );
     let (back, whole) = assembled(&chunks).unwrap();
     assert!(whole, "every partition came in whole");
     assert!(back == partitions, "the same partitions, byte for byte");
