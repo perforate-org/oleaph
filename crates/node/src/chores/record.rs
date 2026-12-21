@@ -74,7 +74,9 @@ pub async fn record(
     if replica.vouchers().committee().key(replica.node()).is_none() {
         return Err(Unrecorded::Stranger(registry));
     }
-    let shards = replica.read(Registry::recorded_shards).await??;
+    let shards = replica
+        .read(|state| Registry::recorded_shards(state.kv()))
+        .await??;
     let client = client(store, quic);
     let mut recorded = Vec::new();
     for (shard, standing) in shards {
@@ -130,7 +132,9 @@ pub async fn divide(
     if replica.vouchers().committee().key(replica.node()).is_none() {
         return Err(Unrecorded::Stranger(registry));
     }
-    let shards = replica.read(Registry::recorded_shards).await??;
+    let shards = replica
+        .read(|state| Registry::recorded_shards(state.kv()))
+        .await??;
     let client = client(store, quic);
     let mut split = Vec::new();
     for (shard, standing) in shards {
@@ -146,7 +150,9 @@ pub async fn divide(
         };
         // A split it recorded already, which the shard did not make yet,
         // splits a span the registry no longer records.
-        let span = replica.read(|kv| Registry::span(kv, shard)).await??;
+        let span = replica
+            .read(|state| Registry::span(state.kv(), shard))
+            .await??;
         if !span.is_some_and(|span| division.splits(&span)) {
             continue;
         }

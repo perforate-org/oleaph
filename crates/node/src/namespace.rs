@@ -509,7 +509,10 @@ async fn is_due(
         return false;
     };
     // A replica that does not lead refuses the read: its leader runs it.
-    let Ok(Ok(footprint)) = replica.read(oleaph_storage::KvStateOn::footprint).await else {
+    let Ok(Ok(footprint)) = replica
+        .read(|state| oleaph_storage::KvStateOn::footprint(state.kv()))
+        .await
+    else {
         return false;
     };
     let since = last.map(|last| now.saturating_duration_since(last));

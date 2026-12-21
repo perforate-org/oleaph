@@ -217,7 +217,7 @@ async fn membership_changes() {
     }
     let read = leader(&nodes)
         .unwrap()
-        .read(|state| state.get(b"key-39").unwrap().is_some())
+        .read(|state| state.kv().get(b"key-39").unwrap().is_some())
         .await
         .unwrap();
     assert!(read, "a linearizable read sees the write");

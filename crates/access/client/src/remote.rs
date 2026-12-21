@@ -45,8 +45,10 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{Accepted, FastId, GivenUp, NodeId, Peer, Replicated, Wait, Witnessed};
+use oleaph_graph::{Neighboring, Neighbors};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
     Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Version, WriteBatch,
@@ -109,6 +111,7 @@ const ROUTE: u8 = 25;
 const CARDS: u8 = 26;
 const HOLD: u8 = 27;
 const CHUNK: u8 = 28;
+const LATEST_NEIGHBORS: u8 = 29;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -142,6 +145,7 @@ const PROCEDURES: u8 = 29;
 const JUDGED: u8 = 30;
 const HELD: u8 = 31;
 const CHUNKED: u8 = 32;
+const NEIGHBORS: u8 = 33;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -242,6 +246,10 @@ pub enum Call {
     /// [`Call::LatestRanking`] reads a sorted set. A [`Reply::Indexed`].
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
+    /// A read of a vertex's neighbors in the shard's graph as of the
+    /// newest command the replica applied. A [`Reply::Neighbors`]. A crash
+    /// fault tolerant shard's leader answers it.
+    LatestNeighbors(Neighbors),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -445,6 +453,8 @@ pub enum Reply {
     Ranked(Ranked),
     /// What an [`Indexing`] found.
     Indexed(Indexed),
+    /// What a read of [`Neighbors`] found.
+    Neighbors(Neighboring),
     /// What [`Call::Propose`] did, an abort among them.
     Applied(Outcome),
     /// This replica does not lead; this one may.
@@ -584,7 +594,9 @@ impl Call {
             }
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
-            Self::Begin
+            // A graph's partitions are not keys.
+            Self::LatestNeighbors(_)
+            | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
             | Self::Status { .. }
@@ -633,6 +645,7 @@ impl Call {
                 out.push(LATEST_INDEXING);
                 indexing.encode(out)?;
             }
+            Self::LatestNeighbors(neighbors) => put_neighbors(out, neighbors),
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -722,6 +735,7 @@ impl Call {
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
+            | Self::LatestNeighbors(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -759,6 +773,7 @@ impl Call {
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
+            LATEST_NEIGHBORS => Ok(Self::LatestNeighbors(Neighbors::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
@@ -864,6 +879,7 @@ impl Reply {
             | Self::Entries(_)
             | Self::Ranked(_)
             | Self::Indexed(_)
+            | Self::Neighbors(_)
             | Self::Parcel(_)
             | Self::Digests(_)
             | Self::Applied(_)
@@ -937,6 +953,10 @@ impl Reply {
             }
             Self::Ranked(ranked) => put_ranked(&mut out, ranked)?,
             Self::Indexed(indexed) => put_indexed(&mut out, indexed)?,
+            Self::Neighbors(found) => {
+                out.push(NEIGHBORS);
+                Neighbors::encode_found(found, &mut out).map_err(io::Error::other)?;
+            }
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
             Self::Misrouted(shard) => {
@@ -1023,6 +1043,7 @@ impl Reply {
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
+            NEIGHBORS => Self::Neighbors(Neighbors::decode_found(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
             MISROUTED => Self::Misrouted(Shard::decode(&mut reader)?),
@@ -1389,7 +1410,7 @@ pub trait Reach: Sync {
 /// shrinks, so a key still in it afterwards was in it while it was read.
 pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
     match call {
-        Call::Begin => match replica.read(KvStateOn::version).await {
+        Call::Begin => match replica.read(|state| KvStateOn::version(state.kv())).await {
             Ok(at) => Reply::Begun {
                 shard: replica.shard(),
                 at,
@@ -1398,7 +1419,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         },
         Call::Get { at, key } => {
             let read = replica
-                .read(|kv| {
+                .read(|state| {
+                    let kv = state.kv();
                     Ok(match kv.view(at) {
                         Ok(view) => Ok(view.get(&key)?.as_deref().map(<[u8]>::to_vec)),
                         Err(unreadable) => Err(unreadable),
@@ -1413,6 +1435,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
+        Call::LatestNeighbors(neighbors) => latest_neighbors(replica, &neighbors).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
         Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,
@@ -1422,7 +1445,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica
-                .read(|kv| {
+                .read(|state| {
+                    let kv = state.kv();
                     Ok(match kv.view(at) {
                         Ok(view) => Ok(view
                             .range(start, end)
@@ -1437,12 +1461,14 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Parcel { at, span } => {
             let (start, end) = bounds(&span);
             let mut export = Export::new(span.clone(), at, Cut::DEFAULT);
-            let read = replica.read(|kv| export.next_parcel(kv)).await;
+            let read = replica.read(|state| export.next_parcel(state.kv())).await;
             held(replica, |held| held.holds(start, end), read, Reply::Parcel)
         }
         Call::Digests(span) => {
             let (start, end) = bounds(&span);
-            let read = replica.read(|kv| digests(kv, span.clone())).await;
+            let read = replica
+                .read(|state| digests(state.kv(), span.clone()))
+                .await;
             held(replica, |held| held.holds(start, end), read, Reply::Digests)
         }
         // Boxed: its read and its proposal would make every call's
@@ -1509,7 +1535,9 @@ async fn propose(replica: &impl Replicated, command: Command) -> Reply {
 /// here, goes through the log as before: the log decides those.
 async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
     let moment = Deadline::of(SystemTime::now());
-    let read = replica.read(|kv| unwritten(kv, &script, moment)).await;
+    let read = replica
+        .read(|state| unwritten(state.kv(), &script, moment))
+        .await;
     match read {
         Ok(Ok(Some(outcome))) if holds_all(replica.shard().span(), &script) => {
             Reply::Applied(outcome)
@@ -1558,7 +1586,9 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         return propose(replica, Command::Call(call)).await;
     }
     let moment = Deadline::of(SystemTime::now());
-    let read = replica.read(|kv| unwritten_call(kv, &call, moment)).await;
+    let read = replica
+        .read(|state| unwritten_call(state.kv(), &call, moment))
+        .await;
     match read {
         Ok(Ok(Some(outcome))) if call.fits(replica.shard().span()) => Reply::Applied(outcome),
         Ok(Ok(None)) => {
@@ -1617,7 +1647,8 @@ fn unwritten_call<M: Medium>(
 /// replica applied, and what each key holds at it.
 async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
     let read = replica
-        .read(|kv| {
+        .read(|state| {
+            let kv = state.kv();
             // The leader's clock: nothing applied since the newest
             // version, so the read may judge deadlines by it.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
@@ -1639,7 +1670,8 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
 async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
     let (start, end) = bounds(span);
     let read = replica
-        .read(|kv| {
+        .read(|state| {
+            let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             let entries = latest
@@ -1650,6 +1682,12 @@ async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
         })
         .await;
     held(replica, |held| held.holds(start, end), read, Reply::Entries)
+}
+
+/// Appends a read of `neighbors`, tagged.
+fn put_neighbors(out: &mut Vec<u8>, neighbors: &Neighbors) {
+    out.push(LATEST_NEIGHBORS);
+    neighbors.encode(out);
 }
 
 /// Appends `ranked`, tagged.
@@ -1668,7 +1706,8 @@ fn put_indexed(out: &mut Vec<u8>, indexed: &Indexed) -> io::Result<()> {
 /// newest version the replica applied.
 async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
     let read = replica
-        .read(|kv| {
+        .read(|state| {
+            let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             Ok(Ok::<_, Unreadable>(ranking.read(&latest)?))
@@ -1682,7 +1721,8 @@ async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
 /// the newest version the replica applied.
 async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Reply {
     let read = replica
-        .read(|kv| {
+        .read(|state| {
+            let kv = state.kv();
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             Ok(Ok::<_, Unreadable>(indexing.read(&latest)?))
@@ -1690,6 +1730,23 @@ async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Repl
         .await;
     let key = indexing.key();
     held(replica, |span| span.contains(key), read, Reply::Indexed)
+}
+
+/// The answer to [`Call::LatestNeighbors`]: what `neighbors` finds in
+/// the graph as of the newest command the replica applied, if the shard
+/// still holds the vertex's partition afterwards.
+async fn latest_neighbors(replica: &impl Replicated, neighbors: &Neighbors) -> Reply {
+    match replica.read(|state| neighbors.read(state.graph())).await {
+        Ok(found) => {
+            let shard = replica.shard();
+            if holds_partition(shard.span(), neighbors.vgp()) {
+                Reply::Neighbors(found)
+            } else {
+                Reply::Misrouted(shard)
+            }
+        }
+        Err(error) => failed(error),
+    }
 }
 
 /// The reply to a read that came out as `read`, if the shard still

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use std::ops::Bound;
 
-use oleaph_shard::Shard;
-use oleaph_storage::{Command, KeyValue, KvStateOn, Medium, Outcome, Version, WriteBatch};
+use oleaph_shard::{Reading, Shard};
+use oleaph_storage::{Command, KeyValue, Medium, Outcome, Version, WriteBatch};
 
 use crate::error::Result;
 use crate::fast::{Accepted, FastId, GivenUp, Wait, Witnessed};
@@ -172,7 +172,7 @@ pub trait Replicated: Send + Sync {
     /// does not lead.
     fn begin(&self) -> impl Future<Output = Result<Self::Txn<'_>>> + Send;
 
-    /// Runs `read` against the shard's state, as [`Replicated::READS`]
+    /// Runs `read` against the shard's state, its keys and its graph, as [`Replicated::READS`]
     /// says.
     ///
     /// # Errors
@@ -181,7 +181,7 @@ pub trait Replicated: Send + Sync {
     /// does not lead.
     fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvStateOn<Self::Medium>) -> R + Send,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send;
 
     /// Replicates `command` and applies it, and returns what applying it
@@ -313,7 +313,7 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
     fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvStateOn<Self::Medium>) -> R + Send,
+        read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send {
         T::read(self, read)
     }
@@ -350,8 +350,8 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_crypto::{Algorithm, SigningKey};
-    use oleaph_shard::Shard;
-    use oleaph_storage::{Command, KeyValue, KvState, Outcome, Version, WriteBatch};
+    use oleaph_shard::{Reading, Shard, ShardState};
+    use oleaph_storage::{Command, KeyValue, Memory, Outcome, Version, WriteBatch};
 
     use super::{Duty, Members, Reads, Replicated, Route, Transaction};
     use crate::error::{Error, Result};
@@ -395,7 +395,7 @@ mod tests {
     }
 
     impl Replicated for Fixed {
-        type Medium = oleaph_storage::Memory;
+        type Medium = Memory;
         type Txn<'replica> = Empty;
 
         fn node(&self) -> NodeId {
@@ -428,8 +428,11 @@ mod tests {
             Ok(Outcome::Committed(Version::new(9)))
         }
 
-        async fn read<R: Send>(&self, read: impl FnOnce(&KvState) -> R + Send) -> Result<R> {
-            Ok(read(&KvState::default()))
+        async fn read<R: Send>(
+            &self,
+            read: impl FnOnce(Reading<'_, Memory>) -> R + Send,
+        ) -> Result<R> {
+            Ok(read(Reading::from(&ShardState::default())))
         }
     }
 
@@ -490,7 +493,10 @@ mod tests {
             "reads"
         );
         assert_eq!(shared.members(), members(), "members");
-        let read = shared.read(KvState::version).now_or_never().unwrap();
+        let read = shared
+            .read(|state| state.kv().version())
+            .now_or_never()
+            .unwrap();
         assert_eq!(read.unwrap(), Version::ZERO, "read");
         let proposed = shared
             .propose(Command::Kv(WriteBatch::new().put("k", "v")))
