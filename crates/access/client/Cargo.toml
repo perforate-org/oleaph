@@ -31,6 +31,7 @@ futures-util.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
+oleaph-graph.workspace = true
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
@@ -40,6 +41,7 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+lara-graph.workspace = true
 oleaph-crypto.workspace = true
 proptest.workspace = true
 

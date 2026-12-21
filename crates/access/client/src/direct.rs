@@ -18,8 +18,10 @@ use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
 use oleaph_consensus::GivenUp;
+use oleaph_graph::{Answer as GraphAnswer, Change};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
     Parcel, Script, Searchable, Span, Version, WriteBatch,
@@ -876,6 +878,45 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Applies `change` to the graph of `namespace`, on the shard that
+    /// holds the partitions it changes, as one command: what the graph
+    /// answered, a refusal among them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scattered`] when its partitions lie on several shards,
+    /// [`Error::Failed`] when one names no slot, and as [`Direct::write`].
+    pub async fn change_graph(
+        self,
+        namespace: NamespaceId,
+        change: Change,
+    ) -> Result<GraphAnswer, Error> {
+        let starts = change
+            .vgps()
+            .map(|vgp| KeySlot::new(vgp.get()).map(KeySlot::start))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))?;
+        let mut pauses = pauses();
+        loop {
+            let Some(shard) = self.one_shard(namespace, starts.iter().map(<[u8; 3]>::as_slice))?
+            else {
+                return Err(Error::Scattered);
+            };
+            let error = match self
+                .propose(shard, Command::Graph(change.clone()), graphed)
+                .await
+            {
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
     /// Runs `call`, a script of another language, on `namespace`, on the
     /// shard that holds its slot or, for a Wasm procedure, the keys it
     /// declares, as one command: every replica runs it
@@ -1237,6 +1278,14 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
 fn called(outcome: Outcome) -> Result<Interpreted, Outcome> {
     match outcome {
         Outcome::Called { reply, .. } => Ok(reply),
+        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
+    }
+}
+
+/// What the graph answered a change.
+fn graphed(outcome: Outcome) -> Result<GraphAnswer, Outcome> {
+    match outcome {
+        Outcome::Graphed { answer, .. } => Ok(answer),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
     }
 }
