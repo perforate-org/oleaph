@@ -36,6 +36,12 @@ pub(super) fn chatted(args: &[u8]) -> Interpreted {
     if has("x-grip") {
         return gripped(&body);
     }
+    if has("x-plain") {
+        // Events, but not said to be.
+        let typed = vec![("content-type".into(), b"text/plain".to_vec())];
+        let response = Response::new(200, typed, b"OPEN\r\n".to_vec());
+        return Interpreted::Replied(Vec::try_from(&response).unwrap());
+    }
     if has("x-refuse") {
         let response = Response::new(403, Vec::new(), b"not you".to_vec());
         return Interpreted::Replied(Vec::try_from(&response).unwrap());
@@ -252,6 +258,14 @@ async fn a_websocket_the_handler_refuses_is_answered_as_it_responds() {
     let apps = Arc::new(Echo::default());
     let (head, _stream) = opened(&apps, "x-refuse: yes\r\n").await;
     assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+}
+
+#[tokio::test]
+async fn a_websocket_whose_handler_answers_with_no_events_is_answered_so() {
+    let apps = Arc::new(Echo::default());
+    let (head, _stream) = opened(&apps, "x-plain: yes\r\n").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("content-type: text/plain"), "{head}");
 }
 
 #[tokio::test]
