@@ -2257,6 +2257,7 @@ dependencies = [
  "criterion",
  "futures-channel",
  "futures-util",
+ "lara-graph",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",

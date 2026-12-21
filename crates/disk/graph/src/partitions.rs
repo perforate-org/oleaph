@@ -254,13 +254,7 @@ impl<M: Memory> Partitions<M> {
     ) -> Result<Vec<GlobalVertexId>, Error> {
         let vgp = vertex.vgp();
         let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
-        partition.vertex(vertex)?;
-        partition
-            .graph
-            .neighbors_directed(vertex.node(), label, direction)
-            .iter()
-            .map(|node| partition.resolve(vgp, node))
-            .collect()
+        neighbors_in(&partition.graph, vertex, label, direction)
     }
 
     fn add_node(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<GlobalVertexId, Error> {
@@ -362,32 +356,53 @@ impl<M: Memory> Partitions<M> {
     }
 }
 
+/// The vertices at the other end of `vertex`'s edges of `label` in
+/// `direction`, in `graph`, its partition's: what
+/// [`Partitions::neighbors`] reads, from the graph alone.
+pub(crate) fn neighbors_in<M: Memory>(
+    graph: &Graph<M>,
+    vertex: GlobalVertexId,
+    label: EdgeLabel,
+    direction: Direction,
+) -> Result<Vec<GlobalVertexId>, Error> {
+    is_vertex(graph, vertex)?;
+    graph
+        .neighbors_directed(vertex.node(), label, direction)
+        .iter()
+        .map(|node| resolve(graph, vertex.vgp(), node))
+        .collect()
+}
+
+/// Checks that `vertex` is a vertex of `graph`, its partition's, not a
+/// ghost.
+fn is_vertex<M: Memory>(graph: &Graph<M>, vertex: GlobalVertexId) -> Result<(), Error> {
+    let has = graph
+        .has_node_label(vertex.node(), GHOST)
+        .map_err(|source| Error::Graph {
+            vgp: vertex.vgp(),
+            source,
+        })?;
+    if has {
+        Err(Error::Ghost(vertex))
+    } else {
+        Ok(())
+    }
+}
+
+/// The vertex `node` of `graph`, partition `vgp`'s, is or stands for.
+fn resolve<M: Memory>(graph: &Graph<M>, vgp: Vgp, node: NodeId) -> Result<GlobalVertexId, Error> {
+    let bits = graph
+        .property(node, STANDS_FOR)
+        .map_err(|source| Error::Graph { vgp, source })?;
+    Ok(bits
+        .and_then(GlobalVertexId::from_bits)
+        .unwrap_or_else(|| GlobalVertexId::new(vgp, node)))
+}
+
 impl<M: Memory> Partition<M> {
     /// Checks that `vertex` is a vertex of this partition, not a ghost.
     fn vertex(&self, vertex: GlobalVertexId) -> Result<(), Error> {
-        let has = self
-            .graph
-            .has_node_label(vertex.node(), GHOST)
-            .map_err(|source| Error::Graph {
-                vgp: vertex.vgp(),
-                source,
-            })?;
-        if has {
-            Err(Error::Ghost(vertex))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// The vertex `node` of this partition, `vgp`, is or stands for.
-    fn resolve(&self, vgp: Vgp, node: NodeId) -> Result<GlobalVertexId, Error> {
-        let bits = self
-            .graph
-            .property(node, STANDS_FOR)
-            .map_err(|source| Error::Graph { vgp, source })?;
-        Ok(bits
-            .and_then(GlobalVertexId::from_bits)
-            .unwrap_or_else(|| GlobalVertexId::new(vgp, node)))
+        is_vertex(&self.graph, vertex)
     }
 
     /// The ghost of `vertex` in this partition, `vgp`, made if it has none.

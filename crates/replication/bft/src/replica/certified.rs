@@ -39,7 +39,9 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
-use oleaph_graph::{Leaf as GraphLeaf, Seen, Vgp};
+use oleaph_graph::{
+    Leaf as GraphLeaf, Neighboring, Neighbors, Partitions, Refusal, Seen, Traced, Vgp,
+};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -115,11 +117,31 @@ fn txn_label(id: TxnId) -> Vec<u8> {
 
 /// Sets the leaf of the graph `leaf` names.
 fn set_graph(batch: &mut Batch<'_>, leaf: &GraphLeaf<'_>) {
-    set(
-        batch,
-        &[&[GRAPH][..], &leaf.name()].concat(),
-        leaf.content(),
-    );
+    set(batch, &graph_label(leaf), leaf.content());
+}
+
+/// The label of the leaf of the graph `leaf` names, whatever it holds.
+fn graph_label(leaf: &GraphLeaf<'_>) -> Vec<u8> {
+    [&[GRAPH][..], &leaf.name()].concat()
+}
+
+/// The label of partition `vgp`'s count of pages.
+fn count_label(vgp: Vgp) -> Vec<u8> {
+    graph_label(&GraphLeaf::Pages { vgp, count: None })
+}
+
+/// The label of page `page` of partition `vgp`.
+fn graph_page_label(vgp: Vgp, page: u32) -> Vec<u8> {
+    graph_label(&GraphLeaf::Page {
+        vgp,
+        page,
+        bytes: None,
+    })
+}
+
+/// The range of `label` alone.
+const fn only(label: &[u8]) -> (Bound<&[u8]>, Bound<&[u8]>) {
+    (Bound::Included(label), Bound::Included(label))
 }
 
 /// The label of import `id` in the tree.
@@ -524,6 +546,7 @@ impl StateTree {
             tree: sealed.root(),
             shown,
             clock: Some((from, clock)),
+            pages: Vec::new(),
         })
     }
 
@@ -641,7 +664,32 @@ impl StateTree {
             tree: self.tree.root(),
             shown: self.show(range, contents),
             clock: None,
+            pages: Vec::new(),
         }
+    }
+
+    /// A proof of what a read of `neighbors` finds in `graph`: the count
+    /// of pages of the vertex's partition, or its absence, and each page
+    /// the read reads.
+    pub(crate) fn prove_neighbors(
+        &self,
+        summary: Summary,
+        graph: &Partitions,
+        neighbors: &Neighbors,
+    ) -> Proof {
+        let traced = neighbors.trace(graph);
+        let counted = count_label(neighbors.vgp());
+        let count = |_: &[u8]| Some(traced.as_ref()?.count().to_le_bytes().to_vec());
+        let mut proof = self.prove(summary, only(&counted), count);
+        proof.pages = traced
+            .iter()
+            .flat_map(Traced::pages)
+            .map(|(page, bytes)| {
+                let label = graph_page_label(neighbors.vgp(), page);
+                (page, self.show(only(&label), |_| Some(bytes.to_vec())))
+            })
+            .collect();
+        proof
     }
 
     /// A proof of what `kv` holds in `span`, or of `key` alone, at
@@ -733,6 +781,8 @@ pub struct Proof {
     /// For a proof of keys, the moment of the version read: the leaves
     /// of moments from this version on to the one read.
     clock: Option<(Version, Shown)>,
+    /// For a proof of a read of the graph, each page it reads, by number.
+    pages: Vec<(u32, Shown)>,
 }
 
 /// A witness of a range of labels, and the contents of the leaves it
@@ -911,6 +961,39 @@ impl Proof {
         Ok(Keys::Read(entries))
     }
 
+    /// What a read of `neighbors` found, as the state whose attested
+    /// root is `root` shows: the read, run again on the pages the proof
+    /// shows of the vertex's partition.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// the partition's count of pages or its absence, or every page the
+    /// read reads.
+    pub fn neighbors(&self, root: Digest, neighbors: &Neighbors) -> Result<Neighboring, Unproved> {
+        let vgp = neighbors.vgp();
+        let counted = count_label(vgp);
+        let count = match self.leaves(root, only(&counted))?.as_slice() {
+            [] if self.pages.is_empty() => return Ok(Err(Refusal::Unheld(vgp))),
+            [(_, content)] => {
+                u32::from_le_bytes((*content).try_into().map_err(|_| Unproved::Content)?)
+            }
+            [] | [_, _, ..] => return Err(Unproved::Content),
+        };
+        let mut pages = Vec::new();
+        for (page, shown) in &self.pages {
+            let label = graph_page_label(vgp, *page);
+            let leaves = shown.leaves(self.tree, only(&label))?;
+            let [(_, content)] = leaves.as_slice() else {
+                return Err(Unproved::Content);
+            };
+            pages.push((*page, (*content).try_into().map_err(|_| Unproved::Content)?));
+        }
+        neighbors
+            .read_shown(count, pages)
+            .map_err(|_| Unproved::Content)
+    }
+
     /// What became of ingress `id`, which expires at `expiry`, as the
     /// state whose attested root is `root` shows.
     ///
@@ -954,7 +1037,9 @@ impl Proof {
     /// Writes the proof: the summary, the tree's root, the witness, then
     /// the count of contents, `u32`, and each length prefixed; then `0`,
     /// or `1` for a proof of keys with the version the moments start
-    /// from, `u64`, and their witness and contents as before.
+    /// from, `u64`, and their witness and contents as before; then the
+    /// count of pages of the graph, `u32`, and each page's number, `u32`,
+    /// with its witness and contents as before.
     ///
     /// # Errors
     ///
@@ -964,13 +1049,19 @@ impl Proof {
         out.write_all(self.tree.as_bytes())?;
         self.shown.encode(out)?;
         match &self.clock {
-            None => out.write_all(&[0]),
+            None => out.write_all(&[0])?,
             Some((from, shown)) => {
                 out.write_all(&[1])?;
                 out.write_all(&from.get().to_le_bytes())?;
-                shown.encode(out)
+                shown.encode(out)?;
             }
         }
+        let count = u32::try_from(self.pages.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        self.pages.iter().try_for_each(|(page, shown)| {
+            out.write_all(&page.to_le_bytes())?;
+            shown.encode(out)
+        })
     }
 
     /// Reads a proof [`Proof::encode`] wrote.
@@ -987,11 +1078,16 @@ impl Proof {
             1 => Some((Version::new(reader.read()?), Shown::decode(reader)?)),
             other => return Err(DecodeError::Tag(other)),
         };
+        let mut pages = Vec::new();
+        for _ in 0..reader.read::<u32>()? {
+            pages.push((reader.read::<u32>()?, Shown::decode(reader)?));
+        }
         Ok(Self {
             summary,
             tree,
             shown,
             clock,
+            pages,
         })
     }
 }
@@ -1010,6 +1106,8 @@ pub enum Claim {
     Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
     Txn(TxnId),
+    /// What a read of a vertex's neighbors finds, at the newest version.
+    Neighbors(Neighbors),
 }
 
 /// A proof, and the certificate of the attested root it checks against:
@@ -1113,6 +1211,15 @@ impl Vouched<'_> {
         self.proof.status(self.root, id, expiry)
     }
 
+    /// What a read of `neighbors` found, as [`Proof::neighbors`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::neighbors`].
+    pub fn neighbors(&self, neighbors: &Neighbors) -> Result<Neighboring, Unproved> {
+        self.proof.neighbors(self.root, neighbors)
+    }
+
     /// Where the transaction across shards `id` stands, as
     /// [`Proof::txn`].
     ///
@@ -1139,7 +1246,9 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::{Keys, Proof, RECENT, StateTree, Unproved, moment_label, on_page, page_content};
+    use super::{
+        Claim, Keys, Proof, RECENT, StateTree, Unproved, moment_label, on_page, page_content,
+    };
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
@@ -1457,6 +1566,148 @@ mod tests {
                 .root()
         };
         assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
+    }
+
+    /// `change` as a block's command, from the tests' client.
+    fn graphed(change: oleaph_graph::Change, nonce: u8) -> Vec<u8> {
+        let encoded = Command::Graph(change).encode().unwrap();
+        order(&ingress(100, nonce, encoded.payload().to_vec()))
+    }
+
+    /// A ledger whose partition 1 holds a vertex with edges of label 2
+    /// to `edges` others, one in three of them in partition 4, and that
+    /// vertex.
+    fn graph_ledger(edges: u8) -> (Ledger, oleaph_graph::GlobalVertexId) {
+        let mut ledger = Ledger::new(ShardState::default());
+        let mut added = Vec::new();
+        for nonce in 0..=edges {
+            let vgp = if nonce % 3 == 2 { 4 } else { 1 };
+            let change = oleaph_graph::Change::AddNode {
+                vgp: oleaph_graph::Vgp::new(vgp),
+                labels: Vec::new(),
+            };
+            let settled = ledger.apply(&block(1, vec![graphed(change, nonce)]), &vouchers());
+            let [
+                crate::replica::Settled::Applied(oleaph_shard::Applied::Data(
+                    oleaph_storage::Outcome::Graphed {
+                        answer: oleaph_graph::Answer::Applied(oleaph_graph::Applied::Added(vertex)),
+                        ..
+                    },
+                )),
+            ] = settled.as_slice()
+            else {
+                panic!("not added: {settled:?}");
+            };
+            added.push(*vertex);
+        }
+        let (&hub, rest) = added.split_first().unwrap();
+        for (&to, nonce) in rest.iter().zip(100..) {
+            let edge = oleaph_graph::Change::AddEdge(oleaph_graph::Ends::new(
+                hub,
+                lara_graph::EdgeLabel::new(2),
+                to,
+            ));
+            let _linked = ledger.apply(&block(2, vec![graphed(edge, nonce)]), &vouchers());
+        }
+        (ledger, hub)
+    }
+
+    fn out_of(vertex: oleaph_graph::GlobalVertexId) -> oleaph_graph::Neighbors {
+        oleaph_graph::Neighbors::new(
+            vertex,
+            lara_graph::EdgeLabel::new(2),
+            lara_graph::Direction::Outgoing,
+        )
+    }
+
+    #[test]
+    fn a_proof_of_a_neighbor_read_shows_its_pages_and_no_more() {
+        let (ledger, hub) = graph_ledger(30);
+        let root = ledger.attested();
+        let read = out_of(hub);
+        let proof = round_trip(&ledger.prove(&Claim::Neighbors(read)));
+        let found = proof.neighbors(root, &read).unwrap();
+        assert_eq!(
+            found.as_ref().map(Vec::len),
+            Ok(30),
+            "every edge: {found:?}"
+        );
+        assert_eq!(
+            found.as_ref().map(|found| found
+                .iter()
+                .filter(|vertex| vertex.vgp() == oleaph_graph::Vgp::new(4))
+                .count()),
+            Ok(10),
+            "through the ghosts of partition 4"
+        );
+        assert!(!proof.pages.is_empty(), "the pages read");
+        // A page taken away, or changed, no longer reads.
+        for at in 0..proof.pages.len() {
+            let mut fewer = proof.clone();
+            let _gone = fewer.pages.remove(at);
+            assert_eq!(
+                fewer.neighbors(root, &read),
+                Err(Unproved::Content),
+                "without {at}"
+            );
+            let mut changed = proof.clone();
+            if let Some(byte) = changed
+                .pages
+                .get_mut(at)
+                .and_then(|(_, shown)| shown.contents.first_mut())
+                .and_then(|content| content.first_mut())
+            {
+                *byte ^= 1;
+            }
+            assert_eq!(
+                changed.neighbors(root, &read),
+                Err(Unproved::Content),
+                "changed {at}"
+            );
+        }
+        // Another state's root.
+        let mut other = Ledger::new(ShardState::default());
+        let _put = other.apply(
+            &block(1, vec![command(WriteBatch::new().put("a", "1"), 1)]),
+            &vouchers(),
+        );
+        assert!(
+            proof.neighbors(other.attested(), &read).is_err(),
+            "another root"
+        );
+    }
+
+    #[test]
+    fn a_partition_a_shard_does_not_hold_is_proved_absent() {
+        let (ledger, hub) = graph_ledger(3);
+        let root = ledger.attested();
+        let elsewhere = oleaph_graph::GlobalVertexId::new(
+            oleaph_graph::Vgp::new(9),
+            lara_graph::NodeId::new(0),
+        );
+        let absent = round_trip(&ledger.prove(&Claim::Neighbors(out_of(elsewhere))));
+        assert_eq!(
+            absent.neighbors(root, &out_of(elsewhere)),
+            Ok(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
+                9
+            )))),
+            "not held"
+        );
+        assert!(absent.pages.is_empty(), "no page to show");
+        // Nor does that proof say a held partition is absent.
+        assert!(
+            absent.neighbors(root, &out_of(hub)).is_err(),
+            "the hub's partition is held"
+        );
+        // A proof of absence that shows pages too proves nothing.
+        let mut padded = absent;
+        padded.pages = ledger.prove(&Claim::Neighbors(out_of(hub))).pages;
+        assert!(!padded.pages.is_empty(), "pages to pad it with");
+        assert_eq!(
+            padded.neighbors(root, &out_of(elsewhere)),
+            Err(Unproved::Content),
+            "pages of a partition it says is absent"
+        );
     }
 
     #[test]

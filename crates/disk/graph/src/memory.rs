@@ -12,7 +12,7 @@ pub const PAGE: usize = 4096;
 const PAGE_LEN: u64 = 4096;
 
 /// How many pages one of the graph's growth units holds.
-const PAGES_PER_GROWTH: u64 = PAGE_SIZE.div_euclid(PAGE_LEN);
+pub(crate) const PAGES_PER_GROWTH: u64 = PAGE_SIZE.div_euclid(PAGE_LEN);
 
 type Page = [u8; PAGE];
 
@@ -82,7 +82,7 @@ impl SharedMemory {
 
     /// The pages `offset..offset + len` spans, as page number, the offset
     /// within it and the length within it, in order.
-    fn spans(offset: u64, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    pub(crate) fn spans(offset: u64, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
         let len = u64::try_from(len).unwrap_or(u64::MAX);
         // The pages of the first and the last byte: a count fixed up
         // front, so that the walk ends whatever it meets on the way.

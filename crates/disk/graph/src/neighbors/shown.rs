@@ -1,0 +1,446 @@
+//! Reads that show the pages they read, so that one who trusts the pages
+//! can run the same read on them alone.
+//!
+//! A replica runs a read on its partition's memory through a tracer,
+//! which notes every page the graph's code reads, and sends what it found
+//! with those pages. Whoever checks the pages against a root it trusts
+//! runs the read again on a memory of those pages alone: the graph's code
+//! reads the same pages, as it is deterministic, and finds the same. A
+//! read that reaches for a page it was not shown fails, rather than
+//! reading zeros in its place.
+//!
+//! The pages come from a graph its own replica wrote, so the graph opens
+//! them as one of its own ([`Graph::open`]), checking the header only:
+//! what proves them is the root, not the graph's checks.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+
+use lara_graph::Graph;
+use lara_graph::low_level::LowLevel;
+use lara_graph::memory::{GrowFailed, Memory};
+
+use super::{Neighboring, Neighbors};
+use crate::answer::{Failure, Refusal};
+use crate::memory::{PAGE, SharedMemory};
+use crate::partitions::{Partitions, neighbors_in};
+
+/// A read as a replica ran it: what it found, how many pages its
+/// partition holds, and the pages it read to find it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Traced {
+    found: Neighboring,
+    count: u32,
+    pages: BTreeMap<u32, [u8; PAGE]>,
+}
+
+impl Traced {
+    /// What the read found.
+    pub const fn found(&self) -> &Neighboring {
+        &self.found
+    }
+
+    /// How many pages the partition holds.
+    #[must_use]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The pages it read, by number, ascending.
+    pub fn pages(&self) -> impl Iterator<Item = (u32, &[u8; PAGE])> + '_ {
+        self.pages.iter().map(|(&page, bytes)| (page, bytes))
+    }
+}
+
+/// A read reached for a page it was not shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the read reached for page {0}, which it was not shown")]
+#[non_exhaustive]
+pub struct Unshown(pub u32);
+
+/// Reads `neighbors` in `partitions` as [`Neighbors::read`] does, noting
+/// the pages of the vertex's partition it reads; `None` when the
+/// partition is not held, which no page shows.
+pub(crate) fn trace(neighbors: &Neighbors, partitions: &Partitions) -> Option<Traced> {
+    let memory = LowLevel::new(partitions.graph(neighbors.vgp())?).memory();
+    let read = RefCell::default();
+    let tracer = Tracer {
+        memory: memory.clone(),
+        read: &read,
+    };
+    let found = run(neighbors, tracer);
+    let pages = read
+        .into_inner()
+        .into_iter()
+        .filter_map(|page| {
+            let bytes = memory.page(usize::try_from(page).ok()?)?;
+            Some((page, *bytes))
+        })
+        .collect();
+    Some(Traced {
+        found,
+        count: u32::try_from(memory.pages()).unwrap_or(u32::MAX),
+        pages,
+    })
+}
+
+/// Runs `neighbors` on `pages` alone, the pages a replica showed of the
+/// vertex's partition, which holds `count` pages.
+pub(crate) fn read_shown(
+    neighbors: &Neighbors,
+    count: u32,
+    pages: impl IntoIterator<Item = (u32, [u8; PAGE])>,
+) -> Result<Neighboring, Unshown> {
+    let missed = Cell::new(None);
+    let shown = Shown {
+        count,
+        pages: pages.into_iter().collect(),
+        missed: &missed,
+    };
+    let found = run(neighbors, shown);
+    missed.get().map_or(Ok(found), |page| Err(Unshown(page)))
+}
+
+/// Opens the partition's graph on `memory` and reads `neighbors` in it.
+fn run<M: Memory>(neighbors: &Neighbors, memory: M) -> Neighboring {
+    let Ok(graph) = Graph::open(memory) else {
+        return Err(Refusal::Failed {
+            vgp: neighbors.vgp(),
+            failure: Failure::Damaged,
+        });
+    };
+    neighbors_in(
+        &graph,
+        neighbors.vertex(),
+        neighbors.label(),
+        neighbors.direction(),
+    )
+    .map_err(Refusal::from)
+}
+
+/// A partition's memory that notes each page read from it.
+struct Tracer<'a> {
+    memory: SharedMemory,
+    read: &'a RefCell<BTreeSet<u32>>,
+}
+
+impl Tracer<'_> {
+    fn note(&self, offset: u64, len: usize) {
+        let mut read = self.read.borrow_mut();
+        for (page, _, _) in SharedMemory::spans(offset, len) {
+            let _new = read.insert(u32::try_from(page).unwrap_or(u32::MAX));
+        }
+    }
+}
+
+impl Memory for Tracer<'_> {
+    fn size(&self) -> u64 {
+        self.memory.size()
+    }
+
+    /// A read never grows its graph: it refuses, as [`Shown`] does, so
+    /// what a replica traces is what a client can read again.
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        Err(GrowFailed::new(self.size(), pages))
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.note(offset, buf.len());
+        self.memory.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.memory.write(offset, buf);
+    }
+
+    fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        self.note(offset, len);
+        self.memory.slice(offset, len)
+    }
+}
+
+/// A partition's memory of the pages shown alone, which notes the first
+/// page read that it was not shown and reads it as zeros.
+struct Shown<'a> {
+    count: u32,
+    pages: BTreeMap<u32, [u8; PAGE]>,
+    missed: &'a Cell<Option<u32>>,
+}
+
+impl Shown<'_> {
+    /// Notes `page` as one it was not shown, unless it noted one first.
+    fn miss(&self, page: u32) {
+        self.missed.set(self.missed.get().or(Some(page)));
+    }
+
+    /// Reads `buf.len()` bytes at `offset` page by page, as `write` puts
+    /// them, noting a page it was not shown.
+    fn each(&self, offset: u64, len: usize, mut each: impl FnMut(usize, &[u8])) {
+        let zeros = [0; PAGE];
+        let mut done = 0_usize;
+        for (page, within, here) in SharedMemory::spans(offset, len) {
+            let number = u32::try_from(page).unwrap_or(u32::MAX);
+            let bytes = self.pages.get(&number).unwrap_or_else(|| {
+                self.miss(number);
+                &zeros
+            });
+            if let Some(from) = bytes.get(within..within.saturating_add(here)) {
+                each(done, from);
+            }
+            done = done.saturating_add(here);
+        }
+    }
+}
+
+impl Memory for Shown<'_> {
+    fn size(&self) -> u64 {
+        u64::from(self.count)
+            .checked_div(crate::memory::PAGES_PER_GROWTH)
+            .unwrap_or(0)
+    }
+
+    /// A read never grows its graph: it refuses.
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        Err(GrowFailed::new(self.size(), pages))
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.each(offset, buf.len(), |done, from| {
+            if let Some(to) = buf.get_mut(done..done.saturating_add(from.len())) {
+                to.copy_from_slice(from);
+            }
+        });
+    }
+
+    /// A read never writes its graph: a write lands in the pages shown,
+    /// and one past them is noted as a page it was not shown.
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        let mut done = 0_usize;
+        for (page, within, here) in SharedMemory::spans(offset, buf.len()) {
+            let number = u32::try_from(page).unwrap_or(u32::MAX);
+            let from = buf.get(done..done.saturating_add(here));
+            done = done.saturating_add(here);
+            let to = self
+                .pages
+                .get_mut(&number)
+                .and_then(|bytes| bytes.get_mut(within..within.saturating_add(here)));
+            let (Some(to), Some(from)) = (to, from) else {
+                self.miss(number);
+                continue;
+            };
+            to.copy_from_slice(from);
+        }
+    }
+}
+
+// The bytes, as lara-graph's proofs see a memory: under Verus its
+// `Memory` asks for them, as for `SharedMemory`. Nothing here is verified.
+#[cfg(verus_keep_ghost)]
+vstd::prelude::verus! {
+
+/// The tracer, to Verus: a type it does not look inside.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+struct ExTracer<'a>(Tracer<'a>);
+
+impl vstd::prelude::View for Tracer<'_> {
+    type V = vstd::prelude::Seq<u8>;
+
+    uninterp spec fn view(&self) -> vstd::prelude::Seq<u8>;
+}
+
+/// The pages shown, to Verus: a type it does not look inside.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+struct ExShown<'a>(Shown<'a>);
+
+impl vstd::prelude::View for Shown<'_> {
+    type V = vstd::prelude::Seq<u8>;
+
+    uninterp spec fn view(&self) -> vstd::prelude::Seq<u8>;
+}
+
+} // verus!
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{Direction, EdgeLabel};
+
+    use super::*;
+    use crate::change::{Change, Ends};
+    use crate::id::{GlobalVertexId, Vgp};
+    use crate::partitions::Applied;
+    use crate::partitions::leaves::{Leaf, Seen};
+
+    #[test]
+    fn the_tracer_is_a_copy_that_notes_the_pages_it_lends() {
+        let (partitions, hub) = hub(3);
+        let Some(graph) = partitions.graph(hub.vgp()) else {
+            panic!("partition 1 is held");
+        };
+        let memory = LowLevel::new(graph).memory().clone();
+        let read = RefCell::new(BTreeSet::new());
+        let tracer = Tracer {
+            memory: memory.clone(),
+            read: &read,
+        };
+        let at = u64::try_from(PAGE).unwrap_or(u64::MAX).saturating_add(8);
+        assert_eq!(tracer.slice(at, 16), memory.slice(at, 16), "as it holds");
+        assert!(tracer.slice(at, 16).is_some(), "lent in place");
+        assert_eq!(
+            read.borrow().clone(),
+            BTreeSet::from([1]),
+            "the page it lent from"
+        );
+        let mut tracer = tracer;
+        tracer.write(at, &[7; 4]);
+        let mut back = [0; 4];
+        tracer.read(at, &mut back);
+        assert_eq!(back, [7; 4], "it reads back what it wrote");
+        assert_ne!(memory.slice(at, 4), Some(&[7; 4][..]), "on a copy alone");
+    }
+
+    #[test]
+    fn the_memories_a_read_runs_on_refuse_to_grow() {
+        let (partitions, hub) = hub(3);
+        let read = RefCell::new(BTreeSet::new());
+        let Some(graph) = partitions.graph(hub.vgp()) else {
+            panic!("partition 1 is held");
+        };
+        let mut tracer = Tracer {
+            memory: LowLevel::new(graph).memory().clone(),
+            read: &read,
+        };
+        let size = tracer.size();
+        assert!(tracer.grow(1).is_err(), "the tracer refuses");
+        assert_eq!(tracer.size(), size, "and stays as it was");
+        let missed = Cell::new(None);
+        let mut shown = Shown {
+            count: 0,
+            pages: BTreeMap::new(),
+            missed: &missed,
+        };
+        assert!(shown.grow(1).is_err(), "so does what a client reads on");
+        shown.write(8, &[7; 4]);
+        assert_eq!(missed.get(), Some(0), "a write to a page not shown");
+        let _first = shown.pages.insert(1, [0; PAGE]);
+        let at = u64::try_from(PAGE).unwrap_or(u64::MAX).saturating_add(8);
+        shown.write(at, &[7; 4]);
+        let mut back = [0; 4];
+        shown.read(at, &mut back);
+        assert_eq!(back, [7; 4], "a write to a page shown reads back");
+    }
+
+    fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+        let added = partitions.apply(&Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: Vec::new(),
+        });
+        let Ok(Applied::Added(vertex)) = added else {
+            panic!("not added: {added:?}");
+        };
+        vertex
+    }
+
+    /// Partition 1 with a hub of `edges` edges of label 2, a few to
+    /// partition 4, and the hub.
+    fn hub(edges: usize) -> (Partitions, GlobalVertexId) {
+        let mut partitions = Partitions::default();
+        let hub = add(&mut partitions, 1);
+        for at in 0..edges {
+            let vgp = if at % 7 == 0 { 4 } else { 1 };
+            let to = add(&mut partitions, vgp);
+            let linked = partitions.apply(&Change::AddEdge(Ends::new(hub, EdgeLabel::new(2), to)));
+            assert!(linked.is_ok(), "linked: {linked:?}");
+        }
+        (partitions, hub)
+    }
+
+    /// The count and the pages of partition `vgp`.
+    fn pages_of(partitions: &Partitions, vgp: Vgp) -> (u32, BTreeMap<u32, [u8; PAGE]>) {
+        let (mut count, mut pages) = (0, BTreeMap::new());
+        Seen::all(partitions, |leaf| match leaf {
+            Leaf::Pages {
+                vgp: of,
+                count: Some(held),
+            } if of == vgp => count = held,
+            Leaf::Page {
+                vgp: of,
+                page,
+                bytes: Some(bytes),
+            } if of == vgp => {
+                let _old = pages.insert(page, *bytes);
+            }
+            Leaf::Pages { .. } | Leaf::Page { .. } => {}
+        });
+        (count, pages)
+    }
+
+    #[test]
+    fn the_pages_a_read_traced_are_enough_to_read_it_again() {
+        for edges in [0, 3, 200] {
+            let (partitions, hub) = hub(edges);
+            let read = Neighbors::new(hub, EdgeLabel::new(2), Direction::Outgoing);
+            let traced = read.trace(&partitions).unwrap_or_else(|| panic!("held"));
+            assert_eq!(traced.found(), &read.read(&partitions), "as read");
+            assert_eq!(
+                traced.found().as_ref().map(Vec::len),
+                Ok(edges),
+                "every edge"
+            );
+            let (count, pages) = pages_of(&partitions, Vgp::new(1));
+            assert_eq!(traced.count(), count, "the partition's pages");
+            assert!(
+                traced.pages().count() < pages.len() || pages.len() <= 2,
+                "a few pages of {}",
+                pages.len(),
+            );
+            assert!(
+                traced
+                    .pages()
+                    .all(|(page, bytes)| pages.get(&page) == Some(bytes)),
+                "the partition's own"
+            );
+            let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
+            assert_eq!(
+                read.read_shown(count, shown),
+                Ok(traced.found().clone()),
+                "the same, from the pages alone"
+            );
+            for (left_out, _) in traced.pages() {
+                let fewer = traced
+                    .pages()
+                    .filter(|&(page, _)| page != left_out)
+                    .map(|(page, bytes)| (page, *bytes));
+                assert_eq!(
+                    read.read_shown(count, fewer),
+                    Err(Unshown(left_out)),
+                    "without page {left_out}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_partition_not_held_shows_no_page() {
+        let (partitions, _) = hub(1);
+        let elsewhere = GlobalVertexId::new(Vgp::new(9), lara_graph::NodeId::new(0));
+        let read = Neighbors::new(elsewhere, EdgeLabel::new(2), Direction::Outgoing);
+        assert_eq!(read.trace(&partitions), None);
+    }
+
+    #[test]
+    fn a_ghost_is_refused_from_the_pages_as_from_the_graph() {
+        let (partitions, _) = hub(1);
+        // Node 1 of partition 4 is the hub's ghost there.
+        let ghost = GlobalVertexId::new(Vgp::new(4), lara_graph::NodeId::new(1));
+        let read = Neighbors::new(ghost, EdgeLabel::new(2), Direction::Incoming);
+        let traced = read.trace(&partitions).unwrap_or_else(|| panic!("held"));
+        assert_eq!(traced.found(), &Err(Refusal::Ghost(ghost)), "a ghost");
+        let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
+        assert_eq!(
+            read.read_shown(traced.count(), shown),
+            Ok(traced.found().clone())
+        );
+    }
+}

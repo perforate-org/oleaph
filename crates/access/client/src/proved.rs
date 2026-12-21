@@ -70,6 +70,14 @@ pub(crate) fn answer(
                 Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
             })
         }
+        Call::LatestNeighbors(neighbors) => {
+            // As fresh as a read of the newest keys.
+            let at = vouched.state().ok()?.version();
+            if !fresh || at < floor {
+                return None;
+            }
+            Some(Reply::Neighbors(vouched.neighbors(neighbors).ok()?))
+        }
         Call::Status { ingress, expiry } => {
             let lookup = vouched
                 .status(IngressId::new(*ingress), Time::new(*expiry))
@@ -81,7 +89,6 @@ pub(crate) fn answer(
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::LatestNeighbors(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
@@ -356,6 +363,8 @@ mod tests {
     use super::{FRESHNESS, Provers, answer, decode, divided};
     use crate::remote::{Call, NONE, Reply, SOME, Status};
     use crate::terms::claim;
+    use lara_graph::{Direction, EdgeLabel};
+    use oleaph_graph::{GlobalVertexId, Neighbors, Refusal, Vgp};
 
     /// The keys before `m`.
     fn left() -> Shard {
@@ -474,6 +483,24 @@ mod tests {
         assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
         let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
         assert_eq!(claim(&two), None, "two keys take no one proof");
+    }
+
+    #[test]
+    fn a_newest_neighbor_read_takes_a_fresh_state_no_older_than_its_writes() {
+        let vgp = Vgp::new(5);
+        let read = Call::LatestNeighbors(Neighbors::new(
+            GlobalVertexId::new(vgp, lara_graph::NodeId::new(0)),
+            EdgeLabel::new(0),
+            Direction::Outgoing,
+        ));
+        let fresh = FRESHNESS.as_secs();
+        assert_eq!(
+            proved(&read, after(fresh), 3),
+            Some(Reply::Neighbors(Err(Refusal::Unheld(vgp)))),
+            "a partition the shard does not hold, proved absent"
+        );
+        assert_eq!(proved(&read, after(fresh + 1), 0), None, "stale");
+        assert_eq!(proved(&read, after(0), 4), None, "behind its writes");
     }
 
     #[test]
