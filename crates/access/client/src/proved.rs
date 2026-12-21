@@ -100,7 +100,6 @@ pub(crate) fn answer(
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Vouchers
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided
@@ -130,14 +129,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     let certified = Certified::decode(&mut reader).ok()?;
     reader.finish().ok()?;
     Some(certified)
-}
-
-/// What `bytes`, a [`Reply::Vouchers`], hold.
-pub(crate) fn vouchers(bytes: &[u8]) -> Option<Vouchers> {
-    let mut reader = Reader::new(bytes);
-    let vouchers = Vouchers::decode(&mut reader).ok()?;
-    reader.finish().ok()?;
-    Some(vouchers)
 }
 
 /// What `bytes`, a [`Reply::Successions`], hold: no more than
@@ -176,12 +167,10 @@ pub(crate) fn divided(
     (division.shard() == shard && signed).then_some((division, signatures))
 }
 
-/// What a client keeps to believe proofs: whom each shard's proofs are
-/// vouched by, which member to ask, and how far each shard got with this
+/// What a client keeps to ask for proofs: which member to ask, and how far each shard got with this
 /// client's writes.
 #[derive(Debug, Default)]
 pub(crate) struct Provers {
-    vouchers: BTreeMap<ShardId, Vouchers>,
     /// The member to ask next for a proof of each shard's state.
     next: BTreeMap<ShardId, NodeId>,
     /// The newest version each shard applied a write of this client at.
@@ -189,21 +178,6 @@ pub(crate) struct Provers {
 }
 
 impl Provers {
-    /// Who vouches for `shard`'s state, if the client learned it.
-    pub(crate) fn vouchers(&self, shard: ShardId) -> Option<&Vouchers> {
-        self.vouchers.get(&shard)
-    }
-
-    /// Believes proofs of `shard` that `vouchers` vouch for.
-    pub(crate) fn learn(&mut self, shard: ShardId, vouchers: Vouchers) {
-        drop(self.vouchers.insert(shard, vouchers));
-    }
-
-    /// Forgets who vouches for `shard`: its committee may have changed.
-    pub(crate) fn forget(&mut self, shard: ShardId) {
-        drop(self.vouchers.remove(&shard));
-    }
-
     /// The member of `committee` to ask for a proof of `shard`.
     pub(crate) fn member(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<NodeId> {
         self.next
@@ -524,7 +498,6 @@ mod tests {
             write,
             Call::Submit(Vec::new()),
             Call::Certified(Box::new(Call::Begin)),
-            Call::Vouchers,
         ] {
             assert_eq!(
                 answer(&call, &vouched, ATTESTED, Version::ZERO),
@@ -544,15 +517,6 @@ mod tests {
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None, "cut short");
         let others = Vouchers::new(vouchers().committee().clone(), Domain::new([4; 32]));
         assert!(certified.open(&others).is_err(), "another domain");
-        let mut out = Vec::new();
-        vouchers().encode(&mut out).unwrap();
-        assert_eq!(super::vouchers(&out), Some(vouchers()), "vouchers");
-        assert_eq!(
-            super::vouchers(&[out.clone(), vec![0]].concat()),
-            None,
-            "trailing"
-        );
-        assert_eq!(super::vouchers(&out[..out.len() - 1]), None, "cut short");
     }
 
     fn members(ids: &[u64]) -> BTreeSet<NodeId> {
@@ -599,18 +563,6 @@ mod tests {
             Some(NodeId::new(2)),
             "kept"
         );
-    }
-
-    #[test]
-    fn vouchers_are_kept_until_forgotten() {
-        let shard = ShardId::new(5);
-        let mut provers = Provers::default();
-        assert_eq!(provers.vouchers(shard), None, "unknown");
-        provers.learn(shard, vouchers());
-        assert_eq!(provers.vouchers(shard), Some(&vouchers()), "learned");
-        assert_eq!(provers.vouchers(ShardId::new(6)), None, "its shard's");
-        provers.forget(shard);
-        assert_eq!(provers.vouchers(shard), None, "forgotten");
     }
 
     #[test]

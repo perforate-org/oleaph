@@ -75,7 +75,6 @@ impl Tally {
             | Reply::Held(_)
             | Reply::Chunk(_) => None,
             other @ (Reply::Map { .. }
-            | Reply::Vouchers(_)
             | Reply::Value(_)
             | Reply::Values(..)
             | Reply::Entries(_)

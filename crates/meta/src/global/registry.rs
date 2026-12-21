@@ -251,7 +251,11 @@ impl Standing {
 
     /// Reads what [`Standing::to_bytes`] wrote: a peer for each member
     /// of the committee.
-    pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are cut short, go on past it, or name no committee.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         whole(bytes, |reader| {
             let epoch = Epoch::new(reader.read()?);
             let vouchers = Vouchers::decode(reader)?;

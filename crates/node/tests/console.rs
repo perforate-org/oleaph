@@ -1482,7 +1482,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
         let common = [
             "--dir",
             client_dir,
-            "--registry",
+            "--charter",
             registry,
             "--namespace",
             "ledger",
@@ -1592,12 +1592,17 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
     let client_key = key_of(client_dir.path());
+    // Where the node listens, as the charter says: no client asks a region
+    // meta where a member does.
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
     let charter = dir.path().join("charter");
     std::fs::write(
         &charter,
-        format!(
-            "shard 40\nnamespace 7 ledger\nmember 1 127.0.0.1:1 {transport} {consensus} alice\n"
-        ),
+        format!("shard 40\nnamespace 7 ledger\nmember 1 {listen} {transport} {consensus} alice\n"),
     )
     .unwrap();
     let charter = charter.to_str().unwrap();
@@ -1606,7 +1611,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
             "--id",
             "1",
             "--listen",
-            "127.0.0.1:0",
+            &listen,
             "--client",
             &client_key,
             "--bft",
@@ -1638,6 +1643,8 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
             client_dir,
             "--peer",
             &peer,
+            "--charter",
+            charter,
             "--namespace",
             "ledger",
         ];
@@ -1645,6 +1652,20 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     };
     // The node records the namespace in the meta shard once it leads it.
     console.after("record");
+    let uncharted = [
+        "--dir",
+        client_dir,
+        "--peer",
+        &peer,
+        "--namespace",
+        "ledger",
+    ];
+    let (believed, why) = client(&[uncharted.as_slice(), &["get", "a"]].concat());
+    assert!(!believed, "on a region meta's word alone: {why}");
+    assert_eq!(
+        why,
+        "oleaph: ledger is a byzantine fault tolerant namespace: name its charter with --charter"
+    );
     let wrote = ledger(&["put", "a", "chartered"]);
     assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
     let (read, shown) = ledger(&["get", "a"]);
@@ -1663,8 +1684,8 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         "not out of one"
     );
 
-    mixing_needs_leave(&mut console, dir.path(), client_dir, &peer);
-    moves_into_ledger(&mut console, dir.path(), client_dir, &peer);
+    mixing_needs_leave(&mut console, dir.path(), client_dir, (&peer, charter));
+    moves_into_ledger(&mut console, dir.path(), client_dir, (&peer, charter));
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1672,7 +1693,12 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
 /// into the BFT `ledger` from the console: it is recorded and stops while
 /// the ledger's terms do not feed the operator, and lands and leaves the
 /// default once they do.
-fn moves_into_ledger(console: &mut Console, dir: &Path, client_dir: &str, peer: &str) {
+fn moves_into_ledger(
+    console: &mut Console,
+    dir: &Path,
+    client_dir: &str,
+    (peer, charter): (&str, &str),
+) {
     assert!(
         console.ask("put m moved", 1).starts_with("ok at"),
         "written"
@@ -1712,6 +1738,8 @@ fn moves_into_ledger(console: &mut Console, dir: &Path, client_dir: &str, peer: 
         client_dir,
         "--peer",
         peer,
+        "--charter",
+        charter,
         "--namespace",
         "ledger",
         "get",
@@ -1727,9 +1755,14 @@ fn moves_into_ledger(console: &mut Console, dir: &Path, client_dir: &str, peer: 
 /// One transaction across the default namespace and the BFT `ledger`
 /// commits only once the console gives them leave to mix, and the
 /// ledger's committee amends its terms to take the default's word.
-fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer: &str) {
+fn mixing_needs_leave(
+    console: &mut Console,
+    dir: &Path,
+    client_dir: &str,
+    (peer, charter): (&str, &str),
+) {
     let default = |args: &[&str]| {
-        let common = ["--dir", client_dir, "--peer", peer];
+        let common = ["--dir", client_dir, "--peer", peer, "--charter", charter];
         client(&[common.as_slice(), args].concat())
     };
     let both = ["put", "x", "1", "put", "y", "2", "in", "ledger"];

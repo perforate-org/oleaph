@@ -1,6 +1,6 @@
 //! An amendment to a BFT shard's terms: the file its operators pass
 //! around, consent to, and submit, as they do a
-//! [proposal](crate::proposal).
+//! [proposal](crate::charter::proposal).
 //!
 //! ```text
 //! # a comment

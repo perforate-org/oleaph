@@ -10,9 +10,10 @@ use oleaph_consensus::{FastId, NodeId, Peer};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+#[cfg(feature = "bft")]
+use oleaph_storage::{Abort, Outcome, Unreadable};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, Digest, End, Fuel, Outcome, Span, TxnId, Unreadable,
-    Version, WriteBatch,
+    AppName, Command, Deadline, Digest, End, Fuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -203,9 +204,8 @@ enum Node {
     /// ingress settled at version 20 when asked after.
     #[cfg(feature = "bft")]
     Short,
-    /// It answers a call for a proof with these bytes, tells who
-    /// vouches for the shard as the fixture's committee, and answers
-    /// every other call with what the fixture's ledger holds at `a`.
+    /// It answers a call for a proof with these bytes, and every other
+    /// call with what the fixture's ledger holds at `a`.
     #[cfg(feature = "bft")]
     Proves(Vec<u8>),
 }
@@ -248,12 +248,15 @@ impl Nodes {
         self
     }
 
-    /// The nodes asked, in order, that a request on a shard went to.
+    /// The nodes asked, in order, that a request on a shard went to,
+    /// other than for how its committee changed.
     fn calls(&self) -> Vec<u64> {
         self.asked
             .lock()
             .iter()
-            .filter(|(_, request)| matches!(request, Request::Shard(..)))
+            .filter(|(_, request)| {
+                matches!(request, Request::Shard(_, call) if !matches!(call, Call::Successions(_)))
+            })
             .map(|(id, _)| id.get())
             .collect()
     }
@@ -322,12 +325,6 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Proves(proof), Request::Shard(_, Call::Certified(_))) => {
                 Ok(Reply::Certified(proof))
-            }
-            #[cfg(feature = "bft")]
-            (Node::Proves(_), Request::Shard(_, Call::Vouchers)) => {
-                let mut bytes = Vec::new();
-                crate::proved::fixture::vouchers().encode(&mut bytes)?;
-                Ok(Reply::Vouchers(bytes))
             }
             #[cfg(feature = "bft")]
             (Node::Proves(_), _) => Ok(Reply::Value(Some(b"3".to_vec()))),
@@ -683,26 +680,146 @@ fn value(byte: u8) -> Reply {
     Reply::Value(Some(vec![byte]))
 }
 
-/// A client that learned the committee of nodes 1 to 4, which behave
-/// as `nodes` says.
+/// `client`, given [`ledger`]'s charter, which names the committee of
+/// nodes 1 to 4.
+#[cfg(feature = "bft")]
+fn anchored(client: Client<Nodes, Stopped>) -> Client<Nodes, Stopped> {
+    let charter = oleaph_meta::global::Standing::new(
+        oleaph_bft::Epoch::FIRST,
+        crate::proved::fixture::vouchers(),
+        peers(&[1, 2, 3, 4]),
+    );
+    let at = (ledger().namespace(), ledger().id());
+    client.anchored(&"ledger".parse().unwrap(), at, charter)
+}
+
+/// A client given the charter of the committee of nodes 1 to 4, which
+/// behave as `nodes` says.
+#[cfg(feature = "bft")]
 fn committee(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
     let mut all = vec![(5, Node::Leads)];
     all.extend_from_slice(nodes);
     let reach = Nodes::new(&all, chartered(&[1, 2, 3, 4])).naming(&[1, 2, 3, 4, 5]);
-    let client = client(reach, &[5]);
+    let client = anchored(client(reach, &[5]));
     assert!(client.learn().now_or_never().unwrap(), "learned");
     client
 }
 
 /// The members a committee read asks when none proves its answer:
-/// with proofs, `first` for a proof, then those `agreed` asks.
+/// `first` for a proof, then those `agreed` asks.
+#[cfg(feature = "bft")]
 fn unproved(first: u64, agreed: &[u64]) -> Vec<u64> {
-    let mut asked = Vec::new();
-    if cfg!(feature = "bft") {
-        asked.push(first);
+    [&[first], agreed].concat()
+}
+
+#[test]
+fn a_committee_only_a_region_meta_tells_of_is_not_asked() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(6)))).collect();
+    let reach = Nodes::new(&nodes, chartered(&[1, 2, 3, 4])).naming(&[1, 2, 3, 4]);
+    let client = client(reach, &[1]);
+    let name = "ledger".parse().unwrap();
+    assert!(!client.unanchored(&name), "not heard of");
+    assert!(client.learn().now_or_never().unwrap(), "learned");
+    assert_eq!(
+        client.namespace(&name),
+        Some(ledger().namespace()),
+        "by name"
+    );
+    assert!(client.unanchored(&name), "with no charter");
+    let default = NamespaceName::default_name();
+    assert!(!client.unanchored(&default), "a crash fault tolerant one");
+    let refused = Reply::Failed(format!(
+        "no charter vouches for {}'s committee",
+        ledger().id()
+    ));
+    assert_eq!(agreed(&client, read()), Some(refused.clone()), "a read");
+    let write = Call::Propose(Command::Kv(WriteBatch::new()));
+    assert_eq!(agreed(&client, write), Some(refused), "a write");
+    assert_eq!(client.reach.calls(), [0_u64; 0], "no one asked");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_with_a_charter_believes_no_region_meta_about_its_namespace() {
+    let name: NamespaceName = "ledger".parse().unwrap();
+    let elsewhere = Shard::whole(ledger().namespace(), ShardId::new(6));
+    let renumbered = Shard::whole(NamespaceId::new(3), ShardId::new(7));
+    let cft = |shard: &Shard| Namespace::new(shard.namespace(), Assurance::Cft);
+    let region = |shard: &Shard, namespace| {
+        placed(
+            std::slice::from_ref(shard),
+            &[6, 7, 8, 9],
+            &[(name.clone(), namespace)],
+            &[],
+        )
+    };
+    for (heard, told) in [
+        (chartered(&[6, 7, 8, 9]), "another committee"),
+        (
+            region(&ledger(), cft(&ledger())),
+            "a crash fault tolerant one",
+        ),
+        (region(&elsewhere, cft(&elsewhere)), "another shard"),
+        (region(&renumbered, cft(&renumbered)), "another id"),
+    ] {
+        let honest = (1..=4).map(|id| (id, Node::says(value(1))));
+        let lying = (6..=9).map(|id| (id, Node::says(value(6))));
+        let nodes: Vec<_> = honest.chain(lying).collect();
+        let reach = Nodes::new(&nodes, heard).naming(&[6, 7, 8, 9]);
+        let client = anchored(client(reach, &[6]));
+        assert!(client.learn().now_or_never().unwrap(), "learned");
+        assert_eq!(
+            client.namespace(&name),
+            Some(ledger().namespace()),
+            "{told}"
+        );
+        assert!(!client.unanchored(&name), "{told}");
+        assert_eq!(
+            client.assurance(ledger().namespace()),
+            Some(Assurance::Bft),
+            "{told}"
+        );
+        assert_eq!(
+            client.locate(ledger().namespace(), b"a"),
+            Some(ledger().id()),
+            "{told}"
+        );
+        assert!(client.fast(ledger().id()).is_none(), "{told}");
+        assert_eq!(
+            client.holders(ledger().id()),
+            Some((1..=4).map(node).collect()),
+            "{told}"
+        );
+        assert_eq!(agreed(&client, read()), Some(value(1)), "{told}");
+        assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "{told}");
     }
-    asked.extend_from_slice(agreed);
-    asked
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_is_reached_where_the_charter_says() {
+    let mut region = peers(&[1, 2, 3, 4]);
+    let fake = peer(9);
+    for told in region.values_mut() {
+        *told = fake.clone();
+    }
+    let client = anchored(Client::new(
+        Nodes::new(&[], chartered(&[1, 2, 3, 4])),
+        Stopped::default(),
+        region,
+        7,
+    ));
+    assert_eq!(
+        client.keeper(ledger().id(), node(2)),
+        Some((node(2), peer(2))),
+        "the charter's"
+    );
+    assert_eq!(client.keeper(ledger().id(), node(5)), None, "no member");
+    assert_eq!(
+        client.keeper(ShardId::FIRST, node(2)),
+        Some((node(2), fake)),
+        "the region meta's, for its own shards"
+    );
 }
 
 fn agreed(client: &Client<Nodes, Stopped>, call: Call) -> Option<Reply> {
@@ -747,6 +864,7 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     assert_eq!(refused, None, "none the shard would take");
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_committee_s_read_holds_once_f_plus_one_agree() {
     let client = committee(&[
@@ -759,6 +877,7 @@ fn a_committee_s_read_holds_once_f_plus_one_agree() {
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "f + 1 asked");
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_lying_member_is_outvoted() {
     let client = committee(&[
@@ -775,6 +894,7 @@ fn a_lying_member_is_outvoted() {
     );
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_member_behind_or_down_is_replaced() {
     let ahead = Reply::Refused(Abort::Unreadable(Unreadable::Ahead {
@@ -795,6 +915,7 @@ fn a_member_behind_or_down_is_replaced() {
     );
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
     let begun = Node::says(Reply::Begun {
@@ -813,9 +934,7 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
         "two of the three needed"
     );
     let mut calls = client.reach.calls();
-    if cfg!(feature = "bft") {
-        let _proof = calls.remove(0);
-    }
+    let _proof = calls.remove(0);
     calls.sort_unstable();
     assert_eq!(
         calls,
@@ -824,6 +943,7 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
     );
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_committee_that_does_not_agree_is_not_believed() {
     let client = committee(&[
@@ -835,6 +955,7 @@ fn a_committee_that_does_not_agree_is_not_believed() {
     assert_eq!(agreed(&client, read()), None, "no two alike");
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_committee_s_begin_takes_a_version_an_honest_member_reached() {
     let begun = |at| {
@@ -859,6 +980,7 @@ fn a_committee_s_begin_takes_a_version_an_honest_member_reached() {
     );
 }
 
+#[cfg(feature = "bft")]
 #[test]
 fn a_proposal_goes_to_one_replica_of_a_committee() {
     let applied = Reply::Applied(Outcome::Committed(Version::new(4)));
@@ -1257,13 +1379,9 @@ fn one_member_s_proof_answers_a_read() {
     ]);
     let three = Some(Reply::Value(Some(b"3".to_vec())));
     assert_eq!(agreed(&client, get_a()), three, "proved");
-    assert_eq!(client.reach.calls(), [1, 1, 2], "a proof, then f + 1 vouch");
+    assert_eq!(client.reach.calls(), [1], "by the charter's committee");
     assert_eq!(agreed(&client, get_a()), three, "again");
-    assert_eq!(
-        client.reach.calls(),
-        [1, 1, 2, 1],
-        "the same member, vouched for already"
-    );
+    assert_eq!(client.reach.calls(), [1, 1], "the same member");
 }
 
 #[cfg(feature = "bft")]
@@ -1283,20 +1401,20 @@ fn a_forged_proof_is_not_believed_and_its_member_not_asked_next() {
     assert_eq!(agreed(&client, get_a()), three, "f + 1 alike");
     assert_eq!(
         client.reach.calls(),
-        [1, 1, 2, 1, 2],
-        "a proof, f + 1 to vouch, then f + 1 to agree"
+        unproved(1, &[1, 2]),
+        "a proof, then f + 1 to agree"
     );
     assert_eq!(agreed(&client, get_a()), three, "proved");
     assert_eq!(
-        client.reach.calls().get(5..),
-        Some([2, 1, 2].as_slice()),
-        "the next member, and who vouches asked again"
+        client.reach.calls().get(3..),
+        Some([2].as_slice()),
+        "the next member"
     );
 }
 
 #[cfg(feature = "bft")]
 #[test]
-fn a_proof_of_another_committee_makes_the_client_ask_who_vouches_again() {
+fn a_proof_of_another_committee_makes_the_client_ask_how_the_shard_went_on() {
     use crate::proved::fixture::{ATTESTED, ledger as fixture};
     let other = oleaph_bft::Domain::new([9; 32]);
     let kept = fixture(ledger());
@@ -1314,11 +1432,14 @@ fn a_proof_of_another_committee_makes_the_client_ask_who_vouches_again() {
     ]);
     let three = Some(Reply::Value(Some(b"3".to_vec())));
     assert_eq!(agreed(&client, get_a()), three, "f + 1 alike");
-    assert_eq!(
-        client.provers.lock().vouchers(ledger().id()),
-        None,
-        "forgotten"
-    );
+    let asked = client.reach.asked.lock().clone();
+    let successions = Request::Shard(ledger().id(), Call::Successions(0));
+    let on: Vec<_> = asked
+        .into_iter()
+        .filter(|(_, request)| *request == successions)
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(on, [1, 2, 3, 4], "each member, as none told");
 }
 
 #[test]
