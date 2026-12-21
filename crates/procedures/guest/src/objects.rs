@@ -251,3 +251,59 @@ impl From<Fault> for crate::Failed {
         Self::with(fault.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Object, Told, Upload, host};
+
+    #[test]
+    fn an_object_tells_what_the_host_said_of_it() {
+        let object = Object::from(host::Object {
+            size: 5,
+            content_type: "text/plain".to_owned(),
+            etag: "\"tag\"".to_owned(),
+            metadata: vec![("by".to_owned(), "guest".to_owned())],
+            created: 7,
+        });
+        assert_eq!(object.size(), 5);
+        assert_eq!(object.content_type(), "text/plain");
+        assert_eq!(object.etag(), "\"tag\"");
+        assert_eq!(object.metadata(), [("by".to_owned(), "guest".to_owned())]);
+        assert_eq!(object.created(), 7);
+    }
+
+    #[test]
+    fn an_upload_carries_its_body_type_and_metadata() {
+        let Upload(plain) = Upload::of(b"hello".to_vec());
+        assert_eq!(plain.content_type, "application/octet-stream");
+        assert!(plain.metadata.is_empty());
+        let Upload(upload) = Upload::of(b"hello".to_vec())
+            .typed("text/plain")
+            .noting("by", "guest");
+        assert_eq!(upload.body, b"hello");
+        assert_eq!(upload.content_type, "text/plain");
+        assert_eq!(upload.metadata, [("by".to_owned(), "guest".to_owned())]);
+    }
+
+    #[test]
+    fn each_fault_the_host_tells_is_its_own() {
+        let told = [
+            (Told::Undeclared, Fault::Undeclared),
+            (Told::ReadOnly, Fault::ReadOnly),
+            (Told::Misnamed, Fault::Misnamed),
+            (Told::NoSuchBucket, Fault::NoSuchBucket),
+            (Told::BucketExists, Fault::BucketExists),
+            (Told::Owned, Fault::Owned),
+            (Told::NoSuchKey, Fault::NoSuchKey),
+            (Told::Exists, Fault::Exists),
+            (Told::TooLarge, Fault::TooLarge),
+            (Told::MetadataTooLarge, Fault::MetadataTooLarge),
+            (Told::Corrupt, Fault::Corrupt),
+        ];
+        for (host, fault) in told {
+            assert_eq!(Fault::from(host), fault);
+        }
+        let failed = crate::Failed::from(Fault::Owned);
+        assert_eq!(failed.into_bytes(), b"the bucket is another app's");
+    }
+}
