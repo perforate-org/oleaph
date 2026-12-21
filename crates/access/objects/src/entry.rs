@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use md5::{Digest as _, Md5};
 use oleaph_client::{ChunkName, MOST_CHUNK};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, Charge};
 
 use crate::upload::Parts;
 
@@ -369,8 +369,10 @@ impl Entry {
         Ok(out)
     }
 
-    /// The entry [`Entry::encode`] wrote as `bytes`.
+    /// The entry [`Entry::encode`] wrote as `bytes`, after the charge
+    /// they begin with, if they begin with one.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let (_charge, bytes) = Charge::split(bytes);
         let mut reader = Reader::new(bytes);
         let format = reader.read::<u8>()?;
         if format != FORMAT {

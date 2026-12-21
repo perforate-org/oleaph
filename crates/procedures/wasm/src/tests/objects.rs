@@ -165,3 +165,26 @@ fn an_app_not_granted_the_catalog_reaches_none_of_it() {
         "read, but not written"
     );
 }
+
+#[test]
+fn the_objects_of_an_apps_bucket_count_against_what_it_stores() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "write:objects/");
+    let stored = |held: &KvState| {
+        held.usage()
+            .find(|(app, _)| app.as_str() == "notes")
+            .map_or(0, |(_, spent)| spent.stored())
+    };
+    let _made = apply(&mut state, 3, of(&notes, "bucket", &[b"attached"]));
+    assert_eq!(stored(&state), 0, "a bucket holds nothing");
+    let attach = of(&notes, "attach", &[b"attached", b"a.txt", b"hello"]);
+    let _put = apply(&mut state, 4, attach);
+    assert_eq!(stored(&state), 5, "the body's bytes");
+    let _deleted = apply(
+        &mut state,
+        5,
+        of(&notes, "detach", &[b"attached", b"a.txt"]),
+    );
+    assert_eq!(stored(&state), 0);
+}

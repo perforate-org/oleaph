@@ -440,8 +440,8 @@ impl<M: Keys> KvStateOn<M> {
             let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
-                let held = history.at(history.newest()).map(<[u8]>::len);
-                procedures.wrote(&key, held, value.as_ref().map(Vec::len));
+                let held = history.at(history.newest());
+                procedures.wrote(&key, held, value.as_deref());
                 history.write(version, value);
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());

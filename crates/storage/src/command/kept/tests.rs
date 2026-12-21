@@ -360,3 +360,34 @@ fn curbs_decode_once_each_in_order_and_never_free() {
     procedures.install(Install::Removal("shop".parse().unwrap()));
     assert_eq!(procedures.curbs().count(), 0, "gone with the app");
 }
+
+#[test]
+fn an_app_writes_no_entry_that_charges_another() {
+    use crate::command::batch::WriteBatch;
+    use crate::command::kept::charge::Charge;
+    let shop: AppName = "shop".parse().unwrap();
+    let body = b"an app that writes objects".to_vec();
+    let mut procedures = Procedures::EMPTY;
+    procedures.install(Install::App {
+        app: shop.clone(),
+        body: body.clone(),
+    });
+    procedures.install(Install::Grants {
+        app: shop.clone(),
+        grants: "write:objects/".parse().unwrap(),
+    });
+    let entry = |app: &str| {
+        let mut value = Vec::new();
+        Charge::new(app.parse().unwrap(), 3).encode(&mut value);
+        WriteBatch::new().put(b"objects/b/k/a".to_vec(), value)
+    };
+    let digest = Digest::of(&body);
+    assert_eq!(procedures.written_by(&shop, digest, &entry("shop")), Ok(()));
+    assert_eq!(
+        procedures.written_by(&shop, digest, &entry("cart")),
+        Err(Abort::Ungranted),
+        "another app's charge"
+    );
+    let deleted = WriteBatch::new().delete(b"objects/b/k/a".to_vec());
+    assert_eq!(procedures.written_by(&shop, digest, &deleted), Ok(()));
+}

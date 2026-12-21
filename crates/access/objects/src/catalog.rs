@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, Charge, ENTRIES, OBJECTS};
 
 use crate::entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
@@ -14,15 +14,13 @@ use crate::entry::{
 use crate::name::{BucketName, ObjectKey};
 use crate::upload::{Parts, UploadId};
 
-/// Where every key of the catalog starts.
-const OBJECTS: &[u8] = b"objects/";
-
 /// Where the keys of the buckets start, after [`OBJECTS`]: `_` starts
 /// no bucket's name.
 const BUCKETS: &[u8] = b"_/";
 
-/// Where the keys of a bucket's objects start, after its name.
-const KEYS: &[u8] = b"/k/";
+/// Where the keys of a bucket's objects start, after its name: the
+/// shard counts what their entries charge ([`Charge`]).
+const KEYS: &[u8] = ENTRIES;
 
 /// Where the keys of a bucket's uploads in parts start, after its name.
 const UPLOADS: &[u8] = b"/u/";
@@ -765,14 +763,19 @@ impl<S: Store> Catalog<S> {
         self.bucket(bucket).await.map(drop)
     }
 
-    /// Records `entry` at `key` in `bucket`, as `when` says.
+    /// Records `entry` at `key` in `bucket`, as `when` says: charged to
+    /// the app that owns the bucket, if one does.
     pub(crate) async fn record(
         &self,
         (bucket, key): (&BucketName, &ObjectKey),
         entry: Entry,
         when: When,
     ) -> Result<Entry, Refused> {
-        let value = entry.encode().map_err(|_| Refused::TooLarge)?;
+        let mut value = Vec::new();
+        if let Some(owner) = self.bucket(bucket).await?.owner() {
+            Charge::new(owner.clone(), entry.size()).encode(&mut value);
+        }
+        value.extend(entry.encode().map_err(|_| Refused::TooLarge)?);
         match self
             .store
             .put(keys_of(bucket, key.as_str()), value, when)
