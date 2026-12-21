@@ -33,9 +33,8 @@ use wasm_encoder::{
 };
 use wasmparser::{
     BinaryReader, ComponentAlias, ComponentAliasSectionReader, ComponentExportSectionReader,
-    ComponentExternalKind, ComponentImportSectionReader, ComponentInstanceSectionReader,
-    ComponentOuterAliasKind, ComponentTypeRef as TypeRefOfComponent, DataKind, ExternalKind,
-    FuncType, Instance, InstanceSectionReader, Operator, Parser, Payload, TypeRef,
+    ComponentExternalKind, ComponentInstanceSectionReader, ComponentOuterAliasKind, DataKind,
+    ExternalKind, FuncType, Instance, InstanceSectionReader, Operator, Parser, Payload, TypeRef,
 };
 
 /// The section ids of a component this reads or writes.
@@ -46,7 +45,6 @@ mod id {
     pub(super) const COMPONENT: u8 = 4;
     pub(super) const INSTANCE: u8 = 5;
     pub(super) const ALIAS: u8 = 6;
-    pub(super) const IMPORT: u8 = 10;
     pub(super) const EXPORT: u8 = 11;
 }
 
@@ -133,15 +131,11 @@ impl<'a> Section<'a> {
     }
 
     /// Whether it adds no core module or core type ahead of the main
-    /// module, which would number it past 0.
+    /// module, which would number it past 0. With no core type, it
+    /// imports no module either, a module's type being one.
     fn numbers_no_module(&self) -> bool {
         match self.id {
             id::CORE_MODULE | id::CORE_TYPE | id::COMPONENT => false,
-            id::IMPORT => ComponentImportSectionReader::new(self.reader()).is_ok_and(|imports| {
-                imports.into_iter().all(|import| {
-                    import.is_ok_and(|import| !matches!(import.ty, TypeRefOfComponent::Module(_)))
-                })
-            }),
             id::ALIAS => aliases_no_module(self.reader()),
             _ => true,
         }
@@ -149,7 +143,8 @@ impl<'a> Section<'a> {
 
     /// Whether it is past the main module and either renumbered here or
     /// numbers nothing that moves: no core type, and no component that
-    /// reaches out to a core module.
+    /// reaches out to a core module. With no core type, it imports no
+    /// module either, a module's type being one.
     fn sees_shift_alike(&self) -> bool {
         match self.id {
             id::CORE_TYPE => false,
@@ -559,12 +554,6 @@ fn renumbered(component: &mut Component, section: Section<'_>) -> Option<()> {
                 .parse_component_export_section(&mut exports, reader)
                 .ok()?;
             let _added = component.section(&exports);
-        }
-        id::CORE_MODULE | id::IMPORT => {
-            if section.id == id::IMPORT && !section.numbers_no_module() {
-                return None;
-            }
-            let _added = component.section(&section.raw());
         }
         _ => {
             let _added = component.section(&section.raw());

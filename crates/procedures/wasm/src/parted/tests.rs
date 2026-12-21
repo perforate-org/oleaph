@@ -311,6 +311,55 @@ fn a_main_module_that_defines_its_memory_and_puts_its_data_at_constants_parts() 
     );
 }
 
+/// What the component instances of `component` are handed, by index.
+fn handed(component: &[u8]) -> Vec<u32> {
+    let mut handed = Vec::new();
+    for payload in Parser::new(0).parse_all(component) {
+        let Payload::ComponentInstanceSection(read) = payload.unwrap() else {
+            continue;
+        };
+        for instance in read {
+            if let wasmparser::ComponentInstance::Instantiate { args, .. } = instance.unwrap() {
+                handed.extend(args.iter().map(|arg| arg.index));
+            }
+        }
+    }
+    handed
+}
+
+#[test]
+fn what_a_component_exports_past_the_main_module_moves_with_it() {
+    let mut built = Component::new();
+    built.section(&ModuleSection(&main(Made::Parting)));
+    built.section(&ModuleSection(&host()));
+    let mut instances = InstanceSection::new();
+    instances.instantiate(1, std::iter::empty::<(&str, ModuleArg)>());
+    instances.instantiate(0, [("host", ModuleArg::Instance(0))]);
+    built.section(&instances);
+    built.section(&wasm_encoder::NestedComponentSection(&Component::new()));
+    let mut given = wasm_encoder::ComponentInstanceSection::new();
+    given.instantiate(0, [("host", wasm_encoder::ComponentExportKind::Module, 1)]);
+    built.section(&given);
+    let mut exports = wasm_encoder::ComponentExportSection::new();
+    exports.export("host", wasm_encoder::ComponentExportKind::Module, 1, None);
+    built.section(&exports);
+    let parted = Parted::of(&built.finish()).unwrap();
+    let handed = handed(parted.component());
+    assert_eq!(handed, [2], "the host's module, handed past the image");
+    let exported: Vec<_> = Parser::new(0)
+        .parse_all(parted.component())
+        .filter_map(|payload| {
+            if let Payload::ComponentExportSection(read) = payload.unwrap() {
+                Some(read.into_iter().map(|export| export.unwrap().index))
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect();
+    assert_eq!(exported, [2], "the host's module, past the image");
+}
+
 #[test]
 fn the_same_code_with_other_data_or_names_is_named_alike() {
     let one = Parted::of(&component(Made::Parting)).unwrap();
@@ -398,6 +447,19 @@ fn a_component_numbering_modules_or_core_types_ahead_of_the_main_module_stays_wh
     assert!(
         Parted::of(&imported_after.finish()).is_none(),
         "a module imported after"
+    );
+    let mut resource = wasm_encoder::ComponentImportSection::new();
+    resource.import(
+        "a-resource",
+        wasm_encoder::ComponentTypeRef::Type(wasm_encoder::TypeBounds::SubResource),
+    );
+    let mut other_after = Component::new();
+    other_after
+        .section(&ModuleSection(&main))
+        .section(&resource);
+    assert!(
+        Parted::of(&other_after.finish()).is_some(),
+        "but a type may be imported after"
     );
     assert!(Parted::of(b"not wasm").is_none(), "not a component");
     assert!(

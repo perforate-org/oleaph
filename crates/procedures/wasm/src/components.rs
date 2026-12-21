@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(components.codes().compiled.len(), 1, "one code kept");
         assert_eq!(
             components.codes().bytes,
-            super::bytes(first.image_range()),
+            first.image_range().end.addr() - first.image_range().start.addr(),
             "its bytes counted once"
         );
     }
