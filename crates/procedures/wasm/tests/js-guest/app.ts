@@ -3,11 +3,23 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, Failed, Map, db, fired, keys, procedures, values } from "@oleaph/app";
+import { Card, Failed, Map, db, every, fired, keys, procedures, values } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's space. */
 const counts = Map.named("counts", keys.text, values.i64);
+
+/** A job that adds the moment it was due to the count, every second. */
+const ticking = every("tick", 1_000, ({ at }) => {
+  db.add(counts, "count", at);
+});
+
+/** A job that always fails. */
+const failing = every("fail", 1_000, () => {
+  throw new Failed("the job failed");
+});
+
+const jobs: Record<string, typeof ticking> = { tick: ticking, fail: failing };
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
@@ -35,6 +47,14 @@ app.get("/fetch", async (c) => {
   } catch (error) {
     return c.text(`refused: ${error}`, 502);
   }
+});
+
+app.post("/jobs/:name/:verb", (c) => {
+  const job = jobs[c.req.param("name")];
+  if (job === undefined) return c.text("no such job", 404);
+  if (c.req.param("verb") === "start") job.start();
+  else job.stop();
+  return c.text(String(job.running()));
 });
 
 serve(app, ["/"]);

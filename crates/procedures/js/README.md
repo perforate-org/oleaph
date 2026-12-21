@@ -43,6 +43,11 @@ npx oleaph-js build app.ts app.wasm
   the call, `fetch` is refused (send an outcall with `db.callOut`), and a
   timer waits forever (set one with `db.schedule`).
 - A `GET` or `HEAD` is a query: a write refuses.
+- `every(name, period, job)` declares a job run every `period`
+  milliseconds once `start`ed (from an update), until `stop`ped: what
+  `setInterval` or node-cron do on one server. Each run is a call of its
+  own, so a job that throws fails that run alone; a run late by more than
+  a period skips to the next moment due.
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
 
@@ -86,4 +91,5 @@ where an app needs more or less:
 Middleware that works on the request and response alone (body parsers,
 cookies, CORS, security headers, routers) runs as on Node. Middleware that
 keeps a socket open (WebSockets), reads files (`express.static`), or
-connects to a database over TCP does not yet.
+connects to a database over TCP does not yet. A `setInterval` does not
+outlive its call: declare an `every` job instead.

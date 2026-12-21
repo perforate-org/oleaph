@@ -210,6 +210,83 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     assert_eq!(get(&mut state, 4, "/count"), (200, "10".to_owned()));
 }
 
+/// What firing the timer `(set, index)` at `moment` replies, applied at `version`.
+fn fire(
+    state: &mut KvState,
+    (version, moment): (u64, u64),
+    (set, index): (u64, u32),
+) -> Interpreted {
+    let id = OutcallId::new(Version::new(set), index);
+    let outcome = state
+        .apply_at(
+            Version::new(version),
+            Deadline::new(moment),
+            Command::Outcalled(Outcalled::fired(id)),
+        )
+        .unwrap_or_else(|never| match never {});
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    reply
+}
+
+#[test]
+fn a_job_runs_every_period_until_it_is_stopped() {
+    let mut state = installed();
+    let start = (Method::Post, "/jobs/tick/start", "");
+    assert_eq!(
+        visit(&mut state, (2, 1_000), start),
+        (200, "true".to_owned())
+    );
+    assert_eq!(
+        visit(&mut state, (3, 1_000), start),
+        (200, "true".to_owned()),
+        "started already: no second timer"
+    );
+    let set = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    // The first tick, due a period on, sets the run (0) and the next tick (1).
+    assert_eq!(fire(&mut state, (4, 2_000), (2, 0)), set("set"));
+    assert_eq!(fire(&mut state, (5, 2_000), (4, 0)), set("ran"));
+    assert_eq!(get(&mut state, 6, "/count"), (200, "2000".to_owned()));
+    // A tick late by more than a period skips to the next moment due.
+    assert_eq!(fire(&mut state, (7, 4_500), (4, 1)), set("set"));
+    assert_eq!(fire(&mut state, (8, 4_500), (7, 0)), set("ran"));
+    assert_eq!(get(&mut state, 9, "/count"), (200, "5000".to_owned()));
+    let stop = (Method::Post, "/jobs/tick/stop", "");
+    assert_eq!(
+        visit(&mut state, (10, 4_600), stop),
+        (200, "false".to_owned())
+    );
+    assert_eq!(fire(&mut state, (11, 5_000), (7, 1)), set("stopped"));
+    // Started again, the old generation's timers stay stopped.
+    assert_eq!(
+        visit(&mut state, (12, 5_000), start),
+        (200, "true".to_owned())
+    );
+    assert_eq!(fire(&mut state, (13, 6_000), (12, 0)), set("set"));
+}
+
+#[test]
+fn a_job_that_fails_fails_its_run_alone() {
+    let mut state = installed();
+    let start = (Method::Post, "/jobs/fail/start", "");
+    assert_eq!(
+        visit(&mut state, (2, 1_000), start),
+        (200, "true".to_owned())
+    );
+    let set = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    assert_eq!(fire(&mut state, (3, 2_000), (2, 0)), set("set"));
+    assert_eq!(
+        fire(&mut state, (4, 2_000), (3, 0)),
+        Interpreted::Failed(b"the job failed".to_vec())
+    );
+    assert_eq!(
+        fire(&mut state, (5, 3_000), (3, 1)),
+        set("set"),
+        "the next tick comes"
+    );
+}
+
 #[test]
 fn a_procedure_that_throws_fails_with_what_it_threw() {
     let mut state = installed();
