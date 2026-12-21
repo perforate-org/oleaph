@@ -1,5 +1,7 @@
-//! An app written in JS, `tests/js-guest/app.ts`: a Hono handler and the
-//! procedures that take what it sends, built by `tests/js-guest/build.sh`.
+//! Apps written in JS: `tests/js-guest/app.ts`, a Hono handler and the
+//! procedures that take what it sends, built by `tests/js-guest/build.sh`,
+//! and `tests/js-node/app.ts`, an Express app written as for Node, built by
+//! `tests/js-node/build.sh`.
 #![cfg(feature = "js-guest")]
 #![expect(
     clippy::unwrap_used,
@@ -13,7 +15,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Incoming, Install,
+    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming, Install,
     Interpreted, KvState, Language, Method, OutcallId, Outcalled, Outcome, Response, Version,
 };
 use oleaph_wasm::{Limits, Wasm};
@@ -21,6 +23,11 @@ use oleaph_wasm::{Limits, Wasm};
 /// The app `tests/js-guest/build.sh` built.
 fn js_guest() -> Vec<u8> {
     std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-guest.wasm")).unwrap()
+}
+
+/// The Express app `tests/js-node/build.sh` built.
+fn js_node() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-node.wasm")).unwrap()
 }
 
 fn interpreting() {
@@ -34,12 +41,14 @@ fn js() -> AppName {
 
 /// A shard that installed the JS app as `js`.
 fn installed() -> KvState {
+    installed_as(js_guest())
+}
+
+/// A shard that installed `body` as `js`.
+fn installed_as(body: Vec<u8>) -> KvState {
     interpreting();
     let mut state = KvState::default();
-    let install = Install::App {
-        app: js(),
-        body: js_guest(),
-    };
+    let install = Install::App { app: js(), body };
     let outcome = state
         .apply(Version::new(1), Command::Install(install))
         .unwrap_or_else(|never| match never {});
@@ -68,11 +77,17 @@ fn visit(
     (method, target, body): (Method, &str, &str),
 ) -> (u16, String) {
     let incoming = Incoming::new(method, target, Vec::new(), body.as_bytes().to_vec());
-    let reply = called(
-        state,
-        (version, moment),
-        Call::web(js(), &incoming).unwrap(),
-    );
+    let (status, _, body) = answered(state, (version, moment), &incoming);
+    (status, body)
+}
+
+/// The status, header fields and body `incoming` is answered with.
+fn answered(
+    state: &mut KvState,
+    (version, moment): (u64, u64),
+    incoming: &Incoming,
+) -> (u16, Vec<Header>, String) {
+    let reply = called(state, (version, moment), Call::web(js(), incoming).unwrap());
     let Interpreted::Replied(bytes) = reply else {
         panic!(
             "no response: {}",
@@ -83,8 +98,16 @@ fn visit(
             }
         );
     };
-    let (status, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
-    (status, String::from_utf8_lossy(&body).into_owned())
+    let (status, fields, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+    (status, fields, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The value of the field `name` among `fields`, as text.
+fn field<'a>(fields: &'a [Header], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(given, _)| given.eq_ignore_ascii_case(name))
+        .map(|(_, value)| std::str::from_utf8(value).unwrap())
 }
 
 fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
@@ -254,4 +277,75 @@ fn js_apps_share_their_engines_code() {
         .count();
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
     assert_eq!(kept.len(), 3, "and each app's own part: {kept:?}");
+}
+
+#[test]
+fn an_express_app_answers_as_on_node() {
+    let mut state = installed_as(js_node());
+    assert_eq!(
+        get(&mut state, 2, "/"),
+        (200, "hello from express".to_owned())
+    );
+    assert_eq!(
+        get(&mut state, 3, "/users/42?q=x"),
+        (200, r#"{"id":"42","q":"x"}"#.to_owned())
+    );
+    let (missing, said) = get(&mut state, 4, "/nowhere");
+    assert_eq!(missing, 404);
+    assert!(
+        said.contains("Cannot GET /nowhere"),
+        "Express says so: {said}"
+    );
+    let json = vec![("content-type".into(), b"application/json".to_vec())];
+    let posted = Incoming::new(Method::Post, "/echo", json, br#"{"a":1}"#.to_vec());
+    let (status, fields, body) = answered(&mut state, (5, 1_000), &posted);
+    assert_eq!((status, body.as_str()), (201, r#"{"got":{"a":1}}"#));
+    assert_eq!(
+        field(&fields, "content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(field(&fields, "content-length"), Some("15"));
+}
+
+#[test]
+fn an_express_app_redirects_and_sets_cookies() {
+    let mut state = installed_as(js_node());
+    let away = Incoming::new(Method::Get, "/away", Vec::new(), Vec::new());
+    let (status, fields, _) = answered(&mut state, (2, 1_000), &away);
+    assert_eq!(status, 302);
+    assert_eq!(field(&fields, "location"), Some("/"));
+    assert_eq!(field(&fields, "set-cookie"), Some("seen=yes; Path=/"));
+}
+
+#[test]
+fn an_express_app_writes_the_apps_space_and_a_get_only_reads_it() {
+    let mut state = installed_as(js_node());
+    let post =
+        |shard: &mut KvState, version| visit(shard, (version, 1_000), (Method::Post, "/count", ""));
+    assert_eq!(post(&mut state, 2), (200, "1".to_owned()));
+    assert_eq!(post(&mut state, 3), (200, "2".to_owned()));
+    assert_eq!(get(&mut state, 4, "/count"), (200, "2".to_owned()));
+}
+
+#[test]
+fn express_and_hono_apps_share_their_engines_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    wasm.keep_compiled_in(dir.path());
+    let sizes = oleaph_storage::Sizes::DEFAULT;
+    for body in [js_guest(), js_node()] {
+        assert_eq!(
+            oleaph_storage::Interpret::admit(&wasm, &body, &sizes),
+            Ok(())
+        );
+    }
+    let kept: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let codes = kept
+        .iter()
+        .filter(|name| name.starts_with("oleaph-code-h"))
+        .count();
+    assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
 }

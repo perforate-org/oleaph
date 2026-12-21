@@ -28,8 +28,9 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [features]
-# Runs tests/js.rs against tests/js-guest.wasm, which
-# tests/js-guest/build.sh builds with Node.js and the JS SDK.
+# Runs tests/js.rs against tests/js-guest.wasm and tests/js-node.wasm,
+# which tests/js-guest/build.sh and tests/js-node/build.sh build with
+# Node.js and the JS SDK.
 js-guest = []
 
 [dev-dependencies]

@@ -293,7 +293,7 @@ impl<'a> Main<'a> {
         for import in &self.imports {
             let _imported = imports.import(import.module, import.name, entity(import.ty)?);
         }
-        let _imported = imports.import(IMAGE, MEMORY, memory(self.memory));
+        let _imported = imports.import(IMAGE, MEMORY, shared(self.memory));
         Some(imports)
     }
 
@@ -319,7 +319,7 @@ impl<'a> Main<'a> {
         for import in &self.imports {
             let _imported = ty.import(import.module, import.name, entity(import.ty)?);
         }
-        let _imported = ty.import(IMAGE, MEMORY, EntityType::Memory(memory(self.memory)));
+        let _imported = ty.import(IMAGE, MEMORY, EntityType::Memory(shared(self.memory)));
         for export in &self.exports {
             let _exported = ty.export(export.name, self.exported(export.kind, export.index)?);
         }
@@ -345,7 +345,7 @@ impl<'a> Main<'a> {
                 |ty| matches!(ty, TypeRef::Table(_)),
                 |defined| table(*self.tables.get(defined)?).map(EntityType::Table),
             ),
-            ExternalKind::Memory => (index == 0).then(|| EntityType::Memory(memory(self.memory))),
+            ExternalKind::Memory => (index == 0).then(|| EntityType::Memory(shared(self.memory))),
             ExternalKind::Global => self.own(
                 index,
                 |ty| matches!(ty, TypeRef::Global(_)),
@@ -631,6 +631,15 @@ fn global(ty: wasmparser::GlobalType) -> Option<wasm_encoder::GlobalType> {
 
 fn memory(ty: wasmparser::MemoryType) -> wasm_encoder::MemoryType {
     wasm_encoder::MemoryType::from(ty)
+}
+
+/// The memory `ty` as the code imports it: of any size to start with, so
+/// apps that start with more or less of it share their code.
+fn shared(ty: wasmparser::MemoryType) -> wasm_encoder::MemoryType {
+    wasm_encoder::MemoryType {
+        minimum: 0,
+        ..memory(ty)
+    }
 }
 
 #[cfg(test)]
