@@ -6,6 +6,7 @@
 //! outcome = 1 committed version | 2 prepared version | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
 //!         | 5 called version (1 bytes(reply) | 2 bytes(failure))
+//!         | 6 graphed version graph-answer
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
@@ -21,10 +22,13 @@
 //! lifetime = 0 | 1 u64(deadline)
 //! version = u64, txn = u128, deadline = u64
 //! ```
+//!
+//! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::Answer as GraphAnswer;
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::lifetime::Lifetime;
@@ -35,6 +39,7 @@ const PREPARED: u8 = 2;
 const ABORTED: u8 = 3;
 const RAN: u8 = 4;
 const CALLED: u8 = 5;
+const GRAPHED: u8 = 6;
 
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
@@ -116,6 +121,16 @@ pub enum Outcome {
         /// interpreter writes.
         reply: Interpreted,
     },
+    /// A change to the shard's graph ([`Command::Graph`]) applied at `at`,
+    /// or was refused there and changed nothing.
+    ///
+    /// [`Command::Graph`]: crate::Command::Graph
+    Graphed {
+        /// The version it applied at.
+        at: Version,
+        /// What the graph answered.
+        answer: GraphAnswer,
+    },
 }
 
 impl Outcome {
@@ -143,6 +158,10 @@ impl Outcome {
                 put_version(out, CALLED, *at);
                 reply.encode(out)?;
             }
+            Self::Graphed { at, answer } => {
+                put_version(out, GRAPHED, *at);
+                answer.encode(out);
+            }
         }
         Ok(())
     }
@@ -168,12 +187,16 @@ impl Outcome {
                 at: read_version(reader)?,
                 reply: Interpreted::decode(reader)?,
             }),
+            GRAPHED => Ok(Self::Graphed {
+                at: read_version(reader)?,
+                answer: GraphAnswer::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }
 
-    /// The version the writes made, or the prepare applied at, or why
-    /// there were none.
+    /// The version the writes made, or the prepare or a change to the
+    /// graph applied at, or why there were none.
     ///
     /// # Errors
     ///
@@ -183,7 +206,8 @@ impl Outcome {
             Self::Committed(version)
             | Self::Prepared(version)
             | Self::Ran { at: version, .. }
-            | Self::Called { at: version, .. } => Ok(version),
+            | Self::Called { at: version, .. }
+            | Self::Graphed { at: version, .. } => Ok(version),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -864,6 +888,13 @@ mod tests {
                         Interpreted::Failed(reply)
                     },
                 }),
+            (any::<u64>(), any::<u64>()).prop_map(|(at, vertex)| Outcome::Graphed {
+                at: Version::new(at),
+                answer: oleaph_graph::GlobalVertexId::from_bits(vertex >> 16).map_or(
+                    oleaph_graph::Answer::Applied(oleaph_graph::Applied::Linked),
+                    |vertex| oleaph_graph::Answer::Applied(oleaph_graph::Applied::Added(vertex)),
+                ),
+            }),
         ]
     }
 

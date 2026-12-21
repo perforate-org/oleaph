@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use lara_graph::memory::{HeapMemory, Memory};
-use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
+use lara_graph::low_level::LowLevel;
+use lara_graph::memory::Memory;
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 use crate::change::{Change, Ends};
 use crate::id::{GlobalVertexId, Vgp};
+use crate::memory::SharedMemory;
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -27,15 +29,19 @@ const STANDS_FOR: Property<u64> = Property::new(0);
 /// which vertex; it is read back from the graph when the partition is
 /// taken ([`Self::take`]), so a partition's bytes are all it is.
 ///
-/// A change that fails may have made part of itself: as with the
-/// key-value state, a replica whose apply failed is not applied to again.
-#[derive(Debug)]
-pub struct Partitions<M: Memory = HeapMemory> {
+/// A change that fails takes back what it made of itself, so it leaves
+/// the partitions as they were; at most a ghost it made may stay behind,
+/// bare, when taking it back fails too.
+///
+/// Two of them are equal when they hold the same partitions with the same
+/// bytes: replicas that applied the same changes in the same order.
+#[derive(Debug, Clone)]
+pub struct Partitions<M: Memory = SharedMemory> {
     held: BTreeMap<Vgp, Partition<M>>,
 }
 
 /// One partition: its graph and its ghosts.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Partition<M: Memory> {
     graph: Graph<M>,
     ghosts: BTreeMap<GlobalVertexId, NodeId>,
@@ -89,14 +95,89 @@ pub enum Error {
     },
 }
 
-impl Partitions<HeapMemory> {
-    /// Holds `vgp`, empty, in memory.
+impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
+    fn eq(&self, other: &Self) -> bool {
+        // The ghosts are read from the graph, so the bytes are all there
+        // is to compare.
+        self.held.len() == other.held.len()
+            && self
+                .held
+                .iter()
+                .zip(&other.held)
+                .all(|((a, mine), (b, theirs))| {
+                    a == b
+                        && LowLevel::new(&mine.graph).memory()
+                            == LowLevel::new(&theirs.graph).memory()
+                })
+    }
+}
+
+impl<M: Memory + Eq> Eq for Partitions<M> {}
+
+impl<M: Memory + Default> Partitions<M> {
+    /// Holds `vgp`, empty.
     ///
     /// # Errors
     ///
-    /// [`Error::Held`] when it is already held.
+    /// [`Error::Held`] when it is already held, [`Error::Graph`] when its
+    /// memory cannot grow to hold an empty graph.
     pub fn hold_new(&mut self, vgp: Vgp) -> Result<(), Error> {
-        self.take(vgp, Graph::new())
+        if self.held.contains_key(&vgp) {
+            return Err(Error::Held(vgp));
+        }
+        let graph = Graph::init(M::default()).map_err(|error| Error::Graph {
+            vgp,
+            source: match error {
+                OpenError::Format(source) => source,
+                // Empty memory is always formatted, never read.
+                OpenError::NotAGraph
+                | OpenError::Corrupt
+                | OpenError::Damaged
+                | OpenError::UnsupportedVersion(_)
+                | _ => lara_graph::Error::Corrupt,
+            },
+        })?;
+        self.take(vgp, graph)
+    }
+
+    /// Applies `change`, first holding, empty, each partition it names that
+    /// is not held yet: the caller decides which partitions are its own.
+    /// A change that fails leaves the partitions as they were, see
+    /// [`Partitions`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReservedLabel`] for a vertex given [`GHOST`],
+    /// [`Error::Ghost`] for an edge at a ghost, and [`Error::Graph`] when a
+    /// partition's graph refuses, as for an end that is not a live node.
+    pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
+        let fresh: Vec<Vgp> = change
+            .vgps()
+            .filter(|vgp| !self.held.contains_key(vgp))
+            .collect();
+        let applied = fresh
+            .iter()
+            .try_for_each(|&vgp| self.hold_new(vgp))
+            .and_then(|()| match change {
+                Change::AddNode { vgp, labels } => self.add_node(*vgp, labels).map(Applied::Added),
+                Change::AddEdge(ends) => self.add_edge(*ends).map(|()| Applied::Linked),
+                Change::RemoveEdge(ends) => self.remove_edge(*ends).map(Applied::Unlinked),
+            });
+        if applied.is_err() {
+            for vgp in fresh {
+                drop(self.release(vgp));
+            }
+        }
+        applied
+    }
+
+    /// Splits off the partitions from `at` on, which the returned
+    /// partitions hold; this keeps those before it.
+    #[must_use]
+    pub fn split_off(&mut self, at: Vgp) -> Self {
+        Self {
+            held: self.held.split_off(&at),
+        }
     }
 }
 
@@ -149,22 +230,6 @@ impl<M: Memory> Partitions<M> {
         self.held.get(&vgp).map(|partition| &partition.graph)
     }
 
-    /// Applies `change`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unheld`] when it names a partition not held here,
-    /// [`Error::ReservedLabel`] for a vertex given [`GHOST`],
-    /// [`Error::Ghost`] for an edge at a ghost, and [`Error::Graph`] when a
-    /// partition's graph refuses, as for an end that is not a live node.
-    pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
-        match change {
-            Change::AddNode { vgp, labels } => self.add_node(*vgp, labels).map(Applied::Added),
-            Change::AddEdge(ends) => self.add_edge(*ends).map(|()| Applied::Linked),
-            Change::RemoveEdge(ends) => self.remove_edge(*ends).map(Applied::Unlinked),
-        }
-    }
-
     /// The vertices at the other end of `vertex`'s edges of `label` in
     /// `direction`, once for each edge, in its graph's order.
     ///
@@ -198,7 +263,11 @@ impl<M: Memory> Partitions<M> {
         let graph = |source| Error::Graph { vgp, source };
         let node = partition.graph.add_node().map_err(graph)?;
         for &label in labels {
-            let _: bool = partition.graph.add_node_label(node, label).map_err(graph)?;
+            if let Err(source) = partition.graph.add_node_label(node, label) {
+                // A node with no edges is taken away at once.
+                partition.graph.remove_node(node).unwrap_or_default();
+                return Err(graph(source));
+            }
         }
         Ok(GlobalVertexId::new(vgp, node))
     }
@@ -221,12 +290,27 @@ impl<M: Memory> Partitions<M> {
         // refused edge leaves no ghost behind.
         self.partition(from.vgp())?.vertex(from)?;
         self.partition(to.vgp())?.vertex(to)?;
+        // A half that fails takes back what came before it.
         let leaving = self.partition(from.vgp())?;
         let ghost_to = leaving.ghost(from.vgp(), to)?;
-        leaving.link(from.vgp(), from.node(), ghost_to, ends.label())?;
+        if let Err(error) = leaving.link(from.vgp(), from.node(), ghost_to, ends.label()) {
+            leaving.forget_quietly(from.vgp(), to, ghost_to);
+            return Err(error);
+        }
         let entering = self.partition(to.vgp())?;
-        let ghost_from = entering.ghost(to.vgp(), from)?;
-        entering.link(to.vgp(), ghost_from, to.node(), ends.label())
+        let made = entering.ghost(to.vgp(), from).and_then(|ghost_from| {
+            entering
+                .link(to.vgp(), ghost_from, to.node(), ends.label())
+                .inspect_err(|_| entering.forget_quietly(to.vgp(), from, ghost_from))
+        });
+        if made.is_err() {
+            let undone = self.partition(from.vgp())?;
+            let _: bool = undone
+                .graph
+                .remove_edge(from.node(), ghost_to, ends.label());
+            undone.forget_quietly(from.vgp(), to, ghost_to);
+        }
+        made
     }
 
     fn remove_edge(&mut self, ends: Ends) -> Result<Removed, Error> {
@@ -317,6 +401,12 @@ impl<M: Memory> Partition<M> {
         self.graph
             .add_edge(from, to, label)
             .map_err(|source| Error::Graph { vgp, source })
+    }
+
+    /// Takes back `ghost`, which stands for `vertex`, if a failed change
+    /// left it with no edges; if that fails too, it stays, bare.
+    fn forget_quietly(&mut self, vgp: Vgp, vertex: GlobalVertexId, ghost: NodeId) {
+        self.forget_if_bare(vgp, vertex, ghost).unwrap_or_default();
     }
 
     /// Takes away `ghost`, which stands for `vertex`, once it has no edges.

@@ -5,6 +5,8 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::{Answer, Partitions, Vgp};
+use oleaph_storage::group::Slots;
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
     Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
@@ -120,8 +122,8 @@ impl From<Unsplit> for Applied {
     }
 }
 
-/// One shard's state: the [`Shard`] it is and the [`KvStateOn`] of its
-/// keys.
+/// One shard's state: the [`Shard`] it is, the [`KvStateOn`] of its
+/// keys and the [`Partitions`] of its graph.
 ///
 /// Like a key-value state, it changes only by applying entries in order,
 /// and every replica that applies the same entries holds the same state.
@@ -129,11 +131,14 @@ impl From<Unsplit> for Applied {
 /// command that was routed before a split and applies after it is
 /// refused alike everywhere.
 ///
-/// It keeps its keys on a [`Medium`]: [`ShardState`] in memory.
+/// It keeps its keys on a [`Medium`]: [`ShardState`] in memory. Its graph
+/// is in memory, in pages that a copy shares; a snapshot does not carry
+/// it yet, so no entry changes it but in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShardStateOn<M> {
     shard: Shard,
     kv: KvStateOn<M>,
+    graph: Partitions,
 }
 
 /// One shard's state in memory.
@@ -141,10 +146,14 @@ pub type ShardState = ShardStateOn<Memory>;
 
 impl ShardStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
-    /// alone: see [`KvStateOn::share`].
+    /// alone, see [`KvStateOn::share`], and the pages of its graph.
     #[must_use]
     pub fn share(&self) -> Option<Self> {
-        Some(Self::new(self.shard.clone(), self.kv.share()?))
+        Some(Self {
+            shard: self.shard.clone(),
+            kv: self.kv.share()?,
+            graph: self.graph.clone(),
+        })
     }
 }
 
@@ -155,10 +164,14 @@ impl<M: Medium + Default> Default for ShardStateOn<M> {
 }
 
 impl<M: Keys> ShardStateOn<M> {
-    /// The shard `shard` holding `kv`.
+    /// The shard `shard` holding `kv`, and no graph.
     #[must_use]
-    pub const fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
-        Self { shard, kv }
+    pub fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
+        Self {
+            shard,
+            kv,
+            graph: Partitions::default(),
+        }
     }
 
     /// What the shard is.
@@ -171,6 +184,12 @@ impl<M: Keys> ShardStateOn<M> {
     #[must_use]
     pub const fn kv(&self) -> &KvStateOn<M> {
         &self.kv
+    }
+
+    /// Its graph.
+    #[must_use]
+    pub const fn graph(&self) -> &Partitions {
+        &self.graph
     }
 
     /// Whether a write of `batch` would apply to the state as it is now:
@@ -225,9 +244,22 @@ impl<M: Keys> ShardStateOn<M> {
         if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Ok(Applied::Misrouted(self.shard.clone()));
         }
-        Ok(Applied::Data(
-            self.kv.apply_noting(version, moment, command, noted)?,
-        ))
+        let Command::Graph(change) = &command else {
+            return Ok(Applied::Data(
+                self.kv.apply_noting(version, moment, command, noted)?,
+            ));
+        };
+        let change = change.clone();
+        // The keys move to the version, then the graph changes at it.
+        let outcome = self.kv.apply_noting(version, moment, command, noted)?;
+        Ok(Applied::Data(if let Outcome::Committed(at) = outcome {
+            Outcome::Graphed {
+                at,
+                answer: Answer::from(self.graph.apply(&change)),
+            }
+        } else {
+            outcome
+        }))
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
@@ -255,9 +287,17 @@ impl<M: Keys> ShardStateOn<M> {
         if self.kv.is_locked() {
             return Ok(Err(Unsplit::Locked));
         }
-        let right = self.kv.split_off(split.at(), into)?;
+        let kv = self.kv.split_off(split.at(), into)?;
+        // A partition goes with the half its slot's keys begin in.
+        let graph = Slots::of(halves.right().span()).map_or_else(Partitions::default, |slots| {
+            self.graph.split_off(Vgp::new(slots.first().get()))
+        });
         self.shard = halves.left().clone();
-        let right = Self::new(halves.right().clone(), right);
+        let right = Self {
+            shard: halves.right().clone(),
+            kv,
+            graph,
+        };
         Ok(Ok((halves, right)))
     }
 
@@ -547,6 +587,7 @@ impl<M: Keys> ShardStateOn<M> {
     {
         self.kv.refill(state.kv)?;
         self.shard = state.shard;
+        self.graph = state.graph;
         Ok(())
     }
 
@@ -652,6 +693,9 @@ mod tests {
         Abort, Command, Deadline, Decide, Decision, Draft, End, Install, KvState, Noted, Outcome,
         Prepare, Primary, Span, TxnId, Version, WriteBatch, Writers,
     };
+
+    use lara_graph::{Direction, EdgeLabel};
+    use oleaph_graph::{Answer, Applied as GraphApplied, Change, Ends, GlobalVertexId, Vgp};
 
     use super::{Admission, Applied, Cursor, ShardState, ShardStateOn, Taken, Uncut, Unsplit};
     use crate::id::{Epoch, NamespaceId, ShardId};
@@ -869,6 +913,104 @@ mod tests {
         assert_eq!(state.kv().version(), Version::new(3), "nothing applied");
         assert_eq!(reassembled(&state), Ok(state.clone()), "left roundtrips");
         assert_eq!(reassembled(&right), Ok(right), "right roundtrips");
+    }
+
+    /// A vertex added to `vgp` of `state` at `version`.
+    fn vertex(state: &mut ShardState, version: u64, vgp: u16) -> GlobalVertexId {
+        let applied = state
+            .apply(
+                Version::new(version),
+                Command::Graph(Change::AddNode {
+                    vgp: Vgp::new(vgp),
+                    labels: Vec::new(),
+                }),
+            )
+            .sure();
+        let Applied::Data(Outcome::Graphed {
+            answer: Answer::Applied(GraphApplied::Added(vertex)),
+            ..
+        }) = applied
+        else {
+            panic!("a vertex is added: {applied:?}");
+        };
+        vertex
+    }
+
+    #[test]
+    fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
+        let mut state = ShardState::default();
+        let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
+        let follows = EdgeLabel::new(0);
+        let edge = Command::Graph(Change::AddEdge(Ends::new(low, follows, high)));
+        assert_eq!(
+            state.apply(Version::new(3), edge).sure(),
+            Applied::Data(Outcome::Graphed {
+                at: Version::new(3),
+                answer: Answer::Applied(GraphApplied::Linked),
+            })
+        );
+        assert_eq!(state.kv().version(), Version::new(3), "the keys moved on");
+        let missing = GlobalVertexId::new(Vgp::new(1), lara_graph::NodeId::new(7));
+        let refused = Command::Graph(Change::AddEdge(Ends::new(low, follows, missing)));
+        assert!(
+            matches!(
+                state.apply(Version::new(4), refused).sure(),
+                Applied::Data(Outcome::Graphed {
+                    answer: Answer::Refused(_),
+                    ..
+                })
+            ),
+            "a refused change still takes its version"
+        );
+        assert_eq!(state.kv().version(), Version::new(4));
+
+        let slot = oleaph_storage::group::Slot::new(8192).unwrap();
+        let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
+        let (_halves, right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
+        assert_eq!(state.graph().held().collect::<Vec<_>>(), [Vgp::new(1)]);
+        assert_eq!(right.graph().held().collect::<Vec<_>>(), [Vgp::new(9000)]);
+        assert_eq!(
+            state
+                .graph()
+                .neighbors(low, follows, Direction::Outgoing)
+                .unwrap(),
+            [high],
+            "the half that leaves stays on the left"
+        );
+        assert_eq!(
+            right
+                .graph()
+                .neighbors(high, follows, Direction::Incoming)
+                .unwrap(),
+            [low],
+            "the half that enters goes right"
+        );
+        let elsewhere = Command::Graph(Change::AddNode {
+            vgp: Vgp::new(9000),
+            labels: Vec::new(),
+        });
+        assert!(
+            matches!(
+                state.apply(Version::new(5), elsewhere).sure(),
+                Applied::Misrouted(_)
+            ),
+            "a partition it gave away"
+        );
+        let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
+        let mut graphed = any.share().unwrap();
+        assert!(
+            graphed.graph().held().next().is_none(),
+            "a new state has no graph"
+        );
+        graphed.graph = state.graph().clone();
+        assert_eq!(
+            graphed.share().unwrap().graph(),
+            state.graph(),
+            "a copy shares the graph"
+        );
     }
 
     #[test]

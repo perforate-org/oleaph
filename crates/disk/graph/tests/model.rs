@@ -207,7 +207,7 @@ fn ghosts_are_not_vertices() {
 }
 
 #[test]
-fn an_edge_to_a_partition_not_held_is_refused_whole() {
+fn an_edge_to_a_vertex_not_there_is_refused_whole() {
     let mut partitions = holding();
     let Applied::Added(a) = partitions
         .apply(&Change::AddNode {
@@ -218,14 +218,38 @@ fn an_edge_to_a_partition_not_held_is_refused_whole() {
     else {
         panic!()
     };
+    let before = partitions.clone();
     let elsewhere = GlobalVertexId::new(Vgp::new(PARTITIONS), lara_graph::NodeId::new(0));
-    assert_eq!(
+    assert!(matches!(
         partitions.apply(&Change::AddEdge(Ends::new(a, EdgeLabel::new(0), elsewhere))),
-        Err(Error::Unheld(Vgp::new(PARTITIONS)))
+        Err(Error::Graph { vgp, .. }) if vgp == Vgp::new(PARTITIONS)
+    ));
+    assert!(
+        partitions == before,
+        "no ghost was made, and the partition it named is not held"
     );
+    assert_eq!(partitions.held().count(), usize::from(PARTITIONS));
+}
+
+#[test]
+fn a_change_holds_the_partitions_it_names() {
+    let mut partitions: Partitions = Partitions::default();
+    let Applied::Added(a) = partitions
+        .apply(&Change::AddNode {
+            vgp: Vgp::new(7),
+            labels: Vec::new(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(partitions.held().collect::<Vec<_>>(), [Vgp::new(7)]);
+    let right = partitions.split_off(Vgp::new(7));
+    assert_eq!(partitions.held().count(), 0);
     assert_eq!(
-        partitions.graph(Vgp::new(0)).unwrap().node_count(),
-        1,
-        "no ghost was made"
+        right
+            .neighbors(a, EdgeLabel::new(0), Direction::Outgoing)
+            .unwrap(),
+        []
     );
 }

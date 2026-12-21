@@ -69,6 +69,12 @@ impl Ends {
         self.to
     }
 
+    /// The partitions of its ends: the lower, and the higher if it differs.
+    fn vgps(self) -> (Vgp, Option<Vgp>) {
+        let (from, to) = (self.from.vgp(), self.to.vgp());
+        (from.min(to), (from != to).then(|| from.max(to)))
+    }
+
     fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.from.to_bits().to_le_bytes());
         out.extend_from_slice(&self.label.to_le_bytes());
@@ -84,6 +90,15 @@ impl Ends {
 }
 
 impl Change {
+    /// The partitions it changes, each once, ascending.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
+        let (first, second) = match self {
+            Self::AddNode { vgp, .. } => (*vgp, None),
+            Self::AddEdge(ends) | Self::RemoveEdge(ends) => ends.vgps(),
+        };
+        core::iter::once(first).chain(second)
+    }
+
     /// Appends the change to `out`.
     ///
     /// ```text

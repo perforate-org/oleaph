@@ -41,6 +41,20 @@ impl Default for SharedMemory {
     }
 }
 
+/// Two memories are equal when they hold the same bytes, shared or not.
+impl PartialEq for SharedMemory {
+    fn eq(&self, other: &Self) -> bool {
+        self.pages.len() == other.pages.len()
+            && self
+                .pages
+                .iter()
+                .zip(&other.pages)
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+    }
+}
+
+impl Eq for SharedMemory {}
+
 impl SharedMemory {
     /// How many pages it holds.
     #[must_use]
@@ -96,6 +110,25 @@ impl SharedMemory {
         })
     }
 }
+
+// The bytes, as lara-graph's proofs see a memory: under Verus its
+// `Memory` asks for them. Nothing here is verified; the contract the
+// methods below keep is tested against a byte model.
+#[cfg(verus_keep_ghost)]
+vstd::prelude::verus! {
+
+/// The memory, to Verus: a type it does not look inside.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSharedMemory(SharedMemory);
+
+impl vstd::prelude::View for SharedMemory {
+    type V = vstd::prelude::Seq<u8>;
+
+    uninterp spec fn view(&self) -> vstd::prelude::Seq<u8>;
+}
+
+} // verus!
 
 impl Memory for SharedMemory {
     fn size(&self) -> u64 {

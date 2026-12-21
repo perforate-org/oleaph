@@ -1861,7 +1861,10 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=806ea7a90d240b5a85c6f0b5a7446debd4105383#806ea7a90d240b5a85c6f0b5a7446debd4105383"
+source = "git+https://github.com/perforate-org/lara?rev=6bb64a2265de635498602290583edfcc0d1b719a#6bb64a2265de635498602290583edfcc0d1b719a"
+dependencies = [
+ "vstd",
+]
 
 [[package]]
 name = "leb128fmt"
@@ -2372,6 +2375,7 @@ dependencies = [
  "oleaph-codec",
  "proptest",
  "thiserror",
+ "vstd",
 ]
 
 [[package]]
@@ -2687,7 +2691,9 @@ dependencies = [
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
+ "lara-graph",
  "oleaph-codec",
+ "oleaph-graph",
  "oleaph-storage",
  "proptest",
  "thiserror",
@@ -2722,8 +2728,10 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "criterion",
+ "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-graph",
  "oleaph-itf",
  "oleaph-pages",
  "oleaph-tree",
@@ -4153,15 +4161,15 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "verus_builtin"
-version = "0.0.0-2026-11-22-0344"
+version = "0.0.0-2026-10-11-0230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd4bce6a5fe5fb9bfca2949a689a7b92e80d35f50e2ba3e9ba87dfb63f2337e1"
+checksum = "d2e5d0972903f31da5271f50645c402122804a4e5292e1694706977ce18cbe67"
 
 [[package]]
 name = "verus_builtin_macros"
-version = "0.0.0-2026-11-22-0344"
+version = "0.0.0-2026-10-18-0147"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa86fd414dfa7694a49811c7b907a7500d129d2a5b4c3a6c0671af0defec2a0"
+checksum = "c420824c5f3528bc29892c12c9083c03e8abe09119456e0ffe98ec3fb16ee5b8"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -4174,9 +4182,9 @@ dependencies = [
 
 [[package]]
 name = "verus_prettyplease"
-version = "0.0.0-2026-11-01-0251"
+version = "0.0.0-2026-09-06-0133"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b2cf0618d8d5ed0cde78122effaf56f5be0a0d0e0f9066735fa9f17d6ba6a4a"
+checksum = "71956c0dcf55f57fd5a5335fff16981f7e0912d2e887914518c5a64fe36c063c"
 dependencies = [
  "proc-macro2",
  "verus_syn",
@@ -4184,9 +4192,9 @@ dependencies = [
 
 [[package]]
 name = "verus_state_machines_macros"
-version = "0.0.0-2026-11-29-0413"
+version = "0.0.0-2026-10-18-0147"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6115749e4ca647343b434a98bc7c053978c57f3cf0235cf9c3097210f7473d8e"
+checksum = "999032b29d28518b813f7b474adbb958a2f41c606d72d84e986546309469eeef"
 dependencies = [
  "indexmap",
  "proc-macro2",
@@ -4196,9 +4204,9 @@ dependencies = [
 
 [[package]]
 name = "verus_syn"
-version = "0.0.0-2026-11-01-0251"
+version = "0.0.0-2026-09-06-0133"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "461620a5ec0fb547ba398e42fb25a017bd8764798a32099eed73c77dd979ac39"
+checksum = "7d8b53574934e1f608dfccd809ce17f3733d6eb99c14ce8220326121929e1637"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4207,9 +4215,9 @@ dependencies = [
 
 [[package]]
 name = "vstd"
-version = "0.0.0-2026-11-29-0413"
+version = "0.0.0-2026-10-18-0147"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a393f809bd8e9a34371dc54e8715af43677a4596d04738f941a93483eb7f80d"
+checksum = "eb200973a51d678d3432092ce692c110bf262e281d7ffd55ec028708be84d676"
 dependencies = [
  "verus_builtin",
  "verus_builtin_macros",
