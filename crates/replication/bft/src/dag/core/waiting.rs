@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oleaph_consensus::NodeId;
+
 use crate::dag::{Block, BlockId, Header, Round};
 
 /// The blocks that wait, each with its header.
@@ -48,12 +50,12 @@ impl Waiting {
         Some(removed)
     }
 
-    /// How many members made blocks that wait of round `from` or later.
-    pub(super) fn authors_from(&self, from: Round) -> usize {
+    /// The members that made blocks that wait of round `from` or later.
+    pub(super) fn authors_from(&self, from: Round) -> BTreeSet<NodeId> {
         let made = self.by_round.range((from, BlockId::new([0; 32]))..);
         let authors =
             made.filter_map(|(_, id)| self.by_id.get(id).map(|(_, header)| header.author()));
-        authors.collect::<BTreeSet<_>>().len()
+        authors.collect()
     }
 
     /// The headers of those that wait.

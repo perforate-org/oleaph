@@ -63,8 +63,10 @@ impl Drain {
         }
     }
 
-    /// Notes that `blocks` are committed.
-    pub(super) fn committed(&mut self, blocks: &[BlockId]) {
+    /// Notes that `blocks` are committed, or let go uncommitted: a
+    /// block of rounds the DAG no longer keeps commits never, and keeps
+    /// it from resting no more.
+    pub(super) fn settled(&mut self, blocks: &[BlockId]) {
         for block in blocks {
             let _held = self.loads.remove(block);
         }
@@ -190,9 +192,20 @@ mod tests {
         let laden = note(&mut drain, &header(1, 1, Applied::NONE, batch.payload()));
         let empty = note(&mut drain, &header(2, 1, Applied::NONE, Payload::Empty));
         assert!(!drain.drained(Applied::NONE, TOP));
-        drain.committed(&[empty]);
+        drain.settled(&[empty]);
         assert!(!drain.drained(Applied::NONE, TOP));
-        drain.committed(&[laden, empty]);
+        drain.settled(&[laden, empty]);
         assert!(drain.drained(Applied::NONE, TOP));
+    }
+
+    #[test]
+    fn a_block_let_go_uncommitted_keeps_a_member_from_resting_no_more() {
+        let mut drain = drain();
+        let command = Command::new(vec![1]).unwrap();
+        let batch = Batch::fill(&mut VecDeque::from([command]));
+        let late = note(&mut drain, &header(1, 1, Applied::NONE, batch.payload()));
+        assert!(!drain.unladen());
+        drain.settled(&[late]);
+        assert!(drain.unladen());
     }
 }
