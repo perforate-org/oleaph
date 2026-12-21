@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::{ShardCheckpoint, ShardState, ShardStateOn};
+use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
@@ -49,7 +49,7 @@ pub(crate) enum Pieces {
     /// keys, which follows the head.
     Checkpoint {
         checkpoint: Box<ShardCheckpoint>,
-        after: Vec<Option<Vec<u8>>>,
+        after: Vec<Option<Mark>>,
     },
 }
 

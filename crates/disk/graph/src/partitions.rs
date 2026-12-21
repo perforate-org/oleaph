@@ -7,9 +7,12 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
+pub(crate) mod chunks;
+
 use crate::change::{Change, Ends};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::memory::SharedMemory;
+use crate::partitions::chunks::Assembly;
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -38,6 +41,8 @@ const STANDS_FOR: Property<u64> = Property::new(0);
 #[derive(Debug, Clone)]
 pub struct Partitions<M: Memory = SharedMemory> {
     held: BTreeMap<Vgp, Partition<M>>,
+    /// The partition part way in from its chunks, if any.
+    incoming: Assembly,
 }
 
 /// One partition: its graph and its ghosts.
@@ -177,6 +182,7 @@ impl<M: Memory + Default> Partitions<M> {
     pub fn split_off(&mut self, at: Vgp) -> Self {
         Self {
             held: self.held.split_off(&at),
+            incoming: Assembly::default(),
         }
     }
 }
@@ -185,6 +191,7 @@ impl<M: Memory> Default for Partitions<M> {
     fn default() -> Self {
         Self {
             held: BTreeMap::new(),
+            incoming: Assembly::default(),
         }
     }
 }
