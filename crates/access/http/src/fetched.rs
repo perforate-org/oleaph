@@ -119,6 +119,26 @@ impl Fetch {
         Some(Self::named((namespace, bucket, key), method, uri, headers))
     }
 
+    /// The fetch a request of `method` to `uri` with `headers` asks for at
+    /// the origin of an app of `namespace`, if its path is
+    /// `/_objects/<bucket>/<key>`: the same as `/<namespace>/_objects/...`
+    /// at the server's own, so that a voucher's cookie an app's page sets
+    /// goes with its requests.
+    pub(crate) fn hosted(
+        namespace: &str,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+    ) -> Option<Result<Self, Unfetched>> {
+        let mut path = uri.path().splitn(4, '/');
+        let (Some(""), Some(OBJECTS), Some(bucket), Some(key)) =
+            (path.next(), path.next(), path.next(), path.next())
+        else {
+            return None;
+        };
+        Some(Self::named((namespace, bucket, key), method, uri, headers))
+    }
+
     /// The fetch of the object at `key` in `bucket` of `namespace`, each
     /// percent-encoded, by a request of `method` to `uri` with `headers`.
     fn named(

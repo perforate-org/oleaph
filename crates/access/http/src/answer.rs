@@ -145,6 +145,18 @@ impl Answer {
     }
 
     /// The answer to a request whose body is longer than [`MOST_BODY`].
+    /// The answer that sends a browser to `location` for good, with the
+    /// same method and body.
+    pub(crate) fn moved(location: &str) -> Self {
+        Self {
+            status: StatusCode::PERMANENT_REDIRECT,
+            body: Body::Object(
+                vec![("location".into(), location.as_bytes().to_vec())],
+                Vec::new(),
+            ),
+        }
+    }
+
     pub(crate) fn too_long() -> Self {
         Self::why(
             StatusCode::PAYLOAD_TOO_LARGE,

@@ -242,8 +242,26 @@ async fn a_voucher_issued_to_a_principal_is_redeemed_only_by_its_signature() {
     let unsigned = exchange(&apps, &request("GET", &target, "")).await;
     assert_eq!(status(&unsigned), "403", "the secret alone: {unsigned}");
     for (who, code) in [(&stranger, "403"), (&signer, "200")] {
-        let headers = who.headers((&Method::GET, &target), b"", soon()).unwrap();
+        let headers = who
+            .headers((&Method::GET, "x", &target), b"", soon())
+            .unwrap();
         let got = exchange(&apps, &request_with("GET", &target, "", &headers)).await;
         assert_eq!(status(&got), code, "{got}");
     }
+}
+
+#[tokio::test]
+async fn an_apps_origin_fetches_its_namespaces_objects() {
+    let apps = vouched(bearer(Access::Read)).await;
+    apps.hosting
+        .set("https://apps.example".parse().unwrap())
+        .unwrap();
+    let (_, text) = secret(SECRET);
+    let fetched = format!(
+        "GET /_objects/attached/a/x.txt HTTP/1.1\r\nhost: site.games.apps.example\r\n\
+         cookie: oleaph-voucher={text}\r\nconnection: close\r\n\r\n"
+    );
+    let got = exchange(&apps, fetched.as_bytes()).await;
+    assert_eq!(status(&got), "200", "{got}");
+    assert!(got.ends_with("\r\n\r\nhello world"), "{got}");
 }
