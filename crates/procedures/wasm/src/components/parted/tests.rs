@@ -35,6 +35,8 @@ enum Made {
     DroppingItsData,
     /// It has no data at all.
     WithoutData,
+    /// As it parts, but its memory starts larger: another app's.
+    Larger,
 }
 
 const DATA: &[u8] = b"the data the code reads";
@@ -67,6 +69,7 @@ fn imports(made: Made) -> Option<ImportSection> {
             imports.import("host", "at", EntityType::Global(CONSTANT));
         }
         Made::Parting
+        | Made::Larger
         | Made::WithTwoMemories
         | Made::Passive
         | Made::DroppingItsData
@@ -84,14 +87,26 @@ fn memories(made: Made) -> MemorySection {
         Made::ImportingItsMemory => 0,
         Made::WithTwoMemories => 2,
         Made::Parting
+        | Made::Larger
         | Made::ImportingNothing
         | Made::Passive
         | Made::AtAGlobal
         | Made::DroppingItsData
         | Made::WithoutData => 1,
     };
+    let ty = match made {
+        Made::Larger => MemoryType { minimum: 2, ..PAGE },
+        Made::Parting
+        | Made::ImportingItsMemory
+        | Made::WithTwoMemories
+        | Made::ImportingNothing
+        | Made::Passive
+        | Made::AtAGlobal
+        | Made::DroppingItsData
+        | Made::WithoutData => PAGE,
+    };
     for _ in 0..defined {
-        memories.memory(PAGE);
+        memories.memory(ty);
     }
     memories
 }
@@ -114,6 +129,7 @@ fn read(made: Made) -> CodeSection {
             body.instruction(&Instruction::DataDrop(0));
         }
         Made::Parting
+        | Made::Larger
         | Made::ImportingItsMemory
         | Made::WithTwoMemories
         | Made::ImportingNothing
@@ -145,6 +161,7 @@ fn data(made: Made) -> Option<DataSection> {
             data.active(0, &ConstExpr::global_get(1), DATA.iter().copied());
         }
         Made::Parting
+        | Made::Larger
         | Made::ImportingItsMemory
         | Made::WithTwoMemories
         | Made::ImportingNothing
@@ -542,4 +559,13 @@ fn the_guest_parts() {
     let engine = engine();
     assert!(wasmtime::Module::new(&engine, parted.code()).is_ok());
     assert!(wasmtime::component::Component::new(&engine, parted.component()).is_ok());
+}
+
+#[test]
+fn the_same_code_with_more_memory_to_start_with_is_named_alike() {
+    let one = Parted::of(&component(Made::Parting)).unwrap();
+    let larger = Parted::of(&component(Made::Larger)).unwrap();
+    assert_eq!(one.name(), larger.name(), "the same code");
+    assert_eq!(one.code(), larger.code(), "byte for byte");
+    assert_ne!(one.component(), larger.component(), "each its own image");
 }

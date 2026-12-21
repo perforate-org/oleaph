@@ -1,8 +1,9 @@
 # @oleaph/app
 
 Oleaph Apps in JavaScript: an app's HTTP handler, written with
-[Hono](https://hono.dev), and its procedures, built into a Wasm component
-with [ComponentizeJS](https://github.com/bytecodealliance/ComponentizeJS).
+[Hono](https://hono.dev) or as a Node handler (Express and the like), and
+its procedures, built into a Wasm component with
+[ComponentizeJS](https://github.com/bytecodealliance/ComponentizeJS).
 
 ```ts
 import { Hono } from "hono";
@@ -42,4 +43,47 @@ npx oleaph-js build app.ts app.wasm
   the call, `fetch` is refused (send an outcall with `db.callOut`), and a
   timer waits forever (set one with `db.schedule`).
 - A `GET` or `HEAD` is a query: a write refuses.
-- The component holds a JS engine, about 12 MB.
+- The component holds a JS engine, about 12 MB. Apps built with the same
+  SDK share its compiled code on a node.
+
+## Node handlers: Express and the like
+
+An app written for Node's `http` runs as it is: `listen` opens no socket
+but names the handler each call is given to, as an `IncomingMessage` and
+a `ServerResponse`.
+
+```ts
+import express from "express";
+import { procedures } from "@oleaph/app";
+import { warm } from "@oleaph/app/node";
+
+const app = express();
+app.use(express.json());
+app.get("/users/:id", (req, res) => res.json({ id: req.params.id }));
+
+app.listen(3000);
+warm(["/users/1"]);
+export { incomingHandler } from "@oleaph/app/node";
+export const { call, catalog } = procedures({});
+```
+
+`oleaph-js build` bundles Node's builtins as an app has them, mostly
+[unenv](https://github.com/unjs/unenv)'s, with `node/` in their place
+where an app needs more or less:
+
+- `http`: the request and response of a call (`node/http.cjs`); `request`
+  and `get` are refused (send an outcall).
+- `process`: no arguments or environment, the working directory is `/`,
+  `exit` throws.
+- `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
+  `@noble/hashes`, random bytes from the call's seed.
+- `zlib`: none, so a compressed request body is refused.
+- `stream` and `events`: `readable-stream` and `events`, Node's own.
+- `iconv-lite`: the encodings `TextDecoder` knows (UTF-8, UTF-16LE,
+  Latin-1); `depd` reports no deprecations, as it reads V8's call sites;
+  `mime-db` keeps only the types a lookup finds.
+
+Middleware that works on the request and response alone (body parsers,
+cookies, CORS, security headers, routers) runs as on Node. Middleware that
+keeps a socket open (WebSockets), reads files (`express.static`), or
+connects to a database over TCP does not yet.

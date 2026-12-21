@@ -66,8 +66,10 @@ jobs:
           npm ci --no-audit --no-fund
           npx tsc --noEmit
           npm test
-      - name: Build the JS app the tests call
-        run: crates/procedures/wasm/tests/js-guest/build.sh
+      - name: Build the JS apps the tests call
+        run: |
+          crates/procedures/wasm/tests/js-guest/build.sh
+          crates/procedures/wasm/tests/js-node/build.sh
       - run: cargo clippy -p oleaph-wasm --all-targets --features js-guest --locked
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
 

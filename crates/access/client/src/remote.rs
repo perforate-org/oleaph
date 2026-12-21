@@ -1586,8 +1586,12 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         return propose(replica, Command::Call(call)).await;
     }
     let moment = Deadline::of(SystemTime::now());
+    let span = replica.shard().span().clone();
     let read = replica
-        .read(|state| unwritten_call(state.kv(), &call, moment))
+        .read(|state| {
+            let kv = state.kv();
+            unwritten_call(kv, &kv.opened(&call, &span), moment)
+        })
         .await;
     match read {
         Ok(Ok(Some(outcome))) if call.fits(replica.shard().span()) => Reply::Applied(outcome),

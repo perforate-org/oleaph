@@ -1,5 +1,7 @@
 //! Calls of an app's HTTP handler.
 
+use std::borrow::Cow;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{apply, interpreting};
@@ -9,7 +11,8 @@ use crate::command::card::Access;
 use crate::command::install::{AppName, Install};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
-use crate::outcome::{Interpreted, Outcome};
+use crate::outcome::{Abort, Interpreted, Outcome};
+use crate::span::{End, Span};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -187,4 +190,95 @@ fn a_call_of_a_handler_with_no_request_fails() {
             reply: Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec()),
         }
     );
+}
+
+/// A shard that installed the handler `lines`, which runs the lines a
+/// request carries, as the app `shop`, granted `grants`.
+fn granted(grants: &str) -> KvState {
+    let mut state = installed("lines");
+    let granting = state
+        .apply(
+            Version::new(2),
+            Command::Install(Install::Grants {
+                app: shop(),
+                grants: grants.parse().unwrap(),
+            }),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(granting, Outcome::Committed(Version::new(2)));
+    state
+}
+
+/// The call of `shop`'s handler with a request of `method` that carries
+/// `lines`.
+fn running(method: Method, lines: &str) -> Call {
+    let incoming = Incoming::new(method, "/", Vec::new(), lines.as_bytes().to_vec());
+    Call::web(shop(), &incoming).unwrap()
+}
+
+/// What `call` replied, as the body of its response.
+fn answered(outcome: Outcome) -> Vec<u8> {
+    let Outcome::Called {
+        reply: Interpreted::Replied(reply),
+        ..
+    } = outcome
+    else {
+        panic!("no response: {outcome:?}");
+    };
+    let (_, _, body) = Response::try_from(reply.as_slice()).unwrap().into_parts();
+    body
+}
+
+#[test]
+fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
+    let mut state = granted("write:objects/");
+    let put = running(Method::Post, "put objects/a 1");
+    assert_eq!(
+        apply(&mut state, 3, put.clone()),
+        Outcome::Aborted(Abort::Undeclared(b"objects/a".to_vec())),
+        "a request names no keys"
+    );
+    let opened = state.opened(&put, &Span::FULL).into_owned();
+    assert!(opened.declares(b"objects/a") && opened.declares(b"app/shop/x"));
+    assert!(!opened.declares(b"users/a"), "no grant opens it");
+    assert_eq!(answered(apply(&mut state, 4, opened)), b"");
+    let read = running(Method::Get, "read objects/a");
+    let read = state.opened(&read, &Span::FULL).into_owned();
+    assert_eq!(read.access(), Access::Read, "as the request asks");
+    assert_eq!(answered(apply(&mut state, 5, read)), b"1");
+}
+
+#[test]
+fn a_handler_writes_no_key_its_grants_only_let_it_read() {
+    let mut state = granted("read:objects/");
+    let put = running(Method::Post, "put objects/a 1");
+    let put = state.opened(&put, &Span::FULL).into_owned();
+    assert!(put.declares(b"objects/a"));
+    assert_eq!(
+        apply(&mut state, 3, put),
+        Outcome::Aborted(Abort::Ungranted)
+    );
+}
+
+#[test]
+fn only_a_handler_is_opened_and_only_where_its_shard_holds_the_keys() {
+    let state = granted("write:objects/");
+    let put = running(Method::Post, "put objects/a 1");
+    let left = Span::new(Vec::new(), End::Before(b"objects/b".to_vec())).unwrap();
+    assert!(
+        matches!(state.opened(&put, &left), Cow::Borrowed(_)),
+        "objects/ lies partly on another shard"
+    );
+    let right = Span::new(b"objects/".to_vec(), End::Unbounded).unwrap();
+    assert!(state.opened(&put, &right).declares(b"objects/a"));
+    let procedure = Call::app(shop(), b"put".to_vec(), Vec::new(), Vec::new());
+    assert!(
+        matches!(state.opened(&procedure, &Span::FULL), Cow::Borrowed(_)),
+        "a procedure declares what it reaches"
+    );
+    let ungranted = installed("lines");
+    assert!(matches!(
+        ungranted.opened(&put, &Span::FULL),
+        Cow::Borrowed(_)
+    ));
 }

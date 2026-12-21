@@ -1,5 +1,6 @@
 //! The state of one shard: its keys, and what it is.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
 use std::ops::DerefMut;
@@ -303,6 +304,14 @@ impl<M: Keys> ShardStateOn<M> {
         if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Ok(Applied::Misrouted(self.shard.clone()));
         }
+        // A call of an app's HTTP handler reaches what its grants open here.
+        let command = if let Command::Call(call) = &command
+            && let Cow::Owned(opened) = self.kv.opened(call, self.shard.span())
+        {
+            Command::Call(opened)
+        } else {
+            command
+        };
         let Command::Graph(change) = &command else {
             return Ok(Applied::Data(
                 self.kv.apply_noting(version, moment, command, noted)?,
@@ -834,9 +843,13 @@ fn paged(chunk: &[u8]) -> Vec<u8> {
 mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_storage::Sure as _;
+    use std::sync::Arc;
+
     use oleaph_storage::{
-        Abort, Command, Deadline, Decide, Decision, Draft, End, Install, KvState, Noted, Outcome,
-        Prepare, Primary, Span, TxnId, Version, WriteBatch, Writers,
+        Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End,
+        Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Method,
+        Noted, Op, Outcome, Prepare, Primary, Response, Span, TxnId, Version, When, WriteBatch,
+        Writers, interpret_with,
     };
 
     use lara_graph::{Direction, EdgeLabel};
@@ -1181,6 +1194,102 @@ mod tests {
             graphed.share().unwrap().graph(),
             state.graph(),
             "a copy shares the graph"
+        );
+    }
+
+    /// A handler that puts `1` at the key its request's body names, as
+    /// the key is.
+    struct Putting;
+
+    impl Interpret for Putting {
+        fn interpret(
+            &self,
+            _body: Body<'_>,
+            _call: &Call,
+            _session: &mut Calling<'_, '_>,
+        ) -> Interpreted {
+            Interpreted::Failed(b"a handler only".to_vec())
+        }
+
+        fn register(&self, _code: &[u8]) -> Result<Library, String> {
+            Err("no libraries".to_owned())
+        }
+
+        fn visit(
+            &self,
+            _body: Body<'_>,
+            _call: &Call,
+            incoming: Incoming,
+            session: &mut Calling<'_, '_>,
+        ) -> Result<Response, Vec<u8>> {
+            let (_, _, _, key) = incoming.into_parts();
+            let put = Op::Put {
+                key,
+                value: b"1".to_vec(),
+                when: When::Always,
+                lives: Lives::AsBefore,
+            };
+            match session.run(&put) {
+                Ok(Ok(_)) => Ok(Response::new(204, Vec::new(), Vec::new())),
+                Ok(Err(_)) | Err(_) => Err(b"refused".to_vec()),
+            }
+        }
+    }
+
+    /// A shard of `span` that installed a handler that puts what its
+    /// request names as the app `notes`, granted `grants`.
+    fn handling(span: Span, grants: &str) -> ShardState {
+        let _given = interpret_with(Language::Wasm, Arc::new(Putting));
+        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
+        let mut state = ShardStateOn::new(shard, KvState::default().into_medium());
+        let notes: AppName = "notes".parse().unwrap();
+        let installs = [
+            Install::App {
+                app: notes.clone(),
+                body: b"putting".to_vec(),
+            },
+            Install::Grants {
+                app: notes,
+                grants: grants.parse().unwrap(),
+            },
+        ];
+        for (version, install) in (1..).zip(installs) {
+            let _installed = state
+                .apply(Version::new(version), Command::Install(install))
+                .sure();
+        }
+        state
+    }
+
+    /// The call of the handler of `notes` with a request to put `key`.
+    fn putting(key: &str) -> Command {
+        let incoming = Incoming::new(Method::Post, "/", Vec::new(), key.as_bytes().to_vec());
+        Command::Call(Call::web("notes".parse().unwrap(), &incoming).unwrap())
+    }
+
+    #[test]
+    fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
+        let mut state = handling(Span::FULL, "write:objects/");
+        let applied = state.apply(Version::new(3), putting("objects/a")).sure();
+        assert!(
+            matches!(applied, Applied::Data(Outcome::Called { .. })),
+            "{applied:?}"
+        );
+        assert_eq!(
+            state.kv().get(b"objects/a").unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+        assert_eq!(
+            state.apply(Version::new(4), putting("users/a")).sure(),
+            Applied::Data(Outcome::Aborted(Abort::Undeclared(b"users/a".to_vec()))),
+            "no grant opens it"
+        );
+        let left = Span::new(Vec::new(), End::Before(b"objects/b".to_vec())).unwrap();
+        let mut split = handling(left, "write:objects/");
+        assert_eq!(
+            split.apply(Version::new(3), putting("objects/a")).sure(),
+            Applied::Data(Outcome::Aborted(Abort::Undeclared(b"objects/a".to_vec()))),
+            "the grant's keys lie partly on another shard"
         );
     }
 
