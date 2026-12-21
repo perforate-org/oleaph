@@ -1,0 +1,182 @@
+//! `WebSockets` to an app's handler: `chat`, which speaks events.
+
+use std::sync::Arc;
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use oleaph_storage::{AppName, Incoming, Interpreted, Response};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+use super::{Echo, serve};
+use crate::CONNECTION_ID;
+
+/// The app of `games` whose handler speaks WebSocket events.
+pub(super) fn chat() -> AppName {
+    "chat".parse().unwrap()
+}
+
+/// What `chat`'s handler answers the request `args` hold: it accepts a
+/// connection unless asked with `x-refuse`, welcomes it, echoes each
+/// text in capitals, says goodbye and closes on `bye`, and answers a
+/// close with a close.
+pub(super) fn chatted(args: &[u8]) -> Interpreted {
+    let (_, _, asked, body) = Incoming::try_from(args).unwrap().into_parts();
+    let has = |name: &str| asked.iter().any(|(given, _)| &**given == name);
+    let events = |said: &[u8]| {
+        let typed = vec![(
+            "content-type".into(),
+            b"application/websocket-events".to_vec(),
+        )];
+        let response = Response::new(200, typed, said.to_vec());
+        Interpreted::Replied(Vec::try_from(&response).unwrap())
+    };
+    assert!(has(CONNECTION_ID), "each event names its connection");
+    assert!(!has("upgrade") && !has("sec-websocket-key"));
+    if has("x-refuse") {
+        let response = Response::new(403, Vec::new(), b"not you".to_vec());
+        return Interpreted::Replied(Vec::try_from(&response).unwrap());
+    }
+    match body.as_slice() {
+        b"OPEN\r\n" => events(b"OPEN\r\nTEXT 7\r\nwelcome\r\n"),
+        b"TEXT 3\r\nbye\r\n" => events(b"TEXT 7\r\ngoodbye\r\nCLOSE 5\r\n\x03\xe8bye\r\n"),
+        b"TEXT 4\r\nfail\r\n" => Interpreted::Failed(b"no".to_vec()),
+        b"DISCONNECT\r\n" => events(b""),
+        text if text.starts_with(b"TEXT ") => events(&text.to_ascii_uppercase()),
+        close if close.starts_with(b"CLOSE") => events(close),
+        other => panic!("not an event: {other:?}"),
+    }
+}
+
+/// A server of `apps`, and a client's connection to it that asked to
+/// open a WebSocket to `chat` with `headers`: the server's answer to the
+/// upgrade, and the stream after it.
+async fn opened(apps: &Arc<Echo>, headers: &str) -> (String, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(tokio::spawn(serve(listener, Arc::clone(apps))));
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "GET /games/chat/room HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
+         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n{headers}\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    // Up to the end of the head, a byte at a time: what follows is the
+    // socket's.
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        if stream.read(&mut byte).await.unwrap() == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    (String::from_utf8(head).unwrap(), stream)
+}
+
+async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
+    match socket.next().await.unwrap().unwrap() {
+        Message::Text(text) => text.as_str().to_owned(),
+        other @ (Message::Binary(_)
+        | Message::Ping(_)
+        | Message::Pong(_)
+        | Message::Close(_)
+        | Message::Frame(_)) => panic!("not text: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_websocket_carries_each_message_to_the_handler_and_its_answer_back() {
+    let apps = Arc::new(Echo::default());
+    let (head, stream) = opened(&apps, "").await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    // RFC 6455's example key and its accept.
+    assert!(
+        head.contains("sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{head}"
+    );
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    assert_eq!(text(&mut socket).await, "welcome");
+    socket.send(Message::text("hello")).await.unwrap();
+    assert_eq!(text(&mut socket).await, "HELLO");
+    socket.send(Message::text("bye")).await.unwrap();
+    assert_eq!(text(&mut socket).await, "goodbye");
+    let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else {
+        panic!("not closed");
+    };
+    assert_eq!(
+        (frame.code, frame.reason.as_str()),
+        (CloseCode::Normal, "bye")
+    );
+    let bodies: Vec<_> = apps
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, call)| {
+            assert_eq!(
+                call.access(),
+                oleaph_storage::Access::Write,
+                "each event is an update"
+            );
+            let (_, target, headers, body) = Incoming::try_from(call.args().concat().as_slice())
+                .unwrap()
+                .into_parts();
+            assert_eq!(&*target, "/room");
+            let id = headers
+                .iter()
+                .find(|(name, _)| &**name == CONNECTION_ID)
+                .unwrap();
+            (id.1.clone(), body)
+        })
+        .collect();
+    let ids: std::collections::BTreeSet<_> = bodies.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 1, "one connection, one name");
+    let said: Vec<_> = bodies.into_iter().map(|(_, body)| body).collect();
+    assert_eq!(
+        said,
+        [
+            &b"OPEN\r\n"[..],
+            b"TEXT 5\r\nhello\r\n",
+            b"TEXT 3\r\nbye\r\n"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_websocket_the_handler_refuses_is_answered_as_it_responds() {
+    let apps = Arc::new(Echo::default());
+    let (head, _stream) = opened(&apps, "x-refuse: yes\r\n").await;
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+}
+
+#[tokio::test]
+async fn a_websocket_whose_handler_fails_closes_as_an_error() {
+    let apps = Arc::new(Echo::default());
+    let (_, stream) = opened(&apps, "").await;
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    assert_eq!(text(&mut socket).await, "welcome");
+    socket.send(Message::text("fail")).await.unwrap();
+    let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else {
+        panic!("not closed");
+    };
+    assert_eq!(frame.code, CloseCode::Error);
+}
+
+#[tokio::test]
+async fn a_client_that_closes_tells_the_handler() {
+    let apps = Arc::new(Echo::default());
+    let (_, stream) = opened(&apps, "").await;
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    assert_eq!(text(&mut socket).await, "welcome");
+    socket.close(None).await.unwrap();
+    while socket.next().await.is_some() {}
+    let last = apps.calls.lock().unwrap().last().unwrap().1.clone();
+    let (_, _, _, body) = Incoming::try_from(last.args().concat().as_slice())
+        .unwrap()
+        .into_parts();
+    assert_eq!(body, b"CLOSE\r\n");
+}

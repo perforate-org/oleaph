@@ -49,6 +49,19 @@
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
 //! object of its namespace as below.
 //!
+//! A `GET` to an app's handler that asks to open a `WebSocket` (RFC 6455)
+//! opens it as `WebSocket`-over-HTTP, as Pushpin and Fastly Fanout do:
+//! the node holds the connection, and each thing that happens on it is an
+//! update, a `POST` of the same path whose body lists events in
+//! `application/websocket-events` (`OPEN`, `TEXT`, `BINARY`, `CLOSE`,
+//! `DISCONNECT`, each `TYPE[ <hex length>]\r\n[<content>\r\n]`) and whose
+//! header [`CONNECTION_ID`] names the connection. The handler answers
+//! `200` with events of the same type, which the node sends on the
+//! connection. It accepts the connection by answering the first `OPEN`
+//! with one (`403` otherwise), and closes it with a `CLOSE`. A handler
+//! that fails to answer an event closes the connection with `1011`; a
+//! client that leaves sends it `DISCONNECT`, or the `CLOSE` it sent.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -153,6 +166,7 @@ mod fetched;
 mod hosted;
 mod outcall;
 mod signed;
+mod socket;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -163,6 +177,7 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::http::request::Parts;
 use hyper::service::service_fn;
+use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
@@ -177,10 +192,12 @@ pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;
+use crate::socket::Opening;
 
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{MOST_AHEAD, Signer};
+pub use socket::ID as CONNECTION_ID;
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;
@@ -275,6 +292,7 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
             // A connection that breaks ends; the others go on.
             let _ended = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
                 .await;
         }));
     }
@@ -285,11 +303,12 @@ async fn answer<A: Apps>(
     apps: Arc<A>,
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
         return Ok(Answer::too_long().into_response());
     };
     let body = body.to_bytes().to_vec();
+    let shared = Arc::clone(&apps);
     let apps = apps.as_ref();
     let asking = (&parts.method, &parts.uri);
     let checking = (apps.now(), apps.trust());
@@ -325,6 +344,16 @@ async fn answer<A: Apps>(
     if let (Some(visit), Some(namespace)) = (visit, handled) {
         if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
             return Ok(Answer::moved(&moved).into_response());
+        }
+        let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
+            Opening::of(
+                (&parts.method, &parts.headers),
+                (namespace, &visit),
+                upgrade,
+            )
+        });
+        if let Some(opening) = opening {
+            return Ok(opening.open(shared).await);
         }
         let answer = match visit.call(&parts.method, &parts.headers, body) {
             Ok(call) => {
