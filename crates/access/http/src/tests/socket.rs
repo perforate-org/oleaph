@@ -239,7 +239,12 @@ async fn a_request_that_does_not_ask_for_all_of_an_upgrade_is_asked_as_it_is() {
     ];
     for lacking in 0..whole.len() {
         let mut parts = whole;
-        parts[lacking] = if lacking == 0 { "PUT" } else { "" };
+        parts[lacking] = [
+            "PUT",
+            "upgrade: h2c\r\n",
+            "connection: keep-alive\r\n",
+            "sec-websocket-version: 8\r\n",
+        ][lacking];
         let [method, upgrade, connection, version] = parts;
         let request = format!(
             "{method} /games/chat/room HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n{upgrade}{connection}\
