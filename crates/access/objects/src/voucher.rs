@@ -20,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
+use sha2::{Digest as _, Sha256};
 
 use crate::entry::Moment;
 use crate::name::{MOST_KEY, ObjectKey};
@@ -30,8 +31,9 @@ pub const LEAST_SECRET: usize = 16;
 /// The most bytes a secret holds.
 const MOST_SECRET: usize = 64;
 
-/// What a secret's hash is derived under, so that it names nothing else.
-const CONTEXT: &str = "oleaph 2026-12 objects voucher";
+/// What a secret's hash is taken after, so that it names nothing else:
+/// a browser takes it with Web Crypto's SHA-256 as the node does.
+const CONTEXT: &[u8] = b"oleaph 2026-12 objects voucher\0";
 
 /// The byte a voucher's encoding starts with: the version of its format.
 const FORMAT: u8 = 1;
@@ -60,10 +62,11 @@ impl Secret {
             .then(|| Self(bytes.to_vec()))
     }
 
-    /// The id it is recorded by.
+    /// The id it is recorded by: the SHA-256 of
+    /// `oleaph 2026-12 objects voucher`, a zero byte, and the secret.
     #[must_use]
     pub fn id(&self) -> VoucherId {
-        VoucherId(blake3::derive_key(CONTEXT, &self.0))
+        VoucherId(Sha256::new().chain_update(CONTEXT).chain_update(&self.0).finalize().into())
     }
 }
 

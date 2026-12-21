@@ -16,6 +16,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 oleaph-client.workspace = true
+oleaph-crypto.workspace = true
 oleaph-objects.workspace = true
 oleaph-storage.workspace = true
 rand.workspace = true
@@ -34,7 +35,6 @@ js-guest = []
 tempfile.workspace = true
 wasm-encoder.workspace = true
 oleaph-data.workspace = true
-oleaph-crypto.workspace = true
 criterion.workspace = true
 
 [[bench]]

@@ -17,7 +17,7 @@ wasmtime::component::bindgen!({
 });
 
 pub(crate) use oleaph::db::keys::Refusal;
-use oleaph::db::objects::{Fault, Object, Upload, When};
+use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
     Message, Method as Asked, Refusal as Unsent, Request, Timer, Unsent as Untold,
 };
@@ -200,6 +200,14 @@ impl oleaph::db::objects::Host for Host {
     ) -> Result<Vec<(String, Object)>, Fault> {
         let objects = self.objects().await?;
         objects.list(&bucket, (prefix, after), limit).await
+    }
+
+    async fn vouch(&mut self, bucket: String, id: Vec<u8>, voucher: Voucher) -> Result<(), Fault> {
+        self.objects().await?.vouch((&bucket, &id), voucher).await
+    }
+
+    async fn revoke(&mut self, bucket: String, id: Vec<u8>) -> Result<(), Fault> {
+        self.objects().await?.revoke(&bucket, &id).await
     }
 }
 

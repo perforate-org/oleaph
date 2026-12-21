@@ -112,7 +112,7 @@ pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use objects::{Bucket, Fault, Object, Upload, When};
+pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
 pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,

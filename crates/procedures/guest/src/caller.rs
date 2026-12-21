@@ -29,6 +29,12 @@ impl Principal {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// The principal of `bytes`, for a test.
+    #[cfg(test)]
+    pub(crate) const fn of(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
 }
 
 impl Caller {
