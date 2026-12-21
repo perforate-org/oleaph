@@ -47,7 +47,9 @@
 //!
 //! An app may answer HTTP requests instead, with any framework that
 //! exports `wasi:http/incoming-handler`. The database gives it every
-//! request under `/<namespace>/<app>/` and asks for the rest of the path.
+//! request under `/<namespace>/<app>/` and asks for the rest of the path;
+//! the header `x-forwarded-prefix` says where it is mounted,
+//! `/<namespace>/<app>`, for the links of a page it serves.
 //! The handler reads and writes the same maps through [`handling`]. A
 //! `GET` or `HEAD` only reads. With axum, through `wstd-axum`:
 //!
@@ -112,7 +114,7 @@ pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use objects::{Bucket, Fault, Object, Upload, When};
+pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
 pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,

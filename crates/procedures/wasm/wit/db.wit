@@ -103,6 +103,9 @@ interface objects {
     metadata-too-large,
     /// The catalog holds what does not decode.
     corrupt,
+    /// A voucher's id is not 32 bytes, its prefix is longer than a key,
+    /// or its principal is longer than 29 bytes.
+    unvouchable,
   }
 
   /// When a put puts its object.
@@ -134,6 +137,33 @@ interface objects {
     metadata: list<tuple<string, string>>,
   }
 
+  /// What a voucher lets its holder do with the objects it reaches.
+  enum access {
+    /// Read them.
+    read,
+    /// Put them, and read them.
+    write,
+  }
+
+  /// Who may redeem a voucher.
+  variant holder {
+    /// Whoever knows its secret, as a link shares it.
+    bearer,
+    /// Only the principal (its bytes, at most 29) who signs the request
+    /// that redeems it, and knows its secret.
+    principal(list<u8>),
+  }
+
+  /// What a voucher lets: the objects whose keys begin with `prefix`, as
+  /// `access` says, before `until` (milliseconds since the Unix epoch),
+  /// for `holder`.
+  record voucher {
+    prefix: string,
+    access: access,
+    until: u64,
+    holder: holder,
+  }
+
   /// Makes `bucket`, the app's own.
   create: func(bucket: string) -> result<_, fault>;
   /// What the catalog says of the object at `key` in `bucket`.
@@ -148,6 +178,13 @@ interface objects {
   /// The first `limit` objects of `bucket`, at most 1000, whose keys
   /// begin with `prefix` and come after `after`, in order.
   %list: func(bucket: string, prefix: string, after: string, limit: u32) -> result<list<tuple<string, object>>, fault>;
+  /// Records `voucher` in `bucket` by `id`, in place of any voucher by
+  /// it: the SHA-256 of `oleaph 2026-12 objects voucher`, a zero byte,
+  /// and a secret of 16 to 64 bytes that its holder made and keeps. The
+  /// secret itself never reaches the call.
+  vouch: func(bucket: string, id: list<u8>, voucher: voucher) -> result<_, fault>;
+  /// Revokes the voucher `id` of `bucket`, if it holds one.
+  revoke: func(bucket: string, id: list<u8>) -> result<_, fault>;
 }
 
 /// The shard's clock.

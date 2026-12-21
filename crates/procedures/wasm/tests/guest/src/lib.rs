@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Error, Failed, Fault, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Error, Failed, Fault, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
 
 struct Guest;
 
@@ -216,6 +216,26 @@ impl Procedures for Guest {
                 let (bucket, after) = (Bucket::named(call.text(0)?), call.text(1)?);
                 let listed = bucket.list(&call.query(), "", &after, 1000);
                 listed.map(|listed| listed.into_iter().map(|(key, _)| key).collect::<Vec<_>>().join(",").into_bytes()).or_else(faulted)
+            }
+            // Vouches, in the bucket the first argument names, by the id the
+            // second holds, to read the keys under the third until 10 s
+            // from now, for the caller when it signed and for the bearer
+            // otherwise.
+            "vouch" => {
+                let (bucket, id, prefix) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec(), call.text(2)?);
+                let mut update = call.update();
+                let voucher = Voucher::reading(prefix, update.now().saturating_add(10_000));
+                let voucher = match update.caller() {
+                    Caller::Principal(principal) => voucher.held_by(&principal),
+                    _ => voucher,
+                };
+                bucket.vouch(&mut update, &id, &voucher).map(|()| Vec::new()).or_else(faulted)
+            }
+            // Revokes, in the bucket the first argument names, the voucher
+            // whose id the second holds.
+            "revoke" => {
+                let (bucket, id) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec());
+                bucket.revoke(&mut call.update(), &id).map(|()| Vec::new()).or_else(faulted)
             }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),

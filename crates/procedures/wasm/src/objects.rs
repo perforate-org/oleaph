@@ -6,14 +6,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Chunk, ChunkName};
+use oleaph_crypto::Principal;
 use oleaph_objects::{
-    Body, BucketName, Catalog, Entry, Failed, Found, Listing, MOST_INLINE, MOST_LISTED, ObjectKey,
-    Put, Refused, Store, Upload, When,
+    Access, Body, BucketName, Catalog, Entry, Failed, Found, Holder, Listing, MOST_INLINE,
+    MOST_LISTED, Moment, ObjectKey, Put, Refused, Store, Upload, Voucher, VoucherId, Vouchers,
+    When,
 };
 use oleaph_storage::{AppName, Deadline};
 
 use crate::host::Refusal;
-use crate::host::oleaph::db::objects::{Fault, Object, Upload as Uploaded, When as Putting};
+use crate::host::oleaph::db::objects::{
+    Access as Letting, Fault, Holder as Holding, Object, Upload as Uploaded, Voucher as Vouching,
+    When as Putting,
+};
 use crate::mailbox::Mailbox;
 use crate::serve::{self, Naming, Within};
 
@@ -203,6 +208,39 @@ impl Objects {
             .collect())
     }
 
+    /// Records the voucher `asked` in `bucket` by `id`.
+    pub(crate) async fn vouch(
+        &self,
+        (bucket, id): (&str, &[u8]),
+        asked: Vouching,
+    ) -> Result<(), Fault> {
+        let (bucket, id) = (named(bucket)?, identified(id)?);
+        let holder = match asked.holder {
+            Holding::Bearer => Holder::Bearer,
+            Holding::Principal(bytes) => {
+                Holder::Principal(Principal::from_bytes(&bytes).ok_or(Fault::Unvouchable)?)
+            }
+        };
+        let access = match asked.access {
+            Letting::Read => Access::Read,
+            Letting::Write => Access::Write,
+        };
+        let until = Moment::from_millis(asked.until);
+        let voucher =
+            Voucher::new(asked.prefix, access, until, holder).map_err(|_| Fault::Unvouchable)?;
+        let recorded = Vouchers::of(&self.catalog)
+            .vouch(&bucket, id, &voucher)
+            .await;
+        recorded.map_err(|refused| self.fault(&refused))
+    }
+
+    /// Revokes the voucher `id` of `bucket`, if it holds one.
+    pub(crate) async fn revoke(&self, bucket: &str, id: &[u8]) -> Result<(), Fault> {
+        let (bucket, id) = (named(bucket)?, identified(id)?);
+        let revoked = Vouchers::of(&self.catalog).revoke(&bucket, id).await;
+        revoked.map_err(|refused| self.fault(&refused))
+    }
+
     /// The entry of the object at `key` in `bucket`.
     async fn entry(&self, bucket: &str, key: &str) -> Result<Entry, Fault> {
         let (bucket, key) = (named(bucket)?, keyed(key)?);
@@ -232,7 +270,7 @@ impl Objects {
             Refused::MetadataTooLarge => Fault::MetadataTooLarge,
             // What a call meets only when the catalog holds what it should
             // not: it reads no chunks, removes no bucket and uploads in no
-            // parts.
+            // parts, and redeems no voucher.
             Refused::Corrupt
             | Refused::BucketNotEmpty
             | Refused::Lost
@@ -241,6 +279,7 @@ impl Objects {
             | Refused::InvalidPart
             | Refused::InvalidPartOrder
             | Refused::EntityTooSmall
+            | Refused::Unvouched
             | _ => Fault::Corrupt,
         }
     }
@@ -249,6 +288,11 @@ impl Objects {
 /// The bucket named `name`.
 fn named(name: &str) -> Result<BucketName, Fault> {
     name.parse().map_err(|_| Fault::Misnamed)
+}
+
+/// The voucher id of `bytes`.
+fn identified(bytes: &[u8]) -> Result<VoucherId, Fault> {
+    VoucherId::from_bytes(bytes).ok_or(Fault::Unvouchable)
 }
 
 /// The object key `key`.

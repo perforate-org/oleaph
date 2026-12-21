@@ -3,6 +3,7 @@
 
 use crate::__bindings::oleaph::db::objects::{self as host, Fault as Told};
 use crate::call::{Query, Update};
+use crate::caller::Principal;
 
 /// A bucket of the namespace's objects, by name.
 ///
@@ -102,6 +103,76 @@ impl Bucket {
             .into_iter()
             .map(|(key, object)| (key, object.into()))
             .collect())
+    }
+
+    /// Records `voucher` by `id`, in place of any voucher by it: the
+    /// SHA-256 of `oleaph 2026-12 objects voucher`, a zero byte, and a
+    /// secret of 16 to 64 bytes that the voucher's holder made and keeps.
+    /// Whoever redeems the secret at the node's entry reaches the
+    /// objects the voucher names, though no one else reaches the bucket.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it, or `id` is not 32 bytes
+    /// ([`Fault::Unvouchable`]).
+    pub fn vouch(
+        &self,
+        _update: &mut Update<'_>,
+        id: &[u8],
+        voucher: &Voucher,
+    ) -> Result<(), Fault> {
+        Ok(host::vouch(&self.0, id, &voucher.0)?)
+    }
+
+    /// Revokes the voucher `id`, if the bucket holds one.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it, or `id` is not 32 bytes
+    /// ([`Fault::Unvouchable`]).
+    pub fn revoke(&self, _update: &mut Update<'_>, id: &[u8]) -> Result<(), Fault> {
+        Ok(host::revoke(&self.0, id)?)
+    }
+}
+
+/// What a voucher lets: the objects whose keys begin with a prefix, to
+/// read or to write, before a moment, for whoever knows its secret or
+/// only for a principal who signs the request too.
+#[derive(Debug, Clone)]
+pub struct Voucher(host::Voucher);
+
+impl Voucher {
+    /// A voucher to read the objects under `prefix` before `until`, in
+    /// milliseconds since the Unix epoch, for whoever knows its secret.
+    #[must_use]
+    pub fn reading(prefix: impl Into<String>, until: u64) -> Self {
+        Self::letting(prefix.into(), host::Access::Read, until)
+    }
+
+    /// A voucher to put, and read, the objects under `prefix` before
+    /// `until`, for whoever knows its secret.
+    #[must_use]
+    pub fn writing(prefix: impl Into<String>, until: u64) -> Self {
+        Self::letting(prefix.into(), host::Access::Write, until)
+    }
+
+    /// The voucher that lets `access` with the objects under `prefix`
+    /// before `until`.
+    const fn letting(prefix: String, access: host::Access, until: u64) -> Self {
+        Self(host::Voucher {
+            prefix,
+            access,
+            until,
+            holder: host::Holder::Bearer,
+        })
+    }
+
+    /// The same voucher, only for `principal`, who signs the request that
+    /// redeems it.
+    #[must_use]
+    pub fn held_by(mut self, principal: &Principal) -> Self {
+        self.0.holder = host::Holder::Principal(principal.as_bytes().to_vec());
+        self
     }
 }
 
@@ -226,6 +297,10 @@ pub enum Fault {
     /// The catalog holds what does not decode.
     #[error("the catalog holds what does not decode")]
     Corrupt,
+    /// A voucher's id is not 32 bytes, its prefix is longer than a key,
+    /// or its principal is longer than 29 bytes.
+    #[error("no voucher may be so")]
+    Unvouchable,
 }
 
 impl From<Told> for Fault {
@@ -242,6 +317,7 @@ impl From<Told> for Fault {
             Told::TooLarge => Self::TooLarge,
             Told::MetadataTooLarge => Self::MetadataTooLarge,
             Told::Corrupt => Self::Corrupt,
+            Told::Unvouchable => Self::Unvouchable,
         }
     }
 }
@@ -254,7 +330,8 @@ impl From<Fault> for crate::Failed {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fault, Object, Told, Upload, host};
+    use super::{Fault, Object, Told, Upload, Voucher, host};
+    use crate::caller::Principal;
 
     #[test]
     fn an_object_tells_what_the_host_said_of_it() {
@@ -286,6 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn a_voucher_carries_its_prefix_access_moment_and_holder() {
+        let Voucher(read) = Voucher::reading("a/", 9);
+        assert_eq!(read.prefix, "a/");
+        assert!(matches!(read.access, host::Access::Read));
+        assert_eq!(read.until, 9);
+        assert!(matches!(read.holder, host::Holder::Bearer));
+        let principal = Principal::of(vec![1, 2]);
+        let Voucher(write) = Voucher::writing("", 3).held_by(&principal);
+        assert!(matches!(write.access, host::Access::Write));
+        assert!(matches!(write.holder, host::Holder::Principal(ref bytes) if bytes == &[1, 2]));
+    }
+
+    #[test]
     fn each_fault_the_host_tells_is_its_own() {
         let told = [
             (Told::Undeclared, Fault::Undeclared),
@@ -299,6 +389,7 @@ mod tests {
             (Told::TooLarge, Fault::TooLarge),
             (Told::MetadataTooLarge, Fault::MetadataTooLarge),
             (Told::Corrupt, Fault::Corrupt),
+            (Told::Unvouchable, Fault::Unvouchable),
         ];
         for (host, fault) in told {
             assert_eq!(Fault::from(host), fault);

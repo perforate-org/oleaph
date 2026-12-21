@@ -1,8 +1,10 @@
 //! A procedure reaches the catalog of objects as its namespace grants,
 //! and a bucket its app makes is its own.
 
+use oleaph_crypto::Principal;
+use oleaph_objects::Secret;
 use oleaph_storage::{
-    Abort, Access, AppName, Call, Command, Grants, Install, KvState, Outcome, Version,
+    Abort, Access, AppName, Call, Caller, Command, Grants, Install, KvState, Outcome, Version,
 };
 
 use super::{GUEST, apply, call, called, interpreting};
@@ -187,4 +189,29 @@ fn the_objects_of_an_apps_bucket_count_against_what_it_stores() {
         of(&notes, "detach", &[b"attached", b"a.txt"]),
     );
     assert_eq!(stored(&state), 0);
+}
+
+#[test]
+fn an_app_vouches_for_its_objects_by_the_id_of_a_secret_it_never_sees() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "write:objects/");
+    let _made = apply(&mut state, 3, of(&notes, "bucket", &[b"attached"]));
+    let secret = Secret::from_bytes(&[7; 16]).unwrap();
+    let id = secret.id();
+    let key = format!("objects/attached/g/{id}");
+    let held = |kept: &KvState| kept.get(key.as_bytes()).unwrap().is_some();
+    let signer = Principal::from_bytes(b"signer").unwrap();
+    let vouch =
+        of(&notes, "vouch", &[b"attached", id.as_bytes(), b"a/"]).by(Caller::Principal(signer));
+    assert_eq!(apply(&mut state, 4, vouch), called(4, b""));
+    assert!(held(&state), "recorded by its id");
+    let short = of(&notes, "vouch", &[b"attached", &[7; 31], b""]);
+    assert_eq!(
+        apply(&mut state, 5, short),
+        called(5, b"fault: Unvouchable")
+    );
+    let revoke = of(&notes, "revoke", &[b"attached", id.as_bytes()]);
+    assert_eq!(apply(&mut state, 6, revoke), called(6, b""));
+    assert!(!held(&state), "revoked");
 }

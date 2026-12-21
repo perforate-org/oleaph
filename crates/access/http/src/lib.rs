@@ -26,9 +26,12 @@
 //!
 //! Its handler is asked for `/<rest>?<query>`, with the request's method,
 //! headers and body, and its response is the answer: its status, its
-//! headers but those of the connection, and its body. `GET` and `HEAD`
-//! are queries; `POST`, `PUT`, `PATCH` and `DELETE` are updates; another
-//! method answers `405`. A handler that traps, or gives no whole
+//! headers but those of the connection, and its body. The header
+//! [`MOUNTED`], `x-forwarded-prefix: /<namespace>/<app>`, tells it where
+//! it is mounted, so that a page it serves can link there; the node sets
+//! it in place of any the client sent. `GET` and `HEAD` are queries;
+//! `POST`, `PUT`, `PATCH` and `DELETE` are updates; another method
+//! answers `405`. A handler that traps, or gives no whole
 //! response, answers `500` and says why.
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
@@ -55,6 +58,27 @@
 //! It answers `200 OK` with `{"answer": "passages", "passages": […]}`, the
 //! hits of a search for the question as above; `answer` says how it was
 //! answered.
+//!
+//! A request under a namespace's `_objects` fetches an object of one of
+//! its buckets (Oleaph Storage) by a voucher the bucket's app issued
+//! (`oleaph_objects::Vouchers`):
+//!
+//! ```text
+//! GET  /<namespace>/_objects/<bucket>/<key>?voucher=<secret>
+//! HEAD /<namespace>/_objects/<bucket>/<key>
+//! PUT  /<namespace>/_objects/<bucket>/<key>
+//! ```
+//!
+//! The voucher's secret, in unpadded base64url, is the `voucher` field of
+//! the query, as a link shares it, or an `oleaph-voucher` cookie, as an
+//! app hands one to its pages. A voucher issued to a principal lets only
+//! a request that principal signs (the headers below). `GET` answers the
+//! body, or one range of it (`Range: bytes=…`, `206`), `304` when
+//! `If-None-Match` names its tag; `HEAD` what describes it; `PUT` puts the
+//! request's body, of its `Content-Type`. The answer carries the object's
+//! type and `ETag`, and keeps a browser from sniffing another type or
+//! running what it holds as a page of the origin (`nosniff`, a sandbox).
+//! No voucher answers `401`, one that does not let the request `403`.
 //!
 //! Each `key` and `arg` may repeat, and is percent-decoded into bytes
 //! (`+` stays `+`). A body that is not empty is the last argument. `GET`
@@ -108,6 +132,7 @@
 
 mod answer;
 mod asked;
+mod fetched;
 mod outcall;
 mod signed;
 
@@ -129,7 +154,9 @@ use oleaph_storage::{AppName, Call, Face, Interpreted};
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
+pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
+use crate::fetched::Fetch;
 use crate::signed::Signing;
 
 pub use outcall::{Sender, Unmade, is_public};
@@ -159,6 +186,16 @@ pub trait Apps: Send + Sync + 'static {
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
+
+    /// The keys of a namespace, as the catalog of its objects lies in
+    /// them.
+    type Objects<'apps>: oleaph_objects::Store
+    where
+        Self: 'apps;
+
+    /// The keys of `namespace`, which a request for an object reaches by
+    /// a voucher.
+    fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_>;
 
     /// The namespace called `name`, if there is one.
     fn namespace(&self, name: &str) -> impl Future<Output = Option<NamespaceId>> + Send;
@@ -233,6 +270,16 @@ async fn answer<A: Apps>(
         Ok(signing) => signing,
         Err(forged) => return Ok(Answer::forged(forged).into_response()),
     };
+    if let Some(fetch) = Fetch::of(&parts.method, &parts.uri, &parts.headers) {
+        let answer = match fetch {
+            Ok(fetch) => {
+                let signer = signing.as_ref().map(Signing::sender);
+                fetch.answer(apps, signer, body).await
+            }
+            Err(unfetched) => fetched::unfetched(unfetched),
+        };
+        return Ok(answer.into_response());
+    }
     let visit = Visit::of(&parts.uri);
     let handled = match &visit {
         Some(visit) => visit.handled(apps).await,

@@ -30,6 +30,9 @@ enum Body {
     Why(String),
     /// What an app's HTTP handler responded: its headers, and its body.
     Visited(Vec<Header>, Vec<u8>),
+    /// An object, or what describes it: the headers the server chose, and
+    /// the bytes.
+    Object(Vec<Header>, Vec<u8>),
 }
 
 /// The headers of a handler's response that the server leaves out: those
@@ -149,6 +152,15 @@ impl Answer {
         )
     }
 
+    /// The answer to a request for an object that carries `headers` and
+    /// `body`.
+    pub(crate) const fn object(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            body: Body::Object(headers, body),
+        }
+    }
+
     /// The answer to a request that names no namespace there is, `name`.
     pub(crate) fn unnamed(name: &str) -> Self {
         Self::why(
@@ -164,6 +176,7 @@ impl Answer {
             Body::Found(found) => ("application/json", found.to_string().into_bytes()),
             Body::Why(why) => ("text/plain; charset=utf-8", why.into_bytes()),
             Body::Visited(headers, body) => return responded(self.status, headers, body),
+            Body::Object(headers, body) => return headed(self.status, headers, body),
         };
         let mut response = Response::new(Full::new(Bytes::from(body)));
         *response.status_mut() = self.status;
@@ -180,7 +193,8 @@ impl Answer {
         }
     }
 
-    const fn why(status: StatusCode, why: String) -> Self {
+    /// The answer of `status` that says `why` there is no other.
+    pub(crate) const fn why(status: StatusCode, why: String) -> Self {
         Self {
             status,
             body: Body::Why(why),
@@ -200,6 +214,22 @@ fn responded(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Respons
             HeaderValue::from_bytes(&value),
         ) && !HOP_BY_HOP.contains(&name.as_str())
         {
+            let _appended = response.headers_mut().append(name, value);
+        }
+    }
+    response
+}
+
+/// The response of `status` with `headers`, which the server chose, and
+/// `body`.
+fn headed(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(&value),
+        ) {
             let _appended = response.headers_mut().append(name, value);
         }
     }
