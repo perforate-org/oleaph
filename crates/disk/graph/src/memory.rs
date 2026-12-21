@@ -242,7 +242,11 @@ mod tests {
         graph.add_edge(a, b, EdgeLabel::new(0)).unwrap();
         let copy = graph.clone();
         graph.add_edge(b, a, EdgeLabel::new(0)).unwrap();
-        assert_eq!((graph.edge_count(), copy.edge_count()), (2, 1), "the copy is apart");
+        assert_eq!(
+            (graph.edge_count(), copy.edge_count()),
+            (2, 1),
+            "the copy is apart"
+        );
         let memory = graph.into_memory();
         let reopened = Graph::open_checked(memory).unwrap();
         assert_eq!(reopened.edge_count(), 2);
