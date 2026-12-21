@@ -74,6 +74,11 @@ fn partitions_come_back_from_their_chunks() {
         "{} chunks of at most {CHUNK_PAGES} pages, {pages} pages",
         chunks.len()
     );
+    assert_eq!(
+        partitions.chunk_count(),
+        u64::try_from(chunks.len()).unwrap(),
+        "counted as cut"
+    );
     // The second chunk of partition 3, said to be of partition 9.
     let [first, second, ..] = chunks.as_slice() else {
         panic!("partition 3 takes several chunks")
