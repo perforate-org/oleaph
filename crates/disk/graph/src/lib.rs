@@ -36,6 +36,7 @@ mod change;
 mod id;
 mod memory;
 mod partitions;
+mod stored;
 
 pub use answer::{Answer, Failure, Refusal};
 pub use change::{Change, Ends, TooManyLabels};
@@ -43,3 +44,4 @@ pub use id::{GlobalVertexId, Vgp};
 pub use memory::{PAGE, SharedMemory};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use stored::{REGION_PAGES, Stored, StoredError};
