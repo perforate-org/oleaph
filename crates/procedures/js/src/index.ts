@@ -15,5 +15,6 @@ export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
 export type { Message, Method, Request, Timer } from "./outcalls.ts";
 export { procedures, type Procedure } from "./procedures.ts";
+export { every, Every, type Due, type Job } from "./every.ts";
 export * as db from "./db.ts";
 export { Refused, shared, type Caller, type Refusal } from "./db.ts";

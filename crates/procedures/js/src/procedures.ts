@@ -21,6 +21,28 @@ export type Exports = {
 
 const utf8 = new TextEncoder();
 
+/** What answers a call before the table: its reply, or `undefined` if not its. */
+type Answering = (name: string, args: readonly Uint8Array[]) => string | undefined;
+
+/** What answers calls the SDK makes itself, such as a job's timers. */
+const answerers: Answering[] = [];
+
+/** Answers the calls `answerer` says are its, before any table does. */
+export function answering(answerer: Answering): void {
+  answerers.push(answerer);
+}
+
+/** The reply of the SDK's own procedure `name`, if it is one. */
+function answered(name: string, args: Uint8Array[]): string | undefined {
+  for (const answerer of answerers) {
+    const said = answerer(name, args);
+    if (said !== undefined) {
+      return said;
+    }
+  }
+  return undefined;
+}
+
 /** Why a call failed, as its caller gets it. */
 function failure(error: unknown): Uint8Array {
   return utf8.encode(error instanceof Error ? error.message : String(error));
@@ -36,6 +58,10 @@ export function procedures(table: Record<string, Procedure>, cards: Card[] = [])
     call(name, prefixes, args) {
       const procedure = Object.hasOwn(table, name) ? table[name] : undefined;
       try {
+        const own = answered(name, args);
+        if (own !== undefined) {
+          return utf8.encode(own);
+        }
         if (procedure === undefined) {
           throw new Failed("no such procedure");
         }
