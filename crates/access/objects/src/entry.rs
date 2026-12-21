@@ -51,6 +51,12 @@ impl Moment {
         Self(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
     }
 
+    /// The moment `millis` milliseconds after the Unix epoch.
+    #[must_use]
+    pub const fn from_millis(millis: u64) -> Self {
+        Self(millis)
+    }
+
     /// The milliseconds since the Unix epoch.
     #[must_use]
     pub const fn millis(self) -> u64 {

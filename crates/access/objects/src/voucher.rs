@@ -1,0 +1,285 @@
+//! Vouchers: what lets someone outside the namespace reach objects of an
+//! app's bucket, which is closed to everyone but the app.
+//!
+//! Whoever is to hold a voucher makes its secret ([`Secret`]) and hands
+//! the app only its hash ([`VoucherId`]), which the app records in its
+//! bucket with what the voucher lets ([`Voucher`]): the keys it reaches,
+//! by a prefix, to read or to write, until when, and for whom. The secret
+//! never passes through the namespace's history, so no replica, and no one
+//! who reads the history, can redeem it.
+//!
+//! A voucher issued to a principal ([`Holder::Principal`]) is redeemed
+//! only with a request that principal signs, so a secret that leaks
+//! (from a cookie, a log or a cache) is worth nothing alone. A voucher
+//! issued to the bearer is one that a link shares.
+
+use std::fmt;
+use std::str::FromStr;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::Principal;
+
+use crate::entry::Moment;
+use crate::name::{MOST_KEY, ObjectKey};
+
+/// The fewest bytes a secret holds.
+pub const LEAST_SECRET: usize = 16;
+
+/// The most bytes a secret holds.
+const MOST_SECRET: usize = 64;
+
+/// What a secret's hash is derived under, so that it names nothing else.
+const CONTEXT: &str = "oleaph 2026-12 objects voucher";
+
+/// The byte a voucher's encoding starts with: the version of its format.
+const FORMAT: u8 = 1;
+
+/// The tag of [`Access::Read`].
+const READ: u8 = 0;
+/// The tag of [`Access::Write`].
+const WRITE: u8 = 1;
+
+/// The tag of [`Holder::Bearer`].
+const BEARER: u8 = 0;
+/// The tag of [`Holder::Principal`], its bytes after it.
+const PRINCIPAL: u8 = 1;
+
+/// The secret of a voucher, which only its holder knows: 16 to 64 bytes,
+/// in text as unpadded URL-safe base64.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    /// The secret of `bytes`, if they are 16 to 64.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        (LEAST_SECRET..=MOST_SECRET)
+            .contains(&bytes.len())
+            .then(|| Self(bytes.to_vec()))
+    }
+
+    /// The id it is recorded by.
+    #[must_use]
+    pub fn id(&self) -> VoucherId {
+        VoucherId(blake3::derive_key(CONTEXT, &self.0))
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// Why text is not a [`Secret`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("a voucher's secret is 16 to 64 bytes in unpadded URL-safe base64")]
+pub struct NotASecret;
+
+impl FromStr for Secret {
+    type Err = NotASecret;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bytes = URL_SAFE_NO_PAD.decode(text).map_err(|_| NotASecret)?;
+        Self::from_bytes(&bytes).ok_or(NotASecret)
+    }
+}
+
+/// What a voucher is recorded by: the hash of its secret, 32 bytes, in
+/// text as 64 lowercase hex digits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VoucherId([u8; 32]);
+
+impl VoucherId {
+    /// The id of `bytes`, if they are 32.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        bytes.try_into().ok().map(Self)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for VoucherId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for VoucherId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "VoucherId({self})")
+    }
+}
+
+/// What a voucher lets its holder do with the objects it reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Access {
+    /// Read them.
+    Read,
+    /// Put them, and read them.
+    Write,
+}
+
+impl Access {
+    /// Whether a voucher that lets this lets `asked` too.
+    const fn lets(self, asked: Self) -> bool {
+        matches!((self, asked), (Self::Write, _) | (Self::Read, Self::Read))
+    }
+}
+
+/// Who may redeem a voucher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Holder {
+    /// Whoever knows its secret, as a link shares it.
+    Bearer,
+    /// Only the principal who signs the request that redeems it, and
+    /// knows its secret.
+    Principal(Principal),
+}
+
+/// What a voucher lets, in a bucket: the objects whose keys start with a
+/// prefix, to read or to write, until a moment, for a holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Voucher {
+    prefix: String,
+    access: Access,
+    until: Moment,
+    holder: Holder,
+}
+
+/// Why a [`Voucher`] cannot be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("a voucher's prefix is at most as long as a key")]
+pub struct PrefixTooLong;
+
+impl Voucher {
+    /// A voucher that lets `holder` reach, as `access` says, the objects
+    /// whose keys start with `prefix`, every one for an empty prefix,
+    /// before `until`.
+    ///
+    /// # Errors
+    ///
+    /// [`PrefixTooLong`] for a prefix longer than [`MOST_KEY`].
+    pub fn new(
+        prefix: impl Into<String>,
+        access: Access,
+        until: Moment,
+        holder: Holder,
+    ) -> Result<Self, PrefixTooLong> {
+        let prefix = prefix.into();
+        if prefix.len() > MOST_KEY {
+            return Err(PrefixTooLong);
+        }
+        Ok(Self {
+            prefix,
+            access,
+            until,
+            holder,
+        })
+    }
+
+    /// The prefix of the keys it reaches.
+    #[must_use]
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// What it lets.
+    #[must_use]
+    pub const fn access(&self) -> Access {
+        self.access
+    }
+
+    /// The moment it no longer lets anything.
+    #[must_use]
+    pub const fn until(&self) -> Moment {
+        self.until
+    }
+
+    /// Who may redeem it.
+    #[must_use]
+    pub const fn holder(&self) -> Holder {
+        self.holder
+    }
+
+    /// Whether it lets `signer` (whoever signed the request, if anyone
+    /// did) do `asked` with `key` at `now`.
+    pub(crate) fn lets(
+        &self,
+        key: &ObjectKey,
+        asked: Access,
+        signer: Option<&Principal>,
+        now: Moment,
+    ) -> bool {
+        let held = match &self.holder {
+            Holder::Bearer => true,
+            Holder::Principal(principal) => signer == Some(principal),
+        };
+        held && now < self.until
+            && self.access.lets(asked)
+            && key.as_str().starts_with(self.prefix.as_str())
+    }
+
+    /// Its bytes in the catalog, after the moment `made` the bucket was
+    /// made, so that it lets nothing in a bucket made again by the name.
+    pub(crate) fn encode(&self, made: Moment) -> Vec<u8> {
+        let mut out = vec![FORMAT];
+        out.extend_from_slice(&made.millis().to_le_bytes());
+        out.extend_from_slice(&self.until.millis().to_le_bytes());
+        out.push(match self.access {
+            Access::Read => READ,
+            Access::Write => WRITE,
+        });
+        match &self.holder {
+            Holder::Bearer => out.push(BEARER),
+            Holder::Principal(principal) => {
+                out.push(PRINCIPAL);
+                // A principal is at most 29 bytes, so it always fits.
+                let _fits = put_bytes(&mut out, principal.as_bytes());
+            }
+        }
+        // A prefix is at most a key long, so it always fits.
+        let _fits = put_bytes(&mut out, self.prefix.as_bytes());
+        out
+    }
+
+    /// The voucher [`Voucher::encode`] wrote as `bytes`, and the moment
+    /// its bucket was made.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<(Moment, Self), DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let format = reader.read::<u8>()?;
+        if format != FORMAT {
+            return Err(DecodeError::Version(format));
+        }
+        let made = Moment::from_millis(reader.read::<u64>()?);
+        let until = Moment::from_millis(reader.read::<u64>()?);
+        let access = match reader.read::<u8>()? {
+            READ => Access::Read,
+            WRITE => Access::Write,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let holder = match reader.read::<u8>()? {
+            BEARER => Holder::Bearer,
+            PRINCIPAL => Holder::Principal(
+                Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?,
+            ),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let prefix =
+            String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?;
+        reader.finish()?;
+        let voucher = Self::new(prefix, access, until, holder).map_err(|_| DecodeError::Invalid)?;
+        Ok((made, voucher))
+    }
+}

@@ -13,6 +13,7 @@ use crate::entry::{
 };
 use crate::name::{BucketName, ObjectKey};
 use crate::upload::{Parts, UploadId};
+use crate::voucher::VoucherId;
 
 /// Where the keys of the buckets start, after [`OBJECTS`]: `_` starts
 /// no bucket's name.
@@ -24,6 +25,9 @@ const KEYS: &[u8] = ENTRIES;
 
 /// Where the keys of a bucket's uploads in parts start, after its name.
 const UPLOADS: &[u8] = b"/u/";
+
+/// Where the keys of a bucket's vouchers start, after its name.
+const VOUCHERS: &[u8] = b"/g/";
 
 /// The most buckets a namespace lists.
 const MOST_BUCKETS: usize = 10_000;
@@ -165,6 +169,11 @@ pub enum Refused {
     /// An app made the bucket, and it is closed to everyone else.
     #[error("the bucket is another's")]
     Owned,
+    /// No voucher lets what was asked: the bucket holds none for the
+    /// secret, or it lets another key, another access or another holder,
+    /// or it expired.
+    #[error("no voucher lets it")]
+    Unvouched,
     /// The store failed.
     #[error(transparent)]
     Store(#[from] Failed),
@@ -322,6 +331,9 @@ impl Listed {
 /// |-----|-------|
 /// | `objects/_/<bucket>` | the bucket ([`Bucket`]) |
 /// | `objects/<bucket>/k/<key>` | the object ([`Entry`]) |
+///
+/// Uploads in parts ([`crate::Uploads`]) and vouchers
+/// ([`crate::Vouchers`]) lie beside a bucket's objects.
 #[derive(Debug, Clone)]
 pub struct Catalog<S> {
     store: S,
@@ -395,9 +407,7 @@ impl<S: Store> Catalog<S> {
     /// that the catalog does not act for, [`Refused::Corrupt`], or the
     /// store failed.
     pub async fn bucket(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
-        let held = self.store.get(&bucket_key(bucket)).await?;
-        let held = held.ok_or(Refused::NoSuchBucket)?;
-        let record = Bucket::decode(&held).map_err(|_| Refused::Corrupt)?;
+        let record = self.recorded(bucket).await?;
         match record.owner() {
             Some(owner) if Some(owner) != self.store.app() => Err(Refused::Owned),
             Some(_) | None => Ok(record),
@@ -758,6 +768,13 @@ impl<S: Store> Catalog<S> {
         }
     }
 
+    /// The record of `bucket`, whoever owns it.
+    pub(crate) async fn recorded(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
+        let held = self.store.get(&bucket_key(bucket)).await?;
+        let held = held.ok_or(Refused::NoSuchBucket)?;
+        Bucket::decode(&held).map_err(|_| Refused::Corrupt)
+    }
+
     /// Whether `bucket` exists, open to the catalog.
     pub(crate) async fn exists(&self, bucket: &BucketName) -> Result<(), Refused> {
         self.bucket(bucket).await.map(drop)
@@ -811,6 +828,11 @@ impl Filling {
     }
 
     /// The bucket and key of the object it is a body of.
+    pub(crate) const fn object(&self) -> (&BucketName, &ObjectKey) {
+        (&self.at.0, &self.at.1)
+    }
+
+    /// The bucket and key of the object it is a body of.
     pub(crate) fn into_at(self) -> (BucketName, ObjectKey) {
         self.at
     }
@@ -843,6 +865,17 @@ pub(crate) fn upload_key(bucket: &BucketName, id: UploadId) -> Vec<u8> {
 pub(crate) fn part_key(bucket: &BucketName, id: UploadId, number: NonZeroU16) -> Vec<u8> {
     let at = upload_key(bucket, id);
     [at.as_slice(), format!("/{:04x}", number.get()).as_bytes()].concat()
+}
+
+/// The key of the voucher `id` of `bucket`.
+pub(crate) fn voucher_key(bucket: &BucketName, id: VoucherId) -> Vec<u8> {
+    [
+        OBJECTS,
+        bucket.as_bytes(),
+        VOUCHERS,
+        id.to_string().as_bytes(),
+    ]
+    .concat()
 }
 
 /// The first key after `key`.

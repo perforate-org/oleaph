@@ -2565,6 +2565,7 @@ dependencies = [
  "md-5",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-crypto",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",

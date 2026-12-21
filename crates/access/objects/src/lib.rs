@@ -31,6 +31,8 @@ mod multipart;
 mod name;
 pub mod s3;
 mod upload;
+mod voucher;
+mod vouching;
 
 pub use catalog::{
     Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
@@ -43,6 +45,10 @@ pub use marking::{GRACE, Marking, Marks};
 pub use multipart::Uploads;
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
+pub use voucher::{
+    Access, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
+};
+pub use vouching::{Vouched, Vouchers};
 
 #[cfg(test)]
 mod tests;
