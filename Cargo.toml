@@ -18,6 +18,8 @@ members = [
     "crates/storage",
     "specs/itf",
 ]
+# The JS SDK of Oleaph Apps is an npm package, not a crate.
+exclude = ["crates/procedures/js"]
 
 [workspace.package]
 version = "0.0.1"

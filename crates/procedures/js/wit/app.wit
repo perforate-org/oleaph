@@ -1,0 +1,8 @@
+package oleaph:app@0.1.0;
+
+/// An Oleaph app written in JS: the procedures of `oleaph:db`, and an
+/// HTTP handler that takes every request to the app's mount.
+world app {
+  include oleaph:db/procedures@0.1.0;
+  export wasi:http/incoming-handler@0.2.6;
+}

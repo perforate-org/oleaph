@@ -275,3 +275,13 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
         )
     );
 }
+
+#[test]
+fn a_handler_may_not_send_http_itself() {
+    let mut state = installed();
+    assert_eq!(
+        get(&mut state, 2, "/fetch").0,
+        502,
+        "denied at once, on every replica alike"
+    );
+}

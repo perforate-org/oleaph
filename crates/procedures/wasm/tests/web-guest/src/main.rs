@@ -139,5 +139,17 @@ fn main() -> Router {
         .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route("/echo", axum::routing::post(|body: String| async move { body }))
+        .route(
+            "/fetch",
+            get(|| async {
+                let request = wstd::http::Request::get("https://example.com/")
+                    .body(wstd::http::Body::empty())
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                match wstd::http::Client::new().send(request).await {
+                    Ok(_) => Ok("sent"),
+                    Err(_) => Err(StatusCode::BAD_GATEWAY),
+                }
+            }),
+        )
         .route("/later", axum::routing::post(|at: String| async move { later(&at) }))
 }

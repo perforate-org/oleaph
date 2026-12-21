@@ -1,0 +1,38 @@
+{
+  "name": "@oleaph/app",
+  "version": "0.0.0",
+  "description": "Oleaph Apps in JavaScript: an app's HTTP handler (Hono) and procedures, as a Wasm component",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./hono": "./src/hono.ts"
+  },
+  "bin": {
+    "oleaph-js": "./bin/oleaph-js.js"
+  },
+  "files": [
+    "src",
+    "bin",
+    "wit"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "hono": "^5"
+  },
+  "dependencies": {
+    "@bytecodealliance/componentize-js": "0.25.1",
+    "@bytecodealliance/jco": "1.44.0",
+    "@bytecodealliance/jco-std": "0.12.3",
+    "rolldown": "1.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "hono": "^5",
+    "typescript": "^7"
+  }
+}

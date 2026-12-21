@@ -27,7 +27,7 @@ use oleaph_storage::{Call, Calling, Digest, Header, Incoming, Response};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
-use wasmtime::{Engine, ResourceLimiter, Store};
+use wasmtime::{Engine, ResourceLimiter, Store, StoreContextMut};
 use wasmtime_wasi::clocks::{
     HostMonotonicClock, HostWallClock, WasiClocksCtxView, WasiClocksView as _,
 };
@@ -37,6 +37,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use wasmtime_wasi_http::p2::bindings::http::types::{ErrorCode, Scheme};
 use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
+use wasmtime_wasi_http::p2::types::{HostFutureIncomingResponse, HostOutgoingRequest};
 use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
@@ -104,6 +105,7 @@ fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
     monotonic_clock::add_to_linker::<Visitor, Still>(linker, |visitor| Halted(visitor.clocks()))?;
+    linker.instance(OUTGOING)?.func_wrap("handle", denied)?;
     let _defined = linker.allow_shadowing(false);
     Ok(())
 }
@@ -151,6 +153,27 @@ impl monotonic_clock::Host for Halted<'_> {
         }
         monotonic_clock::Host::subscribe_duration(&mut self.0, 0)
     }
+}
+
+/// The interface whose `handle` sends a handler's HTTP requests.
+const OUTGOING: &str = "wasi:http/outgoing-handler@0.2.12";
+
+/// Denies a handler's HTTP request at once, as every replica does:
+/// `wasi:http`'s own `handle` sends it on a runtime of its own, and the
+/// handler would see the denial sooner or later, as that runtime ran.
+fn denied(
+    mut store: StoreContextMut<'_, Visitor>,
+    (request, options): (
+        Resource<HostOutgoingRequest>,
+        Option<Resource<RequestOptions>>,
+    ),
+) -> wasmtime::Result<(Result<Resource<HostFutureIncomingResponse>, ErrorCode>,)> {
+    let table = &mut store.data_mut().table;
+    let _request = table.delete(request)?;
+    if let Some(options) = options {
+        let _options = table.delete(options)?;
+    }
+    Ok((Err(ErrorCode::HttpRequestDenied),))
 }
 
 /// Why a handler stopped: it waited on the clock, which stands still.
