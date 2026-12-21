@@ -515,9 +515,10 @@ impl Reach {
     /// Notes that `peer` says it holds each author's blocks as far as
     /// `held` has it, and returns what `core`'s member sends it: the
     /// blocks beyond that the member held when `peer` last said so, the
-    /// earliest first, a burst at most: its own share of them,
-    /// a burst after a burst for each member before it, unless `peer` holds no more than when it was
-    /// last sent some, when it is sent the earliest.
+    /// earliest first, a burst at most: its own share of them, a burst
+    /// after a burst for each member before it, unless `peer` lacks no
+    /// more than those or holds no more than when it was last sent some,
+    /// when it is sent the earliest.
     ///
     /// A block that came since then does not go: its author shows it,
     /// and it may be on its way, or have come after `peer` said so. One
@@ -527,24 +528,29 @@ impl Reach {
         let mine = core.holds();
         let lowest = mine.keys().copied().map(from).min()?;
         let aged = self.aged.insert(peer, mine).unwrap_or_default();
-        // One that holds no more than when it was last sent a burst may
-        // lack a share whose sender is down: every member sends it the
-        // earliest then.
-        let skip = if self.sent.get(&peer) == Some(held) {
-            0
-        } else {
-            share(core, peer)
-        };
         // What it says stands for what its blocks showed: after a
         // loss of power it holds less than it sent.
         let _before = self.peers.insert(peer, held.clone());
-        let blocks: Vec<Block> = core
+        let lacking: Vec<&Block> = core
             .since(lowest)
             .filter(|block| block.header().round().gt(&from(block.header().author())))
             .filter(|block| {
                 let reached = aged.get(&block.header().author());
                 reached.is_some_and(|reached| block.header().round().le(reached))
             })
+            .collect();
+        // One that holds no more than when it was last sent a burst may
+        // lack a share whose sender is down, and one that lacks no more
+        // than the shares before this member's is sent nothing by it:
+        // either is sent the earliest.
+        let share = share(core, peer);
+        let skip = if self.sent.get(&peer) == Some(held) || lacking.len() <= share {
+            0
+        } else {
+            share
+        };
+        let blocks: Vec<Block> = lacking
+            .into_iter()
             .skip(skip)
             .take(BURST)
             .cloned()
@@ -594,19 +600,7 @@ impl Reach {
                 let _none = news.insert((header.round(), header.author(), next), block);
             }
         }
-        // More than a burst: the others send the shares after its own.
-        let skip = if news.len() > BURST {
-            share(core, peer)
-        } else {
-            0
-        };
-        let blocks: Vec<Block> = news
-            .values()
-            .skip(skip)
-            .take(BURST)
-            .copied()
-            .cloned()
-            .collect();
+        let blocks: Vec<Block> = news.values().take(BURST).copied().cloned().collect();
         let sent = self.shown.entry(peer).or_default();
         for block in &blocks {
             raise(sent, block.header().author(), block.header().round());
@@ -657,8 +651,6 @@ impl Reach {
     }
 }
 
-/// Notes in `held` that `author`'s blocks are held up to `round`, if
-/// they were not held further.
 /// How many of the blocks `peer` lacks `core`'s member passes over
 /// before the burst it sends: a burst for each member before it, of the
 /// committee but `peer`. A member far behind is sent as many bursts at
@@ -673,6 +665,8 @@ fn share(core: &Core, peer: NodeId) -> usize {
     before.saturating_mul(BURST)
 }
 
+/// Notes in `held` that `author`'s blocks are held up to `round`, if
+/// they were not held further.
 fn raise(held: &mut Held, author: NodeId, round: Round) {
     let reached = held.entry(author).or_insert(round);
     *reached = round.max(*reached);

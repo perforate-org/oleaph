@@ -608,20 +608,17 @@ fn members_send_one_far_behind_a_burst_each_and_the_earliest_once_it_holds_no_mo
     // second sends the earliest too.
     let again = second.told(&table.cores[1], node(3), &nothing).unwrap();
     assert_eq!(rounds(&again).first(), Some(&1));
-    // A new block shows it a burst of each member's share too.
-    let shown = |core: &Core| {
-        let own = core.made(core.node(), core.round()).next().unwrap();
-        Reach::default()
-            .show(core, node(3), own.header().id())
-            .unwrap()
-    };
-    let first_shown = shown(&table.cores[0]);
-    let second_shown = shown(&table.cores[1]);
-    assert_eq!(rounds(&first_shown).first(), Some(&1));
-    assert!(
-        rounds(&second_shown).first() >= rounds(&first_shown).last(),
-        "{second_shown:?}"
-    );
+}
+
+#[test]
+fn one_that_lacks_no_more_than_the_shares_before_is_sent_the_earliest() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 4);
+    let nothing = table.cores[3].holds();
+    let mut second = Reach::default();
+    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
+    let sent = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&sent).first(), Some(&1));
 }
 
 #[test]
