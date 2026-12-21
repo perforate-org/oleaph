@@ -273,13 +273,17 @@ async fn a_client_that_closes_tells_the_handler() {
     let (_, stream) = opened(&apps, "").await;
     let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
     assert_eq!(text(&mut socket).await, "welcome");
-    socket.close(None).await.unwrap();
+    let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+        code: CloseCode::Away,
+        reason: "away".into(),
+    };
+    socket.close(Some(frame)).await.unwrap();
     while socket.next().await.is_some() {}
     let last = apps.calls.lock().unwrap().last().unwrap().1.clone();
     let (_, _, _, body) = Incoming::try_from(last.args().concat().as_slice())
         .unwrap()
         .into_parts();
-    assert_eq!(body, b"CLOSE\r\n");
+    assert_eq!(body, b"CLOSE 6\r\n\x03\xe9away\r\n", "its code and reason");
 }
 
 /// A connection to `chat` at `addr` that speaks GRIP, once welcomed.
