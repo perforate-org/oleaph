@@ -7,7 +7,7 @@
 )]
 
 use oleaph_graph::{Applied, Change, Partitions, Vgp};
-use oleaph_storage::{Medium as _, Paged, PagedError, Pages, Tree};
+use oleaph_storage::{AnyMedium, Medium as _, Paged, PagedError, Pages, Sure as _, Tree};
 
 /// Partitions holding a vertex in each of `vgps`.
 fn partitions(vgps: &[u16]) -> Partitions {
@@ -113,6 +113,27 @@ fn checkpointed_alone(meta: &[u8]) -> Result<Paged, PagedError> {
 }
 
 #[test]
+fn only_keys_in_pages_keep_a_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut keys = Paged::open(dir.path()).unwrap();
+    let graph = partitions(&[5]);
+    checkpoint(&mut keys, b"meta", &graph, Crash::Never);
+    drop(keys);
+    let mut paged = AnyMedium::from(Paged::open(dir.path()).unwrap());
+    assert_eq!(paged.read_graph().unwrap(), Some(graph), "in pages");
+    assert_eq!(
+        AnyMedium::default().read_graph().unwrap(),
+        None,
+        "in memory, none"
+    );
+    assert_eq!(
+        oleaph_storage::Memory::default().read_graph().sure(),
+        None,
+        "nor in memory alone"
+    );
+}
+
+#[test]
 fn keys_whose_checkpoint_names_no_graph_do_not_open() {
     assert!(matches!(
         checkpointed_alone(b"short"),
@@ -125,4 +146,40 @@ fn keys_whose_checkpoint_names_no_graph_do_not_open() {
         ),
         "a graph checkpoint the space never held"
     );
+}
+
+/// How many files `dir` holds, its directories not counted.
+fn files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| !entry.as_ref().unwrap().file_type().unwrap().is_dir())
+        .count()
+}
+
+#[test]
+fn the_files_of_the_keys_and_of_the_graph_are_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut keys = Paged::open(dir.path()).unwrap();
+    let mut graph = partitions(&[1]);
+    for round in 0..64_u16 {
+        let applied = graph
+            .apply(&Change::AddNode {
+                vgp: Vgp::new(round % 4),
+                labels: Vec::new(),
+            })
+            .unwrap();
+        assert!(matches!(applied, Applied::Added(_)), "a vertex added");
+        checkpoint(&mut keys, b"round", &graph, Crash::Never);
+        let mut checkpoints = keys.checkpoints().unwrap().unwrap();
+        if let Some(merging) = checkpoints.merging() {
+            checkpoints.install_merge(merging.write().unwrap()).unwrap();
+        }
+    }
+    let key_files = files(dir.path());
+    assert!(key_files < 8, "the keys merged: {key_files}");
+    let graph_files = files(&dir.path().join("graph"));
+    assert!(graph_files < 32, "the graph merged: {graph_files}");
+    drop(keys);
+    let mut keys = Paged::open(dir.path()).unwrap();
+    assert_eq!(keys.read_graph().unwrap().unwrap(), graph, "as merged");
 }
