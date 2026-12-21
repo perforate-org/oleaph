@@ -183,16 +183,27 @@ impl Fetch {
         let Some(namespace) = apps.namespace(&self.namespace).await else {
             return Answer::unnamed(&self.namespace);
         };
-        if self.secrets.is_empty() {
-            return unvouched();
-        }
-        let catalog = Catalog::new(apps.objects(namespace));
-        let vouchers = Vouchers::of(&catalog);
         let access = match self.asked {
             Asked::Read { .. } => Access::Read,
             Asked::Write { .. } => Access::Write,
         };
+        let catalog = Catalog::new(apps.objects(namespace));
+        let vouchers = Vouchers::of(&catalog);
         let at = (&self.bucket, &self.key);
+        // A read that names no voucher reads an object opened to anyone.
+        if self.secrets.is_empty() {
+            if access == Access::Write {
+                return unvouched();
+            }
+            return match vouchers.redeem_opened(at, apps.now()).await {
+                Ok(vouched) => {
+                    let done = self.asked.done(&vouched, body, apps.now()).await;
+                    done.unwrap_or_else(|why| told(&why))
+                }
+                Err(Refused::Unvouched) => unvouched(),
+                Err(why) => told(&why),
+            };
+        }
         let mut refused = Refused::Unvouched;
         for secret in &self.secrets {
             let redeemed = vouchers

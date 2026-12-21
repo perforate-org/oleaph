@@ -185,6 +185,13 @@ interface objects {
   vouch: func(bucket: string, id: list<u8>, voucher: voucher) -> result<_, fault>;
   /// Revokes the voucher `id` of `bucket`, if it holds one.
   revoke: func(bucket: string, id: list<u8>) -> result<_, fault>;
+  /// Opens the object at `key` in `bucket` to anyone, to read, until
+  /// `until`, in milliseconds since the Unix epoch, as a public bucket
+  /// does: a request that names no voucher reads it then. Opened again,
+  /// it is open until the new `until`.
+  open: func(bucket: string, key: string, until: u64) -> result<_, fault>;
+  /// Closes the object at `key` in `bucket`, if `open` opened it.
+  close: func(bucket: string, key: string) -> result<_, fault>;
 }
 
 /// The shard's clock.

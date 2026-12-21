@@ -241,6 +241,22 @@ impl Objects {
         revoked.map_err(|refused| self.fault(&refused))
     }
 
+    /// Opens the object at `key` in `bucket` to anyone, to read, until
+    /// `until`.
+    pub(crate) async fn open(&self, (bucket, key): (&str, &str), until: u64) -> Result<(), Fault> {
+        let (bucket, key) = (named(bucket)?, keyed(key)?);
+        let until = Moment::from_millis(until);
+        let opened = Vouchers::of(&self.catalog).open(&bucket, &key, until).await;
+        opened.map_err(|refused| self.fault(&refused))
+    }
+
+    /// Closes the object at `key` in `bucket`, if it is open.
+    pub(crate) async fn close(&self, bucket: &str, key: &str) -> Result<(), Fault> {
+        let (bucket, key) = (named(bucket)?, keyed(key)?);
+        let closed = Vouchers::of(&self.catalog).close(&bucket, &key).await;
+        closed.map_err(|refused| self.fault(&refused))
+    }
+
     /// The entry of the object at `key` in `bucket`.
     async fn entry(&self, bucket: &str, key: &str) -> Result<Entry, Fault> {
         let (bucket, key) = (named(bucket)?, keyed(key)?);

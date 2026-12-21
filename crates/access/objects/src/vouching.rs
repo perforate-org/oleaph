@@ -9,6 +9,10 @@
 //! owns it, or anyone outside the namespace's apps for a bucket no app
 //! owns. A voucher lets nothing once its bucket is removed, even in a
 //! bucket made again by the name.
+//!
+//! An object opened to anyone ([`Vouchers::open`]) is a voucher too, to
+//! read that one key, recorded by an id no secret hashes to
+//! ([`VoucherId::opening`]): a request that names no voucher redeems it.
 
 use std::ops::Range;
 use std::time::SystemTime;
@@ -72,6 +76,34 @@ impl<'c, S: Store> Vouchers<'c, S> {
         Ok(self.catalog.store().delete(voucher_key(bucket, id)).await?)
     }
 
+    /// Opens the object at `key` in `bucket` to anyone, to read, until
+    /// `until`, as a public bucket does each of its objects: a request
+    /// that names no voucher reads it then ([`Vouchers::redeem_opened`]).
+    /// Opened again, it is open until the new `until`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vouchers::vouch`].
+    pub async fn open(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        until: Moment,
+    ) -> Result<(), Refused> {
+        let voucher = Voucher::opening(key, until);
+        self.vouch(bucket, VoucherId::opening(key), &voucher).await
+    }
+
+    /// Closes the object at `key` in `bucket` that [`Vouchers::open`]
+    /// opened, if it is open.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vouchers::revoke`].
+    pub async fn close(&self, bucket: &BucketName, key: &ObjectKey) -> Result<(), Refused> {
+        self.revoke(bucket, VoucherId::opening(key)).await
+    }
+
     /// Redeems `secret` to do `asked` with the object at `key` in
     /// `bucket`, at `now`, for `signer`, whoever signed the request if
     /// anyone did: what it may do then, as the app that owns the bucket.
@@ -82,13 +114,42 @@ impl<'c, S: Store> Vouchers<'c, S> {
     /// secret that lets it, [`Refused::Corrupt`], or the store failed.
     pub async fn redeem(
         &self,
-        (bucket, key): (&BucketName, &ObjectKey),
+        at: (&BucketName, &ObjectKey),
         secret: &Secret,
+        asked: Access,
+        signer: (Option<&Principal>, SystemTime),
+    ) -> Result<Vouched<'c, S>, Refused> {
+        self.redeemed(at, secret.id(), asked, signer).await
+    }
+
+    /// Redeems no voucher to read the object at `key` in `bucket` at
+    /// `now`: what anyone may do then, if [`Vouchers::open`] opened it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Unvouched`] when it is not open, [`Refused::Corrupt`],
+    /// or the store failed.
+    pub async fn redeem_opened(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+        now: SystemTime,
+    ) -> Result<Vouched<'c, S>, Refused> {
+        let id = VoucherId::opening(key);
+        self.redeemed((bucket, key), id, Access::Read, (None, now))
+            .await
+    }
+
+    /// Redeems the voucher `id` to do `asked` with the object at `key` in
+    /// `bucket`, at `now`, for `signer`.
+    async fn redeemed(
+        &self,
+        (bucket, key): (&BucketName, &ObjectKey),
+        id: VoucherId,
         asked: Access,
         (signer, now): (Option<&Principal>, SystemTime),
     ) -> Result<Vouched<'c, S>, Refused> {
         let store = self.catalog.store();
-        let held = store.get(&voucher_key(bucket, secret.id())).await?;
+        let held = store.get(&voucher_key(bucket, id)).await?;
         let held = held.ok_or(Refused::Unvouched)?;
         let (made, voucher) = Voucher::decode(&held).map_err(|_| Refused::Corrupt)?;
         if !voucher.lets(key, asked, signer, Moment::of(now)) {

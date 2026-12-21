@@ -133,6 +133,29 @@ impl Bucket {
     pub fn revoke(&self, _update: &mut Update<'_>, id: &[u8]) -> Result<(), Fault> {
         Ok(host::revoke(&self.0, id)?)
     }
+
+    /// Opens the object at `key` to anyone, to read, until `until`, in
+    /// milliseconds since the Unix epoch, as a public bucket does: a
+    /// request to the node's `/_objects/<bucket>/<key>` that names no
+    /// voucher reads it then. Opened again, it is open until the new
+    /// `until`; a key opened before it holds an object opens it as it
+    /// comes.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it.
+    pub fn open(&self, _update: &mut Update<'_>, key: &str, until: u64) -> Result<(), Fault> {
+        Ok(host::open(&self.0, key, until)?)
+    }
+
+    /// Closes the object at `key`, if [`Bucket::open`] opened it.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it.
+    pub fn close(&self, _update: &mut Update<'_>, key: &str) -> Result<(), Fault> {
+        Ok(host::close(&self.0, key)?)
+    }
 }
 
 /// What a voucher lets: the objects whose keys begin with a prefix, to
