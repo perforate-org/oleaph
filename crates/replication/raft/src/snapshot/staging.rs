@@ -8,7 +8,7 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
-use oleaph_shard::{ShardState, ShardStateOn, Taken, Unheld};
+use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError, Pages, Tree};
 
 use crate::codec::Meta;
@@ -26,8 +26,8 @@ pub(crate) struct Staging<T> {
     meta: T,
     /// The state, once its head is in.
     state: Option<Taking>,
-    /// The last key of the last chunk put in.
-    last: Option<Vec<u8>>,
+    /// Where the last chunk put in ends.
+    last: Option<Mark>,
     /// Bytes put in since the last checkpoint.
     unsaved: u64,
 }
@@ -75,7 +75,7 @@ impl<T: Meta + Clone> Staging<T> {
             None => self.state = Some(Taking(self.headed(chunk)?)),
             Some(Taking(state)) => {
                 let last = state
-                    .take_chunk(chunk, self.last.as_deref())
+                    .take_chunk(chunk, self.last.as_ref())
                     .map_err(Error::Medium)?
                     .map_err(damaged)?;
                 self.last = Some(last);

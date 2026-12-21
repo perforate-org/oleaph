@@ -9,7 +9,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
-use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
+use oleaph_shard::{Applied, Mark, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
     Command, Decision, KvState, Memory, NamespaceId, Noted, PartDigest, TxnId, Version,
 };
@@ -456,15 +456,24 @@ impl Ledger {
             .ok_or_else(|| io::Error::other("a state without a head"))?;
         pieces.push(Piece::fresh(head));
         pieces.extend(self.recut.cut(|after| {
-            state
-                .chunks_after(after)
-                .find_map(|chunk| {
-                    chunk
-                        .map(|(bytes, last)| last.map(|last| (bytes, last)))
-                        .transpose()
-                })
-                .transpose()
+            let after = after.map(|key| Mark::Key(key.to_vec()));
+            // The chunk of keys after `after`: past the head, and none
+            // once the graph's pages begin.
+            match state
+                .chunks_after(after.as_ref())
+                .find(|chunk| !matches!(chunk, Ok((_, None))))
+                .transpose()?
+            {
+                Some((bytes, Some(Mark::Key(last)))) => Ok(Some((bytes, last))),
+                Some((_, Some(Mark::Pages(_) | _) | None)) | None => Ok(None),
+            }
         })?);
+        // The graph's pages are cut afresh each time.
+        pieces.extend(
+            state
+                .pages_after(None)
+                .map(|(bytes, _)| Piece::fresh(bytes)),
+        );
         let snapshot = Snapshot::of(self.height, pieces);
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)

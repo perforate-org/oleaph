@@ -1,0 +1,138 @@
+//! Partitions cut into chunks and put back together are the partitions
+//! they were cut from.
+#![expect(
+    clippy::unwrap_used,
+    clippy::unwrap_in_result,
+    clippy::panic,
+    reason = "test code: a failure should panic with context"
+)]
+
+use lara_graph::{Direction, EdgeLabel};
+use oleaph_codec::DecodeError;
+use oleaph_graph::{Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Partitions, Vgp};
+
+const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+
+fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+    let Applied::Added(vertex) = partitions
+        .apply(&Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: Vec::new(),
+        })
+        .unwrap()
+    else {
+        panic!("a node change adds a vertex")
+    };
+    vertex
+}
+
+fn link(partitions: &mut Partitions, from: GlobalVertexId, to: GlobalVertexId) {
+    let _: Applied = partitions
+        .apply(&Change::AddEdge(Ends::new(from, FOLLOWS, to)))
+        .unwrap();
+}
+
+/// Every chunk of `partitions`, in order.
+fn chunks(partitions: &Partitions) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut after = None;
+    while let Some((chunk, mark)) = partitions.chunk_after(after) {
+        out.push(chunk);
+        after = Some(mark);
+    }
+    out
+}
+
+/// The partitions `chunks` hold, and whether every one came in whole.
+fn assembled(chunks: &[Vec<u8>]) -> Result<(Partitions, bool), DecodeError> {
+    let mut assembly = Assembly::default();
+    let mut partitions = Partitions::default();
+    for chunk in chunks {
+        if let (_, Some((vgp, graph))) = assembly.take(chunk)? {
+            partitions.take(vgp, graph).unwrap();
+        }
+    }
+    Ok((partitions, assembly.is_idle()))
+}
+
+#[test]
+fn partitions_come_back_from_their_chunks() {
+    let mut partitions = Partitions::default();
+    let hub = add(&mut partitions, 3);
+    // Enough edges at one vertex that its partition takes several chunks.
+    for i in 0..40_000_u32 {
+        let other = add(&mut partitions, [3, 9, 70][usize::try_from(i % 3).unwrap()]);
+        link(&mut partitions, hub, other);
+    }
+    let chunks = chunks(&partitions);
+    let pages: usize = chunks
+        .iter()
+        .map(|chunk| chunk.len().div_euclid(4096))
+        .sum();
+    assert!(
+        chunks.len() > 3,
+        "{} chunks of at most {CHUNK_PAGES} pages, {pages} pages",
+        chunks.len()
+    );
+    let (back, whole) = assembled(&chunks).unwrap();
+    assert!(whole, "every partition came in whole");
+    assert!(back == partitions, "the same partitions, byte for byte");
+    let mut out = back.neighbors(hub, FOLLOWS, Direction::Outgoing).unwrap();
+    let mut was = partitions
+        .neighbors(hub, FOLLOWS, Direction::Outgoing)
+        .unwrap();
+    out.sort_unstable();
+    was.sort_unstable();
+    assert_eq!(out, was, "the ghosts are read back");
+    assert_eq!(out.len(), 40_000);
+}
+
+#[test]
+fn an_unchanged_partition_cuts_the_same_chunks() {
+    let mut partitions = Partitions::default();
+    let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
+    link(&mut partitions, a, b);
+    let before = chunks(&partitions);
+    let _third = add(&mut partitions, 2);
+    let after = chunks(&partitions);
+    assert_eq!(before.first(), after.first(), "partition 1 did not change");
+    assert_ne!(before.get(1), after.get(1), "partition 2 did");
+}
+
+#[test]
+fn chunks_out_of_order_or_damaged_are_refused() {
+    let mut partitions = Partitions::default();
+    let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
+    link(&mut partitions, a, b);
+    let chunks = chunks(&partitions);
+    assert_eq!(chunks.len(), 2, "one chunk a small partition");
+    let mut partial = Assembly::default();
+    let mut cut = chunks.first().unwrap().clone();
+    cut.truncate(cut.len() - 1);
+    assert!(partial.take(&cut).is_err(), "a chunk cut short");
+    assert!(partial.is_idle());
+    // The header's magic, past the 14 bytes of the chunk's own header.
+    let mut damaged = chunks.first().unwrap().clone();
+    if let Some(byte) = damaged.get_mut(14) {
+        *byte ^= 0xFF;
+    }
+    assert_eq!(
+        Assembly::default()
+            .take(&damaged)
+            .map(|(_, taken)| taken.is_some()),
+        Err(DecodeError::Invalid),
+        "a graph that does not open"
+    );
+    let mut empty = chunks.first().unwrap().clone();
+    empty.truncate(14);
+    if let Some(count) = empty.get_mut(10) {
+        *count = 0;
+    }
+    assert_eq!(
+        Assembly::default()
+            .take(&empty)
+            .map(|(_, taken)| taken.is_some()),
+        Err(DecodeError::Invalid),
+        "a chunk with no page"
+    );
+}

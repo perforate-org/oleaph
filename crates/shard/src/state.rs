@@ -5,8 +5,8 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Answer, Partitions, Vgp};
-use oleaph_storage::group::Slots;
+use oleaph_graph::{Answer, Assembly, Partitions, Vgp};
+use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
     Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
@@ -83,6 +83,21 @@ pub enum Unheld {
     Damaged(#[from] DecodeError),
 }
 
+/// Where cutting a state into chunks got to, to cut the chunks after it:
+/// see [`ShardStateOn::chunks_after`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mark {
+    /// The last key of a chunk of keys.
+    Key(Vec<u8>),
+    /// The last page of a chunk of the graph's pages.
+    Pages(oleaph_graph::Mark),
+}
+
+/// What begins a chunk of the graph's pages: a count of keys no chunk of
+/// keys has.
+const PAGES: [u8; 8] = 0_u64.to_le_bytes();
+
 /// A state taken to be sent: see [`ShardStateOn::cut`].
 #[derive(Debug)]
 #[non_exhaustive]
@@ -132,13 +147,16 @@ impl From<Unsplit> for Applied {
 /// refused alike everywhere.
 ///
 /// It keeps its keys on a [`Medium`]: [`ShardState`] in memory. Its graph
-/// is in memory, in pages that a copy shares; a snapshot does not carry
-/// it yet, so no entry changes it but in tests.
+/// is in memory, in pages that a copy shares, and is sent in chunks of
+/// them after the keys. A replica that keeps its keys in pages does not
+/// keep its graph across a restart yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShardStateOn<M> {
     shard: Shard,
     kv: KvStateOn<M>,
     graph: Partitions,
+    /// A partition part way in from its chunks.
+    incoming: Assembly,
 }
 
 /// One shard's state in memory.
@@ -153,6 +171,7 @@ impl ShardStateOn<AnyMedium> {
             shard: self.shard.clone(),
             kv: self.kv.share()?,
             graph: self.graph.clone(),
+            incoming: Assembly::default(),
         })
     }
 }
@@ -171,6 +190,7 @@ impl<M: Keys> ShardStateOn<M> {
             shard,
             kv,
             graph: Partitions::default(),
+            incoming: Assembly::default(),
         }
     }
 
@@ -297,6 +317,7 @@ impl<M: Keys> ShardStateOn<M> {
             shard: halves.right().clone(),
             kv,
             graph,
+            incoming: Assembly::default(),
         };
         Ok(Ok((halves, right)))
     }
@@ -305,42 +326,65 @@ impl<M: Keys> ShardStateOn<M> {
     /// never in memory whole: first its head, `shard | kv head` as
     /// [`Shard::encode`] and [`oleaph_storage::KvState::encode_head`] write
     /// them, then its keys as [`oleaph_storage::KvState::chunks`] cuts them
-    /// by [`Cut::DEFAULT`]. A key range that does not change keeps its
-    /// chunk, so a replica that holds an older state fetches only the
-    /// chunks it lacks.
+    /// by [`Cut::DEFAULT`], then its graph's pages, each chunk `0 u64 |`
+    /// then as [`Partitions::chunk_after`] cuts it. A key range or a run of
+    /// pages that does not change keeps its chunk, so a replica that holds
+    /// an older state fetches only the chunks it lacks.
     ///
     /// They start from the head when `after` is `None`, else from the
-    /// chunk of keys after the one whose last key it is. Each comes with
-    /// its last key, `None` for the head, to cut the chunks after it
-    /// again. An error, when a key, a value or a lock is too long for its
-    /// prefix or the medium fails, ends them.
+    /// chunk after the one it ends. Each comes with its [`Mark`], `None`
+    /// for the head, to cut the chunks after it again. An error, when a
+    /// key, a value or a lock is too long for its prefix or the medium
+    /// fails, ends them.
     pub fn chunks_after(
         &self,
-        after: Option<&[u8]>,
-    ) -> impl Iterator<Item = io::Result<(Vec<u8>, Option<Vec<u8>>)>> + '_ {
+        after: Option<&Mark>,
+    ) -> impl Iterator<Item = io::Result<(Vec<u8>, Option<Mark>)>> + '_ {
         let head = after.is_none().then(|| self.head());
-        let mut last = after.map(<[u8]>::to_vec);
-        let keys =
-            std::iter::from_fn(
-                move || match self.kv.chunk_after(Cut::DEFAULT, last.as_deref()) {
-                    Ok(Some((chunk, key))) => {
-                        last = Some(key.clone());
-                        Some(Ok((chunk, Some(key))))
-                    }
-                    Ok(None) => None,
-                    Err(error) => Some(Err(error)),
-                },
-            );
+        let (mut last, pages) = match after {
+            None => (Some(None), None),
+            Some(Mark::Key(key)) => (Some(Some(key.clone())), None),
+            Some(Mark::Pages(mark)) => (None, Some(*mark)),
+        };
+        // `last` is `None` once the keys are cut, or were before `after`.
+        let keys = std::iter::from_fn(move || {
+            let from = last.as_ref()?;
+            match self.kv.chunk_after(Cut::DEFAULT, from.as_deref()) {
+                Ok(Some((chunk, key))) => {
+                    last = Some(Some(key.clone()));
+                    Some(Ok((chunk, Some(Mark::Key(key)))))
+                }
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            }
+        });
         let most = usize::try_from(self.kv.most_chunks()).unwrap_or(usize::MAX);
+        let graph = self
+            .pages_after(pages)
+            .map(|(chunk, mark)| Ok((chunk, Some(Mark::Pages(mark)))));
         head.map(|head| head.map(|head| (head, None)))
             .into_iter()
             .chain(keys.take(most))
+            .chain(graph)
             .scan(false, |failed, chunk| {
                 (!*failed).then(|| {
                     *failed = chunk.is_err();
                     chunk
                 })
             })
+    }
+
+    /// The chunks of the graph's pages alone, after `after`, as
+    /// [`ShardStateOn::chunks_after`] cuts them after the keys.
+    pub fn pages_after(
+        &self,
+        mut after: Option<oleaph_graph::Mark>,
+    ) -> impl Iterator<Item = (Vec<u8>, oleaph_graph::Mark)> + '_ {
+        std::iter::from_fn(move || {
+            let (chunk, mark) = self.graph.chunk_after(after)?;
+            after = Some(mark);
+            Some((paged(&chunk), mark))
+        })
     }
 
     /// Takes the state as it is, to be sent while entries go on applying.
@@ -376,13 +420,19 @@ impl<M: Keys> ShardStateOn<M> {
         'held: loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
-            // Its head, then a chunk a key at most, then the end.
-            let most = guard.as_mut().kv.most_chunks().saturating_add(2);
+            // Its head, then a chunk a key at most, its pages, then the end.
+            let state = guard.as_mut();
+            let most = state
+                .kv
+                .most_chunks()
+                .saturating_add(state.graph.chunk_count())
+                .saturating_add(2);
             let start = guard.as_mut().start(meta)?;
             drop(guard);
             let mut cursor = match start {
-                Start::Frozen(freezing, head) => {
-                    let checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
+                Start::Frozen(freezing, head, graph) => {
+                    let mut checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
+                    checkpoint.graph = *graph;
                     return Ok((kept, Taken::Checkpoint(Box::new(checkpoint))));
                 }
                 Start::Held(cursor) => cursor,
@@ -418,7 +468,7 @@ impl<M: Keys> ShardStateOn<M> {
         };
         meta.extend_from_slice(&head);
         let freezing = checkpoints.freeze(meta)?.ok_or(PagesError::Stale)?;
-        Ok(Start::Frozen(freezing, head))
+        Ok(Start::Frozen(freezing, head, Box::new(self.graph.clone())))
     }
 
     /// Writes `freezing` outside the lock and makes it the newest
@@ -544,7 +594,9 @@ impl<M: Keys> ShardStateOn<M> {
         Ok(Cursor {
             shard: self.shard.clone(),
             head: Some(head),
-            held: self.kv.hold(),
+            held: Some(self.kv.hold()),
+            graph: self.graph.clone(),
+            pages: None,
         })
     }
 
@@ -608,30 +660,44 @@ impl<M: Keys> ShardStateOn<M> {
         let mut state = Self::reopen(&mut Reader::new(head), M::default())?;
         let mut last = None;
         for chunk in chunks {
-            last = Some(state.take_chunk(chunk, last.as_deref()).sure()?);
+            last = Some(state.take_chunk(chunk, last.as_ref()).sure()?);
+        }
+        if !state.incoming.is_idle() {
+            return Err(DecodeError::Truncated);
         }
         Ok(state)
     }
 
-    /// Puts the chunk of keys `chunk`, as [`ShardState::chunks_after`] cut it,
-    /// into the state, past `after`, the last key of the chunk put in
-    /// before it: a state put back together a chunk at a time, from one
-    /// that holds its head alone, as [`ShardState::assemble`] does. Hands
-    /// back its last key.
+    /// Puts the chunk `chunk`, as [`ShardState::chunks_after`] cut it,
+    /// into the state, past `after`, the mark of the chunk put in before
+    /// it: a state put back together a chunk at a time, from one that
+    /// holds its head alone, as [`ShardState::assemble`] does. Hands back
+    /// its mark. A partition of the graph is put in once its last page is,
+    /// opened and checked whole.
     ///
     /// # Errors
     ///
     /// The outer error when the medium fails. The inner one,
-    /// [`DecodeError`], as [`KvStateOn::take_chunk`], and when a key lies
-    /// outside the span; the keys it put in before stay.
+    /// [`DecodeError`], as [`KvStateOn::take_chunk`] and
+    /// [`oleaph_graph::Assembly::take`], when a key lies outside the span
+    /// or the shard does not hold a partition, or keys come after pages;
+    /// the chunks it put in before stay.
     pub fn take_chunk(
         &mut self,
         chunk: &[u8],
-        after: Option<&[u8]>,
-    ) -> Result<Result<Vec<u8>, DecodeError>, M::Error>
+        after: Option<&Mark>,
+    ) -> Result<Result<Mark, DecodeError>, M::Error>
     where
         M: Medium,
     {
+        if let Some(pages) = chunk.strip_prefix(PAGES.as_slice()) {
+            return Ok(self.take_pages(pages).map(Mark::Pages));
+        }
+        let after = match after {
+            None => None,
+            Some(Mark::Key(key)) => Some(key.as_slice()),
+            Some(Mark::Pages(_)) => return Ok(Err(DecodeError::Invalid)),
+        };
         let keys = match self.kv.take_chunk(Reader::new(chunk), after)? {
             Ok(keys) => keys,
             Err(error) => return Ok(Err(error)),
@@ -640,15 +706,29 @@ impl<M: Keys> ShardStateOn<M> {
         if !(span.contains(keys.start()) && span.contains(keys.end())) {
             return Ok(Err(DecodeError::Invalid));
         }
-        Ok(Ok(keys.into_inner().1))
+        Ok(Ok(Mark::Key(keys.into_inner().1)))
+    }
+
+    /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
+    fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
+        let (mark, whole) = self.incoming.take(pages)?;
+        if let Some((vgp, graph)) = whole {
+            if !holds_partition(self.shard.span(), vgp) {
+                return Err(DecodeError::Invalid);
+            }
+            self.graph
+                .take(vgp, graph)
+                .map_err(|_| DecodeError::Invalid)?;
+        }
+        Ok(mark)
     }
 }
 
 /// How taking a state began: see [`ShardStateOn::cut`].
 #[derive(Debug)]
 enum Start {
-    /// Its pages set aside, with its head chunk.
-    Frozen(Freezing, Vec<u8>),
+    /// Its pages set aside, with its head chunk and its graph as of then.
+    Frozen(Freezing, Vec<u8>, Box<Partitions>),
     /// Held in memory, to be cut.
     Held(Cursor),
 }
@@ -660,7 +740,12 @@ struct Cursor {
     shard: Shard,
     /// The head, encoded when the state was held, until it is cut.
     head: Option<Vec<u8>>,
-    held: Held,
+    /// The keys as held, until they are all cut.
+    held: Option<Held>,
+    /// The graph as held: a copy that shares its pages.
+    graph: Partitions,
+    /// The last page cut.
+    pages: Option<oleaph_graph::Mark>,
 }
 
 impl Cursor {
@@ -681,8 +766,22 @@ impl Cursor {
         if let Some(head) = self.head.take() {
             return Ok(Some(head));
         }
-        self.held.next_chunk(&mut state.kv, Cut::DEFAULT)
+        if let Some(held) = &mut self.held {
+            if let Some(chunk) = held.next_chunk(&mut state.kv, Cut::DEFAULT)? {
+                return Ok(Some(chunk));
+            }
+            self.held = None;
+        }
+        Ok(self.graph.chunk_after(self.pages).map(|(chunk, mark)| {
+            self.pages = Some(mark);
+            paged(&chunk)
+        }))
     }
+}
+
+/// A chunk of the graph's pages as the state's chunks carry it.
+fn paged(chunk: &[u8]) -> Vec<u8> {
+    [PAGES.as_slice(), chunk].concat()
 }
 
 #[cfg(test)]
@@ -697,7 +796,9 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
     use oleaph_graph::{Answer, Applied as GraphApplied, Change, Ends, GlobalVertexId, Vgp};
 
-    use super::{Admission, Applied, Cursor, ShardState, ShardStateOn, Taken, Uncut, Unsplit};
+    use super::{
+        Admission, Applied, Cursor, Mark, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
+    };
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
 
@@ -748,6 +849,30 @@ mod tests {
         assert_eq!(
             shared.kv().get(b"apple").unwrap().as_deref(),
             Some(&b"v"[..])
+        );
+    }
+
+    #[test]
+    fn a_held_state_is_cut_with_its_graph_as_it_was_held() {
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), put("apple")).sure();
+        let _vertex = vertex(&mut state, 2, 5);
+        let chunks = chunks(&state);
+        assert_eq!(chunks.len(), 3, "its head, its keys and its pages");
+        let mut cursor = state.hold().unwrap();
+        let mut cut = Vec::new();
+        cut.push(cursor.next_chunk(&mut state).unwrap().unwrap());
+        // The graph changes while the state is cut: the cut does not.
+        let _later = vertex(&mut state, 3, 7);
+        cut.extend(cut_held(&mut state, &mut cursor).unwrap());
+        assert_eq!(cut, chunks, "as it was when held");
+        assert_eq!(
+            ShardState::assemble(cut.iter().map(Vec::as_slice))
+                .unwrap()
+                .graph()
+                .held()
+                .collect::<Vec<_>>(),
+            [Vgp::new(5)]
         );
     }
 
@@ -1157,9 +1282,18 @@ mod tests {
             batch.put(key.to_be_bytes(), [5; 1024])
         });
         let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
-        let cut: Vec<(Vec<u8>, Option<Vec<u8>>)> =
+        let (_, _) = (vertex(&mut state, 2, 5), vertex(&mut state, 3, 9));
+        let cut: Vec<(Vec<u8>, Option<Mark>)> =
             state.chunks_after(None).map(Result::unwrap).collect();
-        assert!(cut.len() > 3, "the head and several chunks of keys");
+        assert!(
+            cut.len() > 5,
+            "the head, several chunks of keys, two of pages"
+        );
+        assert!(
+            matches!(cut.last(), Some((_, Some(Mark::Pages(_))))),
+            "the pages come last"
+        );
+        assert_eq!(reassembled(&state), Ok(state.clone()), "and come back");
         assert_eq!(
             cut.iter()
                 .map(|(chunk, _)| chunk.clone())
@@ -1169,8 +1303,10 @@ mod tests {
         );
         assert_eq!(cut.first().map(|(_, last)| last), Some(&None), "the head");
         for (at, (_, last)) in cut.iter().enumerate().skip(1) {
-            let last = last.as_deref().unwrap();
-            let next: Vec<_> = state.chunks_after(Some(last)).map(Result::unwrap).collect();
+            let next: Vec<_> = state
+                .chunks_after(last.as_ref())
+                .map(Result::unwrap)
+                .collect();
             assert_eq!(next, cut[at + 1..], "after chunk {at}");
         }
     }

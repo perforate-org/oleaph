@@ -23,7 +23,7 @@ use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
-use crate::group::Slot;
+use crate::group::holds_partition;
 use crate::span::{NamespaceId, Reach, Span};
 
 /// Everything that can be written to the log.
@@ -136,9 +136,7 @@ impl Command {
             Self::Decide(_) | Self::Collect(_) | Self::Install(_) | Self::Outcalled(_) => true,
             // A partition is the slot of the same number: the shard whose
             // span the slot's keys begin in holds it.
-            Self::Graph(change) => change
-                .vgps()
-                .all(|vgp| Slot::new(vgp.get()).is_some_and(|slot| span.contains(&slot.start()))),
+            Self::Graph(change) => change.vgps().all(|vgp| holds_partition(span, vgp)),
         }
     }
 
