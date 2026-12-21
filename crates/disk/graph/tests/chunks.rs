@@ -92,6 +92,7 @@ fn partitions_come_back_from_their_chunks() {
         partial.take(first).unwrap().1.is_none(),
         "partition 3 is part way in"
     );
+    assert!(!partial.is_idle(), "nor is the assembly idle");
     assert_eq!(
         partial.take(&astray).map(|(_, taken)| taken.is_some()),
         Err(DecodeError::Invalid),
