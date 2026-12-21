@@ -1017,8 +1017,8 @@ mod tests {
         let (channel, message) = receiver.try_recv().unwrap();
         assert_eq!((&*channel, &*message), (&b"room"[..], &b"hi"[..]));
         oleaph_resp::Relay::relay(&spread, b"news", b"yo");
-        let (channel, _) = receiver.try_recv().unwrap();
-        assert_eq!(&*channel, b"news", "Redis clients' too");
+        let (redis, _) = receiver.try_recv().unwrap();
+        assert_eq!(&*redis, b"news", "Redis clients' too");
     }
 
     #[test]
