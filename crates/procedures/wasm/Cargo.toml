@@ -22,6 +22,7 @@ oleaph-storage.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 wasmtime.workspace = true
+wasm-encoder = { workspace = true, features = ["component-model", "wasmparser"] }
 wasmparser.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
@@ -33,7 +34,6 @@ js-guest = []
 
 [dev-dependencies]
 tempfile.workspace = true
-wasm-encoder.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 

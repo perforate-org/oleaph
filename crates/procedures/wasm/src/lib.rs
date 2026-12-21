@@ -20,7 +20,6 @@
 //! resumes it.
 
 mod admit;
-mod cache;
 mod cards;
 mod components;
 mod host;
