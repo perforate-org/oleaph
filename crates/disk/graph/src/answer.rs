@@ -182,7 +182,8 @@ impl Answer {
 }
 
 impl Refusal {
-    fn encode(self, out: &mut Vec<u8>) {
+    /// Appends the refusal as the module docs write it.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
         match self {
             Self::Unheld(vgp) => put_vgp(out, UNHELD, vgp),
             Self::Held(vgp) => put_vgp(out, HELD, vgp),
@@ -203,7 +204,8 @@ impl Refusal {
         }
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Takes one refusal off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             UNHELD => Self::Unheld(Vgp::new(reader.read::<u16>()?)),
             HELD => Self::Held(Vgp::new(reader.read::<u16>()?)),
@@ -229,7 +231,8 @@ fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {
     out.extend_from_slice(&vgp.get().to_le_bytes());
 }
 
-fn vertex(reader: &mut Reader<'_>) -> Result<GlobalVertexId, DecodeError> {
+/// Takes one vertex off the front of `reader`.
+pub(crate) fn vertex(reader: &mut Reader<'_>) -> Result<GlobalVertexId, DecodeError> {
     GlobalVertexId::from_bits(reader.read::<u64>()?).ok_or(DecodeError::Invalid)
 }
 

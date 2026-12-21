@@ -317,9 +317,11 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         }
         let leader = cluster.leader().await;
         let (index, _) = leader.replicate(put("k")).await.unwrap();
-        let read = Replicated::read(&*leader, |kv| kv.get(b"k").unwrap().map(Cow::into_owned))
-            .await
-            .unwrap();
+        let read = Replicated::read(&*leader, |state| {
+            state.kv().get(b"k").unwrap().map(Cow::into_owned)
+        })
+        .await
+        .unwrap();
         assert_eq!(read, Some(b"k".to_vec()));
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
@@ -581,7 +583,7 @@ fn a_leader_kept_so_waits_for_a_prepare_under_way_before_it_answers_a_write() {
         let leader = cluster.leader().await;
         let _first = leader.replicate(put("k")).await.unwrap();
         leader.set_flush(Flush::Leader(Duration::from_secs(3600)));
-        let at = Replicated::read(&*leader, KvStateOn::version)
+        let at = Replicated::read(&*leader, |state| KvStateOn::version(state.kv()))
             .await
             .unwrap();
         let alone = leader.id().get();
@@ -614,7 +616,7 @@ fn a_leader_kept_so_aborts_a_write_its_state_tells_runs_into_a_lock() {
             let _started = cluster.start(node);
         }
         let leader = cluster.leader().await;
-        let at = Replicated::read(&*leader, KvStateOn::version)
+        let at = Replicated::read(&*leader, |state| KvStateOn::version(state.kv()))
             .await
             .unwrap();
         let (_, prepared) = leader.replicate(prepare(at, "a")).await.unwrap();
@@ -752,7 +754,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
                 "n{node} applied it"
             );
         }
-        let version = Replicated::read(&*leader, KvStateOn::version)
+        let version = Replicated::read(&*leader, |state| KvStateOn::version(state.kv()))
             .await
             .unwrap();
         let again = WriteBatch::new().put("a", "2");
@@ -862,7 +864,7 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             let _started = cluster.start(node);
         }
         let leader = cluster.leader().await;
-        let at = Replicated::read(&*leader, KvStateOn::version)
+        let at = Replicated::read(&*leader, |state| KvStateOn::version(state.kv()))
             .await
             .unwrap();
         let _prepared = leader.replicate(prepare(at, "a")).await.unwrap();

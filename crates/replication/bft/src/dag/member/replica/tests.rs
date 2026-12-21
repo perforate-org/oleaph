@@ -1322,7 +1322,9 @@ fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
     let write = Write::Kv(WriteBatch::new().put("a", "1"));
     let _put = cluster.finish(replica.propose(write)).unwrap();
     cluster.carry();
-    let held = |kv: &KvState| kv.get(b"a").sure().map(|value| value.to_vec());
+    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Memory>| {
+        state.kv().get(b"a").sure().map(|value| value.to_vec())
+    };
     let read = cluster.finish(cluster.replica(3).read(held)).unwrap();
     assert_eq!(read.as_deref(), Some(b"1".as_slice()));
     // A transaction reads what the heights made and what it wrote.
@@ -1383,7 +1385,9 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     }
     let round = replica.inner.lock().member.core.round();
     assert!(round < Round::new(16), "{round:?}");
-    let held = |kv: &KvState| kv.get(b"b").sure().map(|value| value.to_vec());
+    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Memory>| {
+        state.kv().get(b"b").sure().map(|value| value.to_vec())
+    };
     let mut read = std::pin::pin!(replica.read(held));
     let mut context = Context::from_waker(noop_waker_ref());
     let Poll::Ready(read) = read.as_mut().poll(&mut context) else {

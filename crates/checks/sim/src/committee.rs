@@ -304,7 +304,7 @@ impl Committee {
         let mut holding = Vec::new();
         for (id, replica) in &self.members {
             let read = replica
-                .read(|kv: &KvState| kv.get(FORGED).sure().is_some())
+                .read(|state| state.kv().get(FORGED).sure().is_some())
                 .await;
             if matches!(read, Ok(true)) {
                 holding.push(*id);

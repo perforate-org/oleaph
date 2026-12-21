@@ -26,8 +26,10 @@ use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_metrics::{Exposition, Histogram, Label};
-use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
-use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
+use oleaph_shard::{
+    Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
+};
+use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -831,7 +833,7 @@ impl<C: Config> Replicated for Replica<C> {
     ///
     /// [`Error::NotLeader`] when this replica is not the leader.
     async fn begin(&self) -> oleaph_consensus::Result<Self::Txn<'_>> {
-        let read_at = Replicated::read(self, KvStateOn::version).await?;
+        let read_at = Replicated::read(self, |state| state.kv().version()).await?;
         Ok(Txn::new(self, self.shard(), read_at))
     }
 
@@ -845,10 +847,10 @@ impl<C: Config> Replicated for Replica<C> {
     /// [`Error::NotLeader`] when this replica is not the leader.
     async fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
+        read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
         match self.handle.read().await {
-            Some(Outcome::Readable(_)) => Ok(self.machine.read(|state| read(state.kv()))),
+            Some(Outcome::Readable(_)) => Ok(self.machine.read(|state| read(Reading::from(state)))),
             other => Err(self.failed(other.as_ref()).into()),
         }
     }

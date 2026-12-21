@@ -723,6 +723,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::LatestNeighbors(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -1045,6 +1046,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::LatestNeighbors(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

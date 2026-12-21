@@ -150,14 +150,14 @@ fn operator(txn: &mut impl oleaph_consensus::Transaction) -> Result<Option<Hando
 ///
 /// As [`registry`](crate::registry).
 pub async fn moves(meta: &impl Replicated) -> Result<Moves> {
-    Ok(meta.read(Moves::read).await??)
+    Ok(meta.read(|state| Moves::read(state.kv())).await??)
 }
 
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_consensus::{Duty, Members, NodeId, Reads, Replicated, Route, Transaction};
-    use oleaph_shard::Shard;
+    use oleaph_shard::{Shard, ShardState};
     use oleaph_storage::{
         Command, End, KeyValue, KvState, Outcome, Span, Sure as _, Version, WriteBatch,
     };
@@ -172,7 +172,7 @@ mod tests {
 
     /// The meta shard's replica alone, which leads and applies each
     /// transaction's writes as it commits.
-    struct Alone(Mutex<KvState>);
+    struct Alone(Mutex<ShardState>);
 
     /// A transaction on [`Alone`]: it reads the newest state, and writes
     /// as it commits.
@@ -184,7 +184,7 @@ mod tests {
     impl Transaction for Writes<'_> {
         fn get(&mut self, key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
             let state = self.alone.0.lock();
-            Ok(state.get(key).sure().map(std::borrow::Cow::into_owned))
+            Ok(state.kv().get(key).sure().map(std::borrow::Cow::into_owned))
         }
 
         fn range(
@@ -205,7 +205,7 @@ mod tests {
 
         async fn commit(self) -> oleaph_consensus::Result<Version> {
             let mut state = self.alone.0.lock();
-            let next = Version::new(state.version().get().saturating_add(1));
+            let next = Version::new(state.kv().version().get().saturating_add(1));
             let _outcome = state.apply(next, Command::Kv(self.batch)).sure();
             drop(state);
             Ok(next)
@@ -247,9 +247,9 @@ mod tests {
 
         async fn read<R: Send>(
             &self,
-            read: impl FnOnce(&KvState) -> R + Send,
+            read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send,
         ) -> oleaph_consensus::Result<R> {
-            Ok(read(&self.0.lock()))
+            Ok(read(oleaph_shard::Reading::from(&*self.0.lock())))
         }
 
         async fn propose(&self, _command: Command) -> oleaph_consensus::Result<Outcome> {
@@ -277,8 +277,8 @@ mod tests {
             let moving = Moving::new(order, principal, *stage);
             batch = batch.put(moving.key(), moving.record().unwrap());
         }
-        let mut state = KvState::default();
-        let _outcome = state.apply(Version::new(1), Command::Kv(batch)).sure();
+        let mut state = ShardState::new(Shard::first(), KvState::default());
+        let _applied = state.apply(Version::new(1), Command::Kv(batch)).sure();
         Alone(Mutex::new(state))
     }
 
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(noted(&meta, 2, &first), Noted::Unknown(2), "no flush");
         assert_eq!(noted(&meta, 3, &first), Noted::Unknown(3), "no move");
         let moves = meta
-            .read(super::super::Moves::read)
+            .read(|state| super::super::Moves::read(state.kv()))
             .now_or_never()
             .unwrap()
             .unwrap()

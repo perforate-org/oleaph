@@ -31,8 +31,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_shard::{Ceiling, Shard, Split};
-use oleaph_storage::KvState;
+use oleaph_shard::{Ceiling, Reading, Shard, Split};
+use oleaph_storage::Memory;
 use oleaph_storage::Sure as _;
 use oleaph_wal::Options;
 
@@ -325,9 +325,9 @@ impl Member {
         self.ledger.prove_back(height, claim)
     }
 
-    /// What `read` makes of the keys and values its ledger holds.
-    pub fn read<R>(&self, read: impl FnOnce(&KvState) -> R) -> R {
-        read(self.ledger.kv())
+    /// What `read` makes of the state its ledger holds, its keys and its graph.
+    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R) -> R {
+        read(self.ledger.reading())
     }
 
     /// Whether it checked the block `id` already ([`Core::knows`]).
