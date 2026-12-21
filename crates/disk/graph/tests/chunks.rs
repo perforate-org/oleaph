@@ -39,6 +39,8 @@ fn chunks(partitions: &Partitions) -> Vec<Vec<u8>> {
     while let Some((chunk, mark)) = partitions.chunk_after(after) {
         out.push(chunk);
         after = Some(mark);
+        // A cut that does not move on would never end.
+        assert!(out.len() <= 1_000, "chunks without end");
     }
     out
 }

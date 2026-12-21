@@ -375,11 +375,14 @@ impl<M: Keys> ShardStateOn<M> {
         &self,
         mut after: Option<oleaph_graph::Mark>,
     ) -> impl Iterator<Item = (Vec<u8>, oleaph_graph::Mark)> + '_ {
+        // No more than the graph holds, whatever the marks say.
+        let most = usize::try_from(self.graph.chunk_count()).unwrap_or(usize::MAX);
         std::iter::from_fn(move || {
             let (chunk, mark) = self.graph.chunk_after(after)?;
             after = Some(mark);
             Some((paged(&chunk), mark))
         })
+        .take(most)
     }
 
     /// Takes the state as it is, to be sent while entries go on applying.
