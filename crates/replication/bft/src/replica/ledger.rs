@@ -468,10 +468,11 @@ impl Ledger {
                 Some((_, Some(Mark::Pages(_) | _) | None)) | None => Ok(None),
             }
         })?);
-        // The graph's pages, after the last key, are cut afresh each time.
+        // What comes after the last key, the graph's pages, is cut afresh
+        // each time; the head, when there are no keys, went before.
         let end = self.recut.end().map(|key| Mark::Key(key.to_vec()));
         for chunk in state.chunks_after(end.as_ref()) {
-            if let (bytes, Some(Mark::Pages(_))) = chunk? {
+            if let (bytes, Some(_)) = chunk? {
                 pieces.push(Piece::fresh(bytes));
             }
         }
