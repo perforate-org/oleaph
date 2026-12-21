@@ -93,6 +93,19 @@ fn partitions_come_back_from_their_chunks() {
         "partition 3 is part way in"
     );
     assert!(!partial.is_idle(), "nor is the assembly idle");
+    // The second chunk's header alone, carrying no page.
+    let mut bare = second.clone();
+    bare.truncate(14);
+    if let Some(count) = bare.get_mut(10..14) {
+        count.copy_from_slice(&0_u32.to_le_bytes());
+    }
+    let mut waiting = Assembly::default();
+    assert!(waiting.take(first).unwrap().1.is_none());
+    assert_eq!(
+        waiting.take(&bare).map(|(_, taken)| taken.is_some()),
+        Err(DecodeError::Invalid),
+        "a chunk with no page part way through a partition"
+    );
     let mut into = Partitions::default();
     let _: oleaph_graph::Mark = into.take_chunk(first, |_| true).unwrap();
     assert!(into.is_assembling(), "the partitions are taking one in");
