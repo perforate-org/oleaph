@@ -1982,3 +1982,40 @@ fn a_member_the_others_say_are_far_past_its_dag_is_behind() {
         "two say so"
     );
 }
+
+#[test]
+fn a_member_that_comes_back_under_load_leaves_the_others_writing_and_none_laden() {
+    let mut network = Network::of(Weather { seed: 3, lost: 0 }, &[], shedding);
+    heights(&mut network, 1..=4);
+    // Member 3 goes down, after a block with a command that reached
+    // none of the others; they write on without it.
+    network.act(2, Event::Submitted(command(9, 10)));
+    let three = NodeId::new(3);
+    network
+        .sent
+        .retain(|(_, block)| block.header().author() != three);
+    let down = network.seats.remove(2);
+    network.honest -= 1;
+    heights(&mut network, 5..=10);
+    // It comes back with what it wrote down, far behind them: they let
+    // go the blocks after it, and its node takes the state they hold.
+    let (base, blocks) = down.disk;
+    let mut back = Core::resume(shedding(3), base.unwrap(), blocks, []);
+    assert!(network.seats[0].core.left(back.round()));
+    let (theirs, _) = network.seats[0].disk.clone();
+    back.leap(theirs.unwrap());
+    network.seats.insert(2, Seat::new(back, (1..=4).collect()));
+    network.honest += 1;
+    heights(&mut network, 11..=16);
+    for seat in &network.seats {
+        let last = seat.committed.iter().filter_map(Subdag::height).max();
+        assert_eq!(last, Some(Height::new(16)), "member {}", seat.core.node());
+    }
+    // With nothing more to commit, no block it holds or let go keeps a
+    // member from resting.
+    network.run(100);
+    for seat in &network.seats {
+        assert!(seat.core.drain.unladen(), "member {}", seat.core.node());
+        assert_eq!(seat.core.standing([]), Standing::Abreast);
+    }
+}
