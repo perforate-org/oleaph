@@ -1859,6 +1859,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "lara-graph"
+version = "0.1.0"
+source = "git+https://github.com/perforate-org/lara?rev=806ea7a90d240b5a85c6f0b5a7446debd4105383#806ea7a90d240b5a85c6f0b5a7446debd4105383"
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2356,6 +2361,16 @@ version = "0.0.1"
 dependencies = [
  "proptest",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "oleaph-graph"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "oleaph-codec",
+ "proptest",
  "thiserror",
 ]
 

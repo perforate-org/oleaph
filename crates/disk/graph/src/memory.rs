@@ -1,0 +1,254 @@
+//! A graph's bytes in memory, in pages that copies share until one of
+//! them writes.
+
+use std::sync::Arc;
+
+use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE};
+
+/// The bytes of a page.
+pub const PAGE: usize = 4096;
+
+/// A page as a length.
+const PAGE_LEN: u64 = 4096;
+
+/// How many pages one of the graph's growth units holds.
+const PAGES_PER_GROWTH: u64 = PAGE_SIZE.div_euclid(PAGE_LEN);
+
+type Page = [u8; PAGE];
+
+/// A graph's memory: 4 KiB pages, each held by reference count.
+///
+/// A copy ([`Clone`]) costs a reference count a page and shares every
+/// page; a write copies the one page it lands on first, if another copy
+/// still holds it. So a replica can set its graph aside as it is now in
+/// an instant, for a snapshot or a reader, and go on writing. Pages grown
+/// and never written share one page of zeros.
+///
+/// The pages are the graph's own page size: lara-graph lays its records
+/// out in 4 KiB pages, so a change touches few of them.
+#[derive(Debug, Clone)]
+pub struct SharedMemory {
+    pages: Vec<Arc<Page>>,
+    zeros: Arc<Page>,
+}
+
+impl Default for SharedMemory {
+    fn default() -> Self {
+        Self {
+            pages: Vec::new(),
+            zeros: Arc::new([0; PAGE]),
+        }
+    }
+}
+
+impl SharedMemory {
+    /// How many pages it holds.
+    #[must_use]
+    pub const fn pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// The page numbered `page`, if it holds one.
+    #[must_use]
+    pub fn page(&self, page: usize) -> Option<&[u8; PAGE]> {
+        self.pages.get(page).map(|page| &**page)
+    }
+
+    /// Whether page `page` is the same page in both memories, never
+    /// written by either since they were one: a page neither holds is
+    /// the same in both.
+    #[must_use]
+    pub fn shares(&self, other: &Self, page: usize) -> bool {
+        match (self.pages.get(page), other.pages.get(page)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
+
+    /// The pages `offset..offset + len` spans, as page number, the offset
+    /// within it and the length within it, in order.
+    fn spans(offset: u64, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
+        // The pages of the first and the last byte: a count fixed up
+        // front, so that the walk ends whatever it meets on the way.
+        let first = offset.div_euclid(PAGE_LEN);
+        let count = offset
+            .checked_add(len)
+            .and_then(|end| end.checked_sub(1))
+            .map_or(0, |last| {
+                last.div_euclid(PAGE_LEN)
+                    .saturating_sub(first)
+                    .saturating_add(1)
+            });
+        (0..count).filter_map(move |step| {
+            let page = first.checked_add(step)?;
+            let start = page.checked_mul(PAGE_LEN)?.max(offset);
+            let end = page
+                .checked_add(1)?
+                .checked_mul(PAGE_LEN)?
+                .min(offset.checked_add(len)?);
+            Some((
+                usize::try_from(page).ok()?,
+                usize::try_from(start.checked_rem(PAGE_LEN)?).ok()?,
+                usize::try_from(end.checked_sub(start)?).ok()?,
+            ))
+        })
+    }
+}
+
+impl Memory for SharedMemory {
+    fn size(&self) -> u64 {
+        u64::try_from(self.pages.len())
+            .unwrap_or(u64::MAX)
+            .checked_div(PAGES_PER_GROWTH)
+            .unwrap_or(0)
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        let previous = self.size();
+        let failed = GrowFailed::new(previous, pages);
+        let added = pages
+            .checked_mul(PAGES_PER_GROWTH)
+            .and_then(|added| usize::try_from(added).ok())
+            .ok_or(failed)?;
+        self.pages.try_reserve(added).map_err(|_| failed)?;
+        self.pages
+            .extend(std::iter::repeat_with(|| Arc::clone(&self.zeros)).take(added));
+        Ok(previous)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        let mut done = 0_usize;
+        for (page, within, len) in Self::spans(offset, buf.len()) {
+            let from = self
+                .pages
+                .get(page)
+                .and_then(|page| page.get(within..within.saturating_add(len)));
+            let to = buf.get_mut(done..done.saturating_add(len));
+            if let (Some(from), Some(to)) = (from, to) {
+                to.copy_from_slice(from);
+            }
+            done = done.saturating_add(len);
+        }
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        let mut done = 0_usize;
+        for (page, within, len) in Self::spans(offset, buf.len()) {
+            let from = buf.get(done..done.saturating_add(len));
+            let to = self
+                .pages
+                .get_mut(page)
+                .and_then(|page| Arc::make_mut(page).get_mut(within..within.saturating_add(len)));
+            if let (Some(from), Some(to)) = (from, to) {
+                to.copy_from_slice(from);
+            }
+            done = done.saturating_add(len);
+        }
+    }
+
+    fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let mut spans = Self::spans(offset, len);
+        let (page, within, here) = spans.next()?;
+        if spans.next().is_some() {
+            return None;
+        }
+        self.pages.get(page)?.get(within..within.checked_add(here)?)
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    reason = "test code: sizes are small"
+)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Reads give back what was last written, across page bounds, and a
+        /// copy keeps what it held when it was made.
+        #[test]
+        fn reads_what_was_written(
+            writes in proptest::collection::vec((0_u64..3 * PAGE_LEN * 16, proptest::collection::vec(any::<u8>(), 0..9000)), 1..12),
+        ) {
+            let mut memory = SharedMemory::default();
+            let mut model = Vec::new();
+            for (offset, bytes) in writes {
+                let end = offset + bytes.len() as u64;
+                let size = memory.size();
+                let wanted = end.div_ceil(PAGE_SIZE).max(size);
+                prop_assert_eq!(memory.grow(wanted - size), Ok(size));
+                prop_assert_eq!(memory.size(), wanted);
+                model.resize(usize::try_from(memory.size() * PAGE_SIZE).unwrap(), 0);
+                let before = memory.clone();
+                let before_model = model.clone();
+                memory.write(offset, &bytes);
+                let at = usize::try_from(offset).unwrap();
+                model[at..at + bytes.len()].copy_from_slice(&bytes);
+
+                let mut all = vec![0; model.len()];
+                memory.read(0, &mut all);
+                prop_assert_eq!(&all, &model);
+                let mut old = vec![0; before_model.len()];
+                before.read(0, &mut old);
+                prop_assert_eq!(&old, &before_model, "the copy is untouched");
+                let within_a_page = offset.div_euclid(PAGE_LEN) == (offset + bytes.len().max(1) as u64 - 1).div_euclid(PAGE_LEN);
+                let lent = memory.slice(offset, bytes.len());
+                prop_assert_eq!(lent.is_some(), within_a_page, "lends what lies in one page");
+                if let Some(lent) = lent {
+                    prop_assert_eq!(lent, &bytes[..]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_shares_the_pages_neither_wrote() {
+        let mut memory = SharedMemory::default();
+        assert_eq!(memory.grow(1), Ok(0));
+        assert_eq!(memory.pages(), 16);
+        let copy = memory.clone();
+        memory.write(PAGE_LEN * 3 + 10, &[1, 2, 3]);
+        let shared: Vec<bool> = (0..16).map(|page| memory.shares(&copy, page)).collect();
+        assert_eq!(
+            shared.iter().filter(|&&same| !same).count(),
+            1,
+            "only page 3 split: {shared:?}"
+        );
+        assert!(!memory.shares(&copy, 3), "page 3 was written");
+        assert_eq!(
+            memory.page(3).map(|page| page[10..13].to_vec()),
+            Some(vec![1, 2, 3])
+        );
+        assert_eq!(copy.page(3), Some(&[0; PAGE]));
+        assert_eq!(memory.page(16), None);
+        assert!(memory.shares(&copy, 16), "neither holds page 16");
+        assert!(
+            !memory.shares(&SharedMemory::default(), 0),
+            "one holds page 0"
+        );
+    }
+
+    #[test]
+    fn a_graph_lives_on_it() {
+        use lara_graph::{EdgeLabel, Graph};
+        let mut graph = Graph::init(SharedMemory::default()).unwrap();
+        let a = graph.add_node().unwrap();
+        let b = graph.add_node().unwrap();
+        graph.add_edge(a, b, EdgeLabel::new(0)).unwrap();
+        let copy = graph.clone();
+        graph.add_edge(b, a, EdgeLabel::new(0)).unwrap();
+        assert_eq!(
+            (graph.edge_count(), copy.edge_count()),
+            (2, 1),
+            "the copy is apart"
+        );
+        let memory = graph.into_memory();
+        let reopened = Graph::open_checked(memory).unwrap();
+        assert_eq!(reopened.edge_count(), 2);
+    }
+}
