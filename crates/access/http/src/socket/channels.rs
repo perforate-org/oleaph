@@ -271,6 +271,8 @@ mod tests {
         ears.leave(&room("a"));
         assert!(channels.listening.lock().is_empty(), "forgotten");
         ears.listen(room("c"));
+        ears.listen(room("d"));
+        ears.leave(&room("c"));
         drop(ears);
         assert!(
             channels.listening.lock().is_empty(),
