@@ -138,8 +138,10 @@ impl Memory for Tracer<'_> {
         self.memory.size()
     }
 
+    /// A read never grows its graph: it refuses, as [`Shown`] does, so
+    /// what a replica traces is what a client can read again.
     fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
-        self.memory.grow(pages)
+        Err(GrowFailed::new(self.size(), pages))
     }
 
     fn read(&self, offset: u64, buf: &mut [u8]) {
@@ -269,6 +271,29 @@ mod tests {
     use crate::id::{GlobalVertexId, Vgp};
     use crate::partitions::Applied;
     use crate::partitions::leaves::{Leaf, Seen};
+
+    #[test]
+    fn the_memories_a_read_runs_on_refuse_to_grow() {
+        let (partitions, hub) = hub(3);
+        let read = RefCell::new(BTreeSet::new());
+        let Some(graph) = partitions.graph(hub.vgp()) else {
+            panic!("partition 1 is held");
+        };
+        let mut tracer = Tracer {
+            memory: LowLevel::new(graph).memory().clone(),
+            read: &read,
+        };
+        let size = tracer.size();
+        assert!(tracer.grow(1).is_err(), "the tracer refuses");
+        assert_eq!(tracer.size(), size, "and stays as it was");
+        let missed = Cell::new(None);
+        let mut shown = Shown {
+            count: 0,
+            pages: BTreeMap::new(),
+            missed: &missed,
+        };
+        assert!(shown.grow(1).is_err(), "so does what a client reads on");
+    }
 
     fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
         let added = partitions.apply(&Change::AddNode {
