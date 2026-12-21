@@ -1,0 +1,22 @@
+[package]
+name = "oleaph-graph"
+description = "OleaphDB's native graph: a shard's virtual graph partitions, each one lara-graph, and the changes replicas apply to them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+oleaph-codec.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
