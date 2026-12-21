@@ -122,3 +122,15 @@ fn a_member_that_comes_back_under_load_leaves_the_others_writing_and_none_laden(
         assert_eq!(seat.core.standing([]), Standing::Abreast);
     }
 }
+
+#[test]
+fn a_member_whose_last_taken_block_is_32_rounds_back_is_abreast_and_33_behind() {
+    let mut network = Network::new(CALM, &[]);
+    network.run(40);
+    let core = &mut network.seats[0].core;
+    let round = core.round().get();
+    core.taken = Round::new(round - super::super::LAGGING);
+    assert_eq!(core.standing([]), Standing::Abreast);
+    core.taken = Round::new(round - super::super::LAGGING - 1);
+    assert_eq!(core.standing([]), Standing::Behind);
+}
