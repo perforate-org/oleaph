@@ -95,6 +95,7 @@ fn check(partitions: &Partitions, model: &Model) -> Result<(), TestCaseError> {
             }
         }
     }
+    prop_assert_eq!(partitions.held().count(), usize::from(PARTITIONS));
     // A ghost lives exactly while an edge crosses to its vertex.
     for vgp in partitions.held() {
         let graph = partitions.graph(vgp).unwrap();

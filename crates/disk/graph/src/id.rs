@@ -77,8 +77,10 @@ impl GlobalVertexId {
 
     /// The vertex as 64 bits.
     #[must_use]
-    pub fn to_bits(self) -> u64 {
-        (u64::from(self.vgp.0) << 32) | u64::from(self.node)
+    pub const fn to_bits(self) -> u64 {
+        let [vgp_high, vgp_low] = self.vgp.0.to_be_bytes();
+        let [a, b, c, d] = self.node.to_be_bytes();
+        u64::from_be_bytes([0, 0, vgp_high, vgp_low, a, b, c, d])
     }
 
     /// The vertex `bits` names; `None` when a reserved bit is set.
@@ -125,6 +127,13 @@ mod tests {
         fn reserved_bits_are_refused(reserved in 1_u64..=u64::from(u16::MAX), low: u32) {
             prop_assert_eq!(GlobalVertexId::from_bits((reserved << 48) | u64::from(low)), None);
         }
+    }
+
+    #[test]
+    fn displays_partition_and_node() {
+        let id = GlobalVertexId::new(Vgp::new(7), NodeId::new(42));
+        assert_eq!(id.to_string(), "7:42");
+        assert_eq!(Vgp::new(7).to_string(), "vgp 7");
     }
 
     #[test]

@@ -69,21 +69,29 @@ impl SharedMemory {
     /// The pages `offset..offset + len` spans, as page number, the offset
     /// within it and the length within it, in order.
     fn spans(offset: u64, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
-        let mut at = offset;
-        let mut left = u64::try_from(len).unwrap_or(u64::MAX);
-        std::iter::from_fn(move || {
-            if left == 0 {
-                return None;
-            }
-            let page = usize::try_from(at.checked_div(PAGE_LEN)?).ok()?;
-            let within = at.checked_rem(PAGE_LEN)?;
-            let here = left.min(PAGE_LEN.checked_sub(within)?);
-            at = at.checked_add(here)?;
-            left = left.checked_sub(here)?;
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
+        // The pages of the first and the last byte: a count fixed up
+        // front, so that the walk ends whatever it meets on the way.
+        let first = offset.div_euclid(PAGE_LEN);
+        let count = offset
+            .checked_add(len)
+            .and_then(|end| end.checked_sub(1))
+            .map_or(0, |last| {
+                last.div_euclid(PAGE_LEN)
+                    .saturating_sub(first)
+                    .saturating_add(1)
+            });
+        (0..count).filter_map(move |step| {
+            let page = first.checked_add(step)?;
+            let start = page.checked_mul(PAGE_LEN)?.max(offset);
+            let end = page
+                .checked_add(1)?
+                .checked_mul(PAGE_LEN)?
+                .min(offset.checked_add(len)?);
             Some((
-                page,
-                usize::try_from(within).ok()?,
-                usize::try_from(here).ok()?,
+                usize::try_from(page).ok()?,
+                usize::try_from(start.checked_rem(PAGE_LEN)?).ok()?,
+                usize::try_from(end.checked_sub(start)?).ok()?,
             ))
         })
     }
@@ -171,9 +179,10 @@ mod tests {
             let mut model = Vec::new();
             for (offset, bytes) in writes {
                 let end = offset + bytes.len() as u64;
-                while memory.size() * PAGE_SIZE < end {
-                    let _: u64 = memory.grow(1).unwrap();
-                }
+                let size = memory.size();
+                let wanted = end.div_ceil(PAGE_SIZE).max(size);
+                prop_assert_eq!(memory.grow(wanted - size), Ok(size));
+                prop_assert_eq!(memory.size(), wanted);
                 model.resize(usize::try_from(memory.size() * PAGE_SIZE).unwrap(), 0);
                 let before = memory.clone();
                 let before_model = model.clone();
@@ -187,7 +196,10 @@ mod tests {
                 let mut old = vec![0; before_model.len()];
                 before.read(0, &mut old);
                 prop_assert_eq!(&old, &before_model, "the copy is untouched");
-                if let Some(lent) = memory.slice(offset, bytes.len()) {
+                let within_a_page = offset.div_euclid(PAGE_LEN) == (offset + bytes.len().max(1) as u64 - 1).div_euclid(PAGE_LEN);
+                let lent = memory.slice(offset, bytes.len());
+                prop_assert_eq!(lent.is_some(), within_a_page, "lends what lies in one page");
+                if let Some(lent) = lent {
                     prop_assert_eq!(lent, &bytes[..]);
                 }
             }
@@ -208,6 +220,17 @@ mod tests {
             "only page 3 split: {shared:?}"
         );
         assert!(!memory.shares(&copy, 3), "page 3 was written");
+        assert_eq!(
+            memory.page(3).map(|page| page[10..13].to_vec()),
+            Some(vec![1, 2, 3])
+        );
+        assert_eq!(copy.page(3), Some(&[0; PAGE]));
+        assert_eq!(memory.page(16), None);
+        assert!(memory.shares(&copy, 16), "neither holds page 16");
+        assert!(
+            !memory.shares(&SharedMemory::default(), 0),
+            "one holds page 0"
+        );
     }
 
     #[test]
