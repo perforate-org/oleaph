@@ -12,6 +12,56 @@
 //! only with a request that principal signs, so a secret that leaks
 //! (from a cookie, a log or a cache) is worth nothing alone. A voucher
 //! issued to the bearer is one that a link shares.
+//!
+//! # How a page uses one
+//!
+//! A node's HTTP entry (`oleaph-http`) answers
+//! `/<namespace>/_objects/<bucket>/<key>` by a voucher, at the origin of
+//! the apps' pages. A page that shows an app's attachments:
+//!
+//! 1. makes a secret, `crypto.getRandomValues(new Uint8Array(32))`, and
+//!    its id, the SHA-256 of `oleaph 2026-12 objects voucher`, a zero
+//!    byte, and the secret (`crypto.subtle.digest`);
+//! 2. calls a procedure of the app, signed as its user, with the id; the
+//!    procedure checks what the caller may see and vouches by the id for
+//!    the caller, `Voucher::reading(prefix, now + hour).held_by(&caller)`,
+//!    for an hour, say, made again when the page opens;
+//! 3. keeps the secret in its service worker, which adds it as the query's
+//!    `voucher` field to each fetch under `_objects`, and signs the request
+//!    with the user's session key, as for any signed request: the
+//!    signature covers the query too, and so the voucher's secret.
+//!
+//! ```js
+//! // sw.js
+//! self.addEventListener("fetch", (event) => {
+//!   const url = new URL(event.request.url);
+//!   if (url.origin === location.origin && url.pathname.startsWith("/notes/_objects/")) {
+//!     event.respondWith(vouched(event.request, url));
+//!   }
+//! });
+//!
+//! async function vouched(request, url) {
+//!   url.searchParams.set("voucher", await secret()); // unpadded base64url
+//!   const body = new Uint8Array(await request.arrayBuffer());
+//!   const expiry = Date.now() + 60_000;
+//!   // oleaph-chain, oleaph-signature and oleaph-expiry, as the app's
+//!   // signing library makes them for any request.
+//!   const signed = await sign(request.method, url.pathname + url.search, body, expiry);
+//!   const headers = new Headers(request.headers);
+//!   for (const [name, value] of Object.entries(signed)) headers.set(name, value);
+//!   const bodied = request.method === "PUT" ? body : undefined;
+//!   return fetch(url, { method: request.method, headers, body: bodied });
+//! }
+//! ```
+//!
+//! An `<img>` or a download link then names the object by its path
+//! alone, and no one but the signed-in user redeems what the page holds.
+//! A page with no service worker may carry the secret in an
+//! `oleaph-voucher` cookie instead, scoped to the bucket's path
+//! (`Path=/notes/_objects/attachments/; Secure; SameSite=Strict`); such a
+//! request is signed by no one, so its voucher is the bearer's. A link to
+//! share is a bearer voucher with a short lifetime, its secret in the
+//! link's query.
 
 use std::fmt;
 use std::str::FromStr;
@@ -66,7 +116,13 @@ impl Secret {
     /// `oleaph 2026-12 objects voucher`, a zero byte, and the secret.
     #[must_use]
     pub fn id(&self) -> VoucherId {
-        VoucherId(Sha256::new().chain_update(CONTEXT).chain_update(&self.0).finalize().into())
+        VoucherId(
+            Sha256::new()
+                .chain_update(CONTEXT)
+                .chain_update(&self.0)
+                .finalize()
+                .into(),
+        )
     }
 }
 

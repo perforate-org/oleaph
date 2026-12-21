@@ -1351,6 +1351,16 @@ async fn a_voucher_to_write_puts_the_object_charged_to_the_bucket_owner() {
         .await
         .unwrap();
     assert_eq!(refilled.size(), 5);
+    let long = varied(MOST_INLINE + 1);
+    let held = reach
+        .put(Upload::of(long.clone()), When::Always, moment(NOW))
+        .await
+        .unwrap();
+    assert_eq!(
+        reach.read(&held, 0..held.size()).await.unwrap(),
+        long,
+        "a body in chunks, held and read as the owner"
+    );
     let elsewhere = Catalog::new(Memory::default());
     elsewhere.create(&attached, moment(NOW)).await.unwrap();
     let stray = elsewhere.filling((&attached, &key("c"))).await.unwrap();

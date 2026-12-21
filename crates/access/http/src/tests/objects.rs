@@ -106,6 +106,8 @@ async fn a_shared_link_reads_the_object_it_names() {
         ("bytes=0-4", "206", "hello"),
         ("bytes=-3", "206", "rld"),
         ("bytes=6-99", "206", "world"),
+        ("bytes=4-4", "206", "\r\n\r\no"),
+        ("bytes=-99", "206", "\r\n\r\nhello world"),
         ("bytes=11-", "416", "range lies outside the body"),
     ] {
         let ranged = headers(&[("range", range)]);
@@ -191,6 +193,21 @@ async fn a_cookie_carries_the_voucher_of_a_page() {
         ("content-type", "text/markdown"),
     ]);
     let target = "/games/_objects/attached/a/new.txt";
+    let many = (10..14_u8)
+        .map(|byte| format!("oleaph-voucher={}; ", secret([byte; 16]).1))
+        .collect::<Vec<_>>()
+        .concat();
+    let late = headers(&[(COOKIE.as_str(), &format!("{many}oleaph-voucher={text}"))]);
+    let tried = exchange(
+        &apps,
+        &request_with("GET", "/games/_objects/attached/a/x.txt", "", &late),
+    )
+    .await;
+    assert_eq!(
+        status(&tried),
+        "403",
+        "only the first four cookies are tried: {tried}"
+    );
     let put = exchange(&apps, &request_with("PUT", target, "# hi", &typed)).await;
     assert_eq!(status(&put), "200", "the second cookie lets it: {put}");
     assert!(put.contains("etag: \""), "{put}");
