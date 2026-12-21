@@ -92,18 +92,27 @@ impl Interpret for Lines {
     }
 
     /// Answers with the request's headers, and its target and body as
-    /// the body: `fail` gives no response.
+    /// the body: `fail` gives no response, and `lines` runs the request's
+    /// body as lines and answers with what they replied.
     fn visit(
         &self,
         body: Body<'_>,
-        _call: &Call,
+        call: &Call,
         incoming: Incoming,
-        _session: &mut Calling<'_, '_>,
+        session: &mut Calling<'_, '_>,
     ) -> Result<Response, Vec<u8>> {
-        if body.bytes() == b"fail" {
-            return Err(b"failed".to_vec());
-        }
         let (_, target, headers, sent) = incoming.into_parts();
+        match body.bytes() {
+            b"fail" => return Err(b"failed".to_vec()),
+            b"lines" => {
+                let lines = Body::new(body.digest(), &sent, body.fuel());
+                return match self.interpret(lines, call, session) {
+                    Interpreted::Replied(reply) => Ok(Response::new(200, Vec::new(), reply)),
+                    Interpreted::Failed(failure) => Err(failure),
+                };
+            }
+            _ => {}
+        }
         Ok(Response::new(
             200,
             headers,

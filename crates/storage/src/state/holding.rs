@@ -19,7 +19,7 @@ use crate::command::script::{Holding, Script};
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
-use crate::span::End;
+use crate::span::{End, Span};
 use crate::version::Version;
 
 /// The newest version's keys, with what each holds: alive or not.
@@ -75,6 +75,14 @@ impl<M> KvStateOn<M> {
     /// body.
     pub fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
         self.procedures.resolve(call)
+    }
+
+    /// `call` as it runs on this shard, whose keys are `span`: the call
+    /// of an app's HTTP handler also reaches the keys its app's grants
+    /// open there.
+    #[must_use]
+    pub fn opened<'call>(&self, call: &'call Call, span: &Span) -> Cow<'call, Call> {
+        self.procedures.opening(call, span)
     }
 
     /// Whether `command` writes where its writer may not: anywhere but

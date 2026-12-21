@@ -39,7 +39,8 @@
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
 //!                          let the app reach keys outside its space: read:<prefix> to read those that begin
-//!                          with <prefix>, write:<prefix> to write them too. `none` for nothing (the default)
+//!                          with <prefix>, write:<prefix> to write them too. `none` for nothing (the default).
+//!                          A procedure declares the keys it reaches; the app's HTTP handler reaches them all
 //! limit <name> <app> stores <bytes> burns <fuel>
 //!                          let the app's space store at most <bytes> on all the namespace's shards together, and its
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
