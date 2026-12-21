@@ -71,6 +71,11 @@ fn until_ok(ask: &mut impl FnMut(&str, usize) -> String, line: &str, never: &str
 /// How many rounds of a chore a test waits through for what it expects.
 const ROUNDS: usize = 50;
 
+/// How many rounds of a chore that comes every ten seconds a test waits
+/// through: a minute, so a node that never gets there fails the test
+/// well before a mutation test's clock runs out.
+const SLOW_ROUNDS: usize = 6;
+
 /// A running node, driven through its console.
 struct Console {
     node: Child,
@@ -739,12 +744,10 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
         ));
     }
     // Six keys of about 120 bytes: the node splits at the middle, d, on its
-    // next check, and the halves are under the ceiling. A check comes every
-    // ten seconds, so a few rounds are a minute: a node that never splits
-    // fails here instead of running out the test's clock.
+    // next check, and the halves are under the ceiling.
     let mut shards = String::new();
     assert!(
-        console.rounds_within("check", 6, |console| {
+        console.rounds_within("check", SLOW_ROUNDS, |console| {
             shards = console.ask("shards", 1);
             shards.starts_with("s1 [, d) at e1 in ns0")
         }),
@@ -1263,7 +1266,8 @@ fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
 }
 
 /// What `console` shows for `command`, `lines` long, once it is `done`,
-/// or after [`ROUNDS`] rounds of `chore`.
+/// or after [`SLOW_ROUNDS`] rounds of `chore`, which comes every ten
+/// seconds.
 fn awaited(
     console: &mut Console,
     chore: &str,
@@ -1271,7 +1275,7 @@ fn awaited(
     done: impl Fn(&str) -> bool,
 ) -> String {
     let mut shown = String::new();
-    let _done = console.rounds_until(chore, |console| {
+    let _done = console.rounds_within(chore, SLOW_ROUNDS, |console| {
         shown = console.ask(command, lines);
         done(&shown)
     });
