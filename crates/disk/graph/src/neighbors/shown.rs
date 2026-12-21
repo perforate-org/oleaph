@@ -321,6 +321,14 @@ mod tests {
             missed: &missed,
         };
         assert!(shown.grow(1).is_err(), "so does what a client reads on");
+        shown.write(8, &[7; 4]);
+        assert_eq!(missed.get(), Some(0), "a write to a page not shown");
+        let _first = shown.pages.insert(1, [0; PAGE]);
+        let at = u64::try_from(PAGE).unwrap_or(u64::MAX).saturating_add(8);
+        shown.write(at, &[7; 4]);
+        let mut back = [0; 4];
+        shown.read(at, &mut back);
+        assert_eq!(back, [7; 4], "a write to a page shown reads back");
     }
 
     fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {

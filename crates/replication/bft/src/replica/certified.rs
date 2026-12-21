@@ -1699,6 +1699,15 @@ mod tests {
             absent.neighbors(root, &out_of(hub)).is_err(),
             "the hub's partition is held"
         );
+        // A proof of absence that shows pages too proves nothing.
+        let mut padded = absent;
+        padded.pages = ledger.prove(&Claim::Neighbors(out_of(hub))).pages;
+        assert!(!padded.pages.is_empty(), "pages to pad it with");
+        assert_eq!(
+            padded.neighbors(root, &out_of(elsewhere)),
+            Err(Unproved::Content),
+            "pages of a partition it says is absent"
+        );
     }
 
     #[test]
