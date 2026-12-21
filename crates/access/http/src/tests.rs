@@ -17,6 +17,8 @@ use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, serve};
 struct Echo {
     calls: Mutex<Vec<(NamespaceId, Call)>>,
     objects: Kept,
+    /// Where it serves each app at an origin of its own, once a test says.
+    hosting: std::sync::OnceLock<super::Hosting>,
 }
 
 /// Keys in memory, as a namespace holds them, reached by `app`'s calls
@@ -98,6 +100,10 @@ impl Apps for Echo {
 
     fn objects(&self, _namespace: NamespaceId) -> Kept {
         self.objects.clone()
+    }
+
+    fn hosting(&self) -> Option<&super::Hosting> {
+        self.hosting.get()
     }
 
     fn now(&self) -> std::time::SystemTime {
@@ -455,7 +461,7 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
     let (signer, principal) = signer_of(1);
     let target = "/games/shop/buy?arg=7";
     let headers = signer
-        .headers((&Method::POST, target), b"", soon())
+        .headers((&Method::POST, "x", target), b"", soon())
         .unwrap();
     let buying = request_with("POST", target, "", &headers);
     for _ in 0..2 {
@@ -473,7 +479,9 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
 
     // Another signer's same request is another delivery.
     let (other, _) = signer_of(2);
-    let headed = other.headers((&Method::POST, target), b"", soon()).unwrap();
+    let headed = other
+        .headers((&Method::POST, "x", target), b"", soon())
+        .unwrap();
     let _response = exchange(&apps, &request_with("POST", target, "", &headed)).await;
     let (_, theirs) = apps.calls.lock().unwrap().last().unwrap().clone();
     assert_ne!(theirs.delivery(), Some(delivery));
@@ -486,7 +494,9 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     let apps = Arc::new(Echo::default());
     let (signer, principal) = signer_of(1);
     let target = "/games/shop/stock?arg=7";
-    let headers = signer.headers((&Method::GET, target), b"", soon()).unwrap();
+    let headers = signer
+        .headers((&Method::GET, "x", target), b"", soon())
+        .unwrap();
     let _signed = exchange(&apps, &request_with("GET", target, "", &headers)).await;
     let _unsigned = exchange(&apps, &request("GET", target, "")).await;
     let calls = apps.calls.lock().unwrap().clone();
@@ -505,7 +515,7 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
     let (signer, _) = signer_of(1);
     let target = "/games/shop/buy?arg=7";
     let headers = signer
-        .headers((&Method::POST, target), b"", soon())
+        .headers((&Method::POST, "x", target), b"", soon())
         .unwrap();
     let mut partial = headers.clone();
     let _expiry = partial.remove("oleaph-expiry");
@@ -521,7 +531,7 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
         use oleaph_crypto::{Algorithm, Chain, SigningKey};
         let key = SigningKey::from_seed(Algorithm::Ed25519, [3; 32]);
         Signer::new(Chain::direct(key.verifying_key()), key)
-            .headers((&Method::POST, target), b"", soon())
+            .headers((&Method::POST, "x", target), b"", soon())
             .unwrap()
     };
     for request in [
@@ -535,13 +545,17 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
             "POST",
             target,
             "",
-            &signer.headers((&Method::POST, target), b"", past).unwrap(),
+            &signer
+                .headers((&Method::POST, "x", target), b"", past)
+                .unwrap(),
         ),
         request_with(
             "POST",
             target,
             "",
-            &signer.headers((&Method::POST, target), b"", far).unwrap(),
+            &signer
+                .headers((&Method::POST, "x", target), b"", far)
+                .unwrap(),
         ),
         // A classical key, which the server does not trust.
         request_with("POST", target, "", &classical),
@@ -565,7 +579,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
         oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
     let (signer, _) = signer_of(1);
     let at_most = signer
-        .headers((&Method::POST, target), b"", latest)
+        .headers((&Method::POST, "x", target), b"", latest)
         .unwrap();
     let root = SigningKey::from_seed(Algorithm::MlDsa65, [4; 32]);
     let session = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
@@ -577,7 +591,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
             vec![SignedDelegation::sign(&root, delegation)],
         );
         Signer::new(chain, session.clone())
-            .headers((&Method::POST, target), b"", soon())
+            .headers((&Method::POST, "x", target), b"", soon())
             .unwrap()
     };
     for (headers, status) in [
@@ -601,7 +615,7 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     let (signer, principal) = signer_of(1);
     let target = "/games/site/notes";
     let headers = signer
-        .headers((&Method::POST, target), b"hi", soon())
+        .headers((&Method::POST, "x", target), b"hi", soon())
         .unwrap();
     let response = exchange(&apps, &request_with("POST", target, "hi", &headers)).await;
     assert!(
@@ -621,4 +635,5 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     );
 }
 
+mod hosted;
 mod objects;

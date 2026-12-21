@@ -35,6 +35,20 @@
 //! answers `405`. A handler that traps, or gives no whole
 //! response, answers `500` and says why.
 //!
+//! A server given a [`Hosting`] serves each app at an origin of its own
+//! instead, so that what one app's pages keep in a browser (storage,
+//! cookies, keys) is no other app's:
+//!
+//! ```text
+//! <any method> <scheme>://<app>.<namespace>.<base>/<path>?<query>
+//! ```
+//!
+//! Its handler is asked for the whole path, and [`MOUNTED`] says `/`. A
+//! `GET` or `HEAD` of `/<namespace>/<app>/<rest>` is sent there (`308`);
+//! other methods, as a client's calls make, are answered where they are
+//! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
+//! object of its namespace as below.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -97,10 +111,12 @@
 //! | `oleaph-expiry` | the moment after which the request is not taken, in milliseconds since the Unix epoch |
 //!
 //! The first two are in unpadded base64url, the last in decimal. The
-//! chain's last key signs `oleaph 2026-12 http request`, then the method
-//! and the path with its query, each length prefixed (`u32`
+//! chain's last key signs `oleaph 2026-12 http request`, then the method,
+//! the host as the `Host` header names it (in lowercase, with its port if
+//! it names one) and the path with its query, each length prefixed (`u32`
 //! little-endian), then the SHA-256 of the body, then the expiry (`u64`
-//! little-endian). Headers that are partial, do not decode or do not
+//! little-endian). The host binds the request to the app as much as the
+//! path does: at the apps' own origins, the path no longer names it. Headers that are partial, do not decode or do not
 //! check out ([`Apps::trust`]), or a request that expired or expires
 //! more than [`MOST_AHEAD`] ahead, answer `401`.
 //!
@@ -134,6 +150,7 @@
 mod answer;
 mod asked;
 mod fetched;
+mod hosted;
 mod outcall;
 mod signed;
 
@@ -144,8 +161,9 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
+use hyper::http::request::Parts;
 use hyper::service::service_fn;
-use hyper::{Request, Response};
+use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
@@ -160,6 +178,7 @@ use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;
 
+pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{MOST_AHEAD, Signer};
 
@@ -181,6 +200,13 @@ pub trait Apps: Send + Sync + 'static {
     /// stands against a quantum computer.
     fn trust(&self) -> &Trust {
         &KEYS_ONLY
+    }
+
+    /// Where it serves each app at an origin of its own, if it does: then
+    /// a browser that asks for an app's handler at `/<namespace>/<app>/`
+    /// is sent there.
+    fn hosting(&self) -> Option<&Hosting> {
+        None
     }
 
     /// The moment it is, which a signed request must not have expired by.
@@ -271,7 +297,14 @@ async fn answer<A: Apps>(
         Ok(signing) => signing,
         Err(forged) => return Ok(Answer::forged(forged).into_response()),
     };
-    if let Some(fetch) = Fetch::of(&parts.method, &parts.uri, &parts.headers) {
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
+    let fetch = match &hosted {
+        Some((namespace, _)) => Fetch::hosted(namespace, &parts.method, &parts.uri, &parts.headers),
+        None => Fetch::of(&parts.method, &parts.uri, &parts.headers),
+    };
+    if let Some(fetch) = fetch {
         let answer = match fetch {
             Ok(fetch) => {
                 let signer = signing.as_ref().map(Signing::sender);
@@ -281,12 +314,18 @@ async fn answer<A: Apps>(
         };
         return Ok(answer.into_response());
     }
-    let visit = Visit::of(&parts.uri);
+    let visit = match hosted {
+        Some((namespace, app)) => Some(Visit::hosted(namespace, app, &parts.uri)),
+        None => Visit::of(&parts.uri),
+    };
     let handled = match &visit {
         Some(visit) => visit.handled(apps).await,
         None => None,
     };
     if let (Some(visit), Some(namespace)) = (visit, handled) {
+        if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
+            return Ok(Answer::moved(&moved).into_response());
+        }
         let answer = match visit.call(&parts.method, &parts.headers, body) {
             Ok(call) => {
                 let call = match signing {
@@ -304,6 +343,21 @@ async fn answer<A: Apps>(
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
+}
+
+/// Where a browser that visits an app's handler at
+/// `/<namespace>/<app>/` with a `GET` or `HEAD` of `parts` goes instead,
+/// when the server serves each app at an origin of its own: there. A page
+/// the shared origin served would share what it stores with every other
+/// app's. Other methods, as a client's calls make, are answered where
+/// they are asked.
+fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<String> {
+    let hosting = hosting?;
+    let reading = parts.method == Method::GET || parts.method == Method::HEAD;
+    if !reading || hosting.hosted(&parts.uri, &parts.headers).is_some() {
+        return None;
+    }
+    Some(visit.moved(hosting))
 }
 
 /// The answer to `asked` that `apps` gives.

@@ -6,7 +6,7 @@ use oleaph_client::{Quality, Search};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming};
 
-use crate::Apps;
+use crate::{Apps, Hosting};
 
 use crate::signed::Signing;
 
@@ -189,6 +189,29 @@ impl Visit {
             mount,
             target,
         })
+    }
+
+    /// The visit of a request to `uri` at the origin of the app `app` of
+    /// `namespace` ([`Hosting`](crate::Hosting)): the app is mounted at
+    /// `/`, and asked for the whole path.
+    pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
+        let target = uri.path_and_query().map_or("/", |target| target.as_str());
+        Self {
+            namespace,
+            app,
+            mount: "/".to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    /// Where the same request goes at the origin `hosting` gives its app:
+    /// what the handler is asked for, below it.
+    pub(crate) fn moved(&self, hosting: &Hosting) -> String {
+        format!(
+            "{}{}",
+            hosting.origin(&self.namespace, &self.app),
+            self.target
+        )
     }
 
     /// The namespace it is to, as `apps` knows it, if its app answers
