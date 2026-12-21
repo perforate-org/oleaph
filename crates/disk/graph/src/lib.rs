@@ -37,15 +37,15 @@ mod id;
 mod memory;
 mod neighbors;
 mod partitions;
+mod roots;
 mod stored;
 
 pub use answer::{Answer, Failure, Refusal};
 pub use change::{Change, Ends, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
 pub use memory::{PAGE, SharedMemory};
-pub use neighbors::shown::{Traced, Unshown};
 pub use neighbors::{Neighboring, Neighbors, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
-pub use partitions::leaves::{Leaf, Seen};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};
