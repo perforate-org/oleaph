@@ -26,9 +26,12 @@
 //!
 //! Its handler is asked for `/<rest>?<query>`, with the request's method,
 //! headers and body, and its response is the answer: its status, its
-//! headers but those of the connection, and its body. `GET` and `HEAD`
-//! are queries; `POST`, `PUT`, `PATCH` and `DELETE` are updates; another
-//! method answers `405`. A handler that traps, or gives no whole
+//! headers but those of the connection, and its body. The header
+//! [`MOUNTED`], `x-forwarded-prefix: /<namespace>/<app>`, tells it where
+//! it is mounted, so that a page it serves can link there; the node sets
+//! it in place of any the client sent. `GET` and `HEAD` are queries;
+//! `POST`, `PUT`, `PATCH` and `DELETE` are updates; another method
+//! answers `405`. A handler that traps, or gives no whole
 //! response, answers `500` and says why.
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
@@ -151,6 +154,7 @@ use oleaph_storage::{AppName, Call, Face, Interpreted};
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
+pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;

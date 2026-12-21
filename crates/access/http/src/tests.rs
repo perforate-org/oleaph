@@ -9,7 +9,7 @@ use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method,
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOST_BODY, Signer, serve};
+use super::{Apps, MOST_AHEAD, MOST_BODY, MOUNTED, Signer, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -341,6 +341,7 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             ("host".into(), b"x".to_vec()),
             ("connection".into(), b"close".to_vec()),
             ("content-length".into(), body.len().to_string().into_bytes()),
+            (MOUNTED.into(), b"/games/site".to_vec()),
         ];
         Call::web(
             site(),
@@ -361,7 +362,32 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             (NamespaceId::new(7), incoming(Method::Get, "/", b"")),
             (NamespaceId::new(7), incoming(Method::Head, "/", b"")),
         ],
-        "the handler sees the path under the app's"
+        "the handler sees the path under the app's, and where it lies"
+    );
+}
+
+#[tokio::test]
+async fn a_handler_is_told_where_it_is_mounted_whatever_the_client_says() {
+    let apps = Arc::new(Echo::default());
+    let mut headers = hyper::HeaderMap::new();
+    drop(headers.insert(MOUNTED, "/elsewhere".parse().unwrap()));
+    let _answer = exchange(&apps, &request_with("GET", "/g%61mes/site/a", "", &headers)).await;
+    let calls = apps.calls.lock().unwrap().clone();
+    let [(_, call)] = calls.as_slice() else {
+        panic!("one call: {calls:?}");
+    };
+    let (_, _, told, _) = Incoming::try_from(call.args().concat().as_slice())
+        .unwrap()
+        .into_parts();
+    let mounts: Vec<_> = told
+        .iter()
+        .filter(|(name, _)| &**name == MOUNTED)
+        .map(|(_, value)| value.as_slice())
+        .collect();
+    assert_eq!(
+        mounts,
+        [b"/g%61mes/site".as_slice()],
+        "the node's, as the path spells it, in place of the client's"
     );
 }
 
