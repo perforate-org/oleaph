@@ -224,3 +224,34 @@ fn each_call_burns_the_same_fuel() {
     assert!(first > 0);
     assert_eq!(first, burned(), "the same on every replica");
 }
+
+#[test]
+fn js_apps_share_their_engines_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    wasm.keep_compiled_in(dir.path());
+    let one = js_guest();
+    // Another app: the same, but for a note at its end.
+    let mut other = one.clone();
+    other.extend_from_slice(&[0, 5, 4]);
+    other.extend_from_slice(b"note");
+    let sizes = oleaph_storage::Sizes::DEFAULT;
+    assert_eq!(
+        oleaph_storage::Interpret::admit(&wasm, &one, &sizes),
+        Ok(())
+    );
+    assert_eq!(
+        oleaph_storage::Interpret::admit(&wasm, &other, &sizes),
+        Ok(())
+    );
+    let kept: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let codes = kept
+        .iter()
+        .filter(|name| name.starts_with("oleaph-code-h"))
+        .count();
+    assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
+    assert_eq!(kept.len(), 3, "and each app's own part: {kept:?}");
+}

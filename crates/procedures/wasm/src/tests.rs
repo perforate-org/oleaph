@@ -393,8 +393,17 @@ fn a_wasm_interpreter_keeps_what_it_compiles_where_it_is_told() {
         oleaph_storage::Interpret::admit(&wasm, GUEST, &sizes),
         Ok(())
     );
-    let kept: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-    assert_eq!(kept.len(), 1, "the guest, compiled: {kept:?}");
+    let mut kept: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept.len(), 2, "the guest, parted and compiled: {kept:?}");
+    assert!(
+        kept[0].starts_with(&Digest::of(GUEST).hex()) && kept[0].contains("-parted-"),
+        "the component: {kept:?}"
+    );
+    assert!(kept[1].starts_with("oleaph-code-h"), "its code: {kept:?}");
 }
 
 #[test]

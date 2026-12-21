@@ -1,37 +1,40 @@
 //! Components compiled once, kept by their digest.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use oleaph_storage::{Digest, Readiness};
-use wasmtime::Engine;
 use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::{Engine, Module};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, Named};
 use crate::host::{Host, Procedures, ProceduresPre};
+use crate::parted::Parted;
 use crate::web::{self, Visitor};
 
 /// How many bytes of compiled code it keeps: a component past them drops
 /// those used longest ago.
 const KEPT: usize = 256 << 20;
 
-/// A compiled component, its size in bytes and when it was last used.
+/// Something compiled, its size in bytes and when it was last used.
 struct Compiled<T> {
     procedures: T,
     bytes: usize,
     used: u64,
 }
 
-/// The components kept, their bytes in all and a count of their uses.
-struct Kept<T> {
-    compiled: HashMap<Digest, Compiled<T>>,
+/// What is kept compiled, by `K`: their bytes in all and a count of
+/// their uses.
+struct Kept<K, T> {
+    compiled: HashMap<K, Compiled<T>>,
     bytes: usize,
     uses: u64,
 }
 
-impl<T> Default for Kept<T> {
+impl<K, T> Default for Kept<K, T> {
     fn default() -> Self {
         Self {
             compiled: HashMap::new(),
@@ -41,28 +44,28 @@ impl<T> Default for Kept<T> {
     }
 }
 
-impl<T: Clone> Kept<T> {
-    /// The component of `digest`, now used last.
-    fn get(&mut self, digest: Digest) -> Option<T> {
+impl<K: Eq + Hash + Clone, T: Clone> Kept<K, T> {
+    /// What is kept as `digest`, now used last.
+    fn get(&mut self, digest: &K) -> Option<T> {
         self.uses = self.uses.saturating_add(1);
         let uses = self.uses;
-        self.compiled.get_mut(&digest).map(|compiled| {
+        self.compiled.get_mut(digest).map(|compiled| {
             compiled.used = uses;
             compiled.procedures.clone()
         })
     }
 
-    /// Keeps `procedures` of `bytes` as the component of `digest`, dropping
-    /// those used longest ago until all fit in `most` bytes. The newest
-    /// stays even when it alone is larger.
-    fn keep(&mut self, digest: Digest, procedures: T, bytes: usize, most: usize) {
+    /// Keeps `procedures` of `bytes` as `digest`, dropping those used
+    /// longest ago until all fit in `most` bytes. The newest stays even
+    /// when it alone is larger.
+    fn keep(&mut self, digest: &K, procedures: T, bytes: usize, most: usize) {
         self.uses = self.uses.saturating_add(1);
         let compiled = Compiled {
             procedures,
             bytes,
             used: self.uses,
         };
-        if let Some(replaced) = self.compiled.insert(digest, compiled) {
+        if let Some(replaced) = self.compiled.insert(digest.clone(), compiled) {
             self.bytes = self.bytes.saturating_sub(replaced.bytes);
         }
         self.bytes = self.bytes.saturating_add(bytes);
@@ -70,9 +73,9 @@ impl<T: Clone> Kept<T> {
             let oldest = self
                 .compiled
                 .iter()
-                .filter(|&(&kept, _)| kept != digest)
+                .filter(|&(kept, _)| kept != digest)
                 .min_by_key(|&(_, other)| other.used)
-                .map(|(&kept, _)| kept);
+                .map(|(kept, _)| kept.clone());
             let Some(dropped) = oldest.and_then(|oldest| self.compiled.remove(&oldest)) else {
                 break;
             };
@@ -106,6 +109,8 @@ struct Apart {
 pub(crate) struct Linked {
     procedures: Option<Procedural>,
     web: Option<ProxyPre<Visitor>>,
+    /// The bytes of its own compiled code.
+    image: usize,
 }
 
 /// The procedures of a component, linked as what it imports needs.
@@ -135,8 +140,10 @@ pub(crate) struct Components {
     engine: Engine,
     linker: Linker<Host>,
     visitors: Linker<Visitor>,
-    kept: Mutex<Kept<Linked>>,
+    kept: Mutex<Kept<Digest, Linked>>,
     most: usize,
+    /// The code of parted components, by the name they import it as.
+    codes: Mutex<Kept<String, Module>>,
     /// The components compiled apart from any call, by digest.
     apart: Mutex<Apart>,
     /// Woken as each of them is done.
@@ -158,6 +165,7 @@ impl Components {
             visitors: web::linker(engine),
             kept: Mutex::new(Kept::default()),
             most: KEPT,
+            codes: Mutex::new(Kept::default()),
             apart: Mutex::default(),
             compiled: Condvar::new(),
             cache: OnceLock::new(),
@@ -179,7 +187,7 @@ impl Components {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         drop(apart);
-        let found = self.kept().get(digest);
+        let found = self.kept().get(&digest);
         if let Some(kept) = found {
             return Ok(kept);
         }
@@ -195,7 +203,7 @@ impl Components {
     /// Starts to compile `body`, of `digest`, on a thread of its own,
     /// unless it is kept or compiled apart already: how ready it is.
     pub(crate) fn prepare(self: &Arc<Self>, digest: Digest, body: Arc<[u8]>) -> Readiness {
-        if self.kept().get(digest).is_some() {
+        if self.kept().get(&digest).is_some() {
             return Readiness::Ready;
         }
         let mut apart = self.apart();
@@ -229,45 +237,68 @@ impl Components {
         Readiness::Preparing
     }
 
-    /// `body`, of `digest`, compiled, linked and kept.
+    /// `body`, of `digest`, compiled, linked and kept: parted from its
+    /// code when it parts, or whole.
     fn compile(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
-        let cache = self.cache.get();
-        let kept = cache.and_then(|cache| cache.load(&self.engine, digest));
-        let component = if let Some(component) = kept {
-            component
+        let parted = Parted::of(body).and_then(|parted| self.compile_parted(digest, &parted).ok());
+        let linked = if let Some(linked) = parted {
+            linked
         } else {
-            let component = Component::new(&self.engine, body)?;
-            if let Some(cache) = cache {
-                cache.store(digest, &component);
-            }
-            component
+            let component = self.component(Named::Whole(digest), body)?;
+            link(&component, &self.linker, &self.visitors)?
         };
-        let image = component.image_range();
-        let bytes = image.end.addr().saturating_sub(image.start.addr());
-        let procedures = self
-            .linker
-            .instantiate_pre(&component)
-            .and_then(ProceduresPre::new)
-            .map(Procedural::Plain)
-            .or_else(|_| {
-                self.visitors
-                    .instantiate_pre(&component)
-                    .and_then(ProceduresPre::new)
-                    .map(Procedural::Visited)
-            });
-        let web = self
-            .visitors
-            .instantiate_pre(&component)
-            .and_then(ProxyPre::new);
-        let linked = match (procedures, web) {
-            (Err(error), Err(_)) => return Err(error),
-            (procedures, web) => Linked {
-                procedures: procedures.ok(),
-                web: web.ok(),
-            },
-        };
-        self.kept().keep(digest, linked.clone(), bytes, self.most);
+        self.kept()
+            .keep(&digest, linked.clone(), linked.image, self.most);
         Ok(linked)
+    }
+
+    /// `parted`, of `digest`, compiled and linked to its code.
+    fn compile_parted(&self, digest: Digest, parted: &Parted) -> Result<Linked, wasmtime::Error> {
+        let code = self.code(parted)?;
+        let component = self.component(Named::Parted(digest), parted.component())?;
+        let mut linker = self.linker.clone();
+        linker.root().module(parted.name(), &code)?;
+        let mut visitors = self.visitors.clone();
+        visitors.root().module(parted.name(), &code)?;
+        link(&component, &linker, &visitors)
+    }
+
+    /// The code of `parted`: kept, or compiled once and kept. Codes are
+    /// compiled one at a time, a component waiting for the code another
+    /// is compiling rather than compiling it too.
+    fn code(&self, parted: &Parted) -> Result<Module, wasmtime::Error> {
+        let mut codes = self.codes();
+        let name = parted.name().to_owned();
+        if let Some(code) = codes.get(&name) {
+            return Ok(code);
+        }
+        let cache = self.cache.get();
+        let named = Named::Code(parted.name());
+        let code = if let Some(code) = cache.and_then(|cache| cache.code(&self.engine, named)) {
+            code
+        } else {
+            let code = Module::new(&self.engine, parted.code())?;
+            if let Some(cache) = cache {
+                cache.keep_code(named, &code);
+            }
+            code
+        };
+        codes.keep(&name, code.clone(), bytes(code.image_range()), self.most);
+        drop(codes);
+        Ok(code)
+    }
+
+    /// The component `named`, compiled from `body` unless kept on disk.
+    fn component(&self, named: Named<'_>, body: &[u8]) -> Result<Component, wasmtime::Error> {
+        let cache = self.cache.get();
+        if let Some(component) = cache.and_then(|cache| cache.component(&self.engine, named)) {
+            return Ok(component);
+        }
+        let component = Component::new(&self.engine, body)?;
+        if let Some(cache) = cache {
+            cache.keep_component(named, &component);
+        }
+        Ok(component)
     }
 
     /// Ends the compilation of `digest` apart as it `ended`, waking the calls that wait on it.
@@ -285,9 +316,46 @@ impl Components {
         self.apart.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn kept(&self) -> MutexGuard<'_, Kept<Linked>> {
+    fn kept(&self) -> MutexGuard<'_, Kept<Digest, Linked>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn codes(&self) -> MutexGuard<'_, Kept<String, Module>> {
+        self.codes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// `component` linked by `linker` and `visitors`, as each world it may
+/// be.
+fn link(
+    component: &Component,
+    linker: &Linker<Host>,
+    visitors: &Linker<Visitor>,
+) -> Result<Linked, wasmtime::Error> {
+    let procedures = linker
+        .instantiate_pre(component)
+        .and_then(ProceduresPre::new)
+        .map(Procedural::Plain)
+        .or_else(|_| {
+            visitors
+                .instantiate_pre(component)
+                .and_then(ProceduresPre::new)
+                .map(Procedural::Visited)
+        });
+    let web = visitors.instantiate_pre(component).and_then(ProxyPre::new);
+    match (procedures, web) {
+        (Err(error), Err(_)) => Err(error),
+        (procedures, web) => Ok(Linked {
+            procedures: procedures.ok(),
+            web: web.ok(),
+            image: bytes(component.image_range()),
+        }),
+    }
+}
+
+/// The bytes of compiled code `image` spans.
+fn bytes<T>(image: std::ops::Range<*const T>) -> usize {
+    image.end.addr().saturating_sub(image.start.addr())
 }
 
 #[cfg(test)]
@@ -298,6 +366,7 @@ mod tests {
 
     use super::{Components, Kept};
     use crate::limits::Limits;
+    use crate::parted::Parted;
 
     const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
 
@@ -356,15 +425,39 @@ mod tests {
     fn components_fill_the_bytes_kept_exactly_and_replace_their_own_bytes() {
         let digest = |byte| Digest::new([byte; 20]);
         let mut kept = Kept::default();
-        kept.keep(digest(1), 1, 3, 5);
-        kept.keep(digest(2), 2, 2, 5);
+        kept.keep(&digest(1), 1, 3, 5);
+        kept.keep(&digest(2), 2, 2, 5);
         assert_eq!(kept.bytes, 5, "exactly the bytes kept");
-        assert_eq!(kept.get(digest(1)), Some(1), "none dropped");
-        kept.keep(digest(2), 2, 1, 5);
+        assert_eq!(kept.get(&digest(1)), Some(1), "none dropped");
+        kept.keep(&digest(2), 2, 1, 5);
         assert_eq!(kept.bytes, 4, "a component kept again replaces its bytes");
-        kept.keep(digest(3), 3, 2, 5);
-        assert_eq!(kept.get(digest(1)), None, "the one used longest ago");
+        kept.keep(&digest(3), 3, 2, 5);
+        assert_eq!(kept.get(&digest(1)), None, "the one used longest ago");
         assert_eq!(kept.bytes, 3, "the bytes of those left");
+    }
+
+    #[test]
+    fn components_that_part_alike_share_their_code() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Components::new(&engine);
+        let mut other = GUEST.to_vec();
+        other.extend_from_slice(&[0, 5, 4]);
+        other.extend_from_slice(b"note");
+        let one = Parted::of(GUEST).unwrap();
+        let two = Parted::of(&other).unwrap();
+        let first = components.code(&one).unwrap();
+        assert!(
+            wasmtime::Module::same(&first, &components.code(&two).unwrap()),
+            "the code compiled once"
+        );
+        assert!(components.get(Digest::new([1; 20]), GUEST).is_ok());
+        assert!(components.get(Digest::new([2; 20]), &other).is_ok());
+        assert_eq!(components.codes().compiled.len(), 1, "one code kept");
+        assert_eq!(
+            components.codes().bytes,
+            super::bytes(first.image_range()),
+            "its bytes counted once"
+        );
     }
 
     #[test]
