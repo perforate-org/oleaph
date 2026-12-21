@@ -93,6 +93,9 @@ fn partitions_come_back_from_their_chunks() {
         "partition 3 is part way in"
     );
     assert!(!partial.is_idle(), "nor is the assembly idle");
+    let mut into = Partitions::default();
+    let _: oleaph_graph::Mark = into.take_chunk(first, |_| true).unwrap();
+    assert!(into.is_assembling(), "the partitions are taking one in");
     assert_eq!(
         partial.take(&astray).map(|(_, taken)| taken.is_some()),
         Err(DecodeError::Invalid),
@@ -130,6 +133,23 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     link(&mut partitions, a, b);
     let chunks = chunks(&partitions);
     assert_eq!(chunks.len(), 2, "one chunk a small partition");
+    let mut refusing = Partitions::default();
+    assert_eq!(
+        refusing.take_chunk(chunks.first().unwrap(), |_| false),
+        Err(DecodeError::Invalid),
+        "a partition the shard does not hold"
+    );
+    assert!(!refusing.is_assembling());
+    assert_eq!(refusing.held().count(), 0);
+    let mut taking = Partitions::default();
+    let _: oleaph_graph::Mark = taking
+        .take_chunk(chunks.first().unwrap(), |_| true)
+        .unwrap();
+    assert!(
+        !taking.is_assembling(),
+        "a partition of one chunk is in whole"
+    );
+    assert_eq!(taking.held().count(), 1);
     let mut partial = Assembly::default();
     let mut cut = chunks.first().unwrap().clone();
     cut.truncate(cut.len() - 1);
