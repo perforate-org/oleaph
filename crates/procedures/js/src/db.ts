@@ -97,7 +97,8 @@ export function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
 /** Adds `by` to the counter `key` of `map`: the sum. */
 export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
   const [typed, keys] = place(map);
-  return asking(() => keys.add(typed.key(key), by));
+  // The host reads the 64 bits back as signed.
+  return asking(() => keys.add(typed.key(key), BigInt.asUintN(64, by)));
 }
 
 /** The entries of `map` within `bounds`, in key order, at most `limit`. */

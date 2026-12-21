@@ -49,6 +49,29 @@
 //! asked. At an app's origin, `/_objects/<bucket>/<key>` fetches an
 //! object of its namespace as below.
 //!
+//! A `GET` to an app's handler that asks to open a `WebSocket` (RFC 6455)
+//! opens it as `WebSocket`-over-HTTP, as Pushpin and Fastly Fanout do:
+//! the node holds the connection, and each thing that happens on it is an
+//! update, a `POST` of the same path whose body lists events in
+//! `application/websocket-events` (`OPEN`, `TEXT`, `BINARY`, `CLOSE`,
+//! `DISCONNECT`, each `TYPE[ <hex length>]\r\n[<content>\r\n]`) and whose
+//! header [`CONNECTION_ID`] names the connection. The handler answers
+//! `200` with events of the same type, which the node sends on the
+//! connection. It accepts the connection by answering the first `OPEN`
+//! with one (`403` otherwise), and closes it with a `CLOSE`. A handler
+//! that fails to answer an event closes the connection with `1011`; a
+//! client that leaves sends it `DISCONNECT`, or the `CLOSE` it sent.
+//!
+//! A handler that accepts with `Sec-WebSocket-Extensions: grip` speaks
+//! GRIP, as Pushpin's backends do: a text it sends that begins `c:` tells
+//! the node, in JSON, to `subscribe` the connection to a channel of the
+//! app or `unsubscribe` it, or to `publish` a message (`content`, text, or
+//! `content-bin`, bytes in base64) to each connection of the server that
+//! listens on one; a message for the client begins with `m:`, or the
+//! `message-prefix` the extension names. A message is published at most
+//! once, to those who listen as it is, and a connection that falls 32 MiB
+//! behind is closed.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -153,6 +176,7 @@ mod fetched;
 mod hosted;
 mod outcall;
 mod signed;
+mod socket;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -163,6 +187,7 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::http::request::Parts;
 use hyper::service::service_fn;
+use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
@@ -177,10 +202,12 @@ pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;
+use crate::socket::Opening;
 
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{MOST_AHEAD, Signer};
+pub use socket::{Channels, ID as CONNECTION_ID, Relay};
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;
@@ -264,17 +291,26 @@ pub trait Apps: Send + Sync + 'static {
 /// the calls they ask `apps` for, until the task that runs it is
 /// dropped.
 pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
+    serve_with(listener, apps, Arc::new(Channels::default())).await;
+}
+
+/// Serves as [`serve`] does, with the apps' `WebSockets` listening and
+/// publishing on `channels`.
+pub async fn serve_with<A: Apps>(listener: TcpListener, apps: Arc<A>, channels: Arc<Channels>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(ACCEPT_PAUSE).await;
             continue;
         };
         let apps = Arc::clone(&apps);
-        let service = service_fn(move |request| answer(Arc::clone(&apps), request));
+        let channels = Arc::clone(&channels);
+        let service =
+            service_fn(move |request| answer((Arc::clone(&apps), Arc::clone(&channels)), request));
         drop(tokio::spawn(async move {
             // A connection that breaks ends; the others go on.
             let _ended = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
                 .await;
         }));
     }
@@ -282,14 +318,15 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
 
 /// The response to `request`.
 async fn answer<A: Apps>(
-    apps: Arc<A>,
+    (apps, channels): (Arc<A>, Arc<Channels>),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
         return Ok(Answer::too_long().into_response());
     };
     let body = body.to_bytes().to_vec();
+    let shared = Arc::clone(&apps);
     let apps = apps.as_ref();
     let asking = (&parts.method, &parts.uri);
     let checking = (apps.now(), apps.trust());
@@ -325,6 +362,16 @@ async fn answer<A: Apps>(
     if let (Some(visit), Some(namespace)) = (visit, handled) {
         if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
             return Ok(Answer::moved(&moved).into_response());
+        }
+        let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
+            Opening::of(
+                (&parts.method, &parts.headers),
+                (namespace, &visit),
+                upgrade,
+            )
+        });
+        if let Some(opening) = opening {
+            return Ok(opening.open(shared, &channels).await);
         }
         let answer = match visit.call(&parts.method, &parts.headers, body) {
             Ok(call) => {

@@ -120,8 +120,8 @@ impl oleaph::db::keys::Host for Host {
         self.take_as(Naming::Own, key).await
     }
 
-    async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
-        self.add_as(Naming::Own, key, by).await
+    async fn add(&mut self, key: Vec<u8>, by: u64) -> Result<i64, Refusal> {
+        self.add_as(Naming::Own, key, by.cast_signed()).await
     }
 
     async fn entries(
@@ -148,8 +148,8 @@ impl oleaph::db::shared::Host for Host {
         self.take_as(Naming::Shared, key).await
     }
 
-    async fn add(&mut self, key: Vec<u8>, by: i64) -> Result<i64, Refusal> {
-        self.add_as(Naming::Shared, key, by).await
+    async fn add(&mut self, key: Vec<u8>, by: u64) -> Result<i64, Refusal> {
+        self.add_as(Naming::Shared, key, by.cast_signed()).await
     }
 
     async fn entries(

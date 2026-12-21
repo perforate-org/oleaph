@@ -157,6 +157,24 @@ impl Answer {
         }
     }
 
+    /// The answer to a WebSocket the app's handler did not accept: its
+    /// response was of events, but did not begin with `OPEN`.
+    pub(crate) fn refused_socket() -> Self {
+        Self::why(
+            StatusCode::FORBIDDEN,
+            "the app did not accept the WebSocket".to_owned(),
+        )
+    }
+
+    /// The answer when the events an app's handler answered with do not
+    /// read.
+    pub(crate) fn malformed_events() -> Self {
+        Self::why(
+            StatusCode::BAD_GATEWAY,
+            "the app answered with events that do not read".to_owned(),
+        )
+    }
+
     pub(crate) fn too_long() -> Self {
         Self::why(
             StatusCode::PAYLOAD_TOO_LARGE,

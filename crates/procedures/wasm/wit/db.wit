@@ -28,8 +28,11 @@ interface keys {
   /// Removes `key`: the value it held.
   take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
   /// Adds `by` to the integer `key` holds in decimal, none being zero,
-  /// and writes the sum in decimal: the sum.
-  add: func(key: list<u8>, by: s64) -> result<s64, refusal>;
+  /// and writes the sum in decimal: the sum. `by` is a signed 64-bit
+  /// integer in two's complement, carried as `u64`: ComponentizeJS
+  /// 0.25.1 aborts a JS app that hands an `s64` argument a negative
+  /// number.
+  add: func(key: list<u8>, by: u64) -> result<s64, refusal>;
   /// The first `limit` keys from `start` up to `end`, or past every key
   /// (of the space, for a call of an app),
   /// with their values, in order. The range lies within one declared
@@ -55,8 +58,11 @@ interface shared {
   /// Removes `key`: the value it held.
   take: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
   /// Adds `by` to the integer `key` holds in decimal, none being zero,
-  /// and writes the sum in decimal: the sum.
-  add: func(key: list<u8>, by: s64) -> result<s64, refusal>;
+  /// and writes the sum in decimal: the sum. `by` is a signed 64-bit
+  /// integer in two's complement, carried as `u64`: ComponentizeJS
+  /// 0.25.1 aborts a JS app that hands an `s64` argument a negative
+  /// number.
+  add: func(key: list<u8>, by: u64) -> result<s64, refusal>;
   /// The first `limit` keys from `start` up to `end`, or past every key,
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.

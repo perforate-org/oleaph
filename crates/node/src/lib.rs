@@ -625,7 +625,7 @@ async fn redis(
     me: Peer,
     server: &Server,
     store: &Store,
-    quic: Quic,
+    (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Inside>, NodeError> {
     let Some(redis) = settings.redis() else {
         return Ok(None);
@@ -641,7 +641,7 @@ async fn redis(
         }
     };
     let client = inside(settings, me, server)?;
-    let publishing = Publishing::new(settings.id(), quic, server);
+    let publishing = Publishing::new(settings.id(), quic, hearers);
     Ok(Some(client::Inside::start(
         listener, client, clustering, numbered, publishing,
     )?))
@@ -674,6 +674,7 @@ async fn http(
     settings: &Settings,
     me: Peer,
     server: &Server,
+    (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Web>, NodeError> {
     let Some(addr) = settings.http() else {
         return Ok(None);
@@ -681,11 +682,12 @@ async fn http(
     let listener = TcpListener::bind(addr).await?;
     let client = inside(settings, me, server)?;
     let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
+    let broadcasting = client::Broadcasting::new(settings.id(), quic, hearers);
     Ok(Some(client::Web::start(
         listener,
         client,
-        trust,
-        settings.http_apps().cloned(),
+        (trust, settings.http_apps().cloned()),
+        broadcasting,
     )?))
 }
 
@@ -848,8 +850,11 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
     let tidying = chunks.tidy(inside(settings, me.clone(), &server)?);
-    let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
-    let http = http(settings, me.clone(), &server).await?;
+    let hearers = Arc::new(client::Hearers::default());
+    server.hear_with(Arc::<client::Hearers>::clone(&hearers));
+    let hearing = (quic.clone(), hearers.as_ref());
+    let redis = redis(settings, me.clone(), &server, &store, hearing).await?;
+    let http = http(settings, me.clone(), &server, (quic.clone(), &hearers)).await?;
     let s3 = s3(settings, me.clone(), &server).await?;
     match settings.start() {
         Start::Found => {

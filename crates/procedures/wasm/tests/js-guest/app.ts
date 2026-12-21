@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, Failed, Map, db, every, fired, keys, procedures, values } from "@oleaph/app";
+import { Card, Failed, Map, db, every, fired, keys, procedures, sockets, values } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's space. */
@@ -21,8 +21,23 @@ const failing = every("fail", 1_000, () => {
 
 const jobs: Record<string, typeof ticking> = { tick: ticking, fail: failing };
 
+/** A chat room over WebSockets, which counts who is in it. */
+const room = sockets({
+  open(socket) {
+    socket.subscribe("room");
+    socket.send(`welcome, ${db.add(counts, "room", 1n)} here`);
+  },
+  message(socket, said) {
+    socket.publish("room", typeof said === "string" ? said.toUpperCase() : said);
+  },
+  close() {
+    db.add(counts, "room", -1n);
+  },
+});
+
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
+app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
 app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));
 app.get("/add", (c) => {

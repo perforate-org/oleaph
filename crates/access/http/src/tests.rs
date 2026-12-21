@@ -117,7 +117,7 @@ impl Apps for Echo {
     }
 
     async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Face {
-        if *app == site() {
+        if *app == site() || *app == socket::chat() {
             Face::Handler
         } else {
             Face::Procedures
@@ -130,6 +130,9 @@ impl Apps for Echo {
             .unwrap_or_else(PoisonError::into_inner)
             .push((namespace, call.clone()));
         let args: Vec<u8> = call.args().concat();
+        if call.home() == b"app/chat/" {
+            return Ok(socket::chatted(&args));
+        }
         if call.home() == b"app/site/" {
             if args.ends_with(b"down") {
                 return Err(Error::Unanswered);
@@ -637,3 +640,4 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
 
 mod hosted;
 mod objects;
+mod socket;

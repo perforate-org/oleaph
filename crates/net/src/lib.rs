@@ -74,7 +74,7 @@ pub use bft::{BftReplica, Birth, Births, Replicas, Taken, Wire, Wiring};
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
 pub use hold::Holding;
-pub use publish::{Hearing, Publisher};
+pub use publish::{Hearing, Plane, Publisher};
 pub use route::Routing;
 pub use search::{Judges, Searching, Unsearched};
 pub use steer::{Leading, Steer, Steered, leading};

@@ -342,11 +342,17 @@ impl<R: Reach, T: Time> Client<R, T> {
             .then(|| Mixed::given(mix))
     }
 
+    /// The nodes, and where each listens, as this client last learned
+    /// them.
+    #[must_use]
+    pub fn peers(&self) -> BTreeMap<NodeId, Peer> {
+        self.known.lock().peers.clone()
+    }
+
     /// Asks one node after another where the shards are and which
     /// namespaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
-        let peers = self.known.lock().peers.clone();
-        self.learn_from(peers).await
+        self.learn_from(self.peers()).await
     }
 
     /// Asks one of `peers` after another where the shards are and which

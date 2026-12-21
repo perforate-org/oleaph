@@ -287,6 +287,54 @@ fn a_job_that_fails_fails_its_run_alone() {
     );
 }
 
+/// What the room answers `events` on the connection `id` with: the
+/// extension it speaks and the events.
+fn in_room(
+    state: &mut KvState,
+    version: u64,
+    (id, events): (&str, &str),
+) -> (Option<String>, String) {
+    let headers = vec![
+        (
+            "content-type".into(),
+            b"application/websocket-events".to_vec(),
+        ),
+        ("connection-id".into(), id.as_bytes().to_vec()),
+    ];
+    let incoming = Incoming::new(Method::Post, "/room", headers, events.as_bytes().to_vec());
+    let (status, fields, body) = answered(state, (version, 1_000), &incoming);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        field(&fields, "content-type"),
+        Some("application/websocket-events")
+    );
+    (
+        field(&fields, "sec-websocket-extensions").map(str::to_owned),
+        body,
+    )
+}
+
+#[test]
+fn a_js_app_answers_websocket_events_with_grip() {
+    let mut state = installed();
+    let subscribe = r#"c:{"type":"subscribe","channel":"room"}"#;
+    let (grip, said) = in_room(&mut state, 2, ("a", "OPEN\r\n"));
+    assert_eq!(grip.as_deref(), Some("grip"));
+    assert_eq!(
+        said,
+        format!("OPEN\r\nTEXT 27\r\n{subscribe}\r\nTEXT 11\r\nm:welcome, 1 here\r\n")
+    );
+    let (_, said) = in_room(&mut state, 3, ("b", "OPEN\r\n"));
+    assert!(said.ends_with("m:welcome, 2 here\r\n"), "{said}");
+    let (_, said) = in_room(&mut state, 4, ("a", "TEXT 2\r\nhi\r\n"));
+    let published = r#"c:{"type":"publish","channel":"room","content":"HI"}"#;
+    assert_eq!(said, format!("TEXT 34\r\n{published}\r\n"));
+    let (_, said) = in_room(&mut state, 5, ("b", "DISCONNECT\r\n"));
+    assert_eq!(said, "");
+    let (_, said) = in_room(&mut state, 6, ("c", "OPEN\r\n"));
+    assert!(said.ends_with("m:welcome, 2 here\r\n"), "b left: {said}");
+}
+
 #[test]
 fn a_procedure_that_throws_fails_with_what_it_threw() {
     let mut state = installed();
