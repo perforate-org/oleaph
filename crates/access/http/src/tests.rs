@@ -351,6 +351,7 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
     };
     let _bare = exchange(&apps, &request("GET", "/games/site", "")).await;
     let _head = exchange(&apps, &request("HEAD", "/games/site/", "")).await;
+    let _query = exchange(&apps, &request("QUERY", "/games/site/preview", "= hi")).await;
     let calls = apps.calls.lock().unwrap().clone();
     assert_eq!(
         calls,
@@ -361,6 +362,10 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             ),
             (NamespaceId::new(7), incoming(Method::Get, "/", b"")),
             (NamespaceId::new(7), incoming(Method::Head, "/", b"")),
+            (
+                NamespaceId::new(7),
+                incoming(Method::Query, "/preview", b"= hi")
+            ),
         ],
         "the handler sees the path under the app's, and where it lies"
     );

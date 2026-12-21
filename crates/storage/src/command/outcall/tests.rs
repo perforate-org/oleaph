@@ -131,7 +131,7 @@ fn methods_and_reasons_have_tags_of_their_own() {
         assert_eq!(Method::of(method.tag()), Ok(method));
         assert_eq!(method.to_string(), method.as_str());
     }
-    assert_eq!(Method::of(6), Err(DecodeError::Invalid));
+    assert_eq!(Method::of(7), Err(DecodeError::Invalid));
     assert_eq!(Method::Patch.as_str(), "PATCH");
     let tags: Vec<u8> = Unanswered::ALL.into_iter().map(Unanswered::tag).collect();
     assert_eq!(
