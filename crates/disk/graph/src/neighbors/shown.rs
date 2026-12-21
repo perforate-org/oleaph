@@ -273,7 +273,7 @@ mod tests {
     use crate::partitions::leaves::{Leaf, Seen};
 
     #[test]
-    fn the_tracer_lends_what_it_holds_and_notes_the_page_lent() {
+    fn the_tracer_is_a_copy_that_notes_the_pages_it_lends() {
         let (partitions, hub) = hub(3);
         let Some(graph) = partitions.graph(hub.vgp()) else {
             panic!("partition 1 is held");
@@ -288,10 +288,16 @@ mod tests {
         assert_eq!(tracer.slice(at, 16), memory.slice(at, 16), "as it holds");
         assert!(tracer.slice(at, 16).is_some(), "lent in place");
         assert_eq!(
-            read.into_inner(),
+            read.borrow().clone(),
             BTreeSet::from([1]),
             "the page it lent from"
         );
+        let mut tracer = tracer;
+        tracer.write(at, &[7; 4]);
+        let mut back = [0; 4];
+        tracer.read(at, &mut back);
+        assert_eq!(back, [7; 4], "it reads back what it wrote");
+        assert_ne!(memory.slice(at, 4), Some(&[7; 4][..]), "on a copy alone");
     }
 
     #[test]
