@@ -96,8 +96,9 @@ impl Place {
 
     pub(crate) fn add(self, key: &[u8], by: i64) -> Answered<i64> {
         match self {
-            Self::Own => keys::add(key, by),
-            Self::Shared => shared::add(key, by),
+            // The host reads the bits back as signed.
+            Self::Own => keys::add(key, by.cast_unsigned()),
+            Self::Shared => shared::add(key, by.cast_unsigned()),
         }
     }
 
