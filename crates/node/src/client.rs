@@ -228,7 +228,7 @@ impl Web {
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
-                () = look(&looks.client, |learned| broadcasting.aim(learned)) => {}
+                () = look(&looks.client, |learned| broadcasting.aim(learned.peers())) => {}
             }
         });
         Ok(Self { task, addr })
@@ -877,12 +877,11 @@ impl Broadcasting {
         oleaph_http::serve_with(listener, apps, Arc::clone(&self.channels)).await;
     }
 
-    /// Spreads to every other node, as `client` last learned them: a node
-    /// that serves no apps drops what it hears.
-    fn aim(&self, client: &Client<Near, Wall>) {
-        let mut nodes = client.peers();
-        let _me = nodes.remove(&self.me);
-        self.spread.aim(nodes);
+    /// Spreads to every node of `peers` but this one: a node that serves
+    /// no apps drops what it hears.
+    fn aim(&self, mut peers: BTreeMap<NodeId, Peer>) {
+        let _me = peers.remove(&self.me);
+        self.spread.aim(peers);
     }
 }
 
@@ -975,7 +974,8 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Buckets, Duration, Inside, Plane, Spread, Tidying, Web, local, mpsc, origin, seen, stays,
+        Broadcasting, Buckets, Duration, Hearers, Inside, Plane, Spread, Tidying, Web, local, mpsc,
+        origin, seen, stays,
     };
 
     #[test]
@@ -1019,6 +1019,42 @@ mod tests {
         oleaph_resp::Relay::relay(&spread, b"news", b"yo");
         let (redis, _) = receiver.try_recv().unwrap();
         assert_eq!(&*redis, b"news", "Redis clients' too");
+    }
+
+    #[tokio::test]
+    async fn apps_broadcast_to_every_node_but_their_own() {
+        let secret = oleaph_crypto::NodeSecret::from_seed([4; 32]);
+        let endpoint = oleaph_net::Endpoint::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            &secret,
+            std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let hearers = Hearers::default();
+        let broadcasting = Broadcasting::new(NodeId::new(1), endpoint.transport(), &hearers);
+        let peer = |port: u16| {
+            oleaph_consensus::Peer::new(
+                SocketAddr::from(([127, 0, 0, 1], port)),
+                secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+            )
+        };
+        broadcasting.aim(
+            [
+                (NodeId::new(1), peer(7001)),
+                (NodeId::new(2), peer(7002)),
+                (NodeId::new(3), peer(7003)),
+            ]
+            .into(),
+        );
+        let aimed: Vec<_> = broadcasting
+            .spread
+            .queues
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
+        assert_eq!(aimed, [NodeId::new(2), NodeId::new(3)]);
     }
 
     #[test]
