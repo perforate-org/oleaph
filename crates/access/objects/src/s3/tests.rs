@@ -12,6 +12,7 @@ use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
+use oleaph_storage::AppName;
 use sha2::{Digest as _, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -28,8 +29,15 @@ use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
 use crate::entry::{ETag, Moment, Upload};
 
 /// Keys in memory, as a namespace would hold them.
-#[derive(Debug, Default)]
-struct Memory(Mutex<BTreeMap<Vec<u8>, Vec<u8>>>);
+#[derive(Debug, Default, Clone)]
+struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
+
+impl Memory {
+    /// The same keys, as the calls of the app `name` reach them.
+    fn of_app(&self, name: &str) -> Self {
+        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
+    }
+}
 
 impl Store for Memory {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
@@ -76,6 +84,10 @@ impl Store for Memory {
     async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
         let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
         Ok(held.get(&chunk_key(name)).cloned().and_then(Chunk::new))
+    }
+
+    fn app(&self) -> Option<&AppName> {
+        self.1.as_ref()
     }
 }
 
@@ -499,6 +511,32 @@ async fn objects_are_put_and_got_whole_or_in_part() {
     )
     .await;
     assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
+}
+
+#[tokio::test]
+async fn a_bucket_an_app_made_is_closed_to_s3_clients() {
+    let memory = Memory::default();
+    let notes = Catalog::new(memory.of_app("notes"));
+    let catalog = Catalog::new(memory);
+    notes
+        .create(&"attached".parse().unwrap(), moment(0))
+        .await
+        .unwrap();
+    let made = ran(&catalog, (Method::PUT, "/open"), &[], b"").await;
+    assert_eq!(made.status, StatusCode::OK);
+    let listed = ran(&catalog, (Method::GET, "/"), &[], b"").await;
+    assert!(listed.says("<Name>open</Name>"), "{}", listed.text);
+    assert!(!listed.says("attached"), "{}", listed.text);
+    for asked in [
+        (Method::HEAD, "/attached"),
+        (Method::GET, "/attached"),
+        (Method::PUT, "/attached/a.txt"),
+        (Method::GET, "/attached/a.txt"),
+        (Method::DELETE, "/attached/a.txt"),
+    ] {
+        let reply = ran(&catalog, asked, &[], b"").await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    }
 }
 
 /// A catalog with bucket `notes` and in it `a/b.txt`, "hello world".

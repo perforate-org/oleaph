@@ -6,6 +6,7 @@ use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
 use crate::limits::Limits;
 use crate::mailbox::Mailbox;
+use crate::objects::Objects;
 use crate::serve::{self, Naming, Within};
 
 wasmtime::component::bindgen!({
@@ -16,6 +17,7 @@ wasmtime::component::bindgen!({
 });
 
 pub(crate) use oleaph::db::keys::Refusal;
+use oleaph::db::objects::{Fault, Object, Upload, When};
 pub(crate) use oleaph::db::outcalls::{
     Message, Method as Asked, Refusal as Unsent, Request, Timer, Unsent as Untold,
 };
@@ -54,6 +56,11 @@ impl Host {
     /// What limits the store's memory.
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
         &mut self.limits
+    }
+
+    /// The catalog of objects as the call's app reaches it.
+    async fn objects(&self) -> Result<Objects, Fault> {
+        Objects::of(self.mailbox.clone(), self.now).await
     }
 
     // What each key interface asks of the session, named as `naming` says.
@@ -153,6 +160,46 @@ impl oleaph::db::shared::Host for Host {
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
         self.entries_as(Naming::Shared, Within::new(start, end, limit))
             .await
+    }
+}
+
+impl oleaph::db::objects::Host for Host {
+    async fn create(&mut self, bucket: String) -> Result<(), Fault> {
+        self.objects().await?.create(&bucket).await
+    }
+
+    async fn head(&mut self, bucket: String, key: String) -> Result<Object, Fault> {
+        self.objects().await?.head(&bucket, &key).await
+    }
+
+    async fn read(&mut self, bucket: String, key: String) -> Result<Vec<u8>, Fault> {
+        self.objects().await?.read(&bucket, &key).await
+    }
+
+    async fn put(
+        &mut self,
+        bucket: String,
+        key: String,
+        upload: Upload,
+        when: When,
+    ) -> Result<Object, Fault> {
+        let objects = self.objects().await?;
+        objects.put((&bucket, &key), upload, when).await
+    }
+
+    async fn delete(&mut self, bucket: String, key: String) -> Result<(), Fault> {
+        self.objects().await?.delete(&bucket, &key).await
+    }
+
+    async fn list(
+        &mut self,
+        bucket: String,
+        prefix: String,
+        after: String,
+        limit: u32,
+    ) -> Result<Vec<(String, Object)>, Fault> {
+        let objects = self.objects().await?;
+        objects.list(&bucket, (prefix, after), limit).await
     }
 }
 

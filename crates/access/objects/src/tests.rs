@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+use oleaph_storage::AppName;
 use proptest::prelude::*;
 
 use crate::entry::{Bucket, Entry, Moment, Upload};
@@ -15,9 +16,14 @@ use crate::{
 
 /// Keys in memory, as a namespace would hold them.
 #[derive(Debug, Default, Clone)]
-struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>);
+struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
 
 impl Memory {
+    /// The same keys, as the calls of the app `name` reach them.
+    fn of_app(&self, name: &str) -> Self {
+        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Vec<u8>, Vec<u8>>> {
         self.0
             .lock()
@@ -70,6 +76,10 @@ impl Store for Memory {
             .get(&chunk_key(name))
             .cloned()
             .and_then(Chunk::new))
+    }
+
+    fn app(&self) -> Option<&AppName> {
+        self.1.as_ref()
     }
 }
 
@@ -303,9 +313,17 @@ proptest! {
     }
 
     #[test]
-    fn a_bucket_decodes_as_it_was_encoded(millis in 0..1_u64 << 50) {
-        let record = Bucket::new(Moment::of(moment(millis)));
-        prop_assert_eq!(Bucket::decode(&record.encode()), Ok(record));
+    fn a_bucket_decodes_as_it_was_encoded(
+        millis in 0..1_u64 << 50,
+        owner in proptest::option::of("[a-z][a-z0-9-]{0,20}"),
+    ) {
+        let owner = owner.map(|name| name.parse().map_err(|_| TestCaseError::reject("not a name"))).transpose()?;
+        let record = Bucket::new(Moment::of(moment(millis)), owner);
+        let encoded = record.encode();
+        prop_assert_eq!(Bucket::decode(&encoded), Ok(record));
+        let mut longer = encoded;
+        longer.push(0);
+        prop_assert!(Bucket::decode(&longer).is_err());
     }
 }
 
@@ -1003,4 +1021,54 @@ async fn a_sweep_after_marking_removes_the_chunks_of_what_was_deleted() {
     assert_eq!(depot.sweep(notes, &marks, ages_hence).unwrap(), 1);
     assert!(depot.chunk(notes, ChunkName::of(&kept)).unwrap().is_some());
     assert_eq!(depot.chunk(notes, ChunkName::of(&gone)).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_bucket_an_app_made_opens_to_that_app_alone() {
+    let memory = Memory::default();
+    let mine = Catalog::new(memory.of_app("notes"));
+    let theirs = Catalog::new(memory.of_app("other"));
+    let outside = Catalog::new(memory.clone());
+    let (attached, open) = (bucket("attached"), bucket("open"));
+    mine.create(&attached, moment(NOW)).await.unwrap();
+    outside.create(&open, moment(NOW)).await.unwrap();
+    let at = (&attached, &key("a.png"));
+    let put = mine
+        .put(at, Upload::of(b"png".to_vec()), When::Always, moment(NOW))
+        .await
+        .unwrap();
+    assert_eq!(mine.get(at.0, at.1).await, Ok(put));
+    assert_eq!(
+        mine.bucket(&attached).await.unwrap().owner(),
+        Some(&"notes".parse().unwrap())
+    );
+    for closed in [&theirs, &outside] {
+        assert_eq!(closed.bucket(&attached).await, Err(Refused::Owned));
+        assert_eq!(closed.get(at.0, at.1).await, Err(Refused::Owned));
+        assert_eq!(closed.delete(at.0, at.1).await, Err(Refused::Owned));
+        assert_eq!(
+            closed.list(&attached, Listing::all()).await.map(drop),
+            Err(Refused::Owned)
+        );
+        let upload = Upload::of(b"over".to_vec());
+        assert_eq!(
+            closed
+                .put(at, upload, When::Always, moment(NOW))
+                .await
+                .map(drop),
+            Err(Refused::Owned)
+        );
+    }
+    assert_eq!(
+        mine.bucket(&open).await.unwrap().owner(),
+        None,
+        "a bucket no app made opens to every app"
+    );
+    let every = outside.buckets().await.unwrap();
+    assert_eq!(every.len(), 2, "every bucket is listed, for marking");
+    assert_eq!(
+        mine.get(at.0, at.1).await.map(|entry| entry.size()),
+        Ok(3),
+        "kept from the others"
+    );
 }

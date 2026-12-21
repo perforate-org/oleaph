@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
+use oleaph_storage::AppName;
 
 use crate::entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
@@ -106,6 +107,14 @@ pub trait Store: Send + Sync {
         key: &[u8],
         name: ChunkName,
     ) -> impl Future<Output = Result<Option<Chunk>, Failed>> + Send;
+
+    /// The app whose call reaches the keys by it, if an app's call does:
+    /// a bucket an app makes is its own, and closed to every other
+    /// store. None reaches them from outside the namespace's apps, as an
+    /// S3 client does.
+    fn app(&self) -> Option<&AppName> {
+        None
+    }
 }
 
 /// Why a catalog did not do what it was asked.
@@ -155,6 +164,9 @@ pub enum Refused {
     /// A part but the last is smaller than [`crate::LEAST_PART`].
     #[error("a part is too small")]
     EntityTooSmall,
+    /// An app made the bucket, and it is closed to everyone else.
+    #[error("the bucket is another's")]
+    Owned,
     /// The store failed.
     #[error(transparent)]
     Store(#[from] Failed),
@@ -318,18 +330,20 @@ pub struct Catalog<S> {
 }
 
 impl<S: Store> Catalog<S> {
-    /// The catalog that lies in `store`.
+    /// The catalog that lies in `store`: a bucket an app made opens only
+    /// to the store that app's calls reach the keys by.
     pub const fn new(store: S) -> Self {
         Self { store }
     }
 
-    /// Makes `bucket`, at `now`.
+    /// Makes `bucket`, at `now`: an app's own, for a catalog an app
+    /// reaches.
     ///
     /// # Errors
     ///
     /// [`Refused::BucketExists`], or the store failed.
     pub async fn create(&self, bucket: &BucketName, now: SystemTime) -> Result<(), Refused> {
-        let record = Bucket::new(Moment::of(now)).encode();
+        let record = Bucket::new(Moment::of(now), self.store.app().cloned()).encode();
         match self
             .store
             .put(bucket_key(bucket), record, When::Absent)
@@ -356,7 +370,7 @@ impl<S: Store> Catalog<S> {
         Ok(self.store.delete(bucket_key(bucket)).await?)
     }
 
-    /// Every bucket, by name.
+    /// Every bucket, by name, the ones closed to it too.
     ///
     /// # Errors
     ///
@@ -379,12 +393,17 @@ impl<S: Store> Catalog<S> {
     ///
     /// # Errors
     ///
-    /// [`Refused::NoSuchBucket`], [`Refused::Corrupt`], or the store
-    /// failed.
+    /// [`Refused::NoSuchBucket`], [`Refused::Owned`] when an app owns it
+    /// that the catalog does not act for, [`Refused::Corrupt`], or the
+    /// store failed.
     pub async fn bucket(&self, bucket: &BucketName) -> Result<Bucket, Refused> {
         let held = self.store.get(&bucket_key(bucket)).await?;
         let held = held.ok_or(Refused::NoSuchBucket)?;
-        Bucket::decode(&held).map_err(|_| Refused::Corrupt)
+        let record = Bucket::decode(&held).map_err(|_| Refused::Corrupt)?;
+        match record.owner() {
+            Some(owner) if Some(owner) != self.store.app() => Err(Refused::Owned),
+            Some(_) | None => Ok(record),
+        }
     }
 
     /// Puts `upload` in `bucket` at `key`, at `now`, as `when` says: the
@@ -518,11 +537,10 @@ impl<S: Store> Catalog<S> {
     /// [`Refused::NoSuchKey`], [`Refused::NoSuchBucket`],
     /// [`Refused::Corrupt`], or the store failed.
     pub async fn get(&self, bucket: &BucketName, key: &ObjectKey) -> Result<Entry, Refused> {
-        if let Some(held) = self.store.get(&keys_of(bucket, key.as_str())).await? {
-            return Entry::decode(&held).map_err(|_| Refused::Corrupt);
-        }
         self.exists(bucket).await?;
-        Err(Refused::NoSuchKey)
+        let held = self.store.get(&keys_of(bucket, key.as_str())).await?;
+        let held = held.ok_or(Refused::NoSuchKey)?;
+        Entry::decode(&held).map_err(|_| Refused::Corrupt)
     }
 
     /// The bytes of `range` of the body of `entry`, the entry of `key` in
@@ -742,7 +760,7 @@ impl<S: Store> Catalog<S> {
         }
     }
 
-    /// Whether `bucket` exists.
+    /// Whether `bucket` exists, open to the catalog.
     pub(crate) async fn exists(&self, bucket: &BucketName) -> Result<(), Refused> {
         self.bucket(bucket).await.map(drop)
     }

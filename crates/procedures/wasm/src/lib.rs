@@ -26,6 +26,7 @@ mod components;
 mod host;
 mod limits;
 mod mailbox;
+mod objects;
 mod serve;
 mod slots;
 mod web;

@@ -63,6 +63,93 @@ interface shared {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
+/// The buckets and objects of the namespace (Oleaph Storage), as a call
+/// of an app reaches them.
+///
+/// Their records lie among the namespace's keys, named as they are: a
+/// bucket's at `objects/_/<bucket>`, and the object at `<key>` in it at
+/// `objects/<bucket>/k/<key>`. A call reaches them as it reaches any key
+/// outside its app's space: it declares, among its prefixes, the record
+/// of each bucket it reaches and the keys of the objects it reaches in
+/// it, and the namespace grants them to the app. A bucket an app makes
+/// is its own: no other app, and no S3 client, reaches it.
+///
+/// An object's body lies in the catalog up to 16 KiB. A call puts no
+/// longer one and reads none: a longer body lies outside the shard's
+/// history, and every replica would have to fetch it.
+interface objects {
+  /// Why the host refused an operation: it wrote nothing.
+  enum fault {
+    /// A key it reaches begins with no prefix the call declares.
+    undeclared,
+    /// The call may not write: it runs as a query.
+    read-only,
+    /// The bucket's name is not 3 to 63 lowercase letters, digits,
+    /// hyphens and dots, or the key is empty or longer than 1024 bytes.
+    misnamed,
+    /// The bucket does not exist.
+    no-such-bucket,
+    /// The bucket exists already.
+    bucket-exists,
+    /// Another app made the bucket.
+    owned,
+    /// The object does not exist.
+    no-such-key,
+    /// The object exists, and the put was only for one that does not.
+    exists,
+    /// The body is longer than 16 KiB.
+    too-large,
+    /// The metadata is longer than 2 KiB.
+    metadata-too-large,
+    /// The catalog holds what does not decode.
+    corrupt,
+  }
+
+  /// When a put puts its object.
+  enum when {
+    /// Over any object at its key.
+    always,
+    /// Only where its key holds no object.
+    absent,
+  }
+
+  /// What the catalog says of an object.
+  record object {
+    /// The length of its body in bytes.
+    size: u64,
+    content-type: string,
+    /// Its ETag, quoted as HTTP gives it.
+    etag: string,
+    /// The metadata it was put with, by name.
+    metadata: list<tuple<string, string>>,
+    /// When it was put, in milliseconds since the Unix epoch.
+    created: u64,
+  }
+
+  /// What a put puts.
+  record upload {
+    body: list<u8>,
+    content-type: string,
+    /// Metadata by name: names are kept in lowercase.
+    metadata: list<tuple<string, string>>,
+  }
+
+  /// Makes `bucket`, the app's own.
+  create: func(bucket: string) -> result<_, fault>;
+  /// What the catalog says of the object at `key` in `bucket`.
+  head: func(bucket: string, key: string) -> result<object, fault>;
+  /// The body of the object at `key` in `bucket`.
+  read: func(bucket: string, key: string) -> result<list<u8>, fault>;
+  /// Puts `upload` at `key` in `bucket`, as `when` says: what the catalog
+  /// says of it now.
+  put: func(bucket: string, key: string, upload: upload, when: when) -> result<object, fault>;
+  /// Deletes the object at `key` in `bucket`, if there is one.
+  delete: func(bucket: string, key: string) -> result<_, fault>;
+  /// The first `limit` objects of `bucket`, at most 1000, whose keys
+  /// begin with `prefix` and come after `after`, in order.
+  %list: func(bucket: string, prefix: string, after: string, limit: u32) -> result<list<tuple<string, object>>, fault>;
+}
+
 /// The shard's clock.
 interface clock {
   /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -237,6 +324,7 @@ interface cards {
 world procedures {
   import keys;
   import shared;
+  import objects;
   import clock;
   import caller;
   import outcalls;
@@ -266,6 +354,7 @@ world procedures {
 world handler {
   import keys;
   import shared;
+  import objects;
   import clock;
   import caller;
   import outcalls;
