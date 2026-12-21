@@ -44,21 +44,8 @@ pub struct Mark {
 
 impl Mark {
     /// The last page `page` of partition `vgp`.
-    #[must_use]
-    pub const fn new(vgp: Vgp, page: u32) -> Self {
+    const fn new(vgp: Vgp, page: u32) -> Self {
         Self { vgp, page }
-    }
-
-    /// The partition.
-    #[must_use]
-    pub const fn vgp(self) -> Vgp {
-        self.vgp
-    }
-
-    /// The page.
-    #[must_use]
-    pub const fn page(self) -> u32 {
-        self.page
     }
 }
 
