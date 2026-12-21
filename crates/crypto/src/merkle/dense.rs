@@ -85,10 +85,10 @@ fn rooted(count: u32, top: Digest) -> Digest {
 }
 
 /// The lengths of a tree's levels of `count` leaves, from the leaves up
-/// to the one at the top: none for no leaves.
+/// to the one at the top: one empty level for no leaves.
 fn lengths(count: u32) -> impl Iterator<Item = usize> {
     let leaves = usize::try_from(count).unwrap_or(usize::MAX);
-    std::iter::successors((leaves > 0).then_some(leaves), |&below| {
+    std::iter::successors(Some(leaves), |&below| {
         (below > 1).then(|| below.div_ceil(2))
     })
 }
@@ -378,6 +378,20 @@ mod tests {
                 .is_err(),
             "nor is the count another"
         );
+    }
+
+    #[test]
+    fn a_place_past_the_end_is_a_subtree_of_voids() {
+        // Five leaves and three voids after them make the tree of eight
+        // whose top is the same: past the end, each level is a branch of
+        // two voids of the level below, up to the top.
+        let short = fresh(5, 1);
+        let mut padded = fresh(5, 1);
+        padded.update(8, (5..8).map(|number| (number, void(0))));
+        let top = |tree: &Dense| tree.levels.last().and_then(|top| top.first()).copied();
+        assert_eq!(short.levels.len(), 4, "three levels above the leaves");
+        assert_eq!(top(&short), top(&padded), "the same top");
+        assert_ne!(short.root(), padded.root(), "though not the same count");
     }
 
     proptest! {
