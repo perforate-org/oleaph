@@ -107,7 +107,8 @@ fn a_reopened_space_hands_out_only_regions_no_one_holds() {
     let mut partitions = Partitions::default();
     let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
     link(&mut partitions, a, b);
-    let _: u64 = checkpoint(&mut stored, &partitions);
+    let first = checkpoint(&mut stored, &partitions);
+    assert_eq!(first, 1, "the first checkpoint");
     stored.settle().unwrap();
     let moved = partitions.split_off(Vgp::new(2));
     assert_eq!(moved.held().count(), 1);
