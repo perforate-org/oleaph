@@ -55,14 +55,10 @@ const LEVELS: usize = 33;
 /// The hash of a subtree past the last leaf, at each level: a void at
 /// the bottom, and a branch of two of the level below above it.
 static VOIDS: LazyLock<Vec<Digest>> = LazyLock::new(|| {
-    let mut voids = vec![Digest(
-        *blake3::Hasher::new_derive_key(VOID).finalize().as_bytes(),
-    )];
-    while voids.len() < LEVELS {
-        let below = voids.last().copied().unwrap_or(Digest([0; 32]));
-        voids.push(fork(below, below));
-    }
-    voids
+    let bottom = Digest(*blake3::Hasher::new_derive_key(VOID).finalize().as_bytes());
+    std::iter::successors(Some(bottom), |&below| Some(fork(below, below)))
+        .take(LEVELS)
+        .collect()
 });
 
 /// The hash of a subtree past the last leaf at `level`.
@@ -179,9 +175,6 @@ impl Dense {
             .collect();
         let mut siblings = Vec::new();
         for nodes in &self.levels {
-            if nodes.len() <= 1 {
-                break;
-            }
             // A place past the level's end is a void, which the
             // verifier knows: only the hashes of places it has are sent.
             siblings.extend(
@@ -377,6 +370,15 @@ mod tests {
                 .verify(short.root(), 4, &leaves(&shown, 1))
                 .is_err(),
             "nor is the count another"
+        );
+    }
+
+    #[test]
+    fn a_tree_is_shown_by_its_count_and_root_alone() {
+        let tree = fresh(3, 1);
+        assert_eq!(
+            format!("{tree:?}"),
+            format!("Dense {{ count: 3, root: {:?} }}", tree.root())
         );
     }
 
