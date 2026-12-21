@@ -2,7 +2,7 @@
 //! and a bucket its app makes is its own.
 
 use oleaph_crypto::Principal;
-use oleaph_objects::Secret;
+use oleaph_objects::{Secret, VoucherId};
 use oleaph_storage::{
     Abort, Access, AppName, Call, Caller, Command, Grants, Install, KvState, Outcome, Version,
 };
@@ -214,4 +214,26 @@ fn an_app_vouches_for_its_objects_by_the_id_of_a_secret_it_never_sees() {
     let revoke = of(&notes, "revoke", &[b"attached", id.as_bytes()]);
     assert_eq!(apply(&mut state, 6, revoke), called(6, b""));
     assert!(!held(&state), "revoked");
+}
+
+#[test]
+fn an_app_opens_an_object_to_anyone_and_closes_it() {
+    let mut state = KvState::default();
+    let notes: AppName = "notes".parse().unwrap();
+    install(&mut state, 1, &notes, "write:objects/");
+    let _made = apply(&mut state, 3, of(&notes, "bucket", &[b"attached"]));
+    let id = VoucherId::opening(&"a.png".parse().unwrap());
+    let key = format!("objects/attached/g/{id}");
+    let held = |kept: &KvState| kept.get(key.as_bytes()).unwrap().is_some();
+    let open = of(&notes, "open", &[b"attached", b"a.png"]);
+    assert_eq!(apply(&mut state, 4, open), called(4, b""));
+    assert!(held(&state), "recorded by the key's id");
+    let misnamed = of(&notes, "open", &[b"attached", b""]);
+    assert_eq!(
+        apply(&mut state, 5, misnamed),
+        called(5, b"fault: Misnamed")
+    );
+    let close = of(&notes, "close", &[b"attached", b"a.png"]);
+    assert_eq!(apply(&mut state, 6, close), called(6, b""));
+    assert!(!held(&state), "closed");
 }

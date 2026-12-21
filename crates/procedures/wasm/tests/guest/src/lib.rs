@@ -237,6 +237,20 @@ impl Procedures for Guest {
                 let (bucket, id) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec());
                 bucket.revoke(&mut call.update(), &id).map(|()| Vec::new()).or_else(faulted)
             }
+            // Opens, in the bucket the first argument names, the object
+            // at the key the second names to anyone for 10 s from now.
+            "open" => {
+                let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
+                let mut update = call.update();
+                let until = update.now().saturating_add(10_000);
+                bucket.open(&mut update, &key, until).map(|()| Vec::new()).or_else(faulted)
+            }
+            // Closes, in the bucket the first argument names, the object at
+            // the key the second names.
+            "close" => {
+                let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
+                bucket.close(&mut call.update(), &key).map(|()| Vec::new()).or_else(faulted)
+            }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),
             // Who made the call.

@@ -1248,6 +1248,82 @@ async fn a_voucher_to_read_reads_the_object_it_was_redeemed_for() {
     );
 }
 
+/// What anyone reads, in the bucket `attached` of `outside`, at `key`
+/// at `now`, if it is open.
+async fn read_opened(outside: &Catalog<Memory>, key: &str, now: u64) -> Result<Vec<u8>, Refused> {
+    let at = (&bucket("attached"), &self::key(key));
+    let reach = Vouchers::of(outside).redeem_opened(at, moment(now)).await?;
+    let entry = reach.get().await?;
+    reach.read(&entry, 0..entry.size()).await
+}
+
+#[tokio::test]
+async fn an_object_opened_to_anyone_is_read_by_name_alone_until_it_closes() {
+    let (mine, outside) = vouching().await;
+    let attached = bucket("attached");
+    let _y = put(&mine, ("attached", "a/x.png2"), b"two").await;
+    let until = Moment::from_millis(NOW.saturating_add(1000));
+    let opened = Vouchers::of(&outside);
+    let reads = |key: &'static str, now: u64| read_opened(&outside, key, now);
+    assert_eq!(
+        reads("a/x.png", NOW).await,
+        Err(Refused::Unvouched),
+        "closed"
+    );
+    Vouchers::of(&mine)
+        .open(&attached, &key("a/x.png"), until)
+        .await
+        .unwrap();
+    assert_eq!(reads("a/x.png", NOW).await, Ok(b"png".to_vec()));
+    assert_eq!(
+        reads("a/x.png2", NOW).await,
+        Err(Refused::Unvouched),
+        "that key alone, not those it begins"
+    );
+    assert_eq!(
+        reads("a/x.png", NOW.saturating_add(1000)).await,
+        Err(Refused::Unvouched),
+        "until it expires"
+    );
+    let at = (&attached, &key("a/x.png"));
+    let reach = opened.redeem_opened(at, moment(NOW)).await.unwrap();
+    assert_eq!(
+        reach
+            .put(Upload::of(b"over".to_vec()), When::Always, moment(NOW))
+            .await
+            .map(drop),
+        Err(Refused::Unvouched),
+        "to read only"
+    );
+    assert_eq!(
+        Vouchers::of(&outside)
+            .open(&attached, &key("a/x.png2"), until)
+            .await,
+        Err(Refused::Owned),
+        "only who reaches the bucket opens its objects"
+    );
+    Vouchers::of(&mine)
+        .close(&attached, &key("a/x.png"))
+        .await
+        .unwrap();
+    assert_eq!(
+        reads("a/x.png", NOW).await,
+        Err(Refused::Unvouched),
+        "closed again"
+    );
+}
+
+#[test]
+fn no_secret_opens_an_object() {
+    let opening = VoucherId::opening(&key("a/x.png"));
+    assert_ne!(opening, VoucherId::opening(&key("a/x.pn")));
+    assert_ne!(
+        Secret::from_bytes(&[b'a'; 16]).unwrap().id(),
+        VoucherId::opening(&key("aaaaaaaaaaaaaaaa")),
+        "a secret's id hashes another context"
+    );
+}
+
 #[tokio::test]
 async fn a_voucher_lets_its_holder_reach_the_keys_it_names_until_it_expires() {
     let (mine, outside) = vouching().await;

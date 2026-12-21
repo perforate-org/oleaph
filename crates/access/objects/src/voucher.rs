@@ -62,6 +62,10 @@
 //! request is signed by no one, so its voucher is the bearer's. A link to
 //! share is a bearer voucher with a short lifetime, its secret in the
 //! link's query.
+//!
+//! An object for anyone to read, as a public page shows an image, is one
+//! the app opens ([`Vouchers::open`](crate::Vouchers::open)): a request
+//! that names no voucher reads it, and only it, until the app closes it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -84,6 +88,9 @@ const MOST_SECRET: usize = 64;
 /// What a secret's hash is taken after, so that it names nothing else:
 /// a browser takes it with Web Crypto's SHA-256 as the node does.
 const CONTEXT: &[u8] = b"oleaph 2026-12 objects voucher\0";
+
+/// What the id of an object opened to anyone hashes before its key.
+const OPENED: &[u8] = b"oleaph 2026-12 objects opened\0";
 
 /// The byte a voucher's encoding starts with: the version of its format.
 const FORMAT: u8 = 1;
@@ -153,6 +160,22 @@ impl FromStr for Secret {
 pub struct VoucherId([u8; 32]);
 
 impl VoucherId {
+    /// The id of the voucher that opens the object at `key` to anyone, as
+    /// a public bucket does: the SHA-256 of `oleaph 2026-12 objects
+    /// opened`, a zero byte, and the key. No secret's id is one, as those
+    /// hash another context first, so no one holds its secret: it is
+    /// redeemed by a request that names no voucher.
+    #[must_use]
+    pub fn opening(key: &ObjectKey) -> Self {
+        Self(
+            Sha256::new()
+                .chain_update(OPENED)
+                .chain_update(key.as_str())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The id of `bytes`, if they are 32.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
@@ -246,6 +269,17 @@ impl Voucher {
             until,
             holder,
         })
+    }
+
+    /// The voucher that opens the object at `key` to anyone, to read,
+    /// before `until`: it is recorded by [`VoucherId::opening`].
+    pub(crate) fn opening(key: &ObjectKey, until: Moment) -> Self {
+        Self {
+            prefix: key.as_str().to_owned(),
+            access: Access::Read,
+            until,
+            holder: Holder::Bearer,
+        }
     }
 
     /// The prefix of the keys it reaches.

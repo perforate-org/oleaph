@@ -209,6 +209,14 @@ impl oleaph::db::objects::Host for Host {
     async fn revoke(&mut self, bucket: String, id: Vec<u8>) -> Result<(), Fault> {
         self.objects().await?.revoke(&bucket, &id).await
     }
+
+    async fn open(&mut self, bucket: String, key: String, until: u64) -> Result<(), Fault> {
+        self.objects().await?.open((&bucket, &key), until).await
+    }
+
+    async fn close(&mut self, bucket: String, key: String) -> Result<(), Fault> {
+        self.objects().await?.close(&bucket, &key).await
+    }
 }
 
 impl oleaph::db::outcalls::Host for Host {

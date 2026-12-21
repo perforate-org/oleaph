@@ -195,6 +195,43 @@ async fn a_request_without_a_voucher_that_lets_it_reads_nothing() {
 }
 
 #[tokio::test]
+async fn an_object_opened_to_anyone_is_read_without_a_voucher() {
+    let apps = vouched(bearer(Access::Read)).await;
+    let target = "/games/_objects/attached/a/x.txt";
+    let closed = exchange(&apps, &request("GET", target, "")).await;
+    assert_eq!(status(&closed), "401", "{closed}");
+    let notes = Catalog::new(apps.objects.of_app("notes"));
+    let attached = "attached".parse().unwrap();
+    let until = Moment::from_millis(NOW + 1000);
+    Vouchers::of(&notes)
+        .open(&attached, &"a/x.txt".parse().unwrap(), until)
+        .await
+        .unwrap();
+    let read = exchange(&apps, &request("GET", target, "")).await;
+    assert_eq!(status(&read), "200", "{read}");
+    assert!(read.ends_with("hello world"), "{read}");
+    let put = exchange(&apps, &request("PUT", target, "over")).await;
+    assert_eq!(status(&put), "401", "read only: {put}");
+    let (_, other) = secret(OTHER);
+    let named = exchange(
+        &apps,
+        &request("GET", &format!("{target}?voucher={other}"), ""),
+    )
+    .await;
+    assert_eq!(
+        status(&named),
+        "403",
+        "a voucher that does not let it: {named}"
+    );
+    let missing = exchange(
+        &apps,
+        &request("GET", "/games/_objects/attached/a/y.txt", ""),
+    )
+    .await;
+    assert_eq!(status(&missing), "401", "not open: {missing}");
+}
+
+#[tokio::test]
 async fn a_cookie_carries_the_voucher_of_a_page() {
     let apps = vouched(bearer(Access::Write)).await;
     let (_, text) = secret(SECRET);
