@@ -152,7 +152,7 @@ impl Stored {
     /// The checkpoint the space is at: 0 before the first.
     #[must_use]
     pub const fn seq(&self) -> u64 {
-        self.pages.checkpoint().seq()
+        self.pages.seq()
     }
 
     /// Writes the pages of `partitions` that changed since the last

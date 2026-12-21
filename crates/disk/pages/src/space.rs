@@ -228,6 +228,13 @@ impl Pages {
         &self.checkpoint
     }
 
+    /// How many checkpoints were installed: the newest's
+    /// [`Checkpoint::seq`], 0 before the first.
+    #[must_use]
+    pub const fn seq(&self) -> u64 {
+        self.checkpoint.seq
+    }
+
     /// The owner's bytes of the newest checkpoint, as they were given to
     /// [`Pages::freeze`]: `None` for a space never checkpointed.
     #[must_use]

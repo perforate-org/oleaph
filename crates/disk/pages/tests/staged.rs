@@ -24,6 +24,7 @@ fn a_staged_checkpoint_is_taken_back_when_the_one_before_is_asked_for() {
     let pages = Pages::open_at(dir.path(), 1).unwrap();
     assert_eq!(pages.read(PageId::new(1)).unwrap()[0], 1);
     assert_eq!(pages.checkpoint().seq(), 1);
+    assert_eq!(pages.seq(), 1);
     assert_eq!(pages.checkpoint().meta(), b"one");
     drop(pages);
     let again = Pages::open_at(dir.path(), 1).unwrap();
