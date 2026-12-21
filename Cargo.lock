@@ -2405,6 +2405,8 @@ dependencies = [
  "oleaph-objects",
  "oleaph-shard",
  "oleaph-storage",
+ "parking_lot",
+ "serde",
  "serde_json",
  "sha1_smol",
  "sha2 0.11.2",

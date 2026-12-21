@@ -160,6 +160,15 @@ pub(crate) struct Visit {
     target: String,
 }
 
+/// A channel of one app, as a namespace installed it: no other app's
+/// connections hear it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Channel {
+    namespace: NamespaceId,
+    app: AppName,
+    name: Box<str>,
+}
+
 /// The header that tells an app's handler where the node mounts it.
 ///
 /// Its value is `/<namespace>/<app>`, as a reverse proxy tells an app
@@ -201,6 +210,16 @@ impl Visit {
             app,
             mount: "/".to_owned(),
             target: target.to_owned(),
+        }
+    }
+
+    /// The channel `name` of the app it visits on `namespace`, which its
+    /// `WebSockets` listen and publish on.
+    pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {
+        Channel {
+            namespace,
+            app: self.app.clone(),
+            name: name.into(),
         }
     }
 

@@ -17,8 +17,15 @@
 //! client is asked as `CLOSE`, and a connection that drops as `DISCONNECT`.
 //! A response that is not of events, or a call that fails, closes the
 //! connection with `1011`.
+//!
+//! A handler that accepts a connection with GRIP ([`grip`]) also tells
+//! the node which channels of its app the connection listens on, and
+//! publishes messages on them ([`channels`]), which the node sends to
+//! each connection that listens.
 
+mod channels;
 mod events;
+mod grip;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,10 +51,15 @@ use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
+use self::channels::{Ears, Heard};
 use self::events::{EVENTS, Event};
+use self::grip::{Control, Grip, Said};
 use crate::answer::Answer;
+use crate::asked::Channel;
 use crate::asked::Visit;
 use crate::{Apps, MOST_BODY};
+
+pub(crate) use self::channels::Channels;
 
 /// The header that names a connection to the handler, the same in each
 /// request about it.
@@ -130,9 +142,13 @@ impl Opening {
 
     /// Asks the handler of `apps` whether it accepts the connection: if it
     /// does, answers `101` and keeps the connection on a task of its own.
-    pub(crate) async fn open<A: Apps>(self, apps: Arc<A>) -> Response<Full<Bytes>> {
-        let events = match self.asking.ask(apps.as_ref(), &[Event::Open]).await {
-            Ok(events) => events,
+    pub(crate) async fn open<A: Apps>(
+        self,
+        apps: Arc<A>,
+        channels: &Arc<Channels>,
+    ) -> Response<Full<Bytes>> {
+        let (headers, events) = match self.asking.ask(apps.as_ref(), &[Event::Open]).await {
+            Ok(answered) => answered,
             Err(answer) => return answer.into_response(),
         };
         let Some((Event::Open, after)) = events.split_first() else {
@@ -140,6 +156,8 @@ impl Opening {
         };
         let after = after.to_vec();
         let (asking, upgrade) = (self.asking, self.upgrade);
+        let grip = Grip::of(&headers);
+        let ears = channels.ears();
         drop(tokio::spawn(async move {
             if let Ok(upgraded) = upgrade.await {
                 let config = WebSocketConfig::default().max_message_size(Some(MOST_BODY));
@@ -149,18 +167,19 @@ impl Opening {
                     Some(config),
                 )
                 .await;
-                asking.keep(apps.as_ref(), socket, after).await;
+                let mut kept = Kept { socket, grip, ears };
+                kept.keep(apps.as_ref(), &asking, after).await;
             }
         }));
         let mut response = Response::new(Full::new(Bytes::new()));
         *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let headers = response.headers_mut();
+        let answering = response.headers_mut();
         for (name, value) in [
             (UPGRADE, HeaderValue::from_static("websocket")),
             (CONNECTION, HeaderValue::from_static("Upgrade")),
             (SEC_WEBSOCKET_ACCEPT, self.accept),
         ] {
-            let _none = headers.insert(name, value);
+            let _none = answering.insert(name, value);
         }
         response
     }
@@ -176,9 +195,13 @@ enum Going {
 }
 
 impl Asking {
-    /// The events the handler answers `events` with, or the answer that
-    /// ends the connection.
-    async fn ask(&self, apps: &impl Apps, events: &[Event]) -> Result<Vec<Event>, Answer> {
+    /// The headers and the events the handler answers `events` with, or
+    /// the answer that ends the connection.
+    async fn ask(
+        &self,
+        apps: &impl Apps,
+        events: &[Event],
+    ) -> Result<(Vec<oleaph_storage::Header>, Vec<Event>), Answer> {
         let call = self
             .visit
             .clone()
@@ -204,65 +227,129 @@ impl Asking {
         if !of_events {
             return refused(called);
         }
-        events::decode(&body).map_err(|_| Answer::malformed_events())
+        let answered = events::decode(&body).map_err(|_| Answer::malformed_events())?;
+        Ok((headers, answered))
     }
 
-    /// Keeps `socket` open: sends it `events` first, then asks the
-    /// handler about each message it sends, until either side closes it.
-    async fn keep<S>(&self, apps: &impl Apps, mut socket: WebSocketStream<S>, events: Vec<Event>)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    {
-        if send(&mut socket, events).await == Going::Closed {
+    /// The channel `name` of the app the connection is to.
+    fn channel(&self, name: &str) -> Channel {
+        self.visit.channel(self.namespace, name)
+    }
+}
+
+/// A connection the node keeps for an app's handler.
+#[derive(Debug)]
+struct Kept<S> {
+    socket: WebSocketStream<S>,
+    /// How the handler speaks GRIP, if it does.
+    grip: Option<Grip>,
+    /// The channels the connection listens on.
+    ears: Ears,
+}
+
+impl<S> Kept<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    /// Keeps the connection open: sends it `events` first, then asks the
+    /// handler about each message the client sends, and sends it what is
+    /// published on the channels it listens on, until either side closes
+    /// it.
+    async fn keep(&mut self, apps: &impl Apps, asking: &Asking, events: Vec<Event>) {
+        if self.send(asking, events).await == Going::Closed {
             return;
         }
         loop {
-            let event = match socket.next().await {
+            let received = tokio::select! {
+                received = self.socket.next() => received,
+                heard = self.ears.hear() => {
+                    let going = match heard {
+                        Heard::Message(message) => self.send_one(Event::clone(&message)).await,
+                        Heard::Cut => self.fail("the connection fell too far behind").await,
+                    };
+                    if going == Going::Closed {
+                        let _told = asking.ask(apps, &[Event::Disconnect]).await;
+                        return;
+                    }
+                    continue;
+                }
+            };
+            let event = match received {
                 Some(Ok(Message::Text(text))) => Event::Text(text.as_bytes().to_vec()),
                 Some(Ok(Message::Binary(bytes))) => Event::Binary(bytes.to_vec()),
                 Some(Ok(Message::Close(frame))) => Event::Close(closing(frame)),
                 // The socket answers pings itself.
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
                 Some(Err(_)) | None => {
-                    let _told = self.ask(apps, &[Event::Disconnect]).await;
+                    let _told = asking.ask(apps, &[Event::Disconnect]).await;
                     return;
                 }
             };
             let closing = matches!(event, Event::Close(_));
-            let going = if let Ok(answered) = self.ask(apps, &[event]).await {
-                send(&mut socket, answered).await
-            } else {
-                let frame = CloseFrame {
-                    code: CloseCode::Error,
-                    reason: "the app did not answer".into(),
-                };
-                let _sent = socket.close(Some(frame)).await;
-                Going::Closed
+            let going = match asking.ask(apps, &[event]).await {
+                Ok((_, answered)) => self.send(asking, answered).await,
+                Err(_) => self.fail("the app did not answer").await,
             };
             if closing || going == Going::Closed {
-                let _flushed = socket.close(None).await;
+                let _closed = self.socket.close(None).await;
+                // The close the socket answers a client's close with.
+                let _flushed = self.socket.flush().await;
                 return;
             }
         }
     }
-}
 
-/// Whether `value`, a list of words split by commas, holds `word`, in any
-/// case.
-fn lists(value: &HeaderValue, word: &str) -> bool {
-    value.to_str().is_ok_and(|value| {
-        value
-            .split(',')
-            .any(|one| one.trim().eq_ignore_ascii_case(word))
-    })
-}
+    /// Closes the connection with `1011`, for `why`.
+    async fn fail(&mut self, why: &'static str) -> Going {
+        let frame = CloseFrame {
+            code: CloseCode::Error,
+            reason: why.into(),
+        };
+        let _sent = self.socket.close(Some(frame)).await;
+        Going::Closed
+    }
 
-/// Sends `events` on `socket`: whether it is still open after them.
-async fn send<S>(socket: &mut WebSocketStream<S>, events: Vec<Event>) -> Going
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    for event in events {
+    /// Does what the handler's `events` say: sends the client its
+    /// messages, and, if it speaks GRIP, listens and publishes as its
+    /// control messages say. Whether the connection is still open after
+    /// them.
+    async fn send(&mut self, asking: &Asking, events: Vec<Event>) -> Going {
+        for event in events {
+            let event = match (&self.grip, event) {
+                (Some(grip), Event::Text(text)) => match grip.read(&text) {
+                    Said::Message(message) => Event::Text(message),
+                    Said::Control(control) => {
+                        self.control(asking, control);
+                        continue;
+                    }
+                    Said::Nothing => continue,
+                },
+                (_, event) => event,
+            };
+            if self.send_one(event).await == Going::Closed {
+                return Going::Closed;
+            }
+        }
+        Going::On
+    }
+
+    /// Does what `control` says.
+    fn control(&mut self, asking: &Asking, control: Control) {
+        match control {
+            Control::Subscribe { channel } => self.ears.listen(asking.channel(&channel)),
+            Control::Unsubscribe { channel } => self.ears.leave(&asking.channel(&channel)),
+            Control::Publish(published) => {
+                if let (channel, Some(message)) = published.into_parts() {
+                    self.ears
+                        .publish(&asking.channel(&channel), &Arc::new(message));
+                }
+            }
+            Control::Other => {}
+        }
+    }
+
+    /// Sends `event` on the connection: whether it is still open after it.
+    async fn send_one(&mut self, event: Event) -> Going {
         let message = match event {
             Event::Text(text) => String::from_utf8(text).map_or_else(
                 |_| {
@@ -278,14 +365,24 @@ where
             Event::Pong(bytes) => Message::Pong(bytes.into()),
             Event::Close(content) => Message::Close(closed(&content)),
             Event::Disconnect => return Going::Closed,
-            Event::Open => continue,
+            Event::Open => return Going::On,
         };
         let closes = matches!(message, Message::Close(_));
-        if socket.send(message).await.is_err() || closes {
+        if self.socket.send(message).await.is_err() || closes {
             return Going::Closed;
         }
+        Going::On
     }
-    Going::On
+}
+
+/// Whether `value`, a list of words split by commas, holds `word`, in any
+/// case.
+fn lists(value: &HeaderValue, word: &str) -> bool {
+    value.to_str().is_ok_and(|value| {
+        value
+            .split(',')
+            .any(|one| one.trim().eq_ignore_ascii_case(word))
+    })
 }
 
 /// The content of a `CLOSE` event for `frame`: its code, big-endian, then

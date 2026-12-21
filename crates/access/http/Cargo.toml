@@ -22,6 +22,8 @@ oleaph-crypto.workspace = true
 oleaph-objects.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+parking_lot.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha1_smol.workspace = true
 sha2.workspace = true

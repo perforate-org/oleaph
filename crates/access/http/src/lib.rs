@@ -62,6 +62,16 @@
 //! that fails to answer an event closes the connection with `1011`; a
 //! client that leaves sends it `DISCONNECT`, or the `CLOSE` it sent.
 //!
+//! A handler that accepts with `Sec-WebSocket-Extensions: grip` speaks
+//! GRIP, as Pushpin's backends do: a text it sends that begins `c:` tells
+//! the node, in JSON, to `subscribe` the connection to a channel of the
+//! app or `unsubscribe` it, or to `publish` a message (`content`, text, or
+//! `content-bin`, bytes in base64) to each connection of the server that
+//! listens on one; a message for the client begins with `m:`, or the
+//! `message-prefix` the extension names. A message is published at most
+//! once, to those who listen as it is, and a connection that falls 32 MiB
+//! behind is closed.
+//!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!
 //! ```text
@@ -192,7 +202,7 @@ pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;
-use crate::socket::Opening;
+use crate::socket::{Channels, Opening};
 
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
@@ -281,13 +291,16 @@ pub trait Apps: Send + Sync + 'static {
 /// the calls they ask `apps` for, until the task that runs it is
 /// dropped.
 pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
+    let channels = Arc::new(Channels::default());
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(ACCEPT_PAUSE).await;
             continue;
         };
         let apps = Arc::clone(&apps);
-        let service = service_fn(move |request| answer(Arc::clone(&apps), request));
+        let channels = Arc::clone(&channels);
+        let service =
+            service_fn(move |request| answer((Arc::clone(&apps), Arc::clone(&channels)), request));
         drop(tokio::spawn(async move {
             // A connection that breaks ends; the others go on.
             let _ended = hyper::server::conn::http1::Builder::new()
@@ -300,7 +313,7 @@ pub async fn serve<A: Apps>(listener: TcpListener, apps: Arc<A>) {
 
 /// The response to `request`.
 async fn answer<A: Apps>(
-    apps: Arc<A>,
+    (apps, channels): (Arc<A>, Arc<Channels>),
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (mut parts, body) = request.into_parts();
@@ -353,7 +366,7 @@ async fn answer<A: Apps>(
             )
         });
         if let Some(opening) = opening {
-            return Ok(opening.open(shared).await);
+            return Ok(opening.open(shared, &channels).await);
         }
         let answer = match visit.call(&parts.method, &parts.headers, body) {
             Ok(call) => {

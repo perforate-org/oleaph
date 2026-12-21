@@ -22,31 +22,76 @@ pub(super) fn chat() -> AppName {
 /// What `chat`'s handler answers the request `args` hold: it accepts a
 /// connection unless asked with `x-refuse`, welcomes it, echoes each
 /// text in capitals, says goodbye and closes on `bye`, and answers a
-/// close with a close.
+/// close with a close. Asked with `x-grip`, it speaks GRIP instead
+/// ([`gripped`]).
 pub(super) fn chatted(args: &[u8]) -> Interpreted {
     let (_, _, asked, body) = Incoming::try_from(args).unwrap().into_parts();
     let has = |name: &str| asked.iter().any(|(given, _)| &**given == name);
-    let events = |said: &[u8]| {
-        let typed = vec![(
-            "content-type".into(),
-            b"application/websocket-events".to_vec(),
-        )];
-        let response = Response::new(200, typed, said.to_vec());
-        Interpreted::Replied(Vec::try_from(&response).unwrap())
-    };
     assert!(has(CONNECTION_ID), "each event names its connection");
     assert!(!has("upgrade") && !has("sec-websocket-key"));
+    if has("x-grip") {
+        return gripped(&body);
+    }
     if has("x-refuse") {
         let response = Response::new(403, Vec::new(), b"not you".to_vec());
         return Interpreted::Replied(Vec::try_from(&response).unwrap());
     }
     match body.as_slice() {
-        b"OPEN\r\n" => events(b"OPEN\r\nTEXT 7\r\nwelcome\r\n"),
-        b"TEXT 3\r\nbye\r\n" => events(b"TEXT 7\r\ngoodbye\r\nCLOSE 5\r\n\x03\xe8bye\r\n"),
+        b"OPEN\r\n" => events(&[], b"OPEN\r\nTEXT 7\r\nwelcome\r\n"),
+        b"TEXT 3\r\nbye\r\n" => events(&[], b"TEXT 7\r\ngoodbye\r\nCLOSE 5\r\n\x03\xe8bye\r\n"),
         b"TEXT 4\r\nfail\r\n" => Interpreted::Failed(b"no".to_vec()),
-        b"DISCONNECT\r\n" => events(b""),
-        text if text.starts_with(b"TEXT ") => events(&text.to_ascii_uppercase()),
-        close if close.starts_with(b"CLOSE") => events(close),
+        b"DISCONNECT\r\n" => events(&[], b""),
+        text if text.starts_with(b"TEXT ") => events(&[], &text.to_ascii_uppercase()),
+        close if close.starts_with(b"CLOSE") => events(&[], close),
+        other => panic!("not an event: {other:?}"),
+    }
+}
+
+/// A response of `events`, with `headers` too.
+fn events(headers: &[(&str, &str)], said: &[u8]) -> Interpreted {
+    let mut typed = vec![(
+        "content-type".into(),
+        b"application/websocket-events".to_vec(),
+    )];
+    typed.extend(
+        headers
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.as_bytes().to_vec())),
+    );
+    let response = Response::new(200, typed, said.to_vec());
+    Interpreted::Replied(Vec::try_from(&response).unwrap())
+}
+
+/// `TEXT` of `text`, as an event.
+fn text_event(text: &str) -> Vec<u8> {
+    format!("TEXT {:x}\r\n{text}\r\n", text.len()).into_bytes()
+}
+
+/// What `chat`'s handler answers `body` with when it speaks GRIP: it
+/// listens on `room` and welcomes each connection, publishes each text
+/// on `room` in capitals, and leaves `room` on `leave`.
+fn gripped(body: &[u8]) -> Interpreted {
+    let control = |control: &str| text_event(&format!("c:{control}"));
+    match body {
+        b"OPEN\r\n" => {
+            let mut said = b"OPEN\r\n".to_vec();
+            said.extend(control(r#"{"type":"subscribe","channel":"room"}"#));
+            said.extend(text_event("m:welcome"));
+            said.extend(text_event("no prefix, dropped"));
+            events(&[("sec-websocket-extensions", "grip")], &said)
+        }
+        b"TEXT 5\r\nleave\r\n" => {
+            events(&[], &control(r#"{"type":"unsubscribe","channel":"room"}"#))
+        }
+        b"DISCONNECT\r\n" => events(&[], b""),
+        text if text.starts_with(b"TEXT ") => {
+            let said = text.split(|&byte| byte == b'\n').nth(1).unwrap();
+            let said =
+                String::from_utf8(said.strip_suffix(b"\r").unwrap().to_ascii_uppercase()).unwrap();
+            let published = format!(r#"{{"type":"publish","channel":"room","content":"{said}"}}"#);
+            events(&[], &control(&published))
+        }
+        close if close.starts_with(b"CLOSE") => events(&[], close),
         other => panic!("not an event: {other:?}"),
     }
 }
@@ -55,9 +100,20 @@ pub(super) fn chatted(args: &[u8]) -> Interpreted {
 /// open a WebSocket to `chat` with `headers`: the server's answer to the
 /// upgrade, and the stream after it.
 async fn opened(apps: &Arc<Echo>, headers: &str) -> (String, TcpStream) {
+    opened_at(served(apps).await, headers).await
+}
+
+/// Where a new server of `apps` listens.
+async fn served(apps: &Arc<Echo>) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(tokio::spawn(serve(listener, Arc::clone(apps))));
+    addr
+}
+
+/// A client's connection to the server at `addr`, as [`opened`] makes
+/// it.
+async fn opened_at(addr: std::net::SocketAddr, headers: &str) -> (String, TcpStream) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let request = format!(
         "GET /games/chat/room HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
@@ -179,4 +235,53 @@ async fn a_client_that_closes_tells_the_handler() {
         .unwrap()
         .into_parts();
     assert_eq!(body, b"CLOSE\r\n");
+}
+
+/// A connection to `chat` at `addr` that speaks GRIP, once welcomed.
+async fn gripping(addr: std::net::SocketAddr) -> WebSocketStream<TcpStream> {
+    let (head, stream) = opened_at(addr, "x-grip: yes\r\n").await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    assert_eq!(text(&mut socket).await, "welcome", "without its prefix");
+    socket
+}
+
+#[tokio::test]
+async fn what_a_handler_publishes_reaches_each_connection_that_listens() {
+    let apps = Arc::new(Echo::default());
+    let addr = served(&apps).await;
+    let mut ann = gripping(addr).await;
+    let mut bob = gripping(addr).await;
+    ann.send(Message::text("hi all")).await.unwrap();
+    assert_eq!(
+        text(&mut ann).await,
+        "HI ALL",
+        "the one who said it hears it"
+    );
+    assert_eq!(text(&mut bob).await, "HI ALL");
+    bob.send(Message::text("leave")).await.unwrap();
+    // Once bob's leaving is answered, what ann says reaches ann alone.
+    bob.send(Message::text("still here")).await.unwrap();
+    assert_eq!(text(&mut ann).await, "STILL HERE");
+    ann.send(Message::text("anyone?")).await.unwrap();
+    assert_eq!(text(&mut ann).await, "ANYONE?");
+    bob.send(Message::text("ping")).await.unwrap();
+    assert_eq!(text(&mut ann).await, "PING");
+    // Bob hears nothing of it: the next he hears is his own close.
+    bob.close(None).await.unwrap();
+    match bob.next().await {
+        Some(Ok(Message::Close(_))) | None => {}
+        other => panic!("bob heard {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_channels_of_one_server_are_no_other_servers() {
+    let apps = Arc::new(Echo::default());
+    let mut ann = gripping(served(&apps).await).await;
+    let mut bob = gripping(served(&apps).await).await;
+    ann.send(Message::text("hi")).await.unwrap();
+    assert_eq!(text(&mut ann).await, "HI");
+    bob.send(Message::text("me")).await.unwrap();
+    assert_eq!(text(&mut bob).await, "ME", "not ann's HI first");
 }

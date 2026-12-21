@@ -39,6 +39,11 @@ pub(crate) struct Malformed;
 const LINE: &[u8] = b"\r\n";
 
 impl Event {
+    /// How many bytes of content it holds.
+    pub(crate) fn size(&self) -> usize {
+        self.parts().1.map_or(0, <[u8]>::len)
+    }
+
     /// Its type and content, if it holds content.
     fn parts(&self) -> (&'static str, Option<&[u8]>) {
         match self {
