@@ -95,9 +95,16 @@ fn partitions_come_back_from_their_chunks() {
         "partition 3 is part way in"
     );
     assert!(!partial.is_idle(), "nor is the assembly idle");
+    // The second chunk without the first, of a partition said to hold
+    // more pages than it does, so that the chunk is not its last.
+    let mut alone = second.clone();
+    if let Some(count) = alone.get_mut(2..6) {
+        let held = u32::from_le_bytes(count.try_into().unwrap());
+        count.copy_from_slice(&(held + 16).to_le_bytes());
+    }
     assert_eq!(
         Assembly::default()
-            .take(second)
+            .take(&alone)
             .map(|(_, taken)| taken.is_some()),
         Err(DecodeError::Invalid),
         "a partition's second chunk without its first"
