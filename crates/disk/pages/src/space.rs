@@ -7,7 +7,14 @@
 //!
 //! ```text
 //! "OLPC" framed: seq u64 | base u64 (0 for none) | overlays u32 | overlay u64 * overlays | meta bytes
+//!                | staged u8 | prior meta bytes (when staged is 1)
 //! ```
+//!
+//! A checkpoint [staged](Pages::stage) rather than installed keeps the one
+//! before it: the same files but its last overlay, with the prior meta. It
+//! is settled, or taken back on opening, by [`Pages::open_at`], so that
+//! two spaces can be checkpointed as one: one is staged, the other names
+//! its seq as it is installed, and the first is settled after.
 //!
 //! `CURRENT` is replaced whole, durably, after the files it names are, so
 //! a crash leaves the old checkpoint or the new one. Files it does not
@@ -34,6 +41,9 @@ use crate::{PageId, PagesError};
 /// The name of the file that names the checkpoint's files.
 const CURRENT: &str = "CURRENT";
 const CURRENT_FORMAT: Format = Format::new(*b"OLPC", 1);
+/// Whether `CURRENT` keeps the checkpoint before a staged one.
+const UNSTAGED: u8 = 0;
+const STAGED: u8 = 1;
 /// What the temporary files of a write start with.
 const TEMPORARY: &str = ".tmp-";
 
@@ -125,6 +135,8 @@ pub struct Pages {
     frozen: Option<(u64, Arc<Delta>)>,
     delta: Delta,
     checkpoint: Checkpoint,
+    /// The meta of the checkpoint before, while the newest is staged.
+    prior: Option<Vec<u8>>,
     /// The number the next file takes.
     next: u64,
     /// Pages last read from the files.
@@ -169,8 +181,37 @@ impl Pages {
             delta: Delta::new(),
             next: listed.last_number().saturating_add(1),
             checkpoint: listed.checkpoint,
+            prior: listed.prior,
             cache: Cache::new(DEFAULT_PAGES),
         })
+    }
+
+    /// Opens the space in `dir` at its checkpoint `seq`, as another
+    /// space's checkpoint names it: the newest, settled if it was staged,
+    /// or the one before a staged one, which is then taken back.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unmatched`] when neither is `seq`; or when a file
+    /// cannot be read, written or removed, or does not decode.
+    pub fn open_at(dir: &Path, seq: u64) -> Result<Self, PagesError> {
+        let mut pages = Self::open(dir)?;
+        let held = pages.checkpoint.seq;
+        if held == seq {
+            pages.settle()?;
+            return Ok(pages);
+        }
+        let back = held.checked_sub(1) == Some(seq);
+        let (true, Some(meta), Some(last)) = (back, pages.prior.take(), pages.overlays.pop())
+        else {
+            return Err(PagesError::Unmatched { held, wanted: seq });
+        };
+        let checkpoint = Checkpoint { seq, meta };
+        pages.list(pages.base.as_ref(), &pages.overlays, &checkpoint, None)?;
+        pages.checkpoint = checkpoint;
+        disk::remove_file(&dir.join(overlay_name(last.number)))?;
+        disk::sync_dir(dir)?;
+        Ok(pages)
     }
 
     /// Whether `dir` holds a checkpoint of a space: its list of files is
@@ -326,6 +367,7 @@ impl Pages {
             frozen: None,
             delta,
             checkpoint: Checkpoint::default(),
+            prior: None,
             next: self.next,
             cache: Cache::new(DEFAULT_PAGES),
         })
@@ -333,9 +375,10 @@ impl Pages {
 
     /// Sets the pages changed since the last freeze aside, to be written
     /// as the next checkpoint with `meta`, while writes go on. `None`
-    /// while the last one frozen is not installed yet.
+    /// while the last one frozen is not installed yet, or the newest is
+    /// staged and not settled.
     pub fn freeze(&mut self, meta: Vec<u8>) -> Option<Freezing> {
-        if self.frozen.is_some() {
+        if self.frozen.is_some() || self.prior.is_some() {
             return None;
         }
         let number = self.take_number();
@@ -359,17 +402,58 @@ impl Pages {
     /// [`PagesError::Stale`] when it is not the one last frozen, or when
     /// the list of files cannot be written.
     pub fn install(&mut self, written: Written) -> Result<(), PagesError> {
-        if self.frozen.as_ref().map(|(number, _)| *number) != Some(written.overlay.number) {
+        self.put(written, None)
+    }
+
+    /// Makes the overlay `written` the newest checkpoint, durably, but
+    /// keeps the one before it until [`Pages::settle`]: a crash before
+    /// then opens at either, as [`Pages::open_at`] is told. No freeze or
+    /// merge begins until it is settled.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::install`].
+    pub fn stage(&mut self, written: Written) -> Result<(), PagesError> {
+        let prior = self.checkpoint.meta.clone();
+        self.put(written, Some(prior))
+    }
+
+    /// Lets go of the checkpoint a [staged](Pages::stage) one keeps,
+    /// durably: the newest is then the only one. Nothing when none is
+    /// staged.
+    ///
+    /// # Errors
+    ///
+    /// When the list of files cannot be written.
+    pub fn settle(&mut self) -> Result<(), PagesError> {
+        if self.prior.is_some() {
+            self.list(self.base.as_ref(), &self.overlays, &self.checkpoint, None)?;
+            self.prior = None;
+        }
+        Ok(())
+    }
+
+    /// Lists `written` as the newest checkpoint, keeping `prior` as the
+    /// meta of the one before it.
+    fn put(&mut self, written: Written, prior: Option<Vec<u8>>) -> Result<(), PagesError> {
+        let ours = self.frozen.as_ref().map(|(number, _)| *number) == Some(written.overlay.number);
+        if !ours || self.prior.is_some() {
             return Err(PagesError::Stale);
         }
         let mut overlays = self.overlays.clone();
         overlays.push(written.overlay);
-        self.list(self.base.as_ref(), &overlays, &written.checkpoint)?;
+        self.list(
+            self.base.as_ref(),
+            &overlays,
+            &written.checkpoint,
+            prior.as_deref(),
+        )?;
         self.overlays = overlays;
         if let Some((_, pages)) = self.frozen.take() {
             self.cache.forget(pages.keys().copied());
         }
         self.checkpoint = written.checkpoint;
+        self.prior = prior;
         Ok(())
     }
 
@@ -377,9 +461,10 @@ impl Pages {
     /// half as many pages as it, else the newest few of about one size
     /// into one overlay, so that there are few of them and each page is
     /// rewritten a few times. `None` while none is due, and in a fork
-    /// before its first checkpoint, whose files no list names yet.
+    /// before its first checkpoint, whose files no list names yet, or
+    /// while the newest checkpoint is staged.
     pub fn merging(&mut self) -> Option<Merging> {
-        if self.checkpoint.seq == 0 {
+        if self.checkpoint.seq == 0 || self.prior.is_some() {
             return None;
         }
         let base = self.base.as_ref().map_or(0, |base| base.file.count());
@@ -433,7 +518,7 @@ impl Pages {
                 (self.base.clone(), overlays, None)
             }
         };
-        self.list(base.as_ref(), &overlays, &self.checkpoint)?;
+        self.list(base.as_ref(), &overlays, &self.checkpoint, None)?;
         self.base = base;
         self.overlays = overlays;
         let old = replaced
@@ -453,17 +538,20 @@ impl Pages {
         number
     }
 
-    /// Writes `CURRENT` to name `base`, `overlays` and `checkpoint`.
+    /// Writes `CURRENT` to name `base`, `overlays` and `checkpoint`, and
+    /// the meta of the checkpoint before it if it is staged.
     fn list(
         &self,
         base: Option<&Arc<Numbered<Base>>>,
         overlays: &[Arc<Numbered<Overlay>>],
         checkpoint: &Checkpoint,
+        prior: Option<&[u8]>,
     ) -> Result<(), PagesError> {
         let listed = Listed {
             checkpoint: checkpoint.clone(),
             base: base.map(|base| base.number),
             overlays: overlays.iter().map(|overlay| overlay.number).collect(),
+            prior: prior.map(<[u8]>::to_vec),
         };
         let bytes = listed.encode()?;
         let path = self.dir.join(CURRENT);
@@ -610,6 +698,7 @@ fn write_file(
             | PagesError::Header { .. }
             | PagesError::Damaged { .. }
             | PagesError::Stale
+            | PagesError::Unmatched { .. }
             | PagesError::Taken) => io::Error::other(other),
         })
     })
@@ -626,6 +715,8 @@ struct Listed {
     checkpoint: Checkpoint,
     base: Option<u64>,
     overlays: Vec<u64>,
+    /// The meta of the checkpoint before, while the newest is staged.
+    prior: Option<Vec<u8>>,
 }
 
 impl Listed {
@@ -638,7 +729,14 @@ impl Listed {
             for number in &self.overlays {
                 out.write_all(&number.to_le_bytes())?;
             }
-            put_bytes(out, &self.checkpoint.meta)
+            put_bytes(out, &self.checkpoint.meta)?;
+            match &self.prior {
+                None => out.write_all(&[UNSTAGED]),
+                Some(prior) => {
+                    out.write_all(&[STAGED])?;
+                    put_bytes(out, prior)
+                }
+            }
         })
     }
 
@@ -651,11 +749,17 @@ impl Listed {
             .map(|_| reader.read::<u64>())
             .collect::<Result<Vec<_>, _>>()?;
         let meta = reader.bytes()?.to_vec();
+        let prior = match reader.read::<u8>()? {
+            UNSTAGED => None,
+            STAGED => Some(reader.bytes()?.to_vec()),
+            _ => return Err(DecodeError::Invalid),
+        };
         reader.finish()?;
         Ok(Self {
             checkpoint: Checkpoint { seq, meta },
             base,
             overlays,
+            prior,
         })
     }
 
