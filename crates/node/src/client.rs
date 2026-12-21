@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use oleaph_client::{Across, Client, Coordinator, Direct, Shards as _, Signer, Transacted};
@@ -16,7 +16,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
-use oleaph_net::{Endpoint, Hearing, Inbox, Near, Publisher, Quic, Wall};
+use oleaph_net::{Endpoint, Hearing, Inbox, Near, Plane, Publisher, Quic, Wall};
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
@@ -219,16 +219,16 @@ impl Web {
     pub fn start(
         listener: TcpListener,
         client: Client<Near, Wall>,
-        trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
+        (trust, hosting): (oleaph_crypto::Trust, Option<oleaph_http::Hosting>),
+        broadcasting: Broadcasting,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let apps = Arc::new(Apps::new(client, trust, hosting));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = oleaph_http::serve(listener, apps) => {}
-                () = look(&looks.client) => {}
+                () = broadcasting.serve(listener, apps) => {}
+                () = look(&looks.client, |learned| broadcasting.aim(learned)) => {}
             }
         });
         Ok(Self { task, addr })
@@ -273,7 +273,7 @@ impl Buckets {
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = oleaph_objects::s3::serve(listener, gate) => {}
-                () = look(&looks.client) => {}
+                () = look(&looks.client, |_| {}) => {}
             }
         });
         Ok(Self { task, addr })
@@ -429,13 +429,14 @@ impl Apps {
 }
 
 /// Has `client` learn the namespaces and where their shards are again
-/// every [`LOOK_EVERY`], for good.
-async fn look(client: &Client<Near, Wall>) {
+/// every [`LOOK_EVERY`], for good, and `learned` what it learns each time.
+async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)) {
     let mut every = tokio::time::interval(LOOK_EVERY);
     loop {
         let _at = every.tick().await;
         // A look that learned nothing new routes as before.
         let _learned = client.learn().await;
+        learned(client);
     }
 }
 
@@ -778,6 +779,32 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// A message published on a channel: the channel and the message.
 type Published = (Arc<[u8]>, Arc<[u8]>);
 
+/// What a node hears that the others publish: what their Redis clients
+/// publish, for its own, and what their apps publish, for its apps'
+/// `WebSockets`. What comes before those who listen do is dropped.
+#[derive(Debug, Default)]
+pub struct Hearers {
+    redis: OnceLock<Arc<Server>>,
+    apps: OnceLock<Arc<oleaph_http::Channels>>,
+}
+
+impl Hearing for Hearers {
+    fn hear(&self, plane: Plane, channel: &[u8], message: &[u8]) {
+        match plane {
+            Plane::Redis => {
+                if let Some(server) = self.redis.get() {
+                    server.hear(channel, message);
+                }
+            }
+            Plane::Apps => {
+                if let Some(channels) = self.apps.get() {
+                    channels.hear(channel, message);
+                }
+            }
+        }
+    }
+}
+
 /// How a node's Redis clients publish on channels: to each other, and
 /// through the other nodes that serve Redis clients, to theirs.
 #[derive(Debug)]
@@ -789,13 +816,13 @@ pub struct Publishing {
 
 impl Publishing {
     /// Publishing for node `me`, which reaches the others over `quic` and
-    /// hears from them through `net`.
+    /// hears from them through `hearers`.
     #[must_use]
-    pub fn new(me: NodeId, quic: Quic, net: &oleaph_net::Server) -> Self {
-        let spread = Arc::new(Spread::new(quic));
+    pub fn new(me: NodeId, quic: Quic, hearers: &Hearers) -> Self {
+        let spread = Arc::new(Spread::new(Plane::Redis, quic));
         let relay: Arc<dyn Relay> = Arc::<Spread>::clone(&spread);
         let server = Arc::new(Server::relaying(relay));
-        net.hear_with(Arc::new(Heard(Arc::clone(&server))));
+        let _first = hearers.redis.set(Arc::clone(&server));
         Self { me, server, spread }
     }
 
@@ -819,17 +846,61 @@ impl Publishing {
     }
 }
 
-/// Where messages published at this node go.
+/// How the `WebSockets` of a node's apps publish on channels: to each
+/// other, and through every other node, to theirs.
+#[derive(Debug)]
+pub struct Broadcasting {
+    me: NodeId,
+    channels: Arc<oleaph_http::Channels>,
+    spread: Arc<Spread>,
+}
+
+impl Broadcasting {
+    /// Broadcasting for node `me`, which reaches the others over `quic`
+    /// and hears from them through `hearers`.
+    #[must_use]
+    pub fn new(me: NodeId, quic: Quic, hearers: &Hearers) -> Self {
+        let spread = Arc::new(Spread::new(Plane::Apps, quic));
+        let relay: Arc<dyn oleaph_http::Relay> = Arc::<Spread>::clone(&spread);
+        let channels = Arc::new(oleaph_http::Channels::relaying(relay));
+        let _first = hearers.apps.set(Arc::clone(&channels));
+        Self {
+            me,
+            channels,
+            spread,
+        }
+    }
+
+    /// Answers the HTTP requests of every connection to `listener` with
+    /// the calls they ask `apps` for, their `WebSockets` on its channels.
+    async fn serve(&self, listener: TcpListener, apps: Arc<Apps>) {
+        oleaph_http::serve_with(listener, apps, Arc::clone(&self.channels)).await;
+    }
+
+    /// Spreads to every other node, as `client` last learned them: a node
+    /// that serves no apps drops what it hears.
+    fn aim(&self, client: &Client<Near, Wall>) {
+        let mut nodes = client.peers();
+        let _me = nodes.remove(&self.me);
+        self.spread.aim(nodes);
+    }
+}
+
+/// Where messages published on the channels of one plane at this node
+/// go.
 #[derive(Debug)]
 struct Spread {
+    plane: Plane,
     quic: Quic,
     queues: Mutex<BTreeMap<NodeId, (Peer, mpsc::Sender<Published>)>>,
 }
 
 impl Spread {
-    /// Spreads over `quic` to no node yet; see [`Spread::aim`].
-    fn new(quic: Quic) -> Self {
+    /// Spreads what is published on `plane` over `quic`, to no node yet;
+    /// see [`Spread::aim`].
+    fn new(plane: Plane, quic: Quic) -> Self {
         Self {
+            plane,
             quic,
             queues: Mutex::default(),
         }
@@ -846,8 +917,19 @@ impl Spread {
             }
             let (sender, receiver) = mpsc::channel(QUEUE);
             let publisher = Publisher::new(&self.quic, node, &peer);
-            drop(tokio::spawn(publish(publisher, receiver)));
+            drop(tokio::spawn(publish(publisher, self.plane, receiver)));
             let _new = queues.insert(node, (peer, sender));
+        }
+    }
+
+    /// Hands `message`, published on `channel` here, to each node it
+    /// spreads to.
+    fn spread(&self, channel: &[u8], message: &[u8]) {
+        let published: Published = (Arc::from(channel), Arc::from(message));
+        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, sender) in queues.values() {
+            // A full queue drops the message for that node alone.
+            let _sent = sender.try_send(published.clone());
         }
     }
 }
@@ -860,31 +942,24 @@ fn stays(peer: &Peer, aimed: Option<&Peer>) -> bool {
 
 impl Relay for Spread {
     fn relay(&self, channel: &[u8], message: &[u8]) {
-        let published: Published = (Arc::from(channel), Arc::from(message));
-        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-        for (_, sender) in queues.values() {
-            // A full queue drops the message for that node alone.
-            let _sent = sender.try_send(published.clone());
-        }
+        self.spread(channel, message);
     }
 }
 
-/// Publishes what comes on `receiver` through `publisher`, until the
-/// queue is dropped.
-async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Published>) {
+impl oleaph_http::Relay for Spread {
+    fn relay(&self, channel: &[u8], message: &[u8]) {
+        self.spread(channel, message);
+    }
+}
+
+/// Publishes what comes on `receiver` on `plane` through `publisher`,
+/// until the queue is dropped.
+async fn publish(mut publisher: Publisher, plane: Plane, mut receiver: mpsc::Receiver<Published>) {
     while let Some((channel, message)) = receiver.recv().await {
         // One the node could not take is gone; the next opens a new stream.
-        let _published = publisher.publish(&channel, &message, DEADLINE).await;
-    }
-}
-
-/// Hands what other nodes publish here to the Redis clients that listen.
-#[derive(Debug)]
-struct Heard(Arc<Server>);
-
-impl Hearing for Heard {
-    fn hear(&self, channel: &[u8], message: &[u8]) {
-        self.0.hear(channel, message);
+        let _published = publisher
+            .publish((plane, &channel), &message, DEADLINE)
+            .await;
     }
 }
 

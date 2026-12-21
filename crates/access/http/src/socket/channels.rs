@@ -4,6 +4,7 @@
 //! published, at most once: one that comes while none listens is gone.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -27,16 +28,73 @@ pub(super) enum Heard {
     Cut,
 }
 
-/// The channels of a server's apps, and who listens on each.
-#[derive(Debug, Default)]
-pub(crate) struct Channels {
+/// What a server does with the messages its apps publish, besides handing
+/// them to its own connections: as a node, it hands them to the other
+/// nodes that serve apps.
+pub trait Relay: Send + Sync + fmt::Debug {
+    /// Hands on `message`, published on `channel` here, each as
+    /// [`Channels::hear`] takes them.
+    fn relay(&self, channel: &[u8], message: &[u8]);
+}
+
+/// A server that hands what its apps publish to its own connections
+/// alone.
+#[derive(Debug)]
+struct Alone;
+
+impl Relay for Alone {
+    fn relay(&self, _channel: &[u8], _message: &[u8]) {}
+}
+
+/// The channels of a server's apps, and who listens on each, which a
+/// `WebSocket` whose handler speaks GRIP listens and publishes on.
+#[derive(Debug)]
+pub struct Channels {
     listening: Mutex<HashMap<Channel, HashMap<u64, Inbox>>>,
     opened: AtomicU64,
+    relay: Arc<dyn Relay>,
+}
+
+impl Default for Channels {
+    fn default() -> Self {
+        Self::relaying(Arc::new(Alone))
+    }
 }
 
 impl Channels {
-    /// Hands `message` to each connection that listens on `channel`.
+    /// Channels that hand what is published on them on through `relay`
+    /// too.
+    #[must_use]
+    pub fn relaying(relay: Arc<dyn Relay>) -> Self {
+        Self {
+            listening: Mutex::default(),
+            opened: AtomicU64::new(0),
+            relay,
+        }
+    }
+
+    /// Hands `message`, published on `channel` elsewhere and handed on
+    /// here by a [`Relay`], to each connection that listens on it here.
+    /// One that does not read is dropped.
+    pub fn hear(&self, channel: &[u8], message: &[u8]) {
+        if let (Some(channel), Some(message)) =
+            (Channel::decode(channel), Event::of_published(message))
+        {
+            self.hand(&channel, &Arc::new(message));
+        }
+    }
+
+    /// Hands `message` to each connection that listens on `channel`, here
+    /// and through the relay.
     pub(super) fn publish(&self, channel: &Channel, message: &Arc<Event>) {
+        if let Some(published) = message.published() {
+            self.relay.relay(&channel.encode(), &published);
+            self.hand(channel, message);
+        }
+    }
+
+    /// Hands `message` to each connection here that listens on `channel`.
+    fn hand(&self, channel: &Channel, message: &Arc<Event>) {
         let mut listening = self.listening.lock();
         let Some(inboxes) = listening.get_mut(channel) else {
             return;
@@ -211,6 +269,27 @@ mod tests {
             channels.listening.lock().is_empty(),
             "forgotten once dropped"
         );
+    }
+
+    #[test]
+    fn channels_and_messages_read_back_as_relayed() {
+        let channel = room("a");
+        assert_eq!(Channel::decode(&channel.encode()), Some(channel.clone()));
+        let encoded = channel.encode();
+        for cut in 0..encoded.len().saturating_sub(1) {
+            assert_ne!(Channel::decode(&encoded[..cut]), Some(channel.clone()));
+        }
+        for message in [Event::Text(b"hi".to_vec()), Event::Binary(vec![0, 1])] {
+            let published = message.published().unwrap();
+            assert_eq!(Event::of_published(&published), Some(message));
+        }
+        assert_eq!(Event::Open.published(), None, "only messages");
+        assert_eq!(Event::of_published(&[2, 0]), None);
+        assert_eq!(Event::of_published(&[]), None);
+        let channels = Channels::default();
+        channels.hear(b"no channel", &[0]);
+        channels.hear(&encoded, &[9]);
+        assert!(channels.listening.lock().is_empty());
     }
 
     #[tokio::test]

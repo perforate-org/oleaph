@@ -422,11 +422,11 @@ async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) 
     while let Ok(Some(published)) = frame::next(&mut recv).await {
         match posting.roster.identify(&posting.key) {
             Some(Caller::Node(_)) => {
-                let Some((channel, message)) = publish::decode(&published) else {
+                let Some((plane, channel, message)) = publish::decode(&published) else {
                     return;
                 };
                 if let Some(hearing) = serving.hearing.get() {
-                    hearing.hear(channel, message);
+                    hearing.hear(plane, channel, message);
                 }
             }
             // Only nodes publish to each other.

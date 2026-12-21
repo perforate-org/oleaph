@@ -44,6 +44,32 @@ impl Event {
         self.parts().1.map_or(0, <[u8]>::len)
     }
 
+    /// The message, as nodes hand it to each other when it is published:
+    /// a byte that says text (`0`) or bytes (`1`), then the content. Only
+    /// messages are published.
+    pub(crate) fn published(&self) -> Option<Vec<u8>> {
+        let (kind, content) = match self {
+            Self::Text(content) => (0, content),
+            Self::Binary(content) => (1, content),
+            Self::Open | Self::Ping(_) | Self::Pong(_) | Self::Close(_) | Self::Disconnect => {
+                return None;
+            }
+        };
+        let mut published = Vec::with_capacity(content.len().saturating_add(1));
+        published.push(kind);
+        published.extend_from_slice(content);
+        Some(published)
+    }
+
+    /// The message `published` holds, if it holds one.
+    pub(crate) fn of_published(published: &[u8]) -> Option<Self> {
+        match published.split_first()? {
+            (0, content) => Some(Self::Text(content.to_vec())),
+            (1, content) => Some(Self::Binary(content.to_vec())),
+            _ => None,
+        }
+    }
+
     /// Its type and content, if it holds content.
     fn parts(&self) -> (&'static str, Option<&[u8]>) {
         match self {

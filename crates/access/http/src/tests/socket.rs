@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::{Echo, serve};
-use crate::CONNECTION_ID;
+use crate::{CONNECTION_ID, Channels, Relay, serve_with};
 
 /// The app of `games` whose handler speaks WebSocket events.
 pub(super) fn chat() -> AppName {
@@ -284,4 +284,47 @@ async fn the_channels_of_one_server_are_no_other_servers() {
     assert_eq!(text(&mut ann).await, "HI");
     bob.send(Message::text("me")).await.unwrap();
     assert_eq!(text(&mut bob).await, "ME", "not ann's HI first");
+}
+
+/// A relay that hands on to other channels, as nodes do.
+#[derive(Debug, Default)]
+struct Toward(std::sync::OnceLock<Arc<Channels>>);
+
+impl Relay for Toward {
+    fn relay(&self, channel: &[u8], message: &[u8]) {
+        if let Some(channels) = self.0.get() {
+            channels.hear(channel, message);
+        }
+    }
+}
+
+/// Where a new server of `apps` listens, its channels relayed by `relay`.
+async fn relayed(apps: &Arc<Echo>, relay: Arc<Toward>) -> (std::net::SocketAddr, Arc<Channels>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let channels = Arc::new(Channels::relaying(relay));
+    drop(tokio::spawn(serve_with(
+        listener,
+        Arc::clone(apps),
+        Arc::clone(&channels),
+    )));
+    (addr, channels)
+}
+
+#[tokio::test]
+async fn what_is_published_at_one_server_reaches_another_through_its_relay() {
+    let apps = Arc::new(Echo::default());
+    let (to_ann, to_bob) = (Arc::new(Toward::default()), Arc::new(Toward::default()));
+    let (ann_at, ann_hears) = relayed(&apps, Arc::clone(&to_bob)).await;
+    let (bob_at, bob_hears) = relayed(&apps, Arc::clone(&to_ann)).await;
+    to_bob.0.set(bob_hears).unwrap();
+    to_ann.0.set(ann_hears).unwrap();
+    let mut ann = gripping(ann_at).await;
+    let mut bob = gripping(bob_at).await;
+    ann.send(Message::text("over there?")).await.unwrap();
+    assert_eq!(text(&mut ann).await, "OVER THERE?");
+    assert_eq!(text(&mut bob).await, "OVER THERE?", "through the relay");
+    bob.send(Message::text("yes")).await.unwrap();
+    assert_eq!(text(&mut bob).await, "YES");
+    assert_eq!(text(&mut ann).await, "YES", "and back, once");
 }

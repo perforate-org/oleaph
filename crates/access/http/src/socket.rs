@@ -59,7 +59,7 @@ use crate::asked::Channel;
 use crate::asked::Visit;
 use crate::{Apps, MOST_BODY};
 
-pub(crate) use self::channels::Channels;
+pub use self::channels::{Channels, Relay};
 
 /// The header that names a connection to the handler, the same in each
 /// request about it.

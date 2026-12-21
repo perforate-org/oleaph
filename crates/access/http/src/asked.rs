@@ -169,6 +169,37 @@ pub(crate) struct Channel {
     name: Box<str>,
 }
 
+impl Channel {
+    /// The channel as nodes name it to each other: the namespace, four
+    /// bytes little-endian, the app's name, length prefixed the same way,
+    /// then the channel's name.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let app = self.app.as_str().as_bytes();
+        let mut encoded =
+            Vec::with_capacity(app.len().saturating_add(self.name.len()).saturating_add(8));
+        encoded.extend_from_slice(&self.namespace.get().to_le_bytes());
+        // An app's name is short, far from four bytes of length.
+        let length = u32::try_from(app.len()).unwrap_or(u32::MAX);
+        encoded.extend_from_slice(&length.to_le_bytes());
+        encoded.extend_from_slice(app);
+        encoded.extend_from_slice(self.name.as_bytes());
+        encoded
+    }
+
+    /// The channel `encoded` names, if it names one.
+    pub(crate) fn decode(encoded: &[u8]) -> Option<Self> {
+        let (namespace, rest) = encoded.split_first_chunk::<4>()?;
+        let (length, rest) = rest.split_first_chunk::<4>()?;
+        let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+        let (app, name) = rest.split_at_checked(length)?;
+        Some(Self {
+            namespace: NamespaceId::new(u32::from_le_bytes(*namespace)),
+            app: std::str::from_utf8(app).ok()?.parse().ok()?,
+            name: std::str::from_utf8(name).ok()?.into(),
+        })
+    }
+}
+
 /// The header that tells an app's handler where the node mounts it.
 ///
 /// Its value is `/<namespace>/<app>`, as a reverse proxy tells an app
