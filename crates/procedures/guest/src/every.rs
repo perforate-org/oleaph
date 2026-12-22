@@ -180,6 +180,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use super::{Every, read};
+    use crate::call::Call;
 
     const HOUR: NonZeroU64 = NonZeroU64::new(3_600_000).unwrap();
 
@@ -197,6 +198,29 @@ mod tests {
             7_201_000,
             "due right now is not to come"
         );
+    }
+
+    #[test]
+    fn a_job_answers_its_own_timers_alone() {
+        let job = Every::new("sweep", HOUR);
+        let mut other = Call::__new("every:tick:other".to_owned(), Vec::new(), Vec::new());
+        assert!(
+            job.answer(&mut other, |_, _| Ok(())).is_none(),
+            "another job's"
+        );
+        let mut prefixed = Call::__new("every:tick:sweeper".to_owned(), Vec::new(), Vec::new());
+        assert!(
+            job.answer(&mut prefixed, |_, _| Ok(())).is_none(),
+            "a longer name's"
+        );
+        for name in ["every:tick:sweep", "every:run:sweep"] {
+            // Not a timer's arguments: answered, as failed, before reading anything.
+            let mut own = Call::__new(name.to_owned(), Vec::new(), Vec::new());
+            assert!(
+                matches!(job.answer(&mut own, |_, _| Ok(())), Some(Err(_))),
+                "{name}"
+            );
+        }
     }
 
     #[test]
