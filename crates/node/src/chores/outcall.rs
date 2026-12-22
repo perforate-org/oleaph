@@ -112,15 +112,10 @@ impl Sending {
         for (shard, replica, id, request, turn) in asked {
             let _new = awaited.insert((shard, id));
             let has = (&mut self.late, &self.flying);
-            if !begins(has, (shard, id), turn, now) {
-                continue;
+            if begins(has, (shard, id), turn, now) {
+                let fetching = shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
+                self.flying.land_after((shard, id), fetching);
             }
-            let flying = self.flying.clone();
-            let fetching = shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
-            drop(tokio::spawn(async move {
-                fetching.await;
-                flying.land((shard, id));
-            }));
         }
         self.late.clear_but(&awaited);
     }
@@ -178,6 +173,19 @@ impl Flying {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((shard, id))
+    }
+
+    /// Does `sending`, then marks `flown` as no longer in flight.
+    fn land_after(
+        &self,
+        flown: (ShardId, OutcallId),
+        sending: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let flying = self.clone();
+        drop(tokio::spawn(async move {
+            sending.await;
+            flying.land(flown);
+        }));
     }
 
     /// Marks `landed` as no longer in flight.
