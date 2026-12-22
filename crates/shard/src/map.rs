@@ -467,7 +467,11 @@ mod tests {
         );
         let far = split_at(&[b"b".to_vec(), b"m".to_vec()]);
         let elsewhere = hand(&far, ids[0], &span("a", Some("b")), ids[2]).unwrap();
-        assert!(map.hand_over(&elsewhere).is_err(), "of other keys");
+        let mut before = split_at(&[b"f".to_vec(), b"m".to_vec()]);
+        assert!(before.hand_over(&elsewhere).is_err(), "of other keys");
+        let short = split_at(&[b"f".to_vec(), b"n".to_vec()]);
+        let losing = hand(&short, ids[0], &span("a", Some("b")), ids[2]).unwrap();
+        assert!(before.hand_over(&losing).is_err(), "its taker held more");
     }
 
     #[test]
