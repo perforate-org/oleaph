@@ -552,10 +552,9 @@ fn behind_the_fence_a_transaction_never_prepared_is_aborted_until_it_is_forgotte
     let mut right = state
         .split_off(b"b", oleaph_storage::Memory::default())
         .sure();
-    for (state, what) in [(&mut decoded, "read back"), (&mut right, "split off")] {
+    for (copy, what) in [(&mut decoded, "read back"), (&mut right, "split off")] {
         assert_eq!(
-            state
-                .apply(Version::new(7), decide(7, Decision::Abort))
+            copy.apply(Version::new(7), decide(7, Decision::Abort))
                 .sure(),
             fenced,
             "{what}"
