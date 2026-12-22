@@ -23,20 +23,16 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use self::scout::put_len;
-pub use self::scout::{Missing, Scout};
-use super::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::across::{Deadline, Primary, TxnId};
-use crate::command::batch::WriteBatch;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
-use crate::command::txn::Transaction;
+use crate::command::script::scout::{Scout, put_len};
+use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
+use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
 use crate::outcome::Abort;
 use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
-
-mod scout;
 
 /// What a coordinator says of a call of an app it ran: what the call read,
 /// from which shards, and when.

@@ -6,8 +6,7 @@ use std::convert::Infallible;
 use std::ops::Bound;
 
 use super::Left;
-use crate::command::batch::WriteBatch;
-use crate::command::txn::KeyRange;
+use crate::command::txn::{KeyRange, WriteBatch};
 use crate::lifetime::Lifetime;
 
 /// A value a key holds, with its lifetime.

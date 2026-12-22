@@ -292,6 +292,13 @@ impl Span {
         (start, end)
     }
 
+    /// Whether it and `other` hold a key in common.
+    #[must_use]
+    #[verifier::external]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.contains(other.start()) || other.contains(self.start())
+    }
+
     /// The keys between `start` and `end`, if there may be any.
     #[must_use]
     #[verifier::external]
@@ -579,6 +586,11 @@ fn reaches(end: &End, key: &[u8]) -> bool {
 }
 
 impl Spans {
+    /// No key at all.
+    pub const EMPTY: Self = Self {
+        ends: BTreeMap::new(),
+    };
+
     /// Whether it holds no key.
     #[must_use]
     pub fn is_empty(&self) -> bool {

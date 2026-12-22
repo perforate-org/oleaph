@@ -10,9 +10,9 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 use super::medium::Checkpoints;
 
 use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
-use super::paged::{Paged, PagedError};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
 use super::{Footprint, Version, Versions};
+use super::{Paged, PagedError};
 
 /// Keys in [`Memory`], or in pages with some spans in memory too, in
 /// [`Strata`]: whichever a shard was given, or was moved to.

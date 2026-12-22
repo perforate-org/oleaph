@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
+use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_cft::{
@@ -242,8 +243,11 @@ impl ShardMachine {
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
         let mut inner = self.0.write();
-        let followed = inner.feed.take();
-        follow(&inner.state, followed)
+        let Inner { state, feed, .. } = &mut *inner;
+        let followed = feed.take(|handed| keys_in(state, handed).ok());
+        let took = follow(state, followed);
+        drop(inner);
+        took
     }
 
     /// Stops keeping the keys it changes, until something follows them
@@ -287,6 +291,21 @@ impl ShardMachine {
     pub(crate) fn founding(&self) -> Option<Base> {
         self.0.read().held.founding.clone()
     }
+}
+
+/// The keys of `spans` with a value in `state`, whether or not its shard
+/// holds them.
+fn keys_in(state: &ShardStateOn<AnyMedium>, spans: &Spans) -> Result<Vec<Vec<u8>>> {
+    let mut keys = Vec::new();
+    for span in spans.iter() {
+        for entry in state
+            .kv()
+            .range(Bound::Included(span.start()), span.end().bound())
+        {
+            keys.push(entry.map_err(Error::Medium)?.0.into_owned());
+        }
+    }
+    Ok(keys)
 }
 
 /// The error of an order that no leader writes.

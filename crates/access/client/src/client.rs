@@ -1097,6 +1097,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::LatestIndexing(_)
             | Call::LatestNeighbors(_)
             | Call::NeighborsAsOf(_)
+            | Call::Moving(_)
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures

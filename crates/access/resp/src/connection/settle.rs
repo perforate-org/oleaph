@@ -3,8 +3,8 @@
 //! what the command read stands, as a transaction that watched it would;
 //! when it does not, the command reads again.
 
-use oleaph_client::Error;
-use oleaph_storage::{Abort, Op, Script, Version, Watch};
+use oleaph_client::{Error, Watched};
+use oleaph_storage::{Op, Script};
 
 use super::Connection;
 use super::plan;
@@ -39,7 +39,7 @@ impl<K: Keyspace> Connection<'_, K> {
     ) -> Result<Reply, Refusal> {
         let watched: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
         for _ in 0..MOST_TRIES {
-            let at = self.watch(&watched).await?;
+            let standing = self.watch(&watched).await?;
             let mut sets = Vec::with_capacity(names.len());
             for name in names {
                 let members = self.members(name, Kind::Set).await?;
@@ -47,7 +47,7 @@ impl<K: Keyspace> Connection<'_, K> {
             }
             let members = plan::combined(combine, sets);
             let ops = plan::stored(destination, &members);
-            if self.settle(ops, at, &watched).await? == Settled::Ran {
+            if self.settle(ops, standing).await? == Settled::Ran {
                 return Ok(Reply::count(members.len()));
             }
         }
@@ -72,7 +72,7 @@ impl<K: Keyspace> Connection<'_, K> {
             .chain([part::set(source).member(member).key().to_vec()])
             .collect();
         for _ in 0..MOST_TRIES {
-            let at = self.watch(&watched).await?;
+            let standing = self.watch(&watched).await?;
             let mut values = match self.keyspace.get_all(&read).await {
                 Err(Error::Scattered) => return Err(Refusal::CrossSlot),
                 other => other?,
@@ -94,37 +94,28 @@ impl<K: Keyspace> Connection<'_, K> {
                 return Ok(Reply::Integer(1));
             }
             let ops = plan::moving(source, destination, member);
-            if self.settle(ops, at, &watched).await? == Settled::Ran {
+            if self.settle(ops, standing).await? == Settled::Ran {
                 return Ok(Reply::Integer(1));
             }
         }
         Err(Refusal::TryAgain)
     }
 
-    /// The version `keys` are watched at, to run a script that watches
-    /// them.
-    pub(super) async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Refusal> {
+    /// `keys`, watched, to run a script while they stand.
+    pub(super) async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Refusal> {
         match self.keyspace.watch(keys).await {
-            Ok(at) => Ok(at),
+            Ok(watched) => Ok(watched),
             Err(Error::Scattered) => Err(Refusal::CrossSlot),
             Err(error) => Err(error.into()),
         }
     }
 
-    /// Runs `ops` as one script that watches `keys` as read at `at`.
-    async fn settle(
-        &self,
-        ops: Vec<Op>,
-        at: Version,
-        keys: &[Vec<u8>],
-    ) -> Result<Settled, Refusal> {
-        let script = ops
-            .into_iter()
-            .fold(Script::new(), Script::then)
-            .watching(Watch::new(at, keys.iter().cloned()));
-        match self.keyspace.run(script).await {
+    /// Runs `ops` as one script while `watched` stands.
+    async fn settle(&self, ops: Vec<Op>, watched: Watched) -> Result<Settled, Refusal> {
+        let script = ops.into_iter().fold(Script::new(), Script::then);
+        match self.keyspace.run_watching(script, watched).await {
             Ok(_) => Ok(Settled::Ran),
-            Err(Error::Refused(Abort::Watched(_))) => Ok(Settled::Changed),
+            Err(error) if error.is_outdated() => Ok(Settled::Changed),
             Err(Error::Scattered) => Err(Refusal::CrossSlot),
             Err(error) => Err(error.into()),
         }

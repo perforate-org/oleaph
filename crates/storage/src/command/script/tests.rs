@@ -15,8 +15,8 @@ use super::{
     When, integer,
 };
 use crate::across::Deadline;
-use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::Score;
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span, Spans};

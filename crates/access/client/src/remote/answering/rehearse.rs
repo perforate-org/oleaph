@@ -1,5 +1,5 @@
 //! Calls of apps across shards, run ahead at the shard that holds the first
-//! of their keys, as [`Call::Rehearse`](super::Call::Rehearse) asks for.
+//! of their keys, as [`Call::Rehearse`](crate::remote::Call::Rehearse) asks for.
 //!
 //! A client that coordinates a call across Byzantine fault tolerant shards
 //! needs no copy of the app: the members of one of the shards hold it, and
@@ -25,7 +25,8 @@ use oleaph_storage::{
     Missing, Outcome, Scout, Span, Spans, Version, View,
 };
 
-use super::{REHEARSE, REHEARSED, Reply, bounds, held, put_count};
+use super::held;
+use crate::remote::{REHEARSE, REHEARSED, Reply, bounds, put_count};
 
 /// The most bytes of keys and values a call across shards reads on the
 /// shard that runs it ahead: with what it reads elsewhere, all goes to
@@ -69,7 +70,7 @@ impl Rehearse {
     }
 
     /// Appends it, tagged.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSE);
         out.extend_from_slice(&self.at.get().to_le_bytes());
         out.extend_from_slice(&self.now.millis().to_le_bytes());
@@ -81,7 +82,7 @@ impl Rehearse {
     }
 
     /// Reads what [`Rehearse::encode`] wrote past its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::new(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
@@ -95,18 +96,20 @@ impl Rehearse {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        let keys = replica.shard().keys().clone();
-        let read = replica
-            .read(|state| {
-                let kv = state.kv();
+        held(
+            replica,
+            // What the shard does not hold, the answer says it lacks.
+            |_keys| true,
+            |reply| reply,
+            |state| {
+                let (kv, keys) = (state.kv(), state.shard().keys());
                 Ok(match kv.view(self.at) {
-                    Ok(view) => Ok(self.run(kv, Home::new(view, &keys, self.read.clone()))?),
+                    Ok(view) => Ok(self.run(kv, Home::new(view, keys, self.read.clone()))?),
                     Err(unreadable) => Err(unreadable),
                 })
-            })
-            .await;
-        // Split since, it may have read what it no longer holds.
-        held(replica, |held| *held == keys, read, |reply| reply)
+            },
+        )
+        .await
     }
 
     /// What the call comes to on `kv`, whose keys and those the client read
@@ -211,7 +214,7 @@ impl Rehearsal {
 
 impl Rehearsed {
     /// Appends it, tagged.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSED);
         match self {
             Self::Lacks(Missing::Key(key)) => {
@@ -241,7 +244,7 @@ impl Rehearsed {
     }
 
     /// Reads what [`Rehearsed::encode`] wrote past its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             LACKS_KEY => Self::Lacks(Missing::Key(reader.bytes()?.to_vec())),
             LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),

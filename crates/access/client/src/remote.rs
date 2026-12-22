@@ -42,45 +42,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::ops::Bound;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::{Accepted, FastId, GivenUp, NodeId, Peer, Replicated, Wait, Witnessed};
+use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Neighboring, Neighbors};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, AppName, Command, Cut, Deadline, End, Export, Face, KeyValue, Keys, KvStateOn,
-    MAX_PARTS, Medium, MessageId, Outcome, Parcel, ParcelDigest, Script, Span, Spans, Stage, TxnId,
-    Unreadable, Unsettled, Version, WriteBatch,
+    Abort, AppName, Command, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
+    ParcelDigest, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
 };
 
+mod answering;
 mod as_of;
 mod chunk;
 mod indexing;
 #[cfg(feature = "json")]
 pub mod json;
+mod moving;
 mod procedure;
-mod query;
 mod ranking;
-mod rehearse;
 mod route;
 mod search;
-mod writers;
 
-/// The scripts whose calls wrote when this process's leaders last tried
-/// them as reads.
-static WRITERS: std::sync::LazyLock<writers::Writers> =
-    std::sync::LazyLock::new(writers::Writers::default);
-
+pub use self::answering::answer;
+use self::answering::query;
+pub use self::answering::query::Query;
+pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::as_of::AsOf;
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
+pub use self::moving::{Moved, Moving};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::query::Query;
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
-pub use self::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::route::{Asking, Chosen, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
@@ -120,10 +115,11 @@ const HOLD: u8 = 27;
 const CHUNK: u8 = 28;
 const LATEST_NEIGHBORS: u8 = 29;
 const NEIGHBORS_AS_OF: u8 = 30;
-const QUERY: u8 = 31;
-const FACE: u8 = 32;
-const REHEARSE: u8 = 33;
-const DELIVER: u8 = 34;
+const MOVING: u8 = 31;
+const QUERY: u8 = 32;
+const FACE: u8 = 33;
+const REHEARSE: u8 = 34;
+const DELIVER: u8 = 35;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -159,8 +155,9 @@ const CHUNKED: u8 = 32;
 const NEIGHBORS: u8 = 33;
 const NEIGHBORS_THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
-const FACED: u8 = 36;
-const REHEARSED: u8 = 37;
+const MOVED: u8 = 36;
+const FACED: u8 = 37;
+const REHEARSED: u8 = 38;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -269,6 +266,9 @@ pub enum Call {
     /// moment: a [`Reply::NeighborsAsOf`]. Reads of several shards as of
     /// one moment see one state of the whole graph.
     NeighborsAsOf(AsOf),
+    /// What the replica has of a span on its way from one crash fault
+    /// tolerant shard to another: a [`Reply::Moved`].
+    Moving(Moving),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -348,9 +348,10 @@ pub enum Call {
     /// checks the signatures as it records the split.
     Divided,
     /// The first [`Parcel`] of the keys in a span at a version, cut by
-    /// [`Cut::DEFAULT`]: a [`Reply::Parcel`]. Asking again for the span
+    /// [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT): a
+    /// [`Reply::Parcel`]. Asking again for the span
     /// that starts just after its last key gives the next, as one
-    /// [`Export`] would, so a span moves a parcel at a time.
+    /// [`Export`](oleaph_storage::Export) would, so a span moves a parcel at a time.
     Parcel {
         /// The version to read.
         at: Version,
@@ -394,7 +395,7 @@ pub enum Call {
     /// [`Reply::NoReplica`].
     Chunk(ChunkName),
     /// The digests of the parcels a shard holds of a span now, in key
-    /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
+    /// order, cut by [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT) as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
     /// stage what the shard holds already.
     Digests(Span),
@@ -495,6 +496,8 @@ pub enum Reply {
     /// not any more. A transaction in the way is a [`Reply::Refused`]
     /// for [`Abort::Held`] instead.
     Unsettled(Unsettled),
+    /// The answer to [`Call::Moving`].
+    Moved(Box<Moved>),
     /// What [`Call::Propose`] did, an abort among them.
     Applied(Outcome),
     /// This replica does not lead; this one may.
@@ -676,6 +679,7 @@ impl Call {
             // A graph's partitions are not keys.
             Self::LatestNeighbors(_)
             | Self::NeighborsAsOf(_)
+            | Self::Moving(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -739,6 +743,7 @@ impl Call {
             }
             Self::LatestNeighbors(neighbors) => put_neighbors(out, neighbors),
             Self::NeighborsAsOf(asked) => asked.encode(out)?,
+            Self::Moving(asked) => asked.encode(out)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -831,6 +836,7 @@ impl Call {
             | Self::LatestIndexing(_)
             | Self::LatestNeighbors(_)
             | Self::NeighborsAsOf(_)
+            | Self::Moving(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -872,6 +878,7 @@ impl Call {
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             LATEST_NEIGHBORS => Ok(Self::LatestNeighbors(Neighbors::decode(reader)?)),
             NEIGHBORS_AS_OF => Ok(Self::NeighborsAsOf(AsOf::decode(reader)?)),
+            MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
@@ -975,6 +982,7 @@ impl Reply {
             | Self::Indexed(_)
             | Self::Neighbors(_)
             | Self::NeighborsAsOf(_)
+            | Self::Moved(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -1055,6 +1063,7 @@ impl Reply {
                 oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
             }
             Self::NeighborsAsOf(found) => as_of::put_found(&mut out, found)?,
+            Self::Moved(moved) => moved.encode(&mut out)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
@@ -1145,6 +1154,7 @@ impl Reply {
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             NEIGHBORS => Self::Neighbors(oleaph_graph::found::decode(&mut reader)?),
             NEIGHBORS_THEN => Self::NeighborsAsOf(as_of::read_found(&mut reader)?),
+            MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
@@ -1542,303 +1552,6 @@ pub trait Reach: Sync {
     ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
-/// Runs `call` on `replica`, this node's replica of the shard, as its
-/// leader would: what a node answers a client.
-///
-/// A read checks the shard's span after it reads. A shard's span only
-/// shrinks, so a key still in it afterwards was in it while it was read.
-pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
-    match call {
-        Call::Begin => match replica.read(|state| KvStateOn::version(state.kv())).await {
-            Ok(at) => Reply::Begun {
-                shard: replica.shard(),
-                at,
-            },
-            Err(error) => failed(error),
-        },
-        Call::Get { at, key } => get(replica, at, &key).await,
-        // Here the leader looks once; a node that serves clients keeps
-        // the caller waiting, and looks again as the shard is written.
-        Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
-        Call::LatestRange(span) => latest_range(replica, &span).await,
-        Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
-        Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
-        Call::LatestNeighbors(neighbors) => latest_neighbors(replica, &neighbors).await,
-        // Boxed as a proposal is: it may move the shard's clock on.
-        Call::NeighborsAsOf(asked) => Box::pin(asked.lead(replica)).await,
-        // A replica keeps no index of its own, nor chunks: the node
-        // beside it does.
-        Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,
-        // Nor routes: the node beside it does, as it reads its apps.
-        Call::Route(_) => Reply::Routed(Routed::Abstained),
-        Call::Procedures => Reply::Procedures(Vec::new()),
-        Call::Query(asked) => {
-            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
-        }
-        Call::Rehearse(asked) => {
-            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
-        }
-        Call::Face(app) => query::face(replica, &app).await,
-        Call::Scan { at, span } => {
-            let (start, end) = bounds(&span);
-            let read = replica
-                .read(|state| {
-                    let kv = state.kv();
-                    Ok(match kv.view(at) {
-                        Ok(view) => Ok(view
-                            .range(start, end)
-                            .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
-                            .collect::<Result<_, _>>()?),
-                        Err(unreadable) => Err(unreadable),
-                    })
-                })
-                .await;
-            held(replica, |held| held.holds(start, end), read, Reply::Entries)
-        }
-        Call::Parcel { at, span } => {
-            let (start, end) = bounds(&span);
-            let mut export = Export::new(span.clone(), at, Cut::DEFAULT);
-            let read = replica.read(|state| export.next_parcel(state.kv())).await;
-            held(replica, |held| held.holds(start, end), read, Reply::Parcel)
-        }
-        Call::Digests(span) => {
-            let (start, end) = bounds(&span);
-            let read = replica
-                .read(|state| digests(state.kv(), span.clone()))
-                .await;
-            held(replica, |held| held.holds(start, end), read, Reply::Digests)
-        }
-        // Boxed: its read and its proposal would make every call's
-        // future larger.
-        Call::Propose(Command::Script(script)) => Box::pin(scripted(replica, script)).await,
-        Call::Propose(Command::Call(call)) => Box::pin(called(replica, call)).await,
-        Call::Propose(command) => propose(replica, command).await,
-        Call::Accept {
-            id,
-            given_up,
-            batch,
-            wait,
-        } => match replica.accept(id, given_up, batch, wait).await {
-            Ok(Accepted::Appended {
-                term,
-                index,
-                voters,
-                needed,
-            }) => Reply::Appended {
-                term,
-                index,
-                voters,
-                needed,
-            },
-            Ok(Accepted::Applied(outcome)) => Reply::Applied(outcome),
-            Ok(other) => Reply::Failed(format!("accepted as {other:?}")),
-            Err(error) => failed(error),
-        },
-        Call::Witness { id, batch } => match replica.witness(id, batch).await {
-            Ok(witnessed) => Reply::Witnessed(witnessed),
-            Err(error) => failed(error),
-        },
-        // A crash fault tolerant shard takes the coordinator's word.
-        Call::Grounded(command, _) => propose(replica, *command).await,
-        Call::Submit(_) | Call::Status { .. } | Call::Watch { .. } => {
-            Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
-        }
-        Call::Certified(_)
-        | Call::Txn(..)
-        | Call::Deliver(..)
-        | Call::Listed(_)
-        | Call::Successions(_)
-        | Call::Divided => {
-            Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
-        }
-    }
-}
-
-/// What `replica` did with `command`.
-async fn propose(replica: &impl Replicated, command: Command) -> Reply {
-    match replica.propose(command).await {
-        Ok(outcome) => Reply::Applied(outcome),
-        Err(error) => failed(error),
-    }
-}
-
-/// The answer to a proposal of `script`: as a read, when it would write
-/// nothing on the newest values, otherwise replicated. A script that
-/// writes nothing changes no state, so ordering it in the log adds a
-/// round of consensus and an fsync to what is a read: a pop of an empty
-/// list, a `SET NX` of a key that is set, a decrement that would go
-/// below its floor. It reads as [`Call::Latest`] does, so it is as
-/// fresh. A script that watches keys, or meets a transaction prepared
-/// here, goes through the log as before: the log decides those.
-async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
-    let moment = Deadline::of(SystemTime::now());
-    let read = replica
-        .read(|state| unwritten(state.kv(), &script, moment))
-        .await;
-    match read {
-        Ok(Ok(Some(outcome))) if holds_all(replica.shard().keys(), &script) => {
-            Reply::Applied(outcome)
-        }
-        Ok(Ok(_)) => propose(replica, Command::Script(script)).await,
-        Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
-        Err(error) => failed(error),
-    }
-}
-
-/// Whether `held` holds every key `script` touches.
-fn holds_all(held: &Spans, script: &Script) -> bool {
-    script.keys().all(|key| held.contains(key))
-}
-
-/// What `script` comes to on `kv`'s newest values, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, watches
-/// keys, or `kv` holds a prepared transaction.
-fn unwritten<M: Medium>(
-    kv: &KvStateOn<M>,
-    script: &Script,
-    moment: Deadline,
-) -> Result<Option<Outcome>, M::Error> {
-    if script.watch().is_some() || kv.is_locked() {
-        return Ok(None);
-    }
-    let mut holding = kv;
-    Ok(match script.run(moment.max(kv.now()), &mut holding)? {
-        Ok((batch, _)) if !batch.is_empty() => None,
-        Ok((_, answers)) => Some(Outcome::Ran {
-            at: kv.version(),
-            answers,
-        }),
-        Err(failure) => Some(Outcome::Aborted(Abort::Failed(failure))),
-    })
-}
-
-/// The answer to a proposal of `call`: as a read, when it would write
-/// nothing on the newest values, as [`scripted`] answers a script. A
-/// call that carries its body writes it, so goes through the log; one
-/// whose body the shard lacks is answered so at once, and its gateway
-/// sends the body. A call of a script that wrote when last tried goes
-/// through the log without a try, for a while ([`writers`]).
-async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
-    if !WRITERS.tries(&call) {
-        return propose(replica, Command::Call(call)).await;
-    }
-    let moment = Deadline::of(SystemTime::now());
-    let held = replica.shard().keys().clone();
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            unwritten_call(kv, &kv.opened(&call, &held), moment)
-        })
-        .await;
-    match read {
-        Ok(Ok(Some(outcome))) if call.fits(replica.shard().keys()) => Reply::Applied(outcome),
-        Ok(Ok(None)) => {
-            // A call that carries its body writes the body, whatever the
-            // script does.
-            if call.body().is_none() {
-                WRITERS.wrote(&call);
-            }
-            propose(replica, Command::Call(call)).await
-        }
-        Ok(Ok(Some(_))) => propose(replica, Command::Call(call)).await,
-        Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
-        Err(error) => failed(error),
-    }
-}
-
-/// What `call` comes to on `kv`'s newest values, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, or
-/// `kv` holds a prepared transaction.
-fn unwritten_call<M: Medium>(
-    kv: &KvStateOn<M>,
-    call: &oleaph_storage::Call,
-    moment: Deadline,
-) -> Result<Option<Outcome>, M::Error> {
-    if kv.is_locked() {
-        return Ok(None);
-    }
-    let kept = match kv.resolve(call) {
-        Ok(resolved) => resolved,
-        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
-    };
-    let mut holding = kv;
-    Ok(match call.run(moment.max(kv.now()), &mut holding, &kept)? {
-        Ok(ran) => {
-            let keeps = ran.keeps().is_some();
-            match ran.into_parts() {
-                (_, _, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-                // A call that asks for outcalls or publishes goes through
-                // the log, even when it writes nothing: the log keeps the
-                // outcalls, and the leader tells what is published as it
-                // applies the call.
-                (reply, writes, asked, None) if writes.is_empty() && asked.is_empty() && !keeps => {
-                    Some(Outcome::Called {
-                        at: kv.version(),
-                        reply,
-                    })
-                }
-                (_, _, _, None) => None,
-            }
-        }
-        Err(abort) => Some(Outcome::Aborted(abort)),
-    })
-}
-
-/// The answer to [`Call::Get`] of `key` at version `at`.
-async fn get(replica: &impl Replicated, at: Version, key: &[u8]) -> Reply {
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            Ok(match kv.view(at) {
-                Ok(view) => Ok(view.get(key)?.as_deref().map(<[u8]>::to_vec)),
-                Err(unreadable) => Err(unreadable),
-            })
-        })
-        .await;
-    held(replica, |span| span.contains(key), read, Reply::Value)
-}
-
-/// The answer to [`Call::Latest`] of `keys`: the newest version the
-/// replica applied, and what each key holds at it.
-async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            // The leader's clock: nothing applied since the newest
-            // version, so the read may judge deadlines by it.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
-            let values = keys
-                .iter()
-                .map(|key| Ok(latest.get(key)?.as_deref().map(<[u8]>::to_vec)))
-                .collect::<Result<_, _>>()?;
-            Ok(Ok::<_, Unreadable>((kv.version(), values)))
-        })
-        .await;
-    let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
-    held(replica, holds, read, |(at, values)| {
-        Reply::Values(at, values)
-    })
-}
-
-/// The answer to [`Call::LatestRange`] of `span`: the entries in it as
-/// of the newest version the replica applied.
-async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
-    let (start, end) = bounds(span);
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
-            let entries = latest
-                .range(start, end)
-                .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
-                .collect::<Result<_, _>>()?;
-            Ok(Ok::<_, Unreadable>(entries))
-        })
-        .await;
-    held(replica, |held| held.holds(start, end), read, Reply::Entries)
-}
-
 /// Appends a read of `neighbors`, tagged.
 fn put_neighbors(out: &mut Vec<u8>, neighbors: &Neighbors) {
     out.push(LATEST_NEIGHBORS);
@@ -1855,103 +1568,6 @@ fn put_ranked(out: &mut Vec<u8>, ranked: &Ranked) -> io::Result<()> {
 fn put_indexed(out: &mut Vec<u8>, indexed: &Indexed) -> io::Result<()> {
     out.push(INDEXED);
     indexed.encode(out)
-}
-
-/// The answer to [`Call::LatestRanking`]: what `ranking` finds as of the
-/// newest version the replica applied.
-async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
-            Ok(Ok::<_, Unreadable>(ranking.read(&latest)?))
-        })
-        .await;
-    let key = ranking.key();
-    held(replica, |span| span.contains(key), read, Reply::Ranked)
-}
-
-/// The answer to [`Call::LatestIndexing`]: what `indexing` finds as of
-/// the newest version the replica applied.
-async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Reply {
-    let read = replica
-        .read(|state| {
-            let kv = state.kv();
-            // The leader's clock, as for `Call::Latest`.
-            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
-            Ok(Ok::<_, Unreadable>(indexing.read(&latest)?))
-        })
-        .await;
-    let key = indexing.key();
-    held(replica, |span| span.contains(key), read, Reply::Indexed)
-}
-
-/// The answer to [`Call::LatestNeighbors`]: what `neighbors` finds in
-/// the graph as of the newest command the replica applied, if the shard
-/// still holds the vertex's partition afterwards.
-async fn latest_neighbors(replica: &impl Replicated, neighbors: &Neighbors) -> Reply {
-    match replica.read(|state| neighbors.read(state.graph())).await {
-        Ok(found) => {
-            let shard = replica.shard();
-            if holds_partition(shard.keys(), neighbors.vgp()) {
-                Reply::Neighbors(found)
-            } else {
-                Reply::Misrouted(shard)
-            }
-        }
-        Err(error) => failed(error),
-    }
-}
-
-/// The reply to a read that came out as `read`, if the shard still
-/// `holds` what it read.
-fn held<R: Replicated, T>(
-    replica: &R,
-    holds: impl FnOnce(&Spans) -> bool,
-    read: oleaph_consensus::Result<Unread<T, R>>,
-    reply: impl FnOnce(T) -> Reply,
-) -> Reply {
-    let read = read
-        .and_then(|read| read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error))));
-    match read {
-        Ok(Ok(value)) => {
-            let shard = replica.shard();
-            if holds(shard.keys()) {
-                reply(value)
-            } else {
-                Reply::Misrouted(shard)
-            }
-        }
-        Ok(Err(unreadable)) => Reply::Refused(Abort::Unreadable(unreadable)),
-        Err(error) => failed(error),
-    }
-}
-
-/// What a read of a replica's state comes to: `T`, unless the state
-/// cannot read the version asked for, or its medium fails.
-type Unread<T, R> = Result<Result<T, Unreadable>, <<R as Replicated>::Medium as Keys>::Error>;
-
-/// The digests of the parcels `kv` holds of `span` now, cut by
-/// [`Cut::DEFAULT`]: the first [`MAX_DIGESTS`].
-fn digests<M: Medium>(
-    kv: &KvStateOn<M>,
-    span: Span,
-) -> Result<Result<Vec<ParcelDigest>, Unreadable>, M::Error> {
-    let mut export = Export::new(span, kv.version(), Cut::DEFAULT);
-    let mut digests = Vec::new();
-    for _ in 0..MAX_DIGESTS {
-        let parcel = match export.next_parcel(kv)? {
-            Ok(Some(parcel)) => parcel,
-            Ok(None) => break,
-            Err(unreadable) => return Ok(Err(unreadable)),
-        };
-        // A parcel too large to digest is one the client stages.
-        if let Ok(digest) = parcel.digest() {
-            digests.push(digest);
-        }
-    }
-    Ok(Ok(digests))
 }
 
 /// The keys of `span` as range bounds.

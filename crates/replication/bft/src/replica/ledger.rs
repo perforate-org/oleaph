@@ -1182,7 +1182,8 @@ impl Ledger {
                 Noted::Published(app, published) => {
                     self.apps.publish(self.height, app, published);
                 }
-                _ => {}
+                // No step of this shard hands keys over.
+                Noted::Handed(_) | _ => {}
             })
             .sure();
         self.apps.burn(burned);

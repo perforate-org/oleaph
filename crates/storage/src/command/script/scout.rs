@@ -123,7 +123,7 @@ impl Scout {
     }
 
     /// What of it lies in `held`.
-    pub(super) fn within(&self, held: &Spans) -> Self {
+    pub(crate) fn within(&self, held: &Spans) -> Self {
         let values = self.values.iter().filter(|(key, _)| held.contains(key));
         let mut spans = BTreeMap::new();
         for (read, entries) in self.spans() {
@@ -141,7 +141,7 @@ impl Scout {
     }
 
     /// Whether every key and span it read lies in `held`.
-    pub(super) fn lies_in(&self, held: &Spans) -> bool {
+    pub(crate) fn lies_in(&self, held: &Spans) -> bool {
         let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
         self.values.keys().all(|key| held.contains(key))
             && self.spans().all(|(read, _)| whole(&read))
@@ -163,7 +163,7 @@ impl Scout {
     }
 
     /// What a transaction that read it read.
-    pub(super) fn reads(&self) -> ReadSet {
+    pub(crate) fn reads(&self) -> ReadSet {
         let ranges = self
             .spans()
             .map(|(span, _)| KeyRange::new(Bound::Included(span.start()), span.end().bound()));
@@ -251,7 +251,7 @@ const NOTHING: u8 = 0;
 const HOLDS: u8 = 1;
 
 /// Appends `len` as a `u32`.
-pub(super) fn put_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
+pub(crate) fn put_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
     let len = u32::try_from(len).map_err(|_| Error::BatchTooLarge)?;
     out.extend_from_slice(&len.to_le_bytes());
     Ok(())

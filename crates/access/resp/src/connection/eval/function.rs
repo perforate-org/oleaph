@@ -18,9 +18,7 @@
 use std::time::{Duration, Instant};
 
 use oleaph_storage::group::{self, Slot};
-use oleaph_storage::{
-    Abort, Call, Digest, Library, Registered, Script, Unregistered, Watch, When, Writes,
-};
+use oleaph_storage::{Call, Digest, Library, Registered, Script, Unregistered, When, Writes};
 use parking_lot::Mutex;
 
 use super::call;
@@ -158,18 +156,16 @@ impl Libraries {
     ) -> Result<(), Refusal> {
         let key = libraries_key();
         for _ in 0..TRIES {
-            let at = keyspace.watch(std::slice::from_ref(&key)).await?;
+            let watched = keyspace.watch(std::slice::from_ref(&key)).await?;
             let mut libraries = decode(keyspace.get(&key).await?.as_deref())?;
             change(&mut libraries)?;
-            let script = Script::new()
-                .put(key.clone(), encode(&libraries)?, When::Always)
-                .watching(Watch::new(at, [key.clone()]));
-            match keyspace.run(script).await {
+            let script = Script::new().put(key.clone(), encode(&libraries)?, When::Always);
+            match keyspace.run_watching(script, watched).await {
                 Ok(_) => {
                     *self.0.lock() = Some((Instant::now(), libraries));
                     return Ok(());
                 }
-                Err(oleaph_client::Error::Refused(Abort::Watched(_))) => {}
+                Err(error) if error.is_outdated() => {}
                 Err(error) => return Err(error.into()),
             }
         }

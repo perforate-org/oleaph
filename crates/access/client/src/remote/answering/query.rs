@@ -1,4 +1,4 @@
-//! Calls of apps that only read, as [`Call::Query`](super::Call::Query)
+//! Calls of apps that only read, as [`Call::Query`](crate::remote::Call::Query)
 //! asks for them, and how apps meet the web.
 //!
 //! ```text
@@ -15,8 +15,9 @@ use oleaph_storage::{
     Outcome, Unreadable, Version,
 };
 
-use super::route::utf8;
-use super::{FACED, QUERY, Reply, failed, held};
+use super::held;
+use crate::remote::route::utf8;
+use crate::remote::{FACED, QUERY, Reply, failed};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -45,7 +46,7 @@ impl Query {
     }
 
     /// Appends the query, tagged.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(QUERY);
         out.extend_from_slice(&self.at.get().to_le_bytes());
         out.extend_from_slice(&self.now.millis().to_le_bytes());
@@ -56,7 +57,7 @@ impl Query {
     }
 
     /// Reads what [`Query::encode`] wrote past its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::new(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
@@ -72,24 +73,21 @@ impl Query {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        let keys = replica.shard().keys().clone();
-        let read = replica
-            .read(|state| {
-                let kv = state.kv();
-                self.run(kv, &kv.opened(&self.call, &keys))
-            })
-            .await;
         held(
             replica,
             |held| self.call.fits(held),
-            read,
-            |outcome| {
+            |outcome: Option<Outcome>| {
                 outcome.map_or_else(
                     || Reply::Failed("a call that only reads asks for nothing".to_owned()),
                     Reply::Applied,
                 )
             },
+            |state| {
+                let kv = state.kv();
+                self.run(kv, &kv.opened(&self.call, state.shard().keys()))
+            },
         )
+        .await
     }
 
     /// What `call` comes to on `kv` as of the version: `None` when it asks
@@ -123,7 +121,7 @@ impl Query {
 
 /// The answer of `replica` to how `app`, as it installed it, meets the
 /// web.
-pub(super) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
+pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
     let installed = replica
         .read(|state| {
             let kv = state.kv();
@@ -143,12 +141,12 @@ pub(super) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
 }
 
 /// Reads the name of an app.
-pub(super) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
+pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
 /// Appends `face`, tagged.
-pub(super) fn put_face(out: &mut Vec<u8>, face: Face) {
+pub(in crate::remote) fn put_face(out: &mut Vec<u8>, face: Face) {
     out.extend_from_slice(&[
         FACED,
         match face {
@@ -159,7 +157,7 @@ pub(super) fn put_face(out: &mut Vec<u8>, face: Face) {
 }
 
 /// Reads what [`put_face`] wrote past its tag.
-pub(super) fn read_face(reader: &mut Reader<'_>) -> Result<Face, DecodeError> {
+pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Face, DecodeError> {
     match reader.read::<u8>()? {
         PROCEDURES => Ok(Face::Procedures),
         HANDLER => Ok(Face::Handler),

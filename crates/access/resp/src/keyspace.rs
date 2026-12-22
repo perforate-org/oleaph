@@ -5,9 +5,9 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
+use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, Version, WriteBatch};
+use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, WriteBatch};
 
 mod cluster;
 #[cfg(test)]
@@ -36,12 +36,19 @@ pub trait Keyspace: Sync {
     /// [`Error::Scattered`] when its keys are not all on one shard.
     fn run(&self, script: Script) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
 
-    /// The version a script that watches `keys` watches them at: a
-    /// script run with [`Script::watching`] them at it runs only if none
-    /// was written after.
+    /// Runs `script` as [`Keyspace::run`] does, but only while `watched`
+    /// stands: an error that [`Error::is_outdated`] when it does not.
+    fn run_watching(
+        &self,
+        script: Script,
+        watched: Watched,
+    ) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
+
+    /// `keys`, watched: a script run with [`Keyspace::run_watching`] them
+    /// runs only if none was written after.
     ///
     /// [`Error::Scattered`] when they are not all on one shard.
-    fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Version, Error>> + Send;
+    fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Watched, Error>> + Send;
 
     /// Returns once one of `keys` holds a value, or once about `within`
     /// passed: what a client blocked on empty lists waits for before it
@@ -162,7 +169,13 @@ impl<S: Shards> Keyspace for Namespaced<S> {
         self.direct().run(self.namespace, script).await
     }
 
-    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {
+    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
+        self.direct()
+            .run_watching(self.namespace, script, watched)
+            .await
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
         self.direct().watch(self.namespace, keys).await
     }
 

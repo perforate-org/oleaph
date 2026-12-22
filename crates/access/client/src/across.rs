@@ -25,6 +25,7 @@
 
 pub(crate) mod ahead;
 pub(crate) mod collect;
+mod handover;
 pub(crate) mod resolve;
 
 use std::collections::btree_map::Entry;
@@ -143,6 +144,27 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         }
     }
 
+    /// Hands `span` of `namespace` over from the shard that holds it to
+    /// the shard `to`: the version of the shard it came from at which it
+    /// did.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unmapped`] when the client knows no shards of `namespace`,
+    /// [`Error::Failed`] when it is Byzantine fault tolerant, or the shard
+    /// does not hold all of the span and more, or `to` is not one to take
+    /// it; [`Error::Refused`] or [`Error::Contended`] when other work kept
+    /// being in the way, and the span stays where it was; and
+    /// [`Error::Uncertain`] when the shard did not say whether it did.
+    pub async fn hand_over(
+        self,
+        namespace: NamespaceId,
+        span: &Span,
+        to: ShardId,
+    ) -> Result<Version, Error> {
+        handover::hand_over(self.shards, namespace, span, to).await
+    }
+
     /// Proposes `prepare`, a [`Command::Prepare`] or a [`Command::Ahead`],
     /// on `shard`'s leader. A lock in the way whose
     /// deadline passed is resolved, for a later transaction to pass.
@@ -157,18 +179,11 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         }
     }
 
-    /// When a coordinator that starts now means to have decided, if it
-    /// takes `ttl`.
-    fn deadline(self, ttl: Duration) -> Deadline {
-        let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
-        Deadline::new(self.shards.now().millis().saturating_add(ttl))
-    }
-
     /// A new transaction decided at `primary`, on `shard`, which takes `ttl`.
     fn plan(self, shard: ShardId, primary: Primary, ttl: Duration) -> Plan {
         Plan {
             id: self.shards.next_txn(),
-            deadline: self.deadline(ttl),
+            deadline: self.shards.within(ttl),
             shard,
             primary,
         }
@@ -916,6 +931,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::LatestNeighbors(_)
                 | Call::NeighborsAsOf(_)
+                | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -1263,6 +1279,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::LatestNeighbors(_)
                 | Call::NeighborsAsOf(_)
+                | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

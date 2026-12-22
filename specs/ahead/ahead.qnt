@@ -2,7 +2,7 @@
 
 /// A call of an app across Byzantine fault tolerant shards, which take no
 /// coordinator's word for what the call read or wrote
-/// (`crates/storage/src/command/two_phase/ahead.rs`, `KvState::run_ahead` in
+/// (`crates/storage/src/command/ahead.rs`, `KvState::run_ahead` in
 /// `crates/storage/src/state/holding.rs`, driven by
 /// `crates/access/client/src/across/ahead.rs`).
 ///

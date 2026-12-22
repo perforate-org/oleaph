@@ -32,8 +32,10 @@
 ///   writes, and has a part on a third shard, which stays locked there
 ///   until someone asks the shard that holds key 1 how it was decided, or
 ///   has it aborted there. So what the giver decided goes with the span.
-/// - The deadline passes at any time, once. The carrier may stop after
-///   any step; anyone settles the taker's part as the giver decided.
+/// - The deadline passes at any time, once; a carrier that takes longer has
+///   the taker expect the span longer first, which is not modelled. The
+///   carrier may stop after any step; anyone settles the taker's part as
+///   the giver decided, and the taker drops what was staged for nothing.
 ///
 /// The properties: one shard at most holds the span; no write is lost,
 /// whichever holds it, or while neither does, between the giver's commit
@@ -216,6 +218,13 @@ module handovers {
         staged: { values: copied(w.staged.values, w.giver.values, k), verdict: w.giver.verdict },
       }, "staged")
 
+  /// The taker drops what was staged, once the deadline of its carrier
+  /// passed, unless it prepared its part: whoever carries the span after
+  /// that stages it anew.
+  action drop: bool =
+    if (w.takes != "" or not(w.expired)) unchanged("busy")
+    else become({ ...w, staged: Nothing }, "swept")
+
   /// The giver holds the span still.
   action hold: bool =
     if (w.still or w.gives != "") unchanged("busy")
@@ -301,7 +310,7 @@ module handovers {
     any {
       write(who, k), erase(k),
       xPrepareThere, xPrepareHere, xCommit, xAbort, xSettle,
-      stage(k), hold, lapse, draft, give, take, commit, abort, settle, expire,
+      stage(k), drop, hold, lapse, draft, give, take, commit, abort, settle, expire,
     }
   }
 
@@ -412,6 +421,22 @@ module w2k2 {
         assert(safety),
         expire,
       })
+
+  /// What a carrier left is dropped past its deadline, but not under a part
+  /// prepared of it.
+  run whatIsLeftIsDroppedTest =
+    init
+      .then(write("a", 1))
+      .then(stage(1))
+      .then(drop)
+      .then(all { assert(outcome == "busy"), expire })
+      .then(drop)
+      .then(all { assert(outcome == "swept"), assert(w.staged == Nothing), draft })
+      .then(take)
+      .then(all { assert(outcome == "missing"), stage(1) })
+      .then(take)
+      .then(all { assert(outcome == "prepared"), drop })
+      .then(all { assert(outcome == "busy"), assert(safety), give })
 
   /// The third shard asks the taker how a transaction decided at the giver
   /// came out.

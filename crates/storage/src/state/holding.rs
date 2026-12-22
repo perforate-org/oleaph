@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
-use crate::command::batch::WriteBatch;
+use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
@@ -18,7 +18,7 @@ use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
-use crate::command::two_phase::ahead::Ahead;
+use crate::command::txn::WriteBatch;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -140,6 +140,7 @@ impl<M> KvStateOn<M> {
             | Command::Install(_)
             | Command::Outcalled(_)
             | Command::Graph(_)
+            | Command::Hand(_)
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
@@ -265,6 +266,10 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let (reply, writes, asked, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        // What it leaves for its first key, besides its writes, stays there.
+        if let Some(abort) = self.locks.shuts(&call.home()) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {

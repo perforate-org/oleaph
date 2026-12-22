@@ -551,7 +551,7 @@ mod tests {
 
     use super::{Footprint, Versions};
     use crate::command::Command;
-    use crate::command::batch::WriteBatch;
+    use crate::command::txn::WriteBatch;
     use crate::group;
     use crate::state::KvState;
     use crate::version::Version;

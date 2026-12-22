@@ -339,8 +339,8 @@ mod tests {
     use super::{Chunk, Chunks, Cut, draw};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::Command;
-    use crate::command::batch::WriteBatch;
     use crate::command::two_phase::Prepare;
+    use crate::command::txn::WriteBatch;
     use crate::draft::Draft;
     use crate::outcome::Outcome;
     use crate::span::NamespaceId;

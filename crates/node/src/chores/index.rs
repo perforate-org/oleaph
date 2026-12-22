@@ -9,6 +9,7 @@
 //! replaced by an image or split, indexes every key afresh. A shard that is
 //! no longer searchable drops its index.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,7 +20,7 @@ use oleaph_index::{Encoder, Index, IndexError};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{AnyMedium, Keys, KvStateOn, Searchable, Version};
+use oleaph_storage::{AnyMedium, Keys, Searchable, Version};
 
 /// How often this node brings its indexes up to its replicas.
 pub const EVERY: Duration = Duration::from_millis(500);
@@ -173,18 +174,27 @@ impl Indexes {
 struct Unkept;
 
 /// What a round takes from a replica's state, given what changed: every
-/// key, or the changed keys with their values now. `None` when the state's
-/// medium fails.
+/// key, or the changed keys with their values now. A key the shard does not
+/// hold has none here, though the state may keep it on its way between two
+/// shards. `None` when the state's medium fails.
 fn take(state: &oleaph_shard::ShardStateOn<AnyMedium>, followed: Followed) -> Option<Taken> {
-    let kv = state.kv();
+    let (kv, held) = (state.kv(), state.shard().keys());
     let changes = match &followed {
         Followed::Keys(keys) => keys
             .iter()
-            .map(|key| value(kv, key).map(|value| (key.clone(), value)))
-            .collect::<Result<Vec<_>, _>>()
+            .map(|key| {
+                let value = if held.contains(key) {
+                    kv.get(key)?.map(Cow::into_owned)
+                } else {
+                    None
+                };
+                Ok((key.clone(), value))
+            })
+            .collect::<Result<Vec<_>, <AnyMedium as Keys>::Error>>()
             .ok()?,
         Followed::Everything | _ => kv
             .iter()
+            .filter(|entry| entry.as_ref().map_or(true, |(key, _)| held.contains(key)))
             .map(|entry| {
                 entry
                     .ok()
@@ -193,14 +203,6 @@ fn take(state: &oleaph_shard::ShardStateOn<AnyMedium>, followed: Followed) -> Op
             .collect::<Option<Vec<_>>>()?,
     };
     Some((kv.version(), changes, followed))
-}
-
-/// The value of `key` now, if it holds one.
-fn value(
-    kv: &KvStateOn<AnyMedium>,
-    key: &[u8],
-) -> Result<Option<Vec<u8>>, <AnyMedium as Keys>::Error> {
-    Ok(kv.get(key)?.map(std::borrow::Cow::into_owned))
 }
 
 /// A client's search of one shard, from the index this node keeps of it.
@@ -244,4 +246,40 @@ pub fn line(hit: &Hit) -> String {
         hit.passage(),
         text.join(" ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_raft::Followed;
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
+    use oleaph_storage::{AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch};
+
+    use super::take;
+
+    /// A shard of the keys before `m`, whose state keeps `a` and, on its way
+    /// between two shards, `z`.
+    fn state() -> ShardStateOn<AnyMedium> {
+        let mut kv = KvStateOn::<AnyMedium>::default();
+        let batch = WriteBatch::new().put("a", "1").put("z", "2");
+        let applied = kv.apply(Version::new(1), Command::Kv(batch));
+        assert!(matches!(applied, Ok(Outcome::Committed(_))), "{applied:?}");
+        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
+        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1));
+        ShardStateOn::new(shard, kv)
+    }
+
+    #[test]
+    fn a_key_the_shard_does_not_hold_has_no_value_to_index() {
+        let keys = ["a", "b", "z"].map(|key| key.as_bytes().to_vec());
+        let (at, changes, _) = take(&state(), Followed::Keys(keys.to_vec())).unwrap();
+        assert_eq!(at, Version::new(1));
+        let [a, b, z] = keys;
+        let one = b"1".to_vec();
+        assert_eq!(
+            changes,
+            [(a.clone(), Some(one.clone())), (b, None), (z, None)]
+        );
+        let (_, everything, _) = take(&state(), Followed::Everything).unwrap();
+        assert_eq!(everything, [(a, Some(one))], "of every key");
+    }
 }
