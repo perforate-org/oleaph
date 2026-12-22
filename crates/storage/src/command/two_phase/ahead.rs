@@ -27,13 +27,13 @@ use self::scout::put_len;
 pub use self::scout::{Missing, Scout};
 use super::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::across::{Deadline, Primary, TxnId};
-use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::batch::WriteBatch;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::txn::Transaction;
 use crate::error::Result;
 use crate::outcome::Abort;
-use crate::span::{End, NamespaceId, Span};
+use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
 
 mod scout;
@@ -50,26 +50,30 @@ pub struct Claim {
     now: Deadline,
     /// Everything it read.
     read: Scout,
-    /// The shards it touched, in order, each as the span it held and the
-    /// version it was read at.
-    shards: Vec<(Span, Version)>,
+    /// The shards it touched, in the order of their first keys, each as the
+    /// keys it held and the version it was read at.
+    shards: Vec<(Spans, Version)>,
 }
 
 impl Claim {
     /// That `call`, of an app of `namespace` at the version of `digest`, ran
     /// at `now` on what `read` holds, read from `shards`. `None` when the
     /// call is no app's, carries a body or delivers a message, or when there
-    /// are no shards, more than [`MAX_PARTS`] of them, or some that overlap.
+    /// are no shards, more than [`MAX_PARTS`] of them, or some that hold no
+    /// keys or the same.
     #[must_use]
     pub fn new(
         (namespace, call): (NamespaceId, Call),
         (digest, now): (Digest, Deadline),
         read: Scout,
-        mut shards: Vec<(Span, Version)>,
+        mut shards: Vec<(Spans, Version)>,
     ) -> Option<Self> {
-        shards.sort_by(|(one, _), (other, _)| one.start().cmp(other.start()));
-        let apart = shards.iter().zip(shards.iter().skip(1)).all(|(one, next)| {
-            matches!(one.0.end(), End::Before(end) if end.as_slice() <= next.0.start())
+        shards.sort_by(|(one, _), (other, _)| one.start().cmp(&other.start()));
+        let mut before = Spans::default();
+        let apart = shards.iter().all(|(keys, _)| {
+            let alone = !keys.is_empty() && keys.within(&before).is_empty();
+            keys.iter().for_each(|span| before.insert(&span));
+            alone
         });
         let runs = call.app_name().is_some() && call.body().is_none() && call.delivery().is_none();
         let stands = runs && apart && (1..=MAX_PARTS).contains(&shards.len());
@@ -83,26 +87,29 @@ impl Claim {
         })
     }
 
-    /// The spans of the shards it touched, in order.
-    fn spans(&self) -> impl Iterator<Item = &Span> + Clone {
-        self.shards.iter().map(|(span, _)| span)
+    /// The keys of all the shards it touched.
+    fn keys(&self) -> Spans {
+        let mut all = Spans::default();
+        let spans = self.shards.iter().flat_map(|(keys, _)| keys.iter());
+        spans.for_each(|span| all.insert(&span));
+        all
     }
 
     /// The parts of the transaction the call makes when it wrote `writes`,
     /// one for each shard, or `None` when it read or wrote keys of none of
     /// them.
     fn parts(&self, writes: &WriteBatch) -> Result<Option<Vec<Part>>> {
-        let placed = |op: &KvOp| self.spans().any(|span| span.contains(op.key()));
         let Some(app) = self.call.app_name() else {
             return Ok(None);
         };
-        if !self.read.lies_in(&self.spans()) || !writes.ops().iter().all(placed) {
+        let all = self.keys();
+        if !self.read.lies_in(&all) || !writes.fits(&all) {
             return Ok(None);
         }
         let claim = self.claimed()?;
-        let part = |(span, at): &(Span, Version)| {
-            let reads = self.read.within(span).reads();
-            let transaction = Transaction::new(*at, reads, writes.within(span));
+        let part = |(keys, at): &(Spans, Version)| {
+            let reads = self.read.within(keys).reads();
+            let transaction = Transaction::new(*at, reads, writes.within(keys));
             Part::new(self.namespace, transaction).claimed(app.clone(), self.digest, claim)
         };
         Ok(Some(self.shards.iter().map(part).collect()))
@@ -116,7 +123,7 @@ impl Claim {
     }
 
     /// Appends `namespace u32 | call | digest | now u64 | read | count u32 |
-    /// (span | version u64)*`.
+    /// (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.call.encode(out)?;
@@ -124,8 +131,8 @@ impl Claim {
         self.now.encode(out);
         self.read.encode(out)?;
         put_len(out, self.shards.len())?;
-        for (span, at) in &self.shards {
-            span.encode(out).map_err(crate::error::Error::too_large)?;
+        for (keys, at) in &self.shards {
+            keys.encode(out).map_err(crate::error::Error::too_large)?;
             out.extend_from_slice(&at.get().to_le_bytes());
         }
         Ok(())
@@ -140,8 +147,8 @@ impl Claim {
         let read = Scout::decode(reader)?;
         let mut shards = Vec::new();
         for _ in 0..reader.read::<u32>()? {
-            let span = Span::decode(reader)?;
-            shards.push((span, Version::new(reader.read()?)));
+            let keys = Spans::decode(reader)?;
+            shards.push((keys, Version::new(reader.read()?)));
         }
         Self::new((namespace, call), (digest, now), read, shards).ok_or(DecodeError::Invalid)
     }
@@ -201,35 +208,37 @@ impl Ahead {
         &self.claim.call
     }
 
-    /// The version of the app the coordinator ran.
-    pub(crate) const fn digest(&self) -> Digest {
-        self.claim.digest
+    /// The keys of the shard it is for.
+    fn keys(&self) -> Option<&Spans> {
+        self.claim.shards.get(self.place).map(|(keys, _)| keys)
     }
 
-    /// The moment the coordinator ran it at.
-    pub(crate) const fn now(&self) -> Deadline {
-        self.claim.now
-    }
-
-    /// The span of the shard it is for.
-    fn span(&self) -> Option<&Span> {
-        self.claim.shards.get(self.place).map(|(span, _)| span)
-    }
-
-    /// Whether a shard of `namespace` that holds `span` is the one it is
+    /// Whether a shard of `namespace` that holds `held` is the one it is
     /// for.
-    pub(crate) fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
-        self.claim.namespace == namespace
-            && self.span().is_some_and(|own| {
-                span.holds(std::ops::Bound::Included(own.start()), own.end().bound())
-            })
+    pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+        let keys = self.keys();
+        self.claim.namespace == namespace && keys.is_some_and(|own| own.without(held).is_empty())
     }
 
-    /// Runs the call with `kept` on what the claim says it read.
-    pub(crate) fn run(self, kept: &Kept) -> Founded {
+    /// Runs the call on what the claim says it read, on a shard whose clock
+    /// says `clock` and that has the app `resolve` finds: the one the
+    /// coordinator ran, or none.
+    pub(crate) fn run(
+        self,
+        clock: Deadline,
+        resolve: impl FnOnce(&Call) -> std::result::Result<Kept, Abort>,
+    ) -> Founded {
         let unfounded = Abort::Unfounded(self.id);
+        if !self.claim.now.is_near(clock) {
+            return Founded::refused(0, unfounded);
+        }
+        let kept = match resolve(&self.claim.call) {
+            Ok(kept) if kept.digest() == Some(self.claim.digest) => kept,
+            Ok(_) => return Founded::refused(0, Abort::Reinstalled),
+            Err(abort) => return Founded::refused(0, abort),
+        };
         let mut read = self.claim.read.clone();
-        let ran = match self.claim.call.run(self.claim.now, &mut read, kept) {
+        let ran = match self.claim.call.run(self.claim.now, &mut read, &kept) {
             Ok(Ok(ran)) => ran,
             Ok(Err(abort)) => return Founded::refused(0, abort),
             // What it burned until then is not told: it counts as all it
@@ -255,7 +264,7 @@ impl Ahead {
         let mut parts = self.claim.parts(writes).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
-        let read = self.claim.read.within(self.span()?);
+        let read = self.claim.read.within(self.keys()?);
         let part = (self.place < parts.len()).then(|| parts.swap_remove(self.place))?;
         let prepare = Prepare::new(self.id, self.primary, self.deadline, outline, part);
         Some((prepare, read))

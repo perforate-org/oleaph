@@ -76,7 +76,7 @@ use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{NamespaceId, Span};
+use crate::span::{NamespaceId, Spans};
 
 pub(crate) mod ahead;
 
@@ -178,11 +178,11 @@ impl Prepare {
             .filter(|digest| self.outline.names(*digest))
     }
 
-    /// Whether this shard's part is in `span` of `namespace`. The primary
+    /// Whether this shard's part is in `held` of `namespace`. The primary
     /// key may be anywhere.
     #[must_use]
-    pub fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
-        self.part.namespace() == namespace && self.part.fits(span)
+    pub fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+        self.part.namespace() == namespace && self.part.fits(held)
     }
 
     /// Appends `id u128 | primary | deadline u64 | outline | part`, the
@@ -267,11 +267,11 @@ impl Part {
         &self.edges
     }
 
-    /// Whether `span` holds every key it touches, and the partitions of
+    /// Whether `held` holds every key it touches, and the partitions of
     /// every end of an edge it changes.
-    pub(crate) fn fits(&self, span: &Span) -> bool {
+    pub(crate) fn fits(&self, held: &Spans) -> bool {
         let mut vgps = self.edges.iter().flat_map(EdgeIntent::vgps);
-        self.transaction.fits(span) && vgps.all(|vgp| holds_partition(span, vgp))
+        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp))
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:

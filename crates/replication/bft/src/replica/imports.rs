@@ -56,7 +56,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Command, Cut, Deadline, Decide, Decision, Draft, End, Export, KvOp, KvState, MAX_PARTS,
-    Outcome, Outline, Parcel, ParcelDigest, Part, PartDigest, Prepare, Primary, Span, TxnId,
+    Outcome, Outline, Parcel, ParcelDigest, Part, PartDigest, Prepare, Primary, Span, Spans, TxnId,
     Version, WriteBatch,
 };
 
@@ -236,7 +236,7 @@ impl Joining {
 
     /// Whether `shard` holds the primary key, and so decides it.
     fn decides_in(&self, shard: &Shard) -> bool {
-        shard.namespace() == self.primary.namespace() && shard.span().contains(self.primary.key())
+        shard.namespace() == self.primary.namespace() && shard.keys().contains(self.primary.key())
     }
 
     /// The transaction.
@@ -699,19 +699,18 @@ fn part(shard: &Shard, span: &Span, at: Version, batch: &WriteBatch) -> Result<P
     Ok(draft.into_part(shard.namespace()))
 }
 
-/// Where `owner` asks a shard of `span` holding `kv` on `terms` split, by
+/// Where `owner` asks a shard that holds the keys `held`, `kv`, on `terms` split, by
 /// `asking`.
 fn asked(
     owner: Principal,
     asking: Asking,
-    (span, kv, terms): (&Span, &KvState, &Terms),
+    (held, kv, terms): (&Spans, &KvState, &Terms),
 ) -> Result<Vec<u8>, Unimported> {
     let _source = terms.fed(owner, &asking.span).ok_or(Unimported::Unfed)?;
-    if !asking.bounds() || span.split_at(&asking.at).is_none() {
+    if !asking.bounds() || held.split_at(&asking.at).is_none() {
         return Err(Unimported::Unfit);
     }
     let (start, end) = asking.span.clip(Bound::Unbounded, Bound::Unbounded);
-    let (start, end) = span.clip(start, end);
     if kv.range(start, end).map(Sure::sure).next().is_some() {
         return Err(Unimported::Occupied);
     }
@@ -736,14 +735,14 @@ impl Imports {
         (shard, kv, terms): (&Shard, &KvState, &Terms),
         now: Time,
     ) -> Result<Taken, Unimported> {
-        let span = shard.span();
+        let held = shard.keys();
         match step {
             ImportStep::Open(opening) => {
                 let id = opening.id;
                 // Only an operator a feed lets in opens an import; the
                 // later steps are the opener's alone.
                 let _source = terms.fed(owner, &opening.span).ok_or(Unimported::Unfed)?;
-                self.open(owner, opening, span, now)
+                self.open(owner, opening, held, now)
                     .map(|()| Taken::Kept(id))
             }
             ImportStep::Stage(id, parcel) => {
@@ -759,7 +758,7 @@ impl Imports {
                 Ok(Taken::Kept(id))
             }
             ImportStep::Divide(asking) => {
-                let at = asked(owner, asking, (span, kv, terms))?;
+                let at = asked(owner, asking, (held, kv, terms))?;
                 self.asked = Some(at.clone());
                 Ok(Taken::Asked(at))
             }
@@ -832,19 +831,20 @@ impl Imports {
         }
     }
 
-    /// Opens `opening` for `owner` in a shard of `span`, at `now`.
+    /// Opens `opening` for `owner` in a shard that holds the keys `held`, at
+    /// `now`.
     fn open(
         &mut self,
         owner: Principal,
         opening: Opening,
-        span: &Span,
+        held: &Spans,
         now: Time,
     ) -> Result<(), Unimported> {
         if self.pending.contains_key(&opening.id) {
             return Err(Unimported::Taken);
         }
         let (start, end) = opening.span.clip(Bound::Unbounded, Bound::Unbounded);
-        let inside = span.holds(start, end);
+        let inside = held.holds(start, end);
         if !inside || opening.manifest.is_empty() || opening.deadline <= now {
             return Err(Unimported::Unfit);
         }

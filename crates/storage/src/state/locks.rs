@@ -11,7 +11,7 @@ use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
 use crate::outcome::{Abort, Outcome};
-use crate::span::Span;
+use crate::span::Spans;
 
 use super::standing::{Stage, Standing};
 use crate::command::txn::ReadSet;
@@ -194,9 +194,9 @@ impl Locks {
         self.prepared.get(&id).map(|held| &held.prepare)
     }
 
-    /// Whether every prepared part is in `span`.
-    pub(super) fn fits(&self, span: &Span) -> bool {
-        self.pending().all(|prepared| prepared.part().fits(span))
+    /// Whether every prepared part is in `held`.
+    pub(super) fn fits(&self, held: &Spans) -> bool {
+        self.pending().all(|prepared| prepared.part().fits(held))
     }
 
     /// Whether any transaction is prepared and not decided yet.

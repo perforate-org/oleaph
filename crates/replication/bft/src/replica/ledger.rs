@@ -196,8 +196,9 @@ pub struct Ledger {
     /// The chunks of keys at its last checkpoint, and the keys written
     /// since.
     recut: Recut,
-    /// The leaves of the tree the block it applies changed: empty but
-    /// while it applies one.
+    /// The leaves of the tree the blocks applied since it last named its
+    /// state changed: empty but between [`Ledger::pass`] and
+    /// [`Ledger::name`].
     touched: Touched,
     /// The state it kept at its last checkpoint before its height, which
     /// its attested root says.
@@ -402,6 +403,21 @@ impl Ledger {
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
     ) -> Vec<Settled> {
+        let settled = self.pass(time, commands, vouchers);
+        self.name();
+        settled
+    }
+
+    /// As [`Ledger::advance`], but leaves the state without a name: its
+    /// attested root and its proofs are of the state it last named, until
+    /// [`Ledger::name`]. What several heights change of the tree is
+    /// brought up to date once for them all.
+    pub(crate) fn pass<'a>(
+        &mut self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        vouchers: &Vouchers,
+    ) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -429,13 +445,18 @@ impl Ledger {
             .map(|command| self.settle(command, time, vouchers))
             .collect();
         self.run_errands(vouchers.committee());
+        settled
+    }
+
+    /// Names the state at the height it reached: brings the tree up to
+    /// date with it, and keeps that tree to prove reads against.
+    pub(crate) fn name(&mut self) {
         self.tree.update(
             mem::take(&mut self.touched),
             &self.state,
             (&self.receipts, &self.imports),
         );
         self.tree.seal(self.height, self.summary());
-        settled
     }
 
     /// Does what the shard's apps asked for, as far as `committee` can
@@ -728,15 +749,14 @@ impl Ledger {
                 self.tree
                     .prove_neighbors(self.summary(), self.state.graph(), neighbors)
             }
-            Claim::State => {
-                let start = self.shard().span().start();
-                let first = Span::new(start, End::Before([start, &[0]].concat()));
-                first.map_or_else(
-                    || self.prove_keys(&Span::FULL),
-                    |span| self.prove_keys(&span),
-                )
-            }
+            Claim::State => self.prove_keys(&self.first_key()),
         }
+    }
+
+    /// The first key its shard holds, alone.
+    fn first_key(&self) -> Span {
+        let start = self.shard().start();
+        Span::new(start, End::Before([start, &[0]].concat())).unwrap_or(Span::FULL)
     }
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
@@ -752,12 +772,9 @@ impl Ledger {
         match claim {
             Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None),
             Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at)),
-            Claim::State => {
-                let start = self.shard().span().start();
-                let first = Span::new(start, End::Before([start, &[0]].concat()));
-                let span = first.unwrap_or(Span::FULL);
-                self.tree.prove_keys_back(height, kv, &span, None)
-            }
+            Claim::State => self
+                .tree
+                .prove_keys_back(height, kv, &self.first_key(), None),
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
             Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id),
             Claim::Taken(id) => {
@@ -977,7 +994,7 @@ impl Ledger {
         let (here, kv) = (self.state.shard(), self.state.kv());
         let primary = decide.primary();
         let at_primary =
-            here.namespace() == primary.namespace() && here.span().contains(primary.key());
+            here.namespace() == primary.namespace() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
         let expired = kv
             .prepared(decide.id())
@@ -1215,7 +1232,7 @@ impl Ledger {
     #[must_use]
     pub fn asked(&self) -> Option<&[u8]> {
         let at = self.imports.asked()?;
-        self.shard().span().split_at(at).is_some().then_some(at)
+        self.shard().keys().split_at(at).is_some().then_some(at)
     }
 }
 
@@ -1266,18 +1283,18 @@ mod tests {
 
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Height, Interval, Milestone};
-    use crate::fixture::{DOMAIN, Tick, caller, change_to, ingress, key, order, shard, vouchers};
-    use crate::rejection::Rejection as Refusal;
+    use crate::fixture::{Tick, caller, change_to, ingress, key, order, shard, vouchers};
     use crate::replica::Annals;
-    use crate::replica::terms::{Amendment, AmendmentCertificate, Peers, Setting, Taking, Terms};
+    use crate::replica::terms::{Setting, Terms};
     use crate::view::Epoch;
     use crate::view::Time;
 
     use std::num::NonZeroU64;
 
-    use oleaph_consensus::NodeId;
-    use oleaph_storage::{KvState, NamespaceId, Retention};
+    use oleaph_storage::{KvState, Retention, Span};
     use proptest::prelude::*;
+
+    use crate::replica::certified::Claim;
 
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
@@ -1358,6 +1375,37 @@ mod tests {
         assert_eq!(other.advance(later, [], &vouchers()), Vec::new());
         assert_eq!((other.height(), other.now()), (Height::new(2), later));
         assert_ne!(other.attested(), chained.attested());
+    }
+
+    #[test]
+    fn a_state_is_named_alike_whether_each_height_before_it_was_or_none() {
+        let heights = [
+            vec![put("a", "1"), put("b", "2")],
+            vec![put("a", "3")],
+            vec![],
+            vec![put("c", "4")],
+        ];
+        let at = |height: usize| Time::new(u64::try_from(height).unwrap() + 1);
+        let mut each = Ledger::new(ShardState::default());
+        let mut last = each.clone();
+        for (height, commands) in heights.iter().enumerate() {
+            let orders = || commands.iter().map(Vec::as_slice);
+            let settled = each.advance(at(height), orders(), &vouchers());
+            assert_eq!(last.pass(at(height), orders(), &vouchers()), settled);
+        }
+        last.name();
+        assert_eq!(last.height(), Height::new(4));
+        assert_eq!(last.attested(), each.attested());
+        assert_eq!(last.attested(), last.afresh());
+        // It proves reads of the height it named, and of none it passed.
+        let claim = Claim::Keys(Span::FULL);
+        for height in 1..=4 {
+            let height = Height::new(height);
+            let proved = each.prove_back(height, &claim);
+            assert!(proved.is_some(), "{height:?}");
+            let named = last.prove_back(height, &claim);
+            assert_eq!(named, proved.filter(|_| height == last.height()));
+        }
     }
 
     #[test]
@@ -1713,84 +1761,6 @@ mod tests {
         );
     }
 
-    /// `setting`, amending the terms of `serial`, signed by `signers`.
-    fn amendment(serial: u64, setting: Setting, signers: &[u64]) -> Vec<u8> {
-        let amendment = Amendment::new(serial, setting);
-        let signatures: Vec<_> = signers
-            .iter()
-            .map(|node| amendment.endorse(&key(*node), DOMAIN, NodeId::new(*node)))
-            .collect();
-        AmendmentCertificate::new(amendment, signatures)
-            .order()
-            .unwrap()
-            .encode()
-    }
-
-    #[test]
-    fn an_amendment_changes_the_terms_once_and_in_turn() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let before = ledger.attested();
-        let first = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let block = Tick::untimed(vec![first.clone()]);
-        assert_eq!(
-            ledger.apply(&block, &vouchers()),
-            vec![Settled::Amended(1)],
-            "amended"
-        );
-        assert_eq!(ledger.terms().serial(), 1, "the next serial");
-        assert_eq!(
-            ledger.terms().taking(NamespaceId::DEFAULT),
-            Taking::Proven(&Peers::none()),
-            "proving"
-        );
-        assert_eq!(ledger.kv().version(), Version::new(0), "no version taken");
-        assert_ne!(ledger.attested(), before, "the attested root covers them");
-        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
-        let again = Tick::untimed(vec![first]);
-        assert_eq!(
-            ledger.apply(&again, &vouchers()),
-            vec![Settled::Refused(Refusal::OutOfTurn(1))],
-            "not twice"
-        );
-    }
-
-    #[test]
-    fn an_amendment_needs_a_quorum_of_the_committee() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let short = amendment(0, Setting::Prove, &[1, 2]);
-        let stranger = amendment(0, Setting::Prove, &[1, 2, 5]);
-        let whole = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let longer = Order::Amend([&whole[1..], &[0]].concat()).encode();
-        let garbled = Order::Amend(vec![1, 2]).encode();
-        let commands = vec![short, stranger, longer, garbled];
-        let block = Tick::untimed(commands);
-        assert_eq!(
-            ledger.apply(&block, &vouchers()),
-            vec![
-                Settled::Refused(Refusal::Short { have: 2, need: 3 }),
-                Settled::Refused(Refusal::Stranger(NodeId::new(5))),
-                Settled::Garbled,
-                Settled::Garbled,
-            ],
-            "refused"
-        );
-        assert_eq!(ledger.terms(), &Terms::first(), "unchanged");
-    }
-
-    #[test]
-    fn terms_survive_a_restart() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
-        let first = Tick::untimed(vec![mix]);
-        let _first = ledger.apply(&first, &vouchers());
-        let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
-        let mut fresh = Ledger::new(ShardState::default());
-        let encoded = ledger.encoded();
-        let _taken = fresh.leap(snapshot.milestone(), &encoded).unwrap();
-        assert_eq!(fresh.terms(), ledger.terms(), "the same terms");
-        assert_eq!(fresh.attested(), ledger.attested(), "the same root");
-    }
-
     #[test]
     fn a_change_takes_no_version() {
         let change = Order::Change(change_to(1, &[1, 2, 3])).encode();
@@ -1808,9 +1778,9 @@ mod tests {
 
     #[test]
     fn a_ledger_starts_again_from_the_state_it_kept() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let prove = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let first = Tick::untimed(vec![put("a", "1"), prove]);
+        let proving = Terms::first().with(Setting::Prove);
+        let mut ledger = Ledger::new(ShardState::default()).on(proving);
+        let first = Tick::untimed(vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
         let _kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
         assert_eq!(

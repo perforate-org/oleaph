@@ -146,7 +146,7 @@ impl Letter {
 /// which proofs may bring it to, on `terms`.
 pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
     let proven = matches!(terms.taking(here.namespace()), Taking::Proven(_));
-    proven && !here.span().contains(&call.home())
+    proven && !here.keys().contains(&call.home())
 }
 
 /// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
@@ -250,9 +250,9 @@ impl Letters {
                 let (delivery, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
                 if self.0.contains_key(&delivery.id()) {
                     Ok(Brought::Known)
-                } else if !here.span().contains(&call.home()) {
+                } else if !here.keys().contains(&call.home()) {
                     Err(Disallowed::new("it is for another shard"))
-                } else if call.fits(here.span()) {
+                } else if call.fits(here.keys()) {
                     Ok(Brought::Message(*id, delivery, Box::new(call)))
                 } else {
                     Ok(Brought::Stray(*id, delivery))

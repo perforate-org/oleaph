@@ -19,7 +19,7 @@ use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::Score;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
-use crate::span::{End, Span};
+use crate::span::{End, Span, Spans};
 use crate::version::Version;
 
 type Held = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -283,8 +283,14 @@ fn integers_are_read_strictly() {
 #[test]
 fn scripts_fit_spans_by_every_key() {
     let span = Span::new("b", End::Before(b"d".to_vec())).unwrap();
-    assert!(Script::new().get("b").add("c", 1).fits(&span), "inside");
-    assert!(!Script::new().get("b").take("d").fits(&span), "one outside");
+    assert!(
+        Script::new().get("b").add("c", 1).fits(&Spans::from(&span)),
+        "inside"
+    );
+    assert!(
+        !Script::new().get("b").take("d").fits(&Spans::from(&span)),
+        "one outside"
+    );
     assert_eq!(
         Script::new().get("b").add("c", 1).reads().keys().len(),
         2,

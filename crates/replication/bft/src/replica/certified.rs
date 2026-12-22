@@ -340,7 +340,7 @@ impl Summary {
             End::Before(before) => Bound::Excluded(before.as_slice()),
             End::Unbounded | _ => Bound::Unbounded,
         };
-        if !self.shard.span().holds(Bound::Included(span.start()), last) {
+        if !self.shard.keys().holds(Bound::Included(span.start()), last) {
             return Some(Keys::Misrouted(self.shard.clone()));
         }
         self.retention

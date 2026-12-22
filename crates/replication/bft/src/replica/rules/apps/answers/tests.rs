@@ -172,6 +172,38 @@ fn an_answer_too_long_is_given_as_too_large() {
     assert_eq!(ok(id, &most).len(), MOST);
 }
 
+#[test]
+fn an_answer_holds_as_many_bytes_as_it_may() {
+    let (ledger, id) = asking();
+    let rest = ok(id, "").len();
+    let most = ok(id, &"x".repeat(MOST.saturating_sub(rest)));
+    assert_eq!(most.len(), MOST);
+    let on = (ledger.kv(), Deadline::new(7));
+    let taken = Answers::new().take(on, NodeId::new(1), &most);
+    assert_eq!(taken, Ok(()));
+}
+
+#[test]
+fn a_statement_is_of_its_answer_in_its_domain() {
+    let one = statement(b"one", DOMAIN);
+    assert_ne!(one, statement(b"two", DOMAIN));
+    let elsewhere = crate::committee::Domain::new([9; 32]);
+    assert_ne!(one, statement(b"one", elsewhere));
+}
+
+#[test]
+fn a_ledger_resumes_with_the_answers_it_was_given() {
+    let (mut ledger, id) = asking();
+    let first = answered(&mut ledger, 1, (1, 1), &ok(id, "42"));
+    assert_eq!(first, Settled::Answered);
+    let mut resumed = Ledger::new(ledger.state().clone())
+        .resume(ledger.height(), &ledger.encoded())
+        .unwrap();
+    assert_eq!(told(&resumed), None);
+    let _second = answered(&mut resumed, 1, (2, 2), &ok(id, "42"));
+    assert!(told(&resumed).is_some(), "two alike");
+}
+
 /// Answers of members 1 to 3 to the request `id` of `ledger`, two alike.
 fn some(ledger: &Ledger, id: OutcallId) -> Answers {
     let mut answers = Answers::default();
@@ -201,6 +233,8 @@ fn answers_come_back_as_they_were_cut() {
     turned.reverse();
     assert!(decode(&own, &turned).is_err(), "out of order");
     assert!(decode(&own, &chunks[..1]).is_err(), "one missing");
+    let twice = vec![chunks[0].clone(); 2];
+    assert!(decode(&own, &twice).is_err(), "one twice");
     let other = ok(OutcallId::new(Version::new(9), 0), "z");
     let mut mixed = vec![chunks[0].clone(), other];
     assert!(decode(&own, &mixed).is_err(), "of two requests");
@@ -210,6 +244,30 @@ fn answers_come_back_as_they_were_cut() {
     let handed = answers.cut(&mut again).unwrap();
     assert!(handed.into_iter().all(|piece| piece.into_fresh().is_none()));
     assert_eq!(again, own);
+}
+
+#[test]
+fn the_answers_to_more_requests_come_back_in_order() {
+    let (mut ledger, first) = asking();
+    let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
+    let _asked = ledger.apply(&tick(2, vec![Command::Call(call)]), &vouchers());
+    let second = requests(ledger.kv()).last().unwrap().0;
+    assert!(first < second, "another");
+    let mut answers = Answers::new();
+    for id in [second, first] {
+        let on = (ledger.kv(), Deadline::new(7));
+        answers.take(on, NodeId::new(1), &ok(id, "a")).unwrap();
+    }
+    let kept = answers.clone();
+    let mut own = Vec::new();
+    let pieces = answers.cut(&mut own).unwrap();
+    let mut chunks: Vec<Vec<u8>> = pieces.into_iter().filter_map(Piece::into_fresh).collect();
+    let decode = |rest: &[Vec<u8>]| {
+        Answers::decode(&mut Reader::new(&own), &mut rest.iter().map(Vec::as_slice))
+    };
+    assert_eq!(decode(&chunks), Ok(kept));
+    chunks.reverse();
+    assert!(decode(&chunks).is_err(), "out of order");
 }
 
 #[test]

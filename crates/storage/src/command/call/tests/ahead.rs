@@ -12,7 +12,7 @@ use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::two_phase::ahead::{Ahead, Claim, Missing, Scout};
 use crate::command::two_phase::{Decide, Decision, Prepare};
 use crate::outcome::{Abort, Outcome};
-use crate::span::{End, NamespaceId, Span};
+use crate::span::{End, NamespaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
 
@@ -27,13 +27,14 @@ fn txn() -> (TxnId, Primary, Deadline) {
     (ID, primary, Deadline::new(100))
 }
 
-/// The spans of the two shards.
-fn spans() -> [Span; 2] {
+/// The keys of the two shards.
+fn spans() -> [Spans; 2] {
     let at = b"app/shop/m".to_vec();
     [
         Span::new("", End::Before(at.clone())).unwrap(),
         Span::new(at, End::Unbounded).unwrap(),
     ]
+    .map(Spans::from)
 }
 
 /// The two shards at version 2, with an app of `body`: `app/shop/a` holds
@@ -280,7 +281,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
     let states = shards(SUMS);
     let read = read(&states, SUMS);
     let [left, right] = spans();
-    let told = |spans: &[&Span]| {
+    let told = |spans: &[&Spans]| {
         let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
         let made = (NamespaceId::DEFAULT, call());
         let ran = (digest, Deadline::new(0));
@@ -293,7 +294,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
         Outcome::Aborted(Abort::Unfounded(ID)),
         "nobody checks the rest"
     );
-    let far = Span::new("app/shop/n", End::Unbounded).unwrap();
+    let far = Spans::from(Span::new("app/shop/n", End::Unbounded).unwrap());
     assert_eq!(
         told(&[&left, &far]),
         Outcome::Aborted(Abort::Unfounded(ID)),
@@ -366,7 +367,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let at = Version::new(2);
     let [left, right] = spans();
     let digest = Digest::component(SUMS.as_bytes());
-    let made = |call: Call, shards: &[&Span]| {
+    let made = |call: Call, shards: &[&Spans]| {
         let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
         let ran = (digest, Deadline::new(0));
         Claim::new((NamespaceId::DEFAULT, call), ran, Scout::default(), shards)
@@ -374,10 +375,14 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     assert!(made(call(), &[&left, &right]).is_some());
     assert!(made(call(), &[]).is_none());
     assert!(
-        made(call(), &[&left, &Span::FULL]).is_none(),
+        made(call(), &[&left, &Span::FULL.into()]).is_none(),
         "they overlap"
     );
     assert!(made(call(), &[&right, &right]).is_none(), "twice the same");
+    assert!(
+        made(call(), &[&left, &Spans::default()]).is_none(),
+        "no keys"
+    );
     let by_digest = Call::procedure(digest, b"p".to_vec(), Vec::new(), Vec::new());
     assert!(made(by_digest, &[&left]).is_none(), "no app's");
     assert!(made(call().with_body(b"x".to_vec()), &[&left]).is_none());
@@ -392,18 +397,19 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
 fn it_goes_to_the_shard_that_holds_its_place() {
     let states = shards(SUMS);
     let claim = claim(SUMS, read(&states, SUMS));
-    let fits = |place, namespace, span: &Span| {
+    let fits = |place, namespace, held: &Spans| {
         let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
-        Command::Ahead(Box::new(ahead)).fits(namespace, span)
+        Command::Ahead(Box::new(ahead)).fits(namespace, held)
     };
     let [left, right] = spans();
     assert!(fits(0, NamespaceId::DEFAULT, &left));
     assert!(fits(1, NamespaceId::DEFAULT, &right));
-    assert!(fits(0, NamespaceId::DEFAULT, &Span::FULL), "it grew since");
+    let whole = Spans::from(Span::FULL);
+    assert!(fits(0, NamespaceId::DEFAULT, &whole), "it grew since");
     assert!(!fits(1, NamespaceId::DEFAULT, &left));
     assert!(!fits(0, NamespaceId::new(5), &left));
     let half = Span::new("", End::Before(b"app/shop/c".to_vec())).unwrap();
-    assert!(!fits(0, NamespaceId::DEFAULT, &half), "split since");
+    assert!(!fits(0, NamespaceId::DEFAULT, &half.into()), "split since");
 }
 
 #[test]

@@ -80,7 +80,7 @@ impl<R: Holder> Transaction for Txn<'_, R> {
     /// [`Error::Storage`] when so many writes committed since the
     /// transaction began that its version is forgotten.
     fn get(&mut self, key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
-        if !self.shard.span().contains(key) {
+        if !self.shard.keys().contains(key) {
             return Err(misrouted(self.shard.clone()).into());
         }
         let value = self
@@ -102,10 +102,10 @@ impl<R: Holder> Transaction for Txn<'_, R> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> oleaph_consensus::Result<Vec<KeyValue>> {
-        let (start, end) = self.shard.span().clip(start, end);
+        let held = self.shard.keys();
         let entries = self
             .replica
-            .state(|state| self.draft.range(state.kv(), start, end))
+            .state(|state| self.draft.range_in(held, state.kv(), start, end))
             .map_err(Error::Medium)?;
         Ok(entries.map_err(oleaph_storage::Error::from)?)
     }

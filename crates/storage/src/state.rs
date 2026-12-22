@@ -22,7 +22,7 @@ use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
-use crate::span::Span;
+use crate::span::Spans;
 use crate::version::{Retention, Unreadable, Unsettled, Version};
 
 pub use self::any::{AnyMedium, AnyRange};
@@ -38,7 +38,7 @@ use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
-pub use self::strata::{Budget, Layering, Restrata, Spans, Strata, StrataRange, Stratified};
+pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 use self::versions::value_at;
 pub use self::versions::{Footprint, Versions};
 
@@ -734,18 +734,18 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Whether every key, and every part of a transaction prepared here,
-    /// is in `span`.
+    /// is in `held`.
     ///
     /// # Errors
     ///
     /// When the medium fails.
-    pub fn fits(&self, span: &Span) -> Result<bool, M::Error> {
+    pub fn fits(&self, held: &Spans) -> Result<bool, M::Error> {
         for key in self.keys() {
-            if !span.contains(&key?) {
+            if !held.contains(&key?) {
                 return Ok(false);
             }
         }
-        Ok(self.locks.fits(span))
+        Ok(self.locks.fits(held))
     }
 
     /// Where the transaction across shards `id` stands here, if this

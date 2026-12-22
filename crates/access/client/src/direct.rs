@@ -14,6 +14,7 @@
 //! newest, so it never acts on an old value.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
@@ -75,11 +76,12 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page `parcel` holds of `shard`: a page with nothing when
-    /// nothing is left on the shard, after which the next shard starts.
-    fn of(shard: &Shard, parcel: Option<Parcel>) -> Self {
+    /// The page `parcel` holds of `span`, which one shard holds: a page
+    /// with nothing when nothing is left of it, after which another
+    /// shard's keys start.
+    fn of(span: &Span, parcel: Option<Parcel>) -> Self {
         let Some(parcel) = parcel else {
-            let next = match shard.span().end() {
+            let next = match span.end() {
                 End::Before(end) => Some(end.clone()),
                 End::Unbounded | _ => None,
             };
@@ -305,12 +307,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         loop {
             let shard = self.locate(namespace, start)?;
             let (held, at) = self.begin(shard).await?;
-            let Some(span) = Span::new(start, held.span().end().clone()) else {
+            let rest = Span::new(start, End::Unbounded).unwrap_or(Span::FULL);
+            let Some((span, _)) = held.keys().head(&rest) else {
                 return Err(Error::Misrouted(Box::new(held)));
             };
-            let reply = self.call(held.id(), Call::Parcel { at, span }).await?;
+            let call = Call::Parcel {
+                at,
+                span: span.clone(),
+            };
+            let reply = self.call(held.id(), call).await?;
             let error = if let Reply::Parcel(parcel) = reply {
-                return Ok(Page::of(&held, parcel));
+                return Ok(Page::of(&span, parcel));
             } else {
                 misrouted(Error::of(reply))?
             };
@@ -380,23 +387,37 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// in meaning, best first: each shard's best, merged by score.
     async fn found(self, namespace: NamespaceId, search: &Search) -> Result<Vec<Hit>, Error> {
         let mut hits = Vec::new();
-        let mut start = Vec::new();
-        loop {
-            let shard = self.locate(namespace, &start)?;
-            let reply = self.call(shard, Call::Search(search.clone())).await?;
-            let Reply::Found(held, found) = reply else {
-                return Err(Error::of(reply));
+        // A shard answers for all its keys at once, wherever they are.
+        let mut asked = BTreeMap::<ShardId, Shard>::new();
+        let mut rest = Some(Span::FULL);
+        while let Some(left) = rest.take() {
+            let shard = self.locate(namespace, left.start())?;
+            let held = match asked.entry(shard) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(vacant) => {
+                    let (held, found) = self.found_on(shard, search).await?;
+                    hits.extend(found);
+                    vacant.insert(held)
+                }
             };
-            hits.extend(found);
-            match held.span().end() {
-                End::Before(end) if *end > start => start.clone_from(end),
-                End::Before(_) => return Err(Error::Misrouted(Box::new(held))),
-                End::Unbounded | _ => break,
-            }
+            let Some((_, after)) = held.keys().head(&left) else {
+                return Err(Error::Misrouted(Box::new(held.clone())));
+            };
+            rest = after;
         }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.score()));
         hits.truncate(usize::from(search.most()));
         Ok(hits)
+    }
+
+    /// The passages of `shard` that best match `search`, and the shard as it
+    /// was when it found them.
+    async fn found_on(self, shard: ShardId, search: &Search) -> Result<(Shard, Vec<Hit>), Error> {
+        let reply = self.call(shard, Call::Search(search.clone())).await?;
+        let Reply::Found(held, found) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok((held, found))
     }
 
     /// The answer to `question` from what `namespace` holds. On a crash
@@ -828,7 +849,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             return Ok(Ok(at));
         }
         let (held, at) = self.begin(shard).await?;
-        if keys.iter().all(|key| held.span().contains(key)) {
+        if keys.iter().all(|key| held.keys().contains(key)) {
             return Ok(Ok(at));
         }
         Ok(Err(Error::Misrouted(Box::new(held))))
@@ -1287,7 +1308,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// The value of `key` at version `at` of `shard`.
     async fn value(self, shard: &Shard, at: Version, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        if !shard.span().contains(key) {
+        if !shard.keys().contains(key) {
             return Err(Error::Misrouted(Box::new(shard.clone())));
         }
         let call = Call::Get {
@@ -1533,7 +1554,7 @@ impl Slot {
 /// key the call may touch.
 fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
     matches!(error, Error::Misrouted(held)
-        if held.span().contains(home) && !call.fits(held.span()))
+        if held.keys().contains(home) && !call.fits(held.keys()))
 }
 
 /// `error`, if trying again could pass it: the shard split, and the

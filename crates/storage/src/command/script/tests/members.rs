@@ -6,7 +6,7 @@ use crate::command::batch::KvOp;
 use crate::command::script::{Act, Bounds, Ends, Members, Op, Renew, Script, When};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
-use crate::span::{End, Span};
+use crate::span::{End, Span, Spans};
 
 fn fields() -> Members {
     Members::new("h")
@@ -261,11 +261,17 @@ fn refusing_fails_on_a_key_that_holds_a_value() {
 fn scripts_on_members_fit_spans_by_all_of_them() {
     let all = script([set("a", "1")]);
     let inside = Span::new("h", End::Before(b"i".to_vec())).unwrap();
-    assert!(all.fits(&inside));
+    assert!(all.fits(&Spans::from(&inside)));
     let cut = Span::new("h", End::Before(b"h\0b".to_vec())).unwrap();
-    assert!(!all.fits(&cut), "the members run past the span");
+    assert!(
+        !all.fits(&Spans::from(&cut)),
+        "the members run past the span"
+    );
     let headless = Span::new("h\0", End::Before(b"i".to_vec())).unwrap();
-    assert!(!all.fits(&headless), "the head lies before it");
+    assert!(
+        !all.fits(&Spans::from(&headless)),
+        "the head lies before it"
+    );
     let reads = all.reads();
     assert_eq!(reads.ranges().len(), 1, "the members it may clear");
     assert!(reads.keys().contains(b"h".as_slice()));

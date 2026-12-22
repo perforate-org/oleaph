@@ -35,7 +35,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span};
+use crate::span::{End, Reach, Spans};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -530,14 +530,14 @@ impl Call {
     }
 
     /// Whether every key it may touch, and a script's body, lie in
-    /// `span`: a call that does not fits no one shard, and runs on none
+    /// `held`: a call that does not fits no one shard, and runs on none
     /// until calls run across shards.
     #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        (self.is_beside() || span.contains(&self.body_key()))
+    pub fn fits(&self, held: &Spans) -> bool {
+        (self.is_beside() || held.contains(&self.body_key()))
             && self
                 .groups()
-                .all(|(start, end)| span.holds(Bound::Included(&start), end.bound()))
+                .all(|(start, end)| held.holds(Bound::Included(&start), end.bound()))
     }
 
     /// Runs the call at `now` on the keys `holding` holds, with the

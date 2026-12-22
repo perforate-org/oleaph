@@ -16,7 +16,7 @@ use crate::command::script::Holding;
 use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
-use crate::span::{End, Span};
+use crate::span::{End, Span, Spans};
 
 /// What a call stopped at: a key or a span it reached before it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl Scout {
     /// read.
     fn entries(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<&[Entry], Missing> {
         // An empty or reversed range holds no keys.
-        let Some(asked) = span_of(start, end) else {
+        let Some(asked) = Span::between(start, end) else {
             return Ok(&[]);
         };
         if let Some(gap) = self.gap(&asked) {
@@ -122,33 +122,29 @@ impl Scout {
         Ok(held.map_or(&[], |(_, entries)| between(entries, &asked)))
     }
 
-    /// What of it lies in `span`.
-    pub(super) fn within(&self, span: &Span) -> Self {
-        let values = self.values.iter().filter(|(key, _)| span.contains(key));
-        let spans = self.spans().filter_map(|(read, entries)| {
-            let both = read.and(span)?;
-            let held = between(entries, &both).to_vec();
-            Some((both.start().to_vec(), (both.end().clone(), held)))
-        });
+    /// What of it lies in `held`.
+    pub(super) fn within(&self, held: &Spans) -> Self {
+        let values = self.values.iter().filter(|(key, _)| held.contains(key));
+        let mut spans = BTreeMap::new();
+        for (read, entries) in self.spans() {
+            for both in Spans::from(&read).within(held).iter() {
+                let lie = between(entries, &both).to_vec();
+                let _new = spans.insert(both.start().to_vec(), (both.end().clone(), lie));
+            }
+        }
         Self {
             values: values
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
-            spans: spans.collect(),
+            spans,
         }
     }
 
-    /// Whether every key and span it read lies in `shards`, which are in
-    /// order and none of which meet.
-    pub(super) fn lies_in<'span>(
-        &self,
-        shards: &(impl Iterator<Item = &'span Span> + Clone),
-    ) -> bool {
-        let held = |key: &Vec<u8>| shards.clone().any(|shard| shard.contains(key));
-        self.values.keys().all(held)
-            && self
-                .spans()
-                .all(|(read, _)| covers(&mut shards.clone(), &read))
+    /// Whether every key and span it read lies in `held`.
+    pub(super) fn lies_in(&self, held: &Spans) -> bool {
+        let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
+        self.values.keys().all(|key| held.contains(key))
+            && self.spans().all(|(read, _)| whole(&read))
     }
 
     /// The keys it read one by one, each with what it holds.
@@ -298,38 +294,6 @@ fn later(one: End, other: End) -> End {
     }
 }
 
-/// Whether `shards`, in order, hold every key of `span` between them.
-fn covers<'span>(shards: &mut impl Iterator<Item = &'span Span>, span: &Span) -> bool {
-    let holds = |shard: &&Span| shard.contains(span.start());
-    let Some(mut last) = shards.find(holds) else {
-        return false;
-    };
-    while later(last.end().clone(), span.end().clone()) != *last.end() {
-        match shards.next() {
-            Some(next) if *last.end() == End::Before(next.start().to_vec()) => last = next,
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// The span between `start` and `end`: `None` for an empty or reversed
-/// range.
-fn span_of(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Option<Span> {
-    let past = |key: &[u8]| [key, &[0]].concat();
-    let from = match start {
-        Bound::Included(key) => key.to_vec(),
-        Bound::Excluded(key) => past(key),
-        Bound::Unbounded => Vec::new(),
-    };
-    let to = match end {
-        Bound::Included(key) => End::Before(past(key)),
-        Bound::Excluded(key) => End::Before(key.to_vec()),
-        Bound::Unbounded => End::Unbounded,
-    };
-    Span::new(from, to)
-}
-
 /// The keys that were read; a read of any other stops the call.
 impl Holding for Scout {
     type Error = Missing;
@@ -380,14 +344,20 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Missing, Scout, covers};
+    use super::{Missing, Scout};
     use crate::command::script::Holding as _;
     use crate::lifetime::Lifetime;
-    use crate::span::{End, Span};
+    use crate::span::{End, Span, Spans};
 
     fn span(start: &str, end: Option<&str>) -> Span {
         let end = end.map_or(End::Unbounded, |end| End::Before(end.into()));
         Span::new(start, end).unwrap()
+    }
+
+    fn held(spans: impl IntoIterator<Item = Span>) -> Spans {
+        let mut held = Spans::default();
+        spans.into_iter().for_each(|span| held.insert(&span));
+        held
     }
 
     fn entries(keys: &[&str]) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -509,42 +479,46 @@ mod tests {
         let mut scout = Scout::default();
         scout.read(b"a".to_vec(), None);
         scout.scanned(&span("c", Some("p")), entries(&["d", "m"]));
-        let left = scout.within(&span("", Some("m")));
+        let left = scout.within(&held([span("", Some("m"))]));
         assert_eq!(left.values().count(), 1);
         let spans: Vec<_> = left
             .spans()
             .map(|(span, held)| (span, held.to_vec()))
             .collect();
         assert_eq!(spans, [(span("c", Some("m")), entries(&["d"]))]);
-        let right = scout.within(&span("m", None));
+        let right = scout.within(&held([span("m", None)]));
         let mut expected = Scout::default();
         expected.scanned(&span("m", Some("p")), entries(&["m"]));
         assert_eq!(right, expected);
-        assert_eq!(scout.within(&span("q", None)), Scout::default());
+        assert_eq!(scout.within(&held([span("q", None)])), Scout::default());
     }
 
     #[test]
-    fn shards_cover_a_span_when_none_of_it_lies_between_them() {
-        let shards = [span("b", Some("d")), span("d", Some("g")), span("h", None)];
-        let cases = [
-            (span("b", Some("g")), true),
-            (span("c", Some("f")), true),
-            (span("e", Some("g")), true),
-            (span("i", None), true),
-            (span("a", Some("c")), false),
-            (span("e", Some("i")), false),
-            (span("g", Some("h")), false),
-            (span("b", None), false),
-        ];
-        for (asked, covered) in cases {
-            assert_eq!(covers(&mut shards.iter(), &asked), covered, "{asked}");
+    fn what_lies_in_several_spans_is_cut_to_each() {
+        let mut scout = Scout::default();
+        for key in ["a", "x", "z"] {
+            scout.read(key.into(), None);
         }
-        assert!(!covers(&mut shards.iter().take(1), &span("b", Some("e"))));
-        assert_eq!(
-            span("a", Some("d")).and(&span("c", None)),
-            Some(span("c", Some("d")))
-        );
-        assert_eq!(span("a", Some("c")).and(&span("c", None)), None);
+        scout.scanned(&span("c", Some("p")), entries(&["d", "f", "m"]));
+        let ends = scout.within(&held([span("", Some("e")), span("k", Some("y"))]));
+        let mut expected = Scout::default();
+        expected.read(b"a".to_vec(), None);
+        expected.read(b"x".to_vec(), None);
+        expected.scanned(&span("c", Some("e")), entries(&["d"]));
+        expected.scanned(&span("k", Some("p")), entries(&["m"]));
+        assert_eq!(ends, expected);
+    }
+
+    #[test]
+    fn it_lies_in_keys_that_hold_all_it_read() {
+        let mut scout = Scout::default();
+        scout.read(b"a".to_vec(), None);
+        scout.scanned(&span("c", Some("p")), entries(&["d"]));
+        let lies = |spans: &[Span]| scout.lies_in(&held(spans.iter().cloned()));
+        assert!(lies(&[span("a", Some("b")), span("c", Some("p"))]));
+        assert!(lies(&[span("a", Some("e")), span("e", None)]), "that touch");
+        assert!(!lies(&[span("b", None)]), "but for a key");
+        assert!(!lies(&[span("a", Some("e")), span("f", None)]), "a gap");
     }
 
     #[test]

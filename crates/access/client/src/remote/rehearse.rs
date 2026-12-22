@@ -22,7 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Holding, Interpreted, KvOp, KvStateOn, Lifetime, Medium,
-    Missing, Outcome, Scout, Span, Version, View,
+    Missing, Outcome, Scout, Span, Spans, Version, View,
 };
 
 use super::{REHEARSE, REHEARSED, Reply, bounds, held, put_count};
@@ -95,18 +95,18 @@ impl Rehearse {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        let span = replica.shard().span().clone();
+        let keys = replica.shard().keys().clone();
         let read = replica
             .read(|state| {
                 let kv = state.kv();
                 Ok(match kv.view(self.at) {
-                    Ok(view) => Ok(self.run(kv, Home::new(view, &span, self.read.clone()))?),
+                    Ok(view) => Ok(self.run(kv, Home::new(view, &keys, self.read.clone()))?),
                     Err(unreadable) => Err(unreadable),
                 })
             })
             .await;
         // Split since, it may have read what it no longer holds.
-        held(replica, |held| *held == span, read, |reply| reply)
+        held(replica, |held| *held == keys, read, |reply| reply)
     }
 
     /// What the call comes to on `kv`, whose keys and those the client read
@@ -278,17 +278,17 @@ enum Stopped<E> {
 /// the client read.
 struct Home<'state, M> {
     view: View<'state, M>,
-    span: &'state Span,
+    keys: &'state Spans,
     read: Scout,
     /// The bytes it may read of the shard yet.
     left: usize,
 }
 
 impl<'state, M: Medium> Home<'state, M> {
-    const fn new(view: View<'state, M>, span: &'state Span, read: Scout) -> Self {
+    const fn new(view: View<'state, M>, keys: &'state Spans, read: Scout) -> Self {
         Self {
             view,
-            span,
+            keys,
             read,
             left: MOST_READ,
         }
@@ -298,27 +298,28 @@ impl<'state, M: Medium> Home<'state, M> {
     /// its first key on that it holds.
     fn fill(&mut self, missing: Missing) -> Result<(), Stopped<M::Error>> {
         match missing {
-            Missing::Key(key) if self.span.contains(&key) => {
+            Missing::Key(key) if self.keys.contains(&key) => {
                 let value = self.view.get(&key).map_err(Stopped::Medium)?;
                 let value = value.map(std::borrow::Cow::into_owned);
                 self.spend((&key, value.as_deref().unwrap_or_default()))?;
                 self.read.read(key, value);
                 Ok(())
             }
-            Missing::Span(asked) if self.span.contains(asked.start()) => {
-                let (start, end) = bounds(&asked);
-                let (start, end) = self.span.clip(start, end);
+            Missing::Span(asked) => {
+                let Some((own, _rest)) = self.keys.head(&asked) else {
+                    return Err(Stopped::Lacks(Missing::Span(asked)));
+                };
+                let (start, end) = bounds(&own);
                 let mut entries = Vec::new();
                 for entry in self.view.range(start, end) {
                     let (key, value) = entry.map_err(Stopped::Medium)?;
                     self.spend((&key, &value))?;
                     entries.push((key.into_owned(), value.into_owned()));
                 }
-                let own = asked.and(self.span).ok_or(Stopped::Full)?;
                 self.read.scanned(&own, entries);
                 Ok(())
             }
-            missing @ (Missing::Key(_) | Missing::Span(_)) => Err(Stopped::Lacks(missing)),
+            missing @ Missing::Key(_) => Err(Stopped::Lacks(missing)),
         }
     }
 

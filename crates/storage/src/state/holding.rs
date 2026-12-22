@@ -22,7 +22,7 @@ use crate::command::two_phase::ahead::Ahead;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
-use crate::span::{End, Span};
+use crate::span::{End, Spans};
 use crate::version::Version;
 
 /// The newest version's keys, with what each holds: alive or not.
@@ -113,12 +113,12 @@ impl<M> KvStateOn<M> {
         self.procedures.resolve(call)
     }
 
-    /// `call` as it runs on this shard, whose keys are `span`: the call
+    /// `call` as it runs on this shard, whose keys are `held`: the call
     /// of an app's HTTP handler also reaches the keys its app's grants
     /// open there.
     #[must_use]
-    pub fn opened<'call>(&self, call: &'call Call, span: &Span) -> Cow<'call, Call> {
-        self.procedures.opening(call, span)
+    pub fn opened<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
+        self.procedures.opening(call, held)
     }
 
     /// Whether `command` writes where its writer may not: anywhere but
@@ -328,16 +328,8 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
             return Ok(outcome);
         }
-        if !ahead.now().is_near(self.clock.now()) {
-            return Ok(Outcome::Aborted(Abort::Unfounded(id)));
-        }
-        let kept = match self.procedures.resolve(ahead.call()) {
-            Ok(kept) if kept.digest() == Some(ahead.digest()) => kept,
-            Ok(_) => return Ok(Outcome::Aborted(Abort::Reinstalled)),
-            Err(abort) => return Ok(Outcome::Aborted(abort)),
-        };
         let app = ahead.call().app_name().cloned();
-        let founded = ahead.run(&kept);
+        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
         let (prepare, read) = match founded.into_part() {

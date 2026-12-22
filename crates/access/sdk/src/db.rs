@@ -4,7 +4,7 @@ use std::ops::RangeBounds;
 
 use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{End, Span};
+use oleaph_storage::Span;
 
 use crate::batch::{Batch, Guarded};
 use crate::error::Error;
@@ -160,11 +160,9 @@ impl<'shards, S: Shards> Db<'shards, S> {
             };
             // The span runs past the end of the shard that holds its
             // start: read up to there, then the rest.
-            let cut = match shard.span().end() {
-                End::Before(end) => rest.split_at(end),
-                End::Unbounded | _ => None,
+            let Some((head, Some(tail))) = shard.keys().head(&rest) else {
+                return Err(oleaph_client::Error::Misrouted(shard).into());
             };
-            let (head, tail) = cut.ok_or(oleaph_client::Error::Misrouted(shard))?;
             entries.extend(self.direct.range(namespace, &head).await?);
             rest = tail;
         }

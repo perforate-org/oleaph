@@ -5,7 +5,7 @@
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    Abort, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout, Span,
+    Abort, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout, Spans,
     Version,
 };
 
@@ -109,21 +109,21 @@ async fn claim<S: Shards>(
     (read, written): (Scout, Option<Vec<u8>>),
 ) -> Ending {
     let namespace = call.0;
-    let spans: Vec<(Span, Version)> = touched
+    let shards: Vec<(Spans, Version)> = touched
         .iter()
-        .map(|(_, part)| (part.shard.span().clone(), part.draft.read_at()))
+        .map(|(_, part)| (part.shard.keys().clone(), part.draft.read_at()))
         .collect();
     let decided = touched.iter().find(|(_, part)| {
-        let holds = |key: &Vec<u8>| part.shard.span().contains(key);
+        let holds = |key: &Vec<u8>| part.shard.keys().contains(key);
         written.as_ref().is_none_or(holds)
     });
     let Some((primary_shard, first)) = decided else {
         return Ending::Out(Transacted::Committed(Version::ZERO));
     };
-    let key = written.unwrap_or_else(|| first.shard.span().start().to_vec());
+    let key = written.unwrap_or_else(|| first.shard.start().to_vec());
     let ttl = lock_ttl(first.assurance);
     let plan = coordinator.plan(*primary_shard, Primary::new(namespace, key), ttl);
-    let Some(claim) = Claim::new(call, ran, read, spans) else {
+    let Some(claim) = Claim::new(call, ran, read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };
     let prepares = touched

@@ -7,6 +7,7 @@ pub(crate) mod call;
 pub(crate) mod install;
 pub(crate) mod kept;
 pub(crate) mod outcall;
+
 pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;
@@ -24,7 +25,7 @@ use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{NamespaceId, Reach, Span};
+use crate::span::{NamespaceId, Reach, Spans};
 
 /// Everything that can be written to the log.
 ///
@@ -148,20 +149,20 @@ impl Command {
         }
     }
 
-    /// Whether everything the command reads or writes is in `span` of
-    /// `namespace`, so a state that holds only `span` can apply it. A
+    /// Whether everything the command reads or writes is in `held` of
+    /// `namespace`, so a state that holds only `held` can apply it. A
     /// decision touches no key: the shard that prepared the transaction
     /// decides it, and neither does collecting, nor installing: every
     /// shard of a namespace installs its apps alike.
     #[must_use]
-    pub fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
+    pub fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
         match self {
-            Self::Kv(batch) => batch.fits(span),
-            Self::Txn(transaction) => transaction.fits(span),
-            Self::Prepare(prepare) => prepare.fits(namespace, span),
-            Self::Ahead(ahead) => ahead.fits(namespace, span),
-            Self::Script(script) => script.fits(span),
-            Self::Call(call) => call.fits(span),
+            Self::Kv(batch) => batch.fits(held),
+            Self::Txn(transaction) => transaction.fits(held),
+            Self::Prepare(prepare) => prepare.fits(namespace, held),
+            Self::Ahead(ahead) => ahead.fits(namespace, held),
+            Self::Script(script) => script.fits(held),
+            Self::Call(call) => call.fits(held),
             // An answer runs on the shard that awaits it, which holds the
             // keys its handler declares: a split leaves the outcall with
             // the half that holds the first of them.
@@ -170,9 +171,9 @@ impl Command {
             | Self::Install(_)
             | Self::Outcalled(_)
             | Self::Tick => true,
-            // A partition is the slot of the same number: the shard whose
-            // span the slot's keys begin in holds it.
-            Self::Graph(change) => change.vgps().all(|vgp| holds_partition(span, vgp)),
+            // A partition is the slot of the same number: the shard that
+            // holds the first key of the slot's begin in holds it.
+            Self::Graph(change) => change.vgps().all(|vgp| holds_partition(held, vgp)),
         }
     }
 
@@ -548,7 +549,7 @@ mod tests {
         use oleaph_graph::{Change, Ends, GlobalVertexId, Place, Vgp};
 
         use crate::group::Slot;
-        use crate::span::{End, Span};
+        use crate::span::{End, Span, Spans};
 
         let vertex = |vgp: u64| GlobalVertexId::from_bits(vgp << 32).unwrap();
         let edge = Command::Graph(Change::AddEdge(Ends::new(
@@ -561,25 +562,31 @@ mod tests {
         let middle = Slot::new(8192).unwrap().start().to_vec();
         let left = Span::new("", End::Before(middle.clone())).unwrap();
         let right = Span::new(middle, End::Unbounded).unwrap();
-        assert!(edge.fits(NamespaceId::DEFAULT, &Span::FULL), "whole");
         assert!(
-            !edge.fits(NamespaceId::DEFAULT, &left),
+            edge.fits(NamespaceId::DEFAULT, &Spans::from(Span::FULL)),
+            "whole"
+        );
+        assert!(
+            !edge.fits(NamespaceId::DEFAULT, &Spans::from(&left)),
             "an end on the right"
         );
         assert!(
-            !edge.fits(NamespaceId::DEFAULT, &right),
+            !edge.fits(NamespaceId::DEFAULT, &Spans::from(&right)),
             "an end on the left"
         );
         let past = Command::Graph(Change::AddNode {
             vgp: Vgp::new(Slot::COUNT),
             labels: Vec::new(),
         });
-        assert!(!past.fits(NamespaceId::DEFAULT, &Span::FULL), "no slot");
+        assert!(
+            !past.fits(NamespaceId::DEFAULT, &Spans::from(Span::FULL)),
+            "no slot"
+        );
         let placed = |near: u16, otherwise| {
             let place = Place::near([Vgp::new(near)], Vgp::new(otherwise));
             let labels = Vec::new();
             let command = Command::Graph(Change::PlaceNode { place, labels });
-            command.fits(NamespaceId::DEFAULT, &left)
+            command.fits(NamespaceId::DEFAULT, &Spans::from(&left))
         };
         assert!(placed(1, 2), "wherever it goes");
         assert!(!placed(9000, 2), "beside a neighbor on the right");
@@ -592,7 +599,7 @@ mod tests {
         assert_eq!(encoded.payload(), [super::VERSION, super::KIND_TICK]);
         assert_eq!(Command::decode(encoded.payload()), Ok(Command::Tick));
         let one = crate::Span::new("a", crate::End::Before(b"b".to_vec())).unwrap();
-        assert!(Command::Tick.fits(NamespaceId::DEFAULT, &one));
+        assert!(Command::Tick.fits(NamespaceId::DEFAULT, &crate::Spans::from(one)));
         assert!(Command::Tick.reach().is_none(), "no key");
     }
 

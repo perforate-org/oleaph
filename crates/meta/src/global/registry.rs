@@ -729,7 +729,7 @@ impl Registry {
             Vouchers::first(right, &first),
             first.peers().clone(),
         );
-        let split = Split::new(halves.right().span().start(), right, kept.epoch());
+        let split = Split::new(halves.right().start(), right, kept.epoch());
         let feeds = Self::feeds(kv, shard)?;
         let batch = Self::leaves(kv, shard)?.into_iter().fold(
             WriteBatch::new()

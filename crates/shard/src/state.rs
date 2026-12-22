@@ -343,7 +343,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// transaction or installs apps changes that.
     #[must_use]
     pub fn admits(&self, batch: &WriteBatch) -> Admission {
-        if !batch.fits(self.shard.span()) {
+        if !batch.fits(self.shard.keys()) {
             Admission::Misrouted
         } else if self.kv.writers() == Writers::Apps {
             Admission::Guarded
@@ -385,12 +385,12 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
-        if !command.fits(self.shard.namespace(), self.shard.span()) {
+        if !command.fits(self.shard.namespace(), self.shard.keys()) {
             return Ok(Applied::Misrouted(self.shard.clone()));
         }
         // A call of an app's HTTP handler reaches what its grants open here.
         let command = if let Command::Call(call) = &command
-            && let Cow::Owned(opened) = self.kv.opened(call, self.shard.span())
+            && let Cow::Owned(opened) = self.kv.opened(call, self.shard.keys())
         {
             Command::Call(opened)
         } else {
@@ -531,13 +531,18 @@ impl<M: Keys> ShardStateOn<M> {
         }
         let kv = self.kv.split_off(split.at(), into)?;
         // A partition goes with the half its slot's keys begin in.
-        let (graph, past) = Slots::of(halves.right().span()).map_or_else(
-            || (Partitions::default(), Past::since(kv.version().get())),
-            |slots| {
-                let first = Vgp::new(slots.first().get());
-                (self.graph.split_off(first), self.past.split_off(first))
-            },
-        );
+        let (graph, past) = halves
+            .right()
+            .keys()
+            .iter()
+            .find_map(|span| Slots::of(&span))
+            .map_or_else(
+                || (Partitions::default(), Past::since(kv.version().get())),
+                |slots| {
+                    let first = Vgp::new(slots.first().get());
+                    (self.graph.split_off(first), self.past.split_off(first))
+                },
+            );
         self.shard = halves.left().clone();
         let right = Self {
             shard: halves.right().clone(),
@@ -943,8 +948,8 @@ impl<M: Keys> ShardStateOn<M> {
             Ok(keys) => keys,
             Err(error) => return Ok(Err(error)),
         };
-        let span = self.shard.span();
-        if !(span.contains(keys.start()) && span.contains(keys.end())) {
+        let held = self.shard.keys();
+        if !(held.contains(keys.start()) && held.contains(keys.end())) {
             return Ok(Err(DecodeError::Invalid));
         }
         Ok(Ok(Mark::Key(keys.into_inner().1)))
@@ -952,9 +957,9 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
     fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
-        let span = self.shard.span();
+        let held = self.shard.keys();
         self.graph
-            .take_chunk(pages, |vgp| holds_partition(span, vgp))
+            .take_chunk(pages, |vgp| holds_partition(held, vgp))
     }
 }
 

@@ -161,7 +161,7 @@ impl Replicated for Fake {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
         self.leads()?;
-        if !command.fits(self.shard.namespace(), self.shard.span()) {
+        if !command.fits(self.shard.namespace(), self.shard.keys()) {
             return Err(oleaph_consensus::Error::Misrouted {
                 shard: Box::new(self.shard.clone()),
             });
@@ -685,7 +685,9 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
     prop_oneof![
         ran,
         bytes().prop_map(|key| Rehearsed::Lacks(Missing::Key(key))),
-        Just(Rehearsed::Lacks(Missing::Span(left().span().clone()))),
+        Just(Rehearsed::Lacks(Missing::Span(
+            left().keys().iter().next().unwrap()
+        ))),
     ]
     .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
 }
@@ -721,7 +723,7 @@ fn call() -> impl Strategy<Value = Call> {
                 within: std::time::Duration::from_millis(u64::from(millis)),
             }
         }),
-        Just(Call::LatestRange(left().span().clone())),
+        Just(Call::LatestRange(left().keys().iter().next().unwrap())),
         (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
             oleaph_storage::Scores::new(head),
             Ask::Rank(name)
@@ -742,7 +744,7 @@ fn call() -> impl Strategy<Value = Call> {
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
-            span: left().span().clone()
+            span: left().keys().iter().next().unwrap()
         }),
         (bytes(), bytes()).prop_map(|(key, value)| {
             Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))
@@ -766,9 +768,9 @@ fn call() -> impl Strategy<Value = Call> {
         Just(Call::Face(crate::fixture::shop())),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
-            span: left().span().clone()
+            span: left().keys().iter().next().unwrap()
         }),
-        Just(Call::Digests(left().span().clone())),
+        Just(Call::Digests(left().keys().iter().next().unwrap())),
         (
             any::<(u64, u64)>(),
             proptest::collection::vec(any::<u64>(), 0..3),
@@ -1326,7 +1328,7 @@ impl oleaph_storage::Interpret for Words {
         call: &oleaph_storage::Call,
         session: &mut oleaph_storage::Calling<'_, '_>,
     ) -> oleaph_storage::Interpreted {
-        let name = call.keys().first().cloned().unwrap_or_default();
+        let name = call.keys().iter().next().cloned().unwrap_or_default();
         let key = oleaph_storage::group::key(&name, b"");
         match body.bytes() {
             b"set" => {

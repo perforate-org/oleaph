@@ -105,7 +105,7 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 fn ahead(call: Call) -> Command {
     let made = (NamespaceId::DEFAULT, call);
     let ran = (Digest::component(b"asks"), Deadline::new(1));
-    let shards = vec![(Span::FULL, Version::new(1))];
+    let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
     let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
     let txn = (TxnId::new(7), primary, Deadline::new(1_000));

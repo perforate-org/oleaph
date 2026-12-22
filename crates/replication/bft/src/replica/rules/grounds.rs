@@ -216,7 +216,7 @@ fn prove(
 
 /// Whether `shard` holds the primary key of `primary`.
 fn holds(shard: &Shard, primary: &Primary) -> bool {
-    shard.namespace() == primary.namespace() && shard.span().contains(primary.key())
+    shard.namespace() == primary.namespace() && shard.keys().contains(primary.key())
 }
 
 #[cfg(test)]
@@ -552,7 +552,7 @@ mod tests {
         let mut read = Scout::default();
         read.read(COUNT.to_vec(), count.map(Into::into));
         let ran = (Digest::component(b"asks"), Deadline::new(1));
-        let spans = [1, 2].map(|each| (shard(each).span().clone(), Version::new(1)));
+        let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
         let made = (NamespaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();
         let place = usize::try_from(id).unwrap().checked_sub(1).unwrap();

@@ -179,7 +179,7 @@ impl Seat {
     }
 
     /// The messages that show `block`, which it holds, to each member
-    /// its blocks go to: the block with what it reaches that the member
+    /// its blocks go to: the block with those it made before that the member
     /// is not known to hold, after the parcel the block names.
     pub(super) fn shows(&mut self, block: &Block) -> Vec<(NodeId, Message)> {
         let name = block.header().id();

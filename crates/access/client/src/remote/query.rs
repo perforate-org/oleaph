@@ -72,11 +72,11 @@ impl Query {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
-        let span = replica.shard().span().clone();
+        let keys = replica.shard().keys().clone();
         let read = replica
             .read(|state| {
                 let kv = state.kv();
-                self.run(kv, &kv.opened(&self.call, &span))
+                self.run(kv, &kv.opened(&self.call, &keys))
             })
             .await;
         held(

@@ -264,6 +264,7 @@ impl Known {
 
     /// Routes a Byzantine fault tolerant namespace by `map`, whose shards
     /// stand as `standings` say.
+    #[cfg(feature = "bft")]
     fn hold(&mut self, map: ShardMap, standings: BTreeMap<ShardId, Standing>) {
         let id = map.namespace();
         let _vouched = self.vouched.insert(id);

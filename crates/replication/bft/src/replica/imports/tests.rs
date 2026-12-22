@@ -7,7 +7,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
     Command, Cut, Deadline, Decision, End, Export, KvState, NamespaceId, Outcome, Parcel, Span,
-    Version, WriteBatch,
+    Spans, Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -957,7 +957,7 @@ fn staged_bytes_add_up_and_a_place_is_staged_once() {
     let mut imports = Imports::default();
     let opened = opening(1, Span::FULL, Landing::Fresh, &cut);
     imports
-        .open(owner, opened, &Span::FULL, Time::ZERO)
+        .open(owner, opened, &Spans::from(Span::FULL), Time::ZERO)
         .unwrap();
     for parcel in cut.iter().take(2) {
         imports
@@ -996,7 +996,7 @@ fn staging_past_the_bound_is_refused() {
     let mut imports = Imports::default();
     let opened = opening(1, Span::FULL, Landing::Fresh, &cut);
     imports
-        .open(owner, opened, &Span::FULL, Time::ZERO)
+        .open(owner, opened, &Spans::from(Span::FULL), Time::ZERO)
         .unwrap();
     let id = ImportId::new(1);
     assert_eq!(imports.stage(owner, id, cut[0].clone()), Ok(()));
@@ -1253,7 +1253,7 @@ proptest! {
         let mut imports = Imports::default();
         let owner = Principal::of(&caller().verifying_key());
         let opened = opening(1, Span::FULL, Landing::Fresh, &parcels);
-        imports.open(owner, opened, &Span::FULL, Time::ZERO).unwrap();
+        imports.open(owner, opened, &Spans::from(Span::FULL), Time::ZERO).unwrap();
         for parcel in parcels.iter().take(staged) {
             imports.stage(owner, ImportId::new(1), parcel.clone()).unwrap();
         }

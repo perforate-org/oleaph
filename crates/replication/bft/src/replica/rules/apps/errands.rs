@@ -44,7 +44,7 @@ pub(super) fn due(
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
             Recipient::App(message) => match Call::delivered(&message) {
-                Some(call) if call.fits(shard.span()) => Errand::Deliver(id, Box::new(call)),
+                Some(call) if call.fits(shard.keys()) => Errand::Deliver(id, Box::new(call)),
                 Some(call) if is_away(&call, (shard, terms)) => return None,
                 Some(_) | None => refused(id),
             },

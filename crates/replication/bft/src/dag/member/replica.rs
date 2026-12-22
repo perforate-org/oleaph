@@ -356,11 +356,7 @@ impl<H: Host> Replica<H> {
             return;
         }
         let done = inner.member.beat(self.host.now());
-        if self.act(inner, done).is_some() {
-            for (to, message) in inner.member.says() {
-                self.host.send(to, &message);
-            }
-        }
+        let _acted = self.act(inner, done);
     }
 
     /// Whether the replica keeps up with the rounds the others make
@@ -1008,10 +1004,8 @@ impl<H: Host> Replica<H> {
     /// up applies them, which are news to no one.
     fn post(&self, namespace: NamespaceId, done: &Done) {
         for (time, posted) in done.posted() {
-            if posted.is_empty() || time.after(NEWS) < self.host.now() {
-                continue;
-            }
-            for each in posted {
+            let is_news = is_news(*time, self.host.now());
+            for each in posted.iter().filter(|_| is_news) {
                 self.host.post(namespace, each);
             }
         }
@@ -1026,6 +1020,11 @@ impl<H: Host> Replica<H> {
             drop(inner.peers.insert(node, peer));
         }
     }
+}
+
+/// Whether what a height at `time` published is news still at `now`.
+fn is_news(time: Time, now: Time) -> bool {
+    now <= time.after(NEWS)
 }
 
 impl<H: Host> Replicated for Replica<H> {
@@ -1114,7 +1113,7 @@ pub struct Txn<'replica, H> {
 
 impl<H: Host> Transaction for Txn<'_, H> {
     fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        if !self.shard.span().contains(key) {
+        if !self.shard.keys().contains(key) {
             return Err(misrouted(self.shard.clone()));
         }
         let inner = self.replica.inner.lock();
@@ -1127,11 +1126,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
     }
 
     fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
-        let (start, end) = self.shard.span().clip(start, end);
+        let held = self.shard.keys();
         let inner = self.replica.inner.lock();
         let read = inner
             .member
-            .read(|state| self.draft.range(state.kv(), start, end));
+            .read(|state| self.draft.range_in(held, state.kv(), start, end));
         drop(inner);
         Ok(read.sure().map_err(oleaph_storage::Error::from)?)
     }

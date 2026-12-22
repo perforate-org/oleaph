@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
-use oleaph_storage::{Command as Write, WriteBatch};
+use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
@@ -20,7 +20,7 @@ use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, 
 use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Ledger, Settled};
+use crate::replica::{Claim, Ledger, Settled};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -408,7 +408,7 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     let mut again = Vec::new();
     let mut late = 0_usize;
     for _ in 0..4 {
-        table.clock = table.clock.saturating_add(16);
+        table.clock = table.clock.saturating_add(8);
         let later = table.now();
         let beaten = table.members[3].beat(later).unwrap();
         again.extend(asked(beaten.sends()));
@@ -729,6 +729,38 @@ fn the_members_say_they_applied_the_first_height_of_each_window() {
 }
 
 #[test]
+fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pins() {
+    let mut table = Table::new();
+    let window = u64::try_from(Attesting::WINDOW.as_nanos()).unwrap();
+    for (nonce, key) in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
+        if nonce == 3 {
+            table.clock = table.clock.saturating_add(window);
+        }
+        table.submit(0, put(nonce, key, b"1"));
+        table.carry();
+    }
+    let reached = table.ledger(0);
+    assert_eq!(reached.0, Height::new(5));
+    let provable = |held: &Table, seat: usize| -> Vec<u64> {
+        let claim = Claim::Keys(Span::FULL);
+        let proves = |height: &u64| {
+            let proof = held.members[seat].prove(Height::new(*height), &claim);
+            proof.is_some()
+        };
+        (1..=5).filter(proves).collect()
+    };
+    assert_eq!(provable(&table, 0), [1, 2, 3, 4, 5], "one at a time");
+    // One that starts again with no ledger applies them all at once: the
+    // third is the first of its window.
+    table.restart(2, |_| unwritten());
+    assert_eq!(table.ledger(2), reached);
+    assert_eq!(provable(&table, 2), [3, 5]);
+    table.submit(2, put(6, "f", b"1"));
+    table.carry();
+    assert_eq!(table.pins[2].last(), Some(&3), "as its next block says");
+}
+
+#[test]
 fn the_members_learn_that_enough_of_them_applied_a_ledger() {
     let mut table = Table::new();
     table.submit(0, put(1, "a", b"1"));
@@ -831,6 +863,27 @@ fn a_member_the_next_committee_leaves_out_retires() {
     assert!(beat.sends().is_empty(), "nor asks for anything");
     table.carry();
     assert_eq!(read(&table, 0, "b"), None);
+}
+
+#[test]
+fn a_member_whose_node_stood_still_asks_for_nothing_at_the_first_beat_after() {
+    let mut table = Table::new();
+    let beat = u64::try_from(BEAT.as_nanos()).unwrap();
+    let mut sends = |at: u64| {
+        let done = table.members[0].beat(Time::new(at)).unwrap();
+        done.sends().to_vec()
+    };
+    let start = 1_000;
+    assert!(!sends(start).is_empty(), "the first");
+    let late = start + beat * 2;
+    assert!(!sends(late).is_empty(), "a beat late");
+    // It stood still: what it lacks may wait to be read.
+    let after = late + beat * 2 + 1;
+    assert_eq!(sends(after), []);
+    // The beat after asks, however late it is itself.
+    let slow = after + beat * 9;
+    assert!(!sends(slow).is_empty(), "the next");
+    assert_eq!(sends(slow + beat * 9), [], "and it stood still again");
 }
 
 /// The members after the first three went on to the next epoch and

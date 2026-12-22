@@ -71,6 +71,10 @@ const STATES: &str = "states";
 /// Where it keeps how the epochs it sat in began.
 const ERAS: &str = "eras";
 
+/// How many times as long as a beat the time since the last one is at
+/// most, for a member whose node ran all that time.
+const STILL: u32 = 2;
+
 /// What a member is told of.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -195,6 +199,8 @@ pub struct Member {
     pinned: Applied,
     /// How long an answer takes to come at most, as far as it knows.
     beat: Duration,
+    /// When the last beat was, unless it came long after the one before.
+    beaten: Option<Time>,
     /// Which of the others it asks next for what any of them holds.
     turn: usize,
     /// What it asked each of the others for since its last beat.
@@ -289,6 +295,7 @@ impl Member {
             waits: Waits::default(),
             pinned: Applied::NONE,
             beat,
+            beaten: None,
             turn: 0,
             asked: Asked::default(),
             due: due.into_iter().collect(),
@@ -752,7 +759,12 @@ impl Member {
 
     /// What the member asks for again at `now`, having waited a beat
     /// for what did not come: the blocks it lacks, of the others in
-    /// turn, and what only one member can show it, of that member.
+    /// turn, and what only one member can show it, of that member. Then
+    /// it says how far it holds blocks ([`Member::says`]).
+    ///
+    /// A beat that comes long after the one before finds a member whose
+    /// node stood still. What it lacks waits to be read then, or is on
+    /// its way: it asks for nothing until the next beat.
     ///
     /// # Errors
     ///
@@ -763,9 +775,16 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        let stood = self.beaten.replace(now);
+        if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
+            // The next beat asks, however late it is.
+            self.beaten = None;
+            return Ok(done);
+        }
         if self.ledger.awaits() {
             let parts = self.transfer.beat(self.ledger.height());
             done.sends.extend(parts);
+            done.sends.extend(self.says());
             return Ok(done);
         }
         // Starting is looking at all that waits: it names what lacks.
@@ -787,6 +806,7 @@ impl Member {
         for event in applied {
             self.tell(event, None, &mut done)?;
         }
+        done.sends.extend(self.says());
         Ok(done)
     }
 
@@ -853,6 +873,7 @@ impl Member {
                 self.eras.entered(handover, certificate)?;
             }
         }
+        let named = self.named(step.committed());
         let mut applied = Vec::new();
         for subdag in step.committed() {
             let members = self.vouchers.committee().members();
@@ -865,7 +886,7 @@ impl Member {
             if height <= self.ledger.height() {
                 continue;
             }
-            let (settled, ended) = self.run(subdag, time)?;
+            let (settled, ended) = self.run(subdag, time, &named)?;
             done.settled.push((height, settled));
             done.posted.push((time, self.ledger.take_posted()));
             // The heights the committee commits after the one that ends
@@ -874,11 +895,38 @@ impl Member {
                 self.succeed(handover, done)?;
                 return Ok(Vec::new());
             }
+            if !named.contains(&height) {
+                continue;
+            }
             self.transfer.applied(height, self.ledger.outline());
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
         Ok(applied)
+    }
+
+    /// Which of the heights that `subdags`, committed together, are the
+    /// member names the state at: the last, and the last it pins. To
+    /// hash what the others changed apart would name states no block of
+    /// its says it applied. A member that catches up commits hundreds
+    /// together.
+    fn named(&self, subdags: &[Subdag]) -> BTreeSet<Height> {
+        let reached = self.ledger.height();
+        let heights = subdags
+            .iter()
+            .filter_map(|subdag| subdag.height().zip(subdag.time()))
+            .filter(|(height, _)| height.gt(&reached));
+        let mut prior = self.ledger.now();
+        let mut last = None;
+        let mut pinned = None;
+        for (height, time) in heights {
+            if Attesting::after(prior, time) == Attesting::Now {
+                pinned = Some(height);
+            }
+            prior = time;
+            last = Some(height);
+        }
+        last.into_iter().chain(pinned).collect()
     }
 
     /// Goes on to the epoch of `handover`, which starts at the height
@@ -935,17 +983,23 @@ impl Member {
     }
 
     /// Applies the commands of `subdag`, the ledger's next height, whose
-    /// time is `time`, and returns each with what became of it. The first
-    /// height of a window it says it applied until the next.
+    /// time is `time`, and returns each with what became of it. The state
+    /// there it names if the height is one of `named`, or ends the epoch.
+    /// The first height of a window it says it applied until the next.
     ///
     /// The first change among them that the committee made ends its
     /// epoch at this height: the state there is kept, whenever the
     /// last was, for the next committee starts from it.
-    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<(Vec<Ran>, Option<Handover>)> {
+    fn run(
+        &mut self,
+        subdag: &Subdag,
+        time: Time,
+        named: &BTreeSet<Height>,
+    ) -> io::Result<(Vec<Ran>, Option<Handover>)> {
         let prior = self.ledger.now();
         let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
         let advanced = commands.iter().copied();
-        let mut settled = self.ledger.advance(time, advanced, &self.vouchers);
+        let mut settled = self.ledger.pass(time, advanced, &self.vouchers);
         let mut ended = None;
         let changes = commands.iter().zip(&mut settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
@@ -976,7 +1030,11 @@ impl Member {
             settled: became,
         });
         let ran: Vec<Ran> = ran.collect();
-        if Attesting::after(prior, time) == Attesting::Now {
+        let named = named.contains(&self.ledger.height());
+        if named || ended.is_some() {
+            self.ledger.name();
+        }
+        if named && Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
         let saved = if self.ledger.falls() || ended.is_some() {
@@ -1023,8 +1081,8 @@ impl Member {
     }
 
     /// Adds to `done` the messages that show `block`, its own, to each
-    /// of the others: the block with what it reaches that the other is
-    /// not known to hold, after the parcel it names.
+    /// of the others: the block with those it made before that the other
+    /// is not known to hold, after the parcel it names.
     fn show(&mut self, block: &Block, done: &mut Done) {
         let name = block.header().id();
         let apart = Message::parcel(&self.core, block);

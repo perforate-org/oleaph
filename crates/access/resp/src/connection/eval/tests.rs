@@ -29,7 +29,7 @@ impl Interpret for Words {
         let reply = match word {
             b"set" => {
                 let mut words = vec![b"SET".to_vec()];
-                words.extend(call.keys().first().cloned());
+                words.extend(call.keys().iter().next().cloned());
                 words.extend(call.args().first().cloned());
                 Local::with_access(session, call.access())
                     .command(crate::read(Request::new(words)).unwrap())

@@ -638,7 +638,10 @@ fn seen(
         .into_iter()
         .filter(|shard| shard.namespace() == namespace);
     for shard in shards {
-        if let (Some(slots), Some(leader)) = (Slots::of(shard.span()), leader(shard.id())) {
+        let Some(leader) = leader(shard.id()) else {
+            continue;
+        };
+        for slots in shard.keys().iter().filter_map(|span| Slots::of(&span)) {
             cluster = cluster.led(slots, leader.get());
         }
     }

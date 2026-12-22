@@ -4,7 +4,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
-use crate::span::{Reach, Span};
+use crate::span::{Reach, Spans};
 
 const OP_PUT: u8 = 1;
 const OP_DELETE: u8 = 2;
@@ -117,15 +117,15 @@ impl WriteBatch {
         })
     }
 
-    /// Whether every key it changes is in `span`.
+    /// Whether every key it changes is in `held`.
     #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        self.ops.iter().all(|op| span.contains(op.key()))
+    pub fn fits(&self, held: &Spans) -> bool {
+        self.ops.iter().all(|op| held.contains(op.key()))
     }
 
-    /// Its changes of keys in `span`.
-    pub(crate) fn within(&self, span: &Span) -> Self {
-        let ops = self.ops.iter().filter(|op| span.contains(op.key()));
+    /// Its changes of keys in `held`.
+    pub(crate) fn within(&self, held: &Spans) -> Self {
+        let ops = self.ops.iter().filter(|op| held.contains(op.key()));
         Self {
             ops: ops.cloned().collect(),
         }

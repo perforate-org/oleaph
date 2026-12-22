@@ -312,6 +312,18 @@ mod tests {
     }
 
     #[test]
+    fn a_member_s_messages_are_forgotten_up_to_the_one_handed_out() {
+        let mut told = Told::default();
+        let digest = super::said(b"room", b"hi");
+        for height in 1..=3 {
+            assert!(told.take((height, 0), digest));
+        }
+        told.forget((2, 0));
+        let waiting = [1, 2, 3].map(|height| told.tells((height, 0), digest));
+        assert_eq!(waiting, [false, false, true]);
+    }
+
+    #[test]
     fn a_channel_is_told_apart_from_its_message() {
         let vouching = believing(&[1, 2, 3, 4]);
         let notice = Notice::new(SHARD, (1, 0));
