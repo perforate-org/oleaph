@@ -27,11 +27,12 @@ fi
 if runs simulate; then
   simulate "$spec" two
 
-  # Witnesses: each state worth checking is reached at random.
+  # Witnesses: each state worth checking is reached at random, the rarest
+  # once in some thousands of runs.
   for witness in linkedTogether removed toldAbsent sawARemovedEdge; do
     step "simulation of two reaches: not $witness"
     if quint run "${backend[@]}" --main two --invariant "$witness" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
       echo "no run reached it"
       exit 1
     fi
