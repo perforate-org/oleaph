@@ -166,6 +166,15 @@ impl Answer {
         )
     }
 
+    /// The answer to a client's request that claims to tell an app's
+    /// handler of a WebSocket's events, as only the node does.
+    pub(crate) fn claimed_events() -> Self {
+        Self::why(
+            StatusCode::FORBIDDEN,
+            "only the node tells an app of a WebSocket's events".to_owned(),
+        )
+    }
+
     /// The answer when the events an app's handler answered with do not
     /// read.
     pub(crate) fn malformed_events() -> Self {

@@ -87,9 +87,11 @@ app.post("/room", (c) => room(c.req.raw));
 
 Each event is an update of its own, run on every replica, so a handler
 keeps what a connection needs between events in a map, under
-`socket.id`. `open` refuses a connection by returning `false`. A message is
-published at most once, to the connections that listen then; one that
-falls 32 MiB behind is closed.
+`socket.id`. Only the node tells an app of events: it refuses a client's
+request that claims to (`403`), so `socket.id` can be trusted. `open`
+refuses a connection by returning `false`. A message is published at most
+once, to the connections that listen then; one that falls 32 MiB behind is
+closed.
 
 ## Node handlers: Express and the like
 
