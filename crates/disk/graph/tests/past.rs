@@ -113,6 +113,32 @@ fn what_is_forgotten_is_not_reached() {
     assert_eq!(shard.at(5, &out(a)), Ok(vec![b, b, b]), "the newest");
 }
 
+#[test]
+fn each_half_of_a_split_shard_forgets_its_own_changes() {
+    let mut left = Shard::new();
+    let first = Vgp::new(2);
+    let ends = [1, 2].map(|vgp| [vgp, vgp].map(|vgp| left.vertex(vgp)));
+    for [from, to] in ends {
+        let _added = left.apply(&Change::AddEdge(Ends::new(from, LABEL, to)));
+    }
+    let right = Shard {
+        graph: left.graph.split_off(first),
+        past: left.past.split_off(first),
+        version: left.version,
+    };
+    for (mut half, [from, to]) in [left, right].into_iter().zip(ends) {
+        let unseen = |shard: &Shard| {
+            shard
+                .past
+                .neighbors(&shard.graph, &out(from), |made| made < 5)
+        };
+        assert_eq!(unseen(&half), Ok(vec![]), "it can still undo the edge");
+        half.past.forget(half.version);
+        // Not a read it reaches, but one that shows what it kept.
+        assert_eq!(unseen(&half), Ok(vec![to]), "it keeps nothing to undo");
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Vertex(u16),
