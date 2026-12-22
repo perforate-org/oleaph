@@ -1,7 +1,8 @@
 //! Handing a span of keys, with the partitions of the graph that go with
-//! it, from one crash fault tolerant shard to another, while both go on
-//! serving: the client is the carrier `specs/handover/handover.qnt`
-//! models.
+//! it, from one shard to another, while both go on serving: the client is
+//! the carrier `specs/handover/handover.qnt` models. Two Byzantine fault
+//! tolerant shards take only the steps of the handover their registry holds
+//! open for them, by the moment it names (`specs/convey/convey.qnt`).
 //!
 //! The carrier has the taker expect the span, and sends it what it misses
 //! of the giver's [`Manifest`], again and again until little is left. Only
@@ -25,8 +26,8 @@ use oleaph_storage::{
     Outline, Passage, Piece, Prepare, Primary, Span, TxnId, Unhanded, Version, Way,
 };
 
-use super::resolve::{decide, decision, resolve_expired};
-use super::{LOCK_TTL, Prepared, prepared};
+use super::resolve::{decide, decision, proving, resolve_expired};
+use super::{Prepared, lock_ttl, prepared};
 use crate::remote::{Call, Moved, Moving, Reply};
 use crate::shards::{Error, Shards};
 
@@ -72,18 +73,39 @@ pub(super) async fn hand_over(
     let carrier = Carrier {
         shards,
         id: shards.next_txn(),
+        assurance: Assurance::Cft,
+        until: None,
         primary: Primary::new(namespace, after.from().start()),
         span: span.clone(),
         giver,
         taker,
     };
-    match carrier.carry().await {
-        Ok(past) => carrier.commit(past).await,
-        Err(error) => {
-            let _settled: Option<Decided> = carrier.settle(Decision::Abort).await;
-            Err(error)
-        }
-    }
+    carrier.run().await
+}
+
+/// Carries the keys of `conveyance`, as [`Coordinator::convey`].
+#[cfg(feature = "bft")]
+pub(super) async fn convey(
+    shards: &impl Shards,
+    namespace: NamespaceId,
+    conveyance: &oleaph_bft::Conveyance,
+) -> Result<Version, Error> {
+    let giver = begun(shards, conveyance.giver()).await?;
+    let taker = begun(shards, conveyance.taker()).await?;
+    let Some(after) = conveyance.handover(&giver, &taker) else {
+        return Err(Error::Failed("the shards cannot hand it over".to_owned()));
+    };
+    let carrier = Carrier {
+        shards,
+        id: conveyance.id(),
+        assurance: Assurance::Bft,
+        until: Some(conveyance.until()),
+        primary: Primary::new(namespace, after.from().start()),
+        span: conveyance.span().clone(),
+        giver,
+        taker,
+    };
+    carrier.run().await
 }
 
 /// The shard `id`, as its leader holds it.
@@ -102,6 +124,10 @@ struct Carrier<'shards, S> {
     /// decided: a key the giver keeps.
     id: TxnId,
     primary: Primary,
+    /// How both shards are kept.
+    assurance: Assurance,
+    /// The last moment a step may name, if the shards take none later.
+    until: Option<Deadline>,
     span: Span,
     giver: Shard,
     taker: Shard,
@@ -115,6 +141,28 @@ enum Step<T> {
 }
 
 impl<S: Shards> Carrier<'_, S> {
+    /// Carries the span over, or gives up on it.
+    async fn run(&self) -> Result<Version, Error> {
+        match self.carry().await {
+            Ok(past) => self.commit(past).await,
+            Err(error) => {
+                let _settled: Option<Decided> = self.settle(Decision::Abort).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// The deadline of a step that is to take `length`.
+    fn within(&self, length: Duration) -> Deadline {
+        let deadline = self.shards.within(length);
+        self.until.map_or(deadline, |until| until.min(deadline))
+    }
+
+    /// The deadline of what holds the span still.
+    fn held(&self) -> Deadline {
+        self.within(lock_ttl(self.assurance))
+    }
+
     /// Brings the span to where it may change hands: both parts prepared,
     /// the moment to commit past.
     async fn carry(&self) -> Result<Deadline, Error> {
@@ -137,7 +185,7 @@ impl<S: Shards> Carrier<'_, S> {
 
     /// Has the taker expect the span: until when.
     async fn open(&self) -> Result<Deadline, Error> {
-        let deadline = self.shards.within(CARRY_TTL);
+        let deadline = self.within(CARRY_TTL);
         self.tried(|| async move {
             let open = Hand::Open(self.passage(deadline));
             let opened = self.hand(&self.taker, open).await?;
@@ -149,7 +197,7 @@ impl<S: Shards> Carrier<'_, S> {
     /// Has the taker go on expecting the span, which it does until
     /// `expected`: until when it does now.
     async fn kept_open(&self, expected: Deadline) -> Result<Deadline, Error> {
-        if self.shards.within(CARRY_LEFT) >= expected {
+        if self.within(CARRY_LEFT) >= expected {
             self.open().await
         } else {
             Ok(expected)
@@ -160,7 +208,7 @@ impl<S: Shards> Carrier<'_, S> {
     /// and prepares the giver's part: the contents it agreed to give, and
     /// the moment it did.
     async fn give(&self) -> Result<Step<(Contents, Deadline)>, Error> {
-        let still = Hand::Still(self.passage(self.shards.within(LOCK_TTL)));
+        let still = Hand::Still(self.passage(self.held()));
         if let Err(held) = self.hand(&self.giver, still).await? {
             return Ok(Step::Again(held));
         }
@@ -194,13 +242,21 @@ impl<S: Shards> Carrier<'_, S> {
     /// Has the giver decide `proposed`, and the taker as it did: `None`
     /// when the giver did not say.
     async fn settle(&self, proposed: Decision) -> Option<Decided> {
-        let deadline = self.shards.within(LOCK_TTL);
+        let deadline = self.held();
         let told = |said| Decide::new(self.id, self.primary.clone(), deadline, said);
-        let decided = decide(self.shards, self.giver.id(), told(proposed), &[]).await?;
+        let (giver, taker) = ([self.giver.id()], [self.taker.id()]);
+        // Neither commits on the carrier's word where a proof is to be had;
+        // the giver needs none to abort.
+        let grounds = match proposed {
+            Decision::Commit(_) => proving(Some(self.assurance), &taker),
+            Decision::Committed(_) | Decision::Abort | _ => &[],
+        };
+        let decided = decide(self.shards, self.giver.id(), told(proposed), grounds).await?;
         // A taker that does not answer has the transaction settled as any
         // that its coordinator left.
         let outcome = told(decision(decided));
-        let _told: Option<Decided> = decide(self.shards, self.taker.id(), outcome, &[]).await;
+        let of_giver = proving(Some(self.assurance), &giver);
+        let _told: Option<Decided> = decide(self.shards, self.taker.id(), outcome, of_giver).await;
         Some(decided)
     }
 
@@ -274,7 +330,7 @@ impl<S: Shards> Carrier<'_, S> {
             .collect();
         let too_large = || Error::Failed("a part too large".to_owned());
         let outline = Outline::of(digests).ok_or_else(too_large)?;
-        let deadline = self.shards.within(LOCK_TTL);
+        let deadline = self.held();
         let prepare = Prepare::new(self.id, self.primary.clone(), deadline, outline, part(way));
         let call = Call::Propose(Command::Prepare(prepare));
         match prepared(self.shards.call(shard.id(), call).await) {

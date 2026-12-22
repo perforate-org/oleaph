@@ -42,6 +42,8 @@ use crate::across::Mixed;
 use crate::agree::Tally;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
+#[cfg(feature = "bft")]
+use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -746,25 +748,53 @@ impl<R: Reach, T: Time> Client<R, T> {
         Vec::new()
     }
 
-    /// The split of `shard`, which `standing` says where it stands, that a
-    /// quorum of its committee there endorsed, with their signatures, as
-    /// one of its members tells: it asks one member after another until
-    /// one tells a split their signatures check for, and returns `None`
-    /// when none does.
+    /// The split of `shard`, which `standing` says where it stands, and
+    /// the handover of its keys that a quorum of its committee there
+    /// endorsed, each with their signatures, as one of its members tells:
+    /// it asks one member after another until one tells any whose
+    /// signatures check, and returns none when none does.
     #[cfg(feature = "bft")]
-    pub async fn divided(
+    pub async fn reshaped(
         &self,
         shard: ShardId,
         standing: &Standing,
-    ) -> Option<(oleaph_bft::Division, oleaph_bft::Signatures)> {
-        let request = Request::Shard(shard, Call::Divided);
+    ) -> Vec<(oleaph_bft::Reshaping, oleaph_bft::Signatures)> {
+        let request = Request::Shard(shard, Call::Reshaped);
         for (id, peer) in standing.peers() {
-            let Some(Reply::Divided(bytes)) = self.ask_member(*id, peer.clone(), &request).await
+            let Some(Reply::Reshaped(bytes)) = self.ask_member(*id, peer.clone(), &request).await
             else {
                 continue;
             };
-            if let Some(divided) = proved::divided(&bytes, shard, standing.vouchers()) {
-                return Some(divided);
+            let told = proved::reshaped(&bytes, shard, standing.vouchers());
+            if let Some(reshaped) = told.filter(|reshaped| !reshaped.is_empty()) {
+                return reshaped;
+            }
+        }
+        Vec::new()
+    }
+
+    /// A proof of where `shard`, which `standing` says where it stands,
+    /// is, and how far the transaction across shards `id` came there, if
+    /// it began, that a quorum of its committee there vouches for: it asks
+    /// one member after another until one tells such a proof.
+    #[cfg(feature = "bft")]
+    pub async fn stands(
+        &self,
+        shard: ShardId,
+        standing: &Standing,
+        id: TxnId,
+    ) -> Option<oleaph_bft::Certified> {
+        let request = Request::Shard(shard, Call::Txn(id, Progress::Any));
+        for (member, peer) in standing.peers() {
+            let told = self.ask_member(*member, peer.clone(), &request).await;
+            let Some(Reply::Certified(bytes)) = told else {
+                continue;
+            };
+            let proof = proved::decode(&bytes).filter(|proof| {
+                proof.claimed() == shard && proof.open(standing.vouchers()).is_ok()
+            });
+            if proof.is_some() {
+                return proof;
             }
         }
         None
@@ -975,8 +1005,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Call::Txn(id, progress) = call {
             // The proof is the answer, for the shard that decides on it to
             // check again.
-            let standing = vouched.txn(*id).ok()??;
-            if !progress.is_reached_at(standing.stage()) {
+            let standing = vouched.txn(*id).ok()?;
+            if !progress.is_reached_at(standing.map(|standing| standing.stage())) {
                 return None;
             }
             let mut bytes = Vec::new();
@@ -1028,7 +1058,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Txn(..)
             | Call::Listed(_)
             | Call::Successions(_)
-            | Call::Divided
+            | Call::Reshaped
             | Call::Parcel { .. }
             | Call::Digests(_)
             | Call::Accept { .. }

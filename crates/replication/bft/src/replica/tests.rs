@@ -102,3 +102,326 @@ mod taken {
         assert!(!ledger.falls(), "no checkpoint at one");
     }
 }
+
+/// Two shards that hand a span of keys over, as the registry they follow
+/// records.
+mod handed {
+    use std::collections::BTreeSet;
+
+    use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState};
+    use oleaph_storage::group::Slot;
+    use oleaph_storage::{
+        Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState,
+        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, Sure as _,
+        TxnId, Version, Way, WriteBatch,
+    };
+
+    use super::super::feeds::Feeds;
+    use super::super::terms::{Granted, Peers, Setting, Terms};
+    use super::super::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
+    use crate::checkpoint;
+    use crate::committee::{Conveyance, Domain, Vouchers};
+    use crate::fixture::{Tick, caller, certificate, committee, ingress, vouchers};
+    use crate::order::{Order, SignedIngress};
+    use crate::view::Time;
+
+    const SPACE: NamespaceId = NamespaceId::DEFAULT;
+    /// The last moment a part of the handover is prepared at.
+    const UNTIL: Deadline = Deadline::new(1_000);
+
+    fn key(slot: u16, rest: &str) -> Vec<u8> {
+        [Slot::new(slot).unwrap().start().as_slice(), rest.as_bytes()].concat()
+    }
+
+    /// The slots 2 and 3.
+    fn span() -> Span {
+        Span::new(key(2, ""), End::Before(key(4, ""))).unwrap()
+    }
+
+    /// Shard 1 holds the slots 0 to 7, shard 2 the rest.
+    fn shard(id: u64) -> Shard {
+        let keys = if id == 1 {
+            Span::new("", End::Before(key(8, "")))
+        } else {
+            Span::new(key(8, ""), End::Unbounded)
+        };
+        Shard::new(SPACE, ShardId::new(id), keys.unwrap(), Epoch::ZERO)
+    }
+
+    fn conveyance() -> Conveyance {
+        Conveyance::new(span(), &shard(1), &shard(2), UNTIL).unwrap()
+    }
+
+    fn domain(id: u64) -> Domain {
+        Domain::new([u8::try_from(id).unwrap(); 32])
+    }
+
+    /// Terms that prove, and follow a registry that lists both shards and
+    /// holds `conveyance` open.
+    fn terms(conveyance: Option<Conveyance>) -> Terms {
+        let peers = [1, 2].into_iter().fold(Peers::none(), |peers, id| {
+            peers.with(ShardId::new(id), Vouchers::new(committee(), domain(id)))
+        });
+        let mut terms = Terms::first()
+            .with(Setting::Prove)
+            .with(Setting::Follow(ShardId::new(9)));
+        let granted = Granted::new(BTreeSet::new(), Feeds::none());
+        let granted = match conveyance {
+            Some(conveyance) => granted.conveying(conveyance),
+            None => granted,
+        };
+        terms.follow(1, peers, granted);
+        terms
+    }
+
+    fn primary() -> Primary {
+        Primary::new(SPACE, key(1, "decided here"))
+    }
+
+    fn passage(id: TxnId) -> Passage {
+        Passage::new(id, primary(), UNTIL, span())
+    }
+
+    /// One of the shards, and the nonce of its next command.
+    struct Side {
+        id: u64,
+        ledger: Ledger,
+        nonce: u8,
+        now: Time,
+    }
+
+    impl Side {
+        fn new(id: u64, conveyance: Option<Conveyance>) -> Self {
+            let state = ShardState::new(shard(id), KvState::default());
+            Self {
+                id,
+                ledger: Ledger::new(state).on(terms(conveyance)),
+                nonce: 0,
+                now: Time::ZERO,
+            }
+        }
+
+        /// What becomes of `command` on `grounds`, alone in the next block.
+        /// The tree and the checkpoint the ledger keeps up are those of
+        /// the state it holds.
+        fn settle(&mut self, command: &Command, grounds: Option<&Certified>) -> Settled {
+            self.nonce = self.nonce.checked_add(1).unwrap();
+            let payload = command.clone().encode().unwrap().payload().to_vec();
+            let expiry = self.now.get().checked_add(100).unwrap();
+            let own = self.ledger.shard().clone();
+            let signed = SignedIngress::sign(&caller(), &own, ingress(expiry, self.nonce, payload));
+            let order = match grounds {
+                None => Order::Command(signed),
+                Some(proof) => {
+                    let stood_on = Grounds::new(vec![proof.clone()]).unwrap();
+                    stood_on.order(signed).unwrap()
+                }
+            };
+            let block = Tick::at(self.now, vec![order.encode()]);
+            let settled = self.ledger.apply(&block, &vouchers()).remove(0);
+            assert_eq!(self.ledger.attested(), self.ledger.afresh(), "the tree");
+            let annals = crate::Annals::default();
+            let kept = self.ledger.checkpoint_from(&annals, &[]).unwrap();
+            let whole = checkpoint::Manifest::of_framed(&self.ledger.encoded()).unwrap();
+            assert_eq!(kept.milestone().root(), whole.root(), "the checkpoint");
+            settled
+        }
+
+        fn apply(&mut self, command: &Command) -> Outcome {
+            data(self.settle(command, None))
+        }
+
+        fn put(&mut self, key: Vec<u8>, value: &str) -> Settled {
+            self.settle(&Command::Kv(WriteBatch::new().put(key, value)), None)
+        }
+
+        fn manifest(&self) -> Manifest {
+            let state = self.ledger.state();
+            let manifest = Manifest::of((state.kv(), state.graph()), &span());
+            manifest.sure().unwrap()
+        }
+
+        /// The proof of where the handover stands here, as the shard's
+        /// committee certifies it.
+        fn proof(&self) -> Certified {
+            let proof = self.ledger.prove_txn(conveyance().id());
+            let by = certificate(&self.ledger, &[1, 2], domain(self.id), self.now);
+            Certified::new(proof, by)
+        }
+
+        fn value(&self, key: &[u8]) -> Option<Vec<u8>> {
+            let holds = self.ledger.shard().keys().contains(key);
+            let value = self.ledger.kv().get(key).sure().map(|value| value.to_vec());
+            value.filter(|_| holds)
+        }
+    }
+
+    fn data(settled: Settled) -> Outcome {
+        let Settled::Applied(Applied::Data(outcome)) = settled else {
+            panic!("{settled:?}");
+        };
+        outcome
+    }
+
+    fn part(way: Way, contents: Contents) -> Part {
+        let nothing = Draft::new(Version::ZERO).into_part(SPACE);
+        nothing.handing(Handing::new(way, span(), contents))
+    }
+
+    /// The part of the handover `id` that goes `way`, until `deadline`.
+    fn prepare(id: TxnId, way: Way, contents: Contents, deadline: Deadline) -> Command {
+        let parts = [Way::Give, Way::Take].map(|each| part(each, contents).digest().unwrap());
+        let outline = Outline::of(parts).unwrap();
+        let part = part(way, contents);
+        Command::Prepare(Prepare::new(id, primary(), deadline, outline, part))
+    }
+
+    fn decide(decision: Decision) -> Command {
+        let id = conveyance().id();
+        Command::Decide(Decide::new(id, primary(), UNTIL, decision))
+    }
+
+    /// Sends `taker` what it misses of the span.
+    fn stage(giver: &Side, taker: &mut Side) -> Contents {
+        let whole = giver.manifest();
+        for missing in whole.missing(&taker.manifest()) {
+            let state = giver.ledger.state();
+            let piece = match missing {
+                Missing::Whole(piece) => piece,
+                Missing::Cut(cutting) => cutting.read((state.kv(), state.graph())).sure().unwrap(),
+            };
+            let staged = taker.apply(&Command::Hand(Hand::Stage(conveyance().id(), piece)));
+            assert!(matches!(staged, Outcome::Committed(_)), "{staged:?}");
+        }
+        whole.contents()
+    }
+
+    /// Both shards with their parts prepared, and values in the span.
+    fn ready() -> (Side, Side) {
+        let (mut giver, mut taker) = [1, 2].map(|id| Side::new(id, Some(conveyance()))).into();
+        for (slot, value) in [(1, "stays"), (2, "goes"), (3, "too")] {
+            let put = data(giver.put(key(slot, "k"), value));
+            assert!(matches!(put, Outcome::Committed(_)), "{put:?}");
+        }
+        let vertex = Command::Graph(oleaph_graph::Change::AddNode {
+            vgp: oleaph_graph::Vgp::new(2),
+            labels: Vec::new(),
+        });
+        let added = giver.apply(&vertex);
+        assert!(matches!(added, Outcome::Graphed { .. }), "{added:?}");
+        let id = conveyance().id();
+        let opened = taker.apply(&Command::Hand(Hand::Open(passage(id))));
+        assert!(matches!(opened, Outcome::Committed(_)), "{opened:?}");
+        let held = giver.apply(&Command::Hand(Hand::Still(passage(id))));
+        assert!(matches!(held, Outcome::Committed(_)), "{held:?}");
+        let contents = stage(&giver, &mut taker);
+        for (side, way) in [(&mut giver, Way::Give), (&mut taker, Way::Take)] {
+            let outcome = side.apply(&prepare(id, way, contents, UNTIL));
+            assert!(matches!(outcome, Outcome::Prepared(_)), "{outcome:?}");
+        }
+        (giver, taker)
+    }
+
+    #[test]
+    fn a_span_changes_hands_on_each_shards_proof_of_the_other() {
+        let (mut giver, mut taker) = ready();
+        let commit = decide(Decision::Commit(Deadline::new(1)));
+        let early = giver.settle(&commit, None);
+        assert!(
+            matches!(early, Settled::Ungrounded(Ungrounded::Unprepared(_))),
+            "{early:?}"
+        );
+        let decided = data(giver.settle(&commit, Some(&taker.proof())));
+        let Outcome::Decided(at) = decided else {
+            panic!("{decided:?}");
+        };
+        assert_eq!(giver.value(&key(2, "k")), None, "given away");
+        assert_eq!(giver.value(&key(1, "k")).unwrap(), b"stays");
+        let vgp = oleaph_graph::Vgp::new(2);
+        assert_eq!(giver.ledger.state().graph().held().count(), 0);
+        let told = decide(Decision::Committed(at.moment()));
+        let alone = taker.settle(&told, None);
+        assert_eq!(alone, Settled::Ungrounded(Ungrounded::Undecided));
+        let took = data(taker.settle(&told, Some(&giver.proof())));
+        assert!(matches!(took, Outcome::Decided(_)), "{took:?}");
+        assert_eq!(taker.value(&key(2, "k")).unwrap(), b"goes");
+        assert_eq!(taker.value(&key(3, "k")).unwrap(), b"too");
+        assert!(taker.ledger.state().graph().held().eq([vgp]));
+
+        // Each is what the registry will say of it.
+        let after = conveyance().handover(&shard(1), &shard(2)).unwrap();
+        assert_eq!(giver.ledger.shard(), after.from());
+        assert_eq!(taker.ledger.shard(), after.to());
+        assert!(conveyance().is_given_by(giver.ledger.shard()));
+        assert!(!conveyance().is_given_by(&shard(1)), "not before");
+        assert!(!conveyance().is_given_by(taker.ledger.shard()), "nor by it");
+
+        // Nor does it hand the span to a shard it does not name.
+        assert_eq!(conveyance().handover(&shard(1), &shard(3)), None);
+
+        // What is left goes, and the conveyance lets nothing more go.
+        while giver.ledger.kv().moving().is_littered().sure() {
+            let swept = giver.apply(&Command::Hand(Hand::Sweep));
+            assert!(matches!(swept, Outcome::Committed(_)), "{swept:?}");
+        }
+        let written = taker.put(key(2, "k"), "anew");
+        assert!(matches!(data(written), Outcome::Committed(_)));
+        let again = Command::Hand(Hand::Still(passage(conveyance().id())));
+        assert_eq!(giver.settle(&again, None), unrecorded());
+    }
+
+    fn unrecorded() -> Settled {
+        let why = "the registry the shard follows records no such handover";
+        Settled::Disallowed(Disallowed::new(why))
+    }
+
+    #[test]
+    fn a_conveyance_shows_who_hands_what_to_whom() {
+        let shown = conveyance().to_string();
+        let parties = " from s1 at e0 to s2 at e0 until 1000ms";
+        assert_eq!(shown, format!("{}{parties}", span()));
+    }
+
+    #[test]
+    fn only_the_conveyance_the_registry_records_moves_keys() {
+        let id = conveyance().id();
+        let contents = Contents::new([0; 32]);
+        let late = Deadline::new(1_001);
+        let narrow = Span::new(key(2, ""), End::Before(key(3, ""))).unwrap();
+        let still = |passage| Command::Hand(Hand::Still(passage));
+        let open = |passage| Command::Hand(Hand::Open(passage));
+        let stage = |by| Command::Hand(Hand::Stage(by, Piece::Pages(Vec::new())));
+        let refused = [
+            still(passage(TxnId::new(1))),
+            still(Passage::new(id, primary(), late, span())),
+            still(Passage::new(id, primary(), UNTIL, narrow.clone())),
+            open(passage(id)),
+            stage(id),
+            prepare(id, Way::Take, contents, UNTIL),
+            prepare(id, Way::Give, contents, late),
+            prepare(TxnId::new(1), Way::Give, contents, UNTIL),
+        ];
+        let mut giver = Side::new(1, Some(conveyance()));
+        for command in &refused {
+            assert_eq!(giver.settle(command, None), unrecorded(), "{command:?}");
+        }
+        let mut taker = Side::new(2, Some(conveyance()));
+        for command in [
+            open(Passage::new(id, primary(), UNTIL, narrow)),
+            open(passage(TxnId::new(1))),
+            stage(TxnId::new(1)),
+            still(passage(id)),
+        ] {
+            assert_eq!(taker.settle(&command, None), unrecorded(), "{command:?}");
+        }
+
+        // None is recorded, or its moment passed.
+        let mut bare = Side::new(1, None);
+        assert_eq!(bare.settle(&still(passage(id)), None), unrecorded());
+        giver.now = Time::new(1_000_999_999);
+        let held = data(giver.settle(&still(passage(id)), None));
+        assert!(matches!(held, Outcome::Committed(_)), "in time: {held:?}");
+        giver.now = Time::new(1_001_000_000);
+        assert_eq!(giver.settle(&still(passage(id)), None), unrecorded());
+    }
+}

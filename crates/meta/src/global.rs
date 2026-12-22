@@ -26,6 +26,9 @@
 //! A shard's committee splits its span at a key with a quorum of its
 //! own, and the registry hands the keys from it on to a new shard, which
 //! the same committee decides from its first epoch.
+//! Two shards of a namespace hand keys over from one to the other with a
+//! quorum of each one's committee: the registry opens the conveyance, and
+//! settles it by a proof of what the giver did.
 //! A shard's committee has the registry anchor a ledger its members say
 //! they applied: the meta shard's word for the shard's state at a height, which
 //! outlasts the shard's own committees.
@@ -36,10 +39,12 @@
 //! the registry as it stands, and records it one version further; the
 //! record is never overwritten.
 //!
-//! The protocol is specified in `specs/registry`. It is built with the
+//! The protocol is specified in `specs/registry`, and how it goes on with a
+//! handover in `specs/convey`. It is built with the
 //! `bft` feature: a Raft-only build does not depend on the BFT crate.
 
 mod anchor;
+mod conveying;
 mod declaration;
 mod division;
 mod enrolment;
@@ -55,11 +60,12 @@ mod requirement;
 mod standby;
 
 pub use self::anchor::{Anchor, AnchorCertificate};
+pub use self::conveying::ConveyanceCertificate;
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::division::DivisionCertificate;
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::feeding::{Feeding, FeedingCertificate};
-pub use self::finding::{Finding, Found, Step};
+pub use self::finding::{Between, Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
 pub use self::listening::{Listening, ListeningCertificate, Successor};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};

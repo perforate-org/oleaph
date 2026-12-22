@@ -43,7 +43,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Certified(_)
         | Call::Listed(_)
         | Call::Successions(_)
-        | Call::Divided
+        | Call::Reshaped
         | Call::Parcel { .. }
         | Call::Digests(_)
         | Call::Accept { .. }

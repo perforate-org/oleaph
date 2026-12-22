@@ -33,6 +33,8 @@ use proptest::prelude::*;
 
 use self::fixture::{Operator, certificate, change, committee, key, settle, signed};
 
+#[path = "global/conveying.rs"]
+mod conveying;
 #[path = "global/fixture.rs"]
 mod fixture;
 #[path = "global/namespaces.rs"]
@@ -628,8 +630,8 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![12]),
-        refused(&Refusal::Garbled(DecodeError::Tag(12)))
+        meta.submit(vec![14]),
+        refused(&Refusal::Garbled(DecodeError::Tag(14)))
     );
     assert_eq!(
         meta.submit(Vec::new()),

@@ -165,6 +165,26 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         handover::hand_over(self.shards, namespace, span, to).await
     }
 
+    /// Carries the keys of `conveyance`, which both its shards of
+    /// `namespace` know their registry holds open, from the one to the
+    /// other: the version of the giver at which it gave them.
+    ///
+    /// It is made in one try. One that fails may leave it for whoever
+    /// settles it to find it never made, once its moment passed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Coordinator::hand_over`], and [`Error::Failed`] when either
+    /// shard is not as the conveyance says it.
+    #[cfg(feature = "bft")]
+    pub async fn convey(
+        self,
+        namespace: NamespaceId,
+        conveyance: &oleaph_bft::Conveyance,
+    ) -> Result<Version, Error> {
+        handover::convey(self.shards, namespace, conveyance).await
+    }
+
     /// Prepares `prepare` on `shard`'s leader. A lock in the way whose
     /// deadline passed is resolved, for a later transaction to pass.
     async fn prepare(self, shard: &Shard, prepare: Prepare) -> Prepared {
@@ -879,7 +899,7 @@ mod tests {
                 | Call::Watch { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
-                | Call::Divided
+                | Call::Reshaped
                 | Call::Listed(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
@@ -1251,7 +1271,7 @@ mod tests {
                 | Call::Watch { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
-                | Call::Divided
+                | Call::Reshaped
                 | Call::Listed(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)

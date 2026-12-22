@@ -37,7 +37,7 @@ use super::{
     Round, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
-use crate::committee::{Change, Division, Domain, Endorsement, Vouchers};
+use crate::committee::{Change, Domain, Endorsement, Reshaping, Vouchers};
 use crate::dag::Certificate;
 use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload, Unsound,
@@ -278,11 +278,11 @@ impl Config {
         Endorsement::sign(&self.key, self.vouchers.domain(), signer, change)
     }
 
-    /// The consent of `signer`, the member, to `division`, signed in
+    /// The consent of `signer`, the member, to `reshaping`, signed in
     /// its committee's domain.
     #[must_use]
-    pub fn divide(&self, signer: NodeId, division: &Division) -> Endorsement {
-        Endorsement::new(signer, self.sign(|domain| division.statement(domain)))
+    pub fn reshape(&self, signer: NodeId, reshaping: &Reshaping) -> Endorsement {
+        Endorsement::new(signer, self.sign(|domain| reshaping.statement(domain)))
     }
 
     /// The member's signature on what `statement` makes of its

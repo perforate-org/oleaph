@@ -2,25 +2,31 @@
 //! the registry at a time: the name gives the namespace's id, the id who
 //! holds it, and the holder where to go next. A BFT namespace's first
 //! shard stands with its committee and where its members listen, and each
-//! split of a shard's span, in the order the registry recorded them, makes
+//! turn of a shard's span, in the order the registry recorded them, says
+//! what the shard holds since, and a split makes
 //! another shard that stands likewise; a crash fault tolerant namespace's
 //! operator says where its region meta listens.
 //!
 //! The client reads each key as the meta shard's committee proves it, all
-//! at one version, so that the steps agree with each other.
+//! at one version, so that the steps agree with each other. A member of a
+//! shard about to hand keys over to another finds both shards' spans the
+//! same way ([`Between`]).
 
 use std::collections::BTreeMap;
 
+use oleaph_bft::{Conveyance, Entries};
 use oleaph_codec::DecodeError;
 
 use super::whole;
 use oleaph_crypto::Principal;
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, Split};
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
+use oleaph_storage::{Deadline, End, Span};
 
+use super::conveying::Turn;
 use super::namespace::Holder;
 use super::region::Region;
 use super::registry::{
-    Standing, name_key, namespace_key, read_id, region_key, shard_key, split_key,
+    Refusal, Standing, name_key, namespace_key, read_id, region_key, shard_key, span_key, split_key,
 };
 use crate::NamespaceName;
 
@@ -51,6 +57,55 @@ pub enum Found {
     Unnamed,
 }
 
+/// The two shards a conveyance would be between, as the registry keeps
+/// their spans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Between {
+    giver: Shard,
+    taker: Shard,
+}
+
+impl Between {
+    /// The spans of the registry's keys it reads for `giver` and `taker`,
+    /// each to prove apart.
+    #[must_use]
+    pub fn spans(giver: ShardId, taker: ShardId) -> Vec<Span> {
+        [giver, taker]
+            .into_iter()
+            .filter_map(|shard| {
+                let key = span_key(shard);
+                let end = End::Before([key.as_slice(), &[0]].concat());
+                Span::new(key, end)
+            })
+            .collect()
+    }
+
+    /// `giver` and `taker` as the registry's keys `entries`, read in
+    /// [`Between::spans`], hold them; or `None` when either keeps no span.
+    ///
+    /// # Errors
+    ///
+    /// When a span does not read.
+    pub fn new(entries: &Entries, giver: ShardId, taker: ShardId) -> Result<Option<Self>, Refusal> {
+        let kept = |shard| {
+            let key = span_key(shard);
+            let value = entries.iter().find(|(held, _)| *held == key);
+            let read = value.map(|(_, bytes)| whole(bytes, Shard::decode));
+            read.transpose().map_err(Refusal::Unreadable)
+        };
+        Ok(kept(giver)?
+            .zip(kept(taker)?)
+            .map(|(giver, taker)| Self { giver, taker }))
+    }
+
+    /// `span`, handed over from the one to the other until `until`, for
+    /// their committees to consent to; or `None` when it cannot be.
+    #[must_use]
+    pub fn convey(&self, span: Span, until: Deadline) -> Option<Conveyance> {
+        Conveyance::new(span, &self.giver, &self.taker, until)
+    }
+}
+
 /// The next key to read to find a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding(Stage);
@@ -66,7 +121,7 @@ enum Stage {
     Shard(NamespaceId, ShardId),
     /// Where the region meta of a namespace's operator listens.
     Region(NamespaceId, Principal),
-    /// The splits of a namespace's shards, and where each shard they
+    /// The turns of a namespace's shards, and where each shard they
     /// make stands.
     Tiles(Box<Tiling>),
 }
@@ -74,18 +129,20 @@ enum Stage {
 /// A BFT namespace's shards as far as a finding read them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Tiling {
-    map: ShardMap,
+    namespace: NamespaceId,
+    /// Each shard whose every turn it read.
+    read: Vec<Shard>,
     standings: BTreeMap<ShardId, Standing>,
-    /// The shards whose next split it has yet to read.
-    unread: Vec<ShardId>,
+    /// The shards whose next turn it has yet to read.
+    unread: Vec<Shard>,
     next: Next,
 }
 
 /// The key a tiling reads next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
-    /// The split of the shard's span in the epoch it is in, if any.
-    Split(Shard),
+    /// The turn the shard's span took in the epoch it is in, if any.
+    Turn(Shard),
     /// Where the shard a split made stands.
     Standing(ShardId),
 }
@@ -93,34 +150,37 @@ enum Next {
 impl Tiling {
     /// What reading its next key as `value` comes to.
     fn read(mut self, value: Option<&[u8]>) -> Result<Step, DecodeError> {
-        match (&self.next, value) {
-            (Next::Split(_), None) => {
-                let Some(id) = self.unread.pop() else {
+        self.next = match (self.next, value) {
+            (Next::Turn(shard), None) => {
+                self.read.push(shard);
+                let Some(next) = self.unread.pop() else {
+                    let map = ShardMap::from_shards(self.namespace, self.read);
                     return Ok(Step::Found(Found::Shards {
-                        namespace: self.map.namespace(),
-                        map: self.map,
+                        namespace: self.namespace,
+                        map: map.ok_or(DecodeError::Invalid)?,
                         standings: self.standings,
                     }));
                 };
-                let shard = self.map.get(id).ok_or(DecodeError::Invalid)?.clone();
-                self.next = Next::Split(shard);
+                Next::Turn(next)
             }
-            (Next::Split(shard), Some(bytes)) => {
-                let split = whole(bytes, Split::decode)?;
-                let halves = shard.split(&split).ok_or(DecodeError::Invalid)?;
-                self.map.split(&halves).map_err(|_| DecodeError::Invalid)?;
-                self.unread.push(shard.id());
-                self.unread.push(split.right());
-                self.next = Next::Standing(split.right());
+            (Next::Turn(shard), Some(bytes)) => {
+                let turn = whole(bytes, Turn::decode)?;
+                let (after, made) = turn.take(&shard).ok_or(DecodeError::Invalid)?;
+                match made {
+                    None => Next::Turn(after),
+                    Some(made) => {
+                        let id = made.id();
+                        self.unread.extend([after, made]);
+                        Next::Standing(id)
+                    }
+                }
             }
             (Next::Standing(_), None) => return Err(DecodeError::Invalid),
             (Next::Standing(id), Some(bytes)) => {
-                let _first = self.standings.insert(*id, Standing::from_bytes(bytes)?);
-                let next = self.unread.pop().ok_or(DecodeError::Invalid)?;
-                let shard = self.map.get(next).ok_or(DecodeError::Invalid)?.clone();
-                self.next = Next::Split(shard);
+                let _first = self.standings.insert(id, Standing::from_bytes(bytes)?);
+                Next::Turn(self.unread.pop().ok_or(DecodeError::Invalid)?)
             }
-        }
+        };
         Ok(Step::Read(Finding(Stage::Tiles(Box::new(self)))))
     }
 }
@@ -151,7 +211,7 @@ impl Finding {
             Stage::Shard(_, shard) => shard_key(*shard),
             Stage::Region(_, operator) => region_key(*operator),
             Stage::Tiles(tiling) => match &tiling.next {
-                Next::Split(shard) => split_key(shard.id(), shard.epoch()),
+                Next::Turn(shard) => split_key(shard.id(), shard.epoch()),
                 Next::Standing(shard) => shard_key(*shard),
             },
         }
@@ -180,17 +240,13 @@ impl Finding {
                 Holder::Shard(shard) => Stage::Shard(namespace, shard),
                 Holder::Operator(operator) => Stage::Region(namespace, operator),
             },
-            (Stage::Shard(namespace, shard), Some(bytes)) => {
-                let first = Shard::whole(namespace, shard);
-                let map = ShardMap::from_shards(namespace, [first.clone()])
-                    .ok_or(DecodeError::Invalid)?;
-                Stage::Tiles(Box::new(Tiling {
-                    map,
-                    standings: BTreeMap::from([(shard, Standing::from_bytes(bytes)?)]),
-                    unread: Vec::new(),
-                    next: Next::Split(first),
-                }))
-            }
+            (Stage::Shard(namespace, shard), Some(bytes)) => Stage::Tiles(Box::new(Tiling {
+                namespace,
+                read: Vec::new(),
+                standings: BTreeMap::from([(shard, Standing::from_bytes(bytes)?)]),
+                unread: Vec::new(),
+                next: Next::Turn(Shard::whole(namespace, shard)),
+            })),
             (Stage::Tiles(tiling), value) => return tiling.read(value),
             (Stage::Region(namespace, operator), Some(bytes)) => {
                 let region = whole(bytes, Region::decode)?;
@@ -220,6 +276,7 @@ mod tests {
     use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, Split};
 
     use super::{Finding, Found, Stage, Step};
+    use crate::global::conveying::Turn;
     use crate::global::region::Region;
     use crate::global::registry::{Standing, shard_key, split_key};
 
@@ -254,7 +311,7 @@ mod tests {
     /// `split`, as the registry keeps it.
     fn kept(split: &Split) -> Vec<u8> {
         let mut bytes = Vec::new();
-        split.encode(&mut bytes).unwrap();
+        Turn::Split(split.clone()).encode(&mut bytes).unwrap();
         bytes
     }
 

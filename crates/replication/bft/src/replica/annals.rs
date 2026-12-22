@@ -1,5 +1,6 @@
 //! The members' endorsements that the commands of an epoch hold: of a
-//! committee change, and of a split of the shard's span.
+//! committee change, of a split of the shard's span, and of a handover of
+//! its keys.
 //!
 //! A member endorses a change through the commands themselves, with an
 //! [`Order::Endorse`], so that no one has to carry the signatures from
@@ -9,9 +10,11 @@
 //! that ran the same commands, or took the same checkpoint, gathered the
 //! same endorsements, so each offers the same bytes.
 //!
-//! A split, an [`Order::Divide`], the committee does not make itself: the
-//! registry does, once a member registers the split with the signatures
-//! of a quorum, which the annals gather as they gather a change's.
+//! A split or a handover, an [`Order::Reshape`], the committee does not
+//! make itself: the registry does, once a member registers it with the
+//! signatures of a quorum, which the annals gather as they gather a
+//! change's. A member's endorsements of either stand apart, so that one of
+//! a split does not take back one of a handover.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -20,21 +23,24 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures,
+    Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
+    Reshaping, Signatures,
 };
 use crate::order::Order;
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
 /// What the commands of an epoch record beyond the shard's state: each
-/// member's latest endorsement of a change to the committee, and of a
-/// split of the shard's span.
+/// member's latest endorsement of a change to the committee, of a split of
+/// the shard's span, and of a handover of its keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Annals {
     /// Each member's latest endorsement, of the change it endorses.
     endorsed: Latest<Change>,
     /// Each member's latest endorsement, of the split it endorses.
     divided: Latest<Division>,
+    /// Each member's latest endorsement, of the handover it endorses.
+    conveyed: Latest<Conveyance>,
 }
 
 /// Each member's latest endorsement, of what it endorses.
@@ -43,7 +49,7 @@ type Latest<T> = BTreeMap<NodeId, (T, Endorsement)>;
 impl Annals {
     /// Records the endorsement `command` holds, if it is one a member
     /// of `committee` signed in `domain`, of a change that starts the
-    /// epoch after `epoch` or of a split, in place of the member's last
+    /// epoch after `epoch`, of a split, or of a handover, in place of the member's last
     /// of its kind.
     pub(crate) fn consent(
         &mut self,
@@ -61,12 +67,18 @@ impl Annals {
                     .endorsed
                     .insert(endorsement.signer(), (change, endorsement));
             }
-            Ok(Order::Divide(division, endorsement))
-                if division.endorsed(&endorsement, committee, domain).is_ok() =>
+            Ok(Order::Reshape(reshaping, endorsement))
+                if reshaping.endorsed(&endorsement, committee, domain).is_ok() =>
             {
-                let _last = self
-                    .divided
-                    .insert(endorsement.signer(), (division, endorsement));
+                let signer = endorsement.signer();
+                match reshaping {
+                    Reshaping::Split(division) => {
+                        let _last = self.divided.insert(signer, (division, endorsement));
+                    }
+                    Reshaping::Convey(conveyance) => {
+                        let _last = self.conveyed.insert(signer, (conveyance, endorsement));
+                    }
+                }
             }
             Ok(_) | Err(_) => {}
         }
@@ -81,23 +93,15 @@ impl Annals {
             .map(|(change, endorsements)| ChangeCertificate::new(change, endorsements))
     }
 
-    /// The split of `shard`, as it is, that a quorum of `committee`
-    /// endorses, with their signatures, if one does, chosen as
-    /// [`Annals::endorsed`] chooses. One of the span before the shard last
-    /// split is no longer one.
+    /// The split of `shard`, as it is, and the handover of its keys that a
+    /// quorum of `committee` endorses, if one does, each with their
+    /// signatures, and chosen as [`Annals::endorsed`] chooses. One of the
+    /// span before it last changed is no longer one.
     #[must_use]
-    pub fn divided(
-        &self,
-        committee: &Committee,
-        shard: &oleaph_shard::Shard,
-    ) -> Option<(Division, Signatures)> {
-        let current = |division: &Division| division.splits(shard);
-        quorum(&self.divided, committee, current).map(|(division, endorsements)| {
-            let signatures = endorsements
-                .into_iter()
-                .map(|endorsement| (endorsement.signer(), endorsement.signature().clone()));
-            (division, Signatures::new(signatures))
-        })
+    pub fn reshaped(&self, committee: &Committee, shard: &oleaph_shard::Shard) -> Vec<Consented> {
+        let split = gathered(&self.divided, committee, shard, Reshaping::Split);
+        let convey = gathered(&self.conveyed, committee, shard, Reshaping::Convey);
+        split.into_iter().chain(convey).collect()
     }
 
     /// The split of `shard`, as it is, that the most members endorse,
@@ -124,33 +128,33 @@ impl Annals {
             .map(|(division, _)| division.clone())
     }
 
-    /// Whether `member`'s latest endorsement of a split on record is of
-    /// `division`.
+    /// Whether `member`'s latest endorsement on record of a split, or of a
+    /// handover, whichever `reshaping` is, is of it.
     #[must_use]
-    pub fn divides(&self, member: NodeId, division: &Division) -> bool {
-        self.divided
-            .get(&member)
-            .is_some_and(|(divided, _)| divided == division)
+    pub fn reshapes(&self, member: NodeId, reshaping: &Reshaping) -> bool {
+        match reshaping {
+            Reshaping::Split(division) => endorses(&self.divided, member, division),
+            Reshaping::Convey(conveyance) => endorses(&self.conveyed, member, conveyance),
+        }
     }
 
     /// Whether `member`'s latest endorsement on record is of `change`.
     #[must_use]
     pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
-        self.endorsed
-            .get(&member)
-            .is_some_and(|(endorsed, _)| endorsed == change)
+        endorses(&self.endorsed, member, change)
     }
 
     /// Writes the count of endorsements of a change, `u32`, and each
-    /// change and its endorsement, in signer order; then the splits'
-    /// likewise.
+    /// change and its endorsement, in signer order; then the splits' and
+    /// the handovers' likewise.
     ///
     /// # Errors
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_latest(out, &self.endorsed, Change::encode)?;
-        put_latest(out, &self.divided, Division::encode)
+        put_latest(out, &self.divided, Division::encode)?;
+        put_latest(out, &self.conveyed, Conveyance::encode)
     }
 
     /// Reads what [`Annals::encode`] wrote.
@@ -163,8 +167,35 @@ impl Annals {
         Ok(Self {
             endorsed: read_latest(reader, Change::decode)?,
             divided: read_latest(reader, Division::decode)?,
+            conveyed: read_latest(reader, Conveyance::decode)?,
         })
     }
+}
+
+/// Whether `member`'s endorsement in `latest` is of `thing`.
+fn endorses<T: PartialEq>(latest: &Latest<T>, member: NodeId, thing: &T) -> bool {
+    latest
+        .get(&member)
+        .is_some_and(|(endorsed, _)| endorsed == thing)
+}
+
+/// What a quorum of `committee` endorses in `latest` that, as `reshaping`
+/// makes of it, changes `shard` as it is, with their signatures.
+fn gathered<T: PartialEq + Clone>(
+    latest: &Latest<T>,
+    committee: &Committee,
+    shard: &oleaph_shard::Shard,
+    reshaping: impl Fn(T) -> Reshaping,
+) -> Option<Consented> {
+    let current = |thing: &T| reshaping(thing.clone()).reshapes(shard);
+    let (thing, endorsements) = quorum(latest, committee, current)?;
+    let signatures = endorsements
+        .into_iter()
+        .map(|endorsement| (endorsement.signer(), endorsement.signature().clone()));
+    Some(Consented::new(
+        reshaping(thing),
+        Signatures::new(signatures),
+    ))
 }
 
 /// What a quorum of `committee` endorses in `latest`, with their
@@ -234,11 +265,13 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Shard, ShardId};
-    use oleaph_storage::{End, NamespaceId, Span};
+    use oleaph_storage::{Deadline, End, NamespaceId, Span};
 
     use super::Annals;
-    use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
-    use crate::fixture::{DOMAIN, change_to, committee, key};
+    use crate::committee::{
+        Change, Consented, Conveyance, Division, Domain, Endorsement, Reshaping, Signatures,
+    };
+    use crate::fixture::{DOMAIN, change_to, committee, key, vouchers};
     use crate::order::Order;
     use crate::view::Epoch;
 
@@ -259,7 +292,7 @@ mod tests {
     fn divide(node: u64, signer: u64, domain: Domain, division: &Division) -> Vec<u8> {
         let signature = key(signer).sign(&division.statement(domain));
         let endorsement = Endorsement::new(NodeId::new(node), signature);
-        Order::Divide(division.clone(), endorsement).encode()
+        Order::Reshape(Reshaping::Split(division.clone()), endorsement).encode()
     }
 
     /// Shard 7, whole, in its first span.
@@ -340,7 +373,7 @@ mod tests {
             ],
         );
         let seven = seven();
-        assert_eq!(annals.divided(&committee(), &seven), None, "two and one");
+        assert_eq!(annals.reshaped(&committee(), &seven), [], "two and one");
         assert_eq!(annals.endorsed(&committee()), None, "no change");
         assert_eq!(annals.division(&seven), Some(at_m.clone()), "the most");
         recorded(&mut annals, &[divide(2, 2, DOMAIN, &at_n)]);
@@ -361,8 +394,11 @@ mod tests {
             (NodeId::new(node), key(node).sign(&statement))
         });
         assert_eq!(
-            annals.divided(&committee(), &seven),
-            Some((at_m.clone(), Signatures::new(signatures))),
+            annals.reshaped(&committee(), &seven),
+            [Consented::new(
+                Reshaping::Split(at_m.clone()),
+                Signatures::new(signatures)
+            )],
             "node 3's latest makes three"
         );
         // Once the shard split, its span is in a later epoch, and no
@@ -372,7 +408,7 @@ mod tests {
             .expect("splits")
             .left()
             .clone();
-        assert_eq!(annals.divided(&committee(), &split), None, "made");
+        assert_eq!(annals.reshaped(&committee(), &split), [], "made");
         assert_eq!(annals.division(&split), None, "none to join");
         let other = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
         assert_eq!(annals.division(&other), None, "another shard's");
@@ -383,9 +419,90 @@ mod tests {
             oleaph_shard::Epoch::ZERO,
         );
         assert_eq!(annals.division(&narrow), None, "outside its span");
-        assert!(annals.divides(NodeId::new(3), &at_m), "its latest");
-        assert!(!annals.divides(NodeId::new(3), &at_n), "not its first");
-        assert!(!annals.divides(NodeId::new(4), &at_m), "none of its own");
+        assert!(
+            annals.reshapes(NodeId::new(3), &Reshaping::Split(at_m.clone())),
+            "its latest"
+        );
+        assert!(
+            !annals.reshapes(NodeId::new(3), &Reshaping::Split(at_n)),
+            "not its first"
+        );
+        assert!(
+            !annals.reshapes(NodeId::new(4), &Reshaping::Split(at_m)),
+            "none of its own"
+        );
+    }
+
+    /// Shard 7 split at `m` in two, and the keys from `a` to `c` to hand
+    /// over to its other half until `until`.
+    fn conveyance(until: u64) -> (Shard, Conveyance) {
+        let halves = seven()
+            .split(&division("m").split(ShardId::new(8)))
+            .unwrap();
+        let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
+        let (giver, taker) = (halves.left(), halves.right());
+        let conveyance = Conveyance::new(span, giver, taker, Deadline::new(until)).unwrap();
+        (giver.clone(), conveyance)
+    }
+
+    /// Node `node`'s endorsement of `conveyance`, as a block orders it.
+    fn convey(node: u64, conveyance: &Conveyance) -> Vec<u8> {
+        let signature = key(node).sign(&conveyance.statement(DOMAIN));
+        let endorsement = Endorsement::new(NodeId::new(node), signature);
+        Order::Reshape(Reshaping::Convey(conveyance.clone()), endorsement).encode()
+    }
+
+    #[test]
+    fn endorsements_of_a_handover_gather_apart_from_those_of_a_split() {
+        let (giver, first) = conveyance(9);
+        let (_, later) = conveyance(10);
+        let split = Division::new(giver.id(), giver.epoch(), "f");
+        let mut annals = Annals::default();
+        for node in [1, 2, 3] {
+            let commands = [convey(node, &first), divide(node, node, DOMAIN, &split)];
+            recorded(&mut annals, &commands);
+        }
+        let reshaped = |held: &Annals, shard: &Shard| {
+            let consented = held.reshaped(&committee(), shard).into_iter();
+            let opened = consented.map(|each| each.open(shard.id(), &vouchers()).unwrap().0);
+            opened.collect::<Vec<_>>()
+        };
+        let both = [Reshaping::Split(split), Reshaping::Convey(first)];
+        assert_eq!(reshaped(&annals, &giver), both);
+        assert_eq!(reshaped(&annals, &seven()), [], "before it split");
+        let [splitting, conveying] = both;
+        let one = NodeId::new(1);
+        assert!(annals.reshapes(one, &splitting) && annals.reshapes(one, &conveying));
+        recorded(&mut annals, &[convey(1, &later)]);
+        assert!(!annals.reshapes(one, &conveying), "it wants a later one");
+        assert!(annals.reshapes(one, &Reshaping::Convey(later)));
+        assert_eq!(reshaped(&annals, &giver), [splitting], "two and one");
+    }
+
+    #[test]
+    fn what_is_consented_to_opens_as_its_shard_s_for_a_quorum() {
+        let (giver, conveyance) = conveyance(9);
+        let reshaping = Reshaping::Convey(conveyance);
+        let by = |nodes: &[u64]| {
+            let signed = nodes.iter().map(|node| {
+                let statement = reshaping.statement(DOMAIN);
+                (NodeId::new(*node), key(*node).sign(&statement))
+            });
+            Consented::new(reshaping.clone(), Signatures::new(signed))
+        };
+        let whole = by(&[1, 2, 3]);
+        for shard in [giver.id(), ShardId::new(8)] {
+            let opened = whole.clone().open(shard, &vouchers());
+            assert_eq!(opened.map(|(what, _)| what), Some(reshaping.clone()));
+        }
+        assert_eq!(whole.clone().open(ShardId::new(9), &vouchers()), None);
+        assert_eq!(by(&[1, 2]).open(giver.id(), &vouchers()), None, "too few");
+        let mut bytes = Vec::new();
+        whole.encode(&mut bytes).unwrap();
+        assert_eq!(Consented::decode(&mut Reader::new(&bytes)), Ok(whole));
+        bytes[0] = 2;
+        let unknown = Consented::decode(&mut Reader::new(&bytes));
+        assert_eq!(unknown, Err(DecodeError::Tag(2)));
     }
 
     #[test]
@@ -398,6 +515,7 @@ mod tests {
                 endorse(2, 2, DOMAIN, &ends),
                 endorse(1, 1, DOMAIN, &ends),
                 divide(3, 3, DOMAIN, &division("m")),
+                convey(2, &conveyance(9).1),
             ],
         );
         let mut bytes = Vec::new();

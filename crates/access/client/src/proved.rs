@@ -18,14 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Certified, Division, IngressId, Keys, Lookup, Signatures, Succession, Time, Vouched, Vouchers,
+    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Succession, Time,
+    Vouched, Vouchers,
 };
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Outcome, Unreadable, Version};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, SOME, Status};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -104,7 +105,7 @@ pub(crate) fn answer(
         | Call::Certified(_)
         | Call::Listed(_)
         | Call::Successions(_)
-        | Call::Divided
+        | Call::Reshaped
         | Call::Parcel { .. }
         | Call::Digests(_)
         | Call::Accept { .. }
@@ -148,25 +149,29 @@ pub(crate) fn successions(bytes: &[u8]) -> Option<Vec<Succession>> {
     Some(successions)
 }
 
-/// What `bytes`, a [`Reply::Divided`], hold: a split of `shard`, with
-/// the signatures of a quorum of `vouchers`, the committee the registry
-/// records for it, in its domain; or `None`, also when the member knew of
-/// none.
-pub(crate) fn divided(
+/// The most a member says its shard's committee consents to at once: a
+/// split, and a handover.
+const MAX_RESHAPED: usize = 2;
+
+/// What `bytes`, a [`Reply::Reshaped`], hold: what changes the span of
+/// `shard`, each with the signatures of a quorum of `vouchers`, the
+/// committee the registry records for it, in its domain; or `None` when
+/// one does not check.
+pub(crate) fn reshaped(
     bytes: &[u8],
     shard: ShardId,
     vouchers: &Vouchers,
-) -> Option<(Division, Signatures)> {
+) -> Option<Vec<(Reshaping, Signatures)>> {
     let mut reader = Reader::new(bytes);
-    if reader.read::<u8>().ok()? != SOME {
+    let count = usize::try_from(reader.read::<u32>().ok()?).ok()?;
+    if count > MAX_RESHAPED {
         return None;
     }
-    let division = Division::decode(&mut reader).ok()?;
-    let signatures = Signatures::decode(&mut reader).ok()?;
+    let reshaped = (0..count)
+        .map(|_| Consented::decode(&mut reader).ok()?.open(shard, vouchers))
+        .collect::<Option<Vec<_>>>()?;
     reader.finish().ok()?;
-    let statement = division.statement(vouchers.domain());
-    let signed = signatures.verify(vouchers.committee(), &statement).is_ok();
-    (division.shard() == shard && signed).then_some((division, signatures))
+    Some(reshaped)
 }
 
 /// What a client keeps to ask for proofs: which member to ask, and how far each shard got with this
@@ -338,11 +343,11 @@ mod tests {
     use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
     use oleaph_storage::{Deadline, Stamp};
 
-    use oleaph_bft::{Division, Signatures};
+    use oleaph_bft::{Consented, Division, Reshaping, Signatures};
 
     use super::fixture::{ATTESTED, DOMAIN, certified, encoded, key, ledger, vouchers};
-    use super::{FRESHNESS, Provers, answer, decode, divided};
-    use crate::remote::{Call, NONE, Reply, SOME, Status};
+    use super::{FRESHNESS, Provers, answer, decode, reshaped};
+    use crate::remote::{Call, Reply, Status};
     use crate::terms::claim;
     use lara_graph::{Direction, EdgeLabel};
     use oleaph_graph::{GlobalVertexId, Neighbors, Refusal, Vgp};
@@ -604,7 +609,7 @@ mod tests {
 
     #[test]
     fn a_split_holds_when_a_quorum_of_the_committee_signs_it() {
-        let division = Division::new(ShardId::new(40), Epoch::ZERO, "m");
+        let division = Reshaping::Split(Division::new(ShardId::new(40), Epoch::ZERO, "m"));
         let signed = |members: &[u8]| {
             let statement = division.statement(DOMAIN);
             Signatures::new(members.iter().map(|member| {
@@ -612,39 +617,29 @@ mod tests {
                 (id, key(*member).sign(&statement))
             }))
         };
-        let told = |signatures: &Signatures| {
-            let mut bytes = vec![SOME];
-            division.encode(&mut bytes).unwrap();
-            signatures.encode(&mut bytes).unwrap();
+        let told = |each: &[&Signatures]| {
+            let mut bytes = u32::try_from(each.len()).unwrap().to_le_bytes().to_vec();
+            for signatures in each {
+                let consented = Consented::new(division.clone(), (*signatures).clone());
+                consented.encode(&mut bytes).unwrap();
+            }
             bytes
         };
         let quorum = signed(&[1, 2, 3]);
-        let bytes = told(&quorum);
-        assert_eq!(
-            divided(&bytes, ShardId::new(40), &vouchers()),
-            Some((division.clone(), quorum)),
-            "a quorum's"
-        );
-        assert_eq!(
-            divided(&bytes, ShardId::new(41), &vouchers()),
-            None,
-            "another shard's"
-        );
-        assert_eq!(
-            divided(&told(&signed(&[1, 2])), ShardId::new(40), &vouchers()),
-            None,
-            "too few"
-        );
-        assert_eq!(
-            divided(&[NONE], ShardId::new(40), &vouchers()),
-            None,
-            "none known"
-        );
+        let bytes = told(&[&quorum]);
+        let read = |given: &[u8], shard| reshaped(given, ShardId::new(shard), &vouchers());
+        let one = (division.clone(), quorum.clone());
+        assert_eq!(read(&bytes, 40), Some(vec![one.clone()]), "a quorum's");
+        assert_eq!(read(&bytes, 41), None, "another shard's");
+        let few = signed(&[1, 2]);
+        assert_eq!(read(&told(&[&few]), 40), None, "too few");
+        assert_eq!(read(&told(&[&quorum, &few]), 40), None, "one too few");
+        assert_eq!(read(&told(&[]), 40), Some(Vec::new()), "none known");
+        let two = told(&[&quorum, &quorum]);
+        assert_eq!(read(&two, 40), Some(vec![one.clone(), one]), "two");
+        let three = told(&[&quorum, &quorum, &quorum]);
+        assert_eq!(read(&three, 40), None, "more than there are kinds");
         let longer = [bytes.as_slice(), &[0]].concat();
-        assert_eq!(
-            divided(&longer, ShardId::new(40), &vouchers()),
-            None,
-            "more after"
-        );
+        assert_eq!(read(&longer, 40), None, "more after");
     }
 }
