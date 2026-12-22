@@ -12,6 +12,10 @@
 //! delivered yet, as when its shard had no leader, is tried again on a
 //! later look. A timer fires once this node's clock reaches its moment;
 //! a firing that applies before the shard's clock does is tried again.
+//!
+//! A BFT shard has no leader its members would take the word of. Its
+//! members fire its timers and deliver its messages themselves, and
+//! several send each request.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,6 +32,8 @@ use oleaph_storage::{
 };
 use tokio::time::Interval;
 
+use crate::charter::Committees;
+
 /// How often a leader looks at its shards' outboxes.
 pub const EVERY: Duration = Duration::from_millis(100);
 
@@ -39,6 +45,7 @@ pub const PATIENCE: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub struct Sending {
     sender: Sender,
+    late: shared::Late,
     client: Arc<Client<Quic, Wall>>,
     flying: Flying,
     looks: Interval,
@@ -51,6 +58,7 @@ impl Sending {
     pub fn new(sender: Sender, client: Client<Quic, Wall>) -> Self {
         Self {
             sender,
+            late: shared::Late::default(),
             client: Arc::new(client),
             flying: Flying::default(),
             looks: tokio::time::interval(EVERY),
@@ -88,6 +96,32 @@ impl Sending {
                 );
             }
         }
+    }
+
+    /// Starts sending each request the apps of the BFT shards of
+    /// `committees` await an answer to, if it is this node's turn to and
+    /// it is not sending it yet.
+    pub fn share(&mut self, committees: &Committees) {
+        let now = Deadline::of(SystemTime::now());
+        let asked = committees.iter().flat_map(|(shard, replica)| {
+            let requests = replica.requests().into_iter();
+            requests.map(move |(id, request, turn)| (*shard, replica, id, request, turn))
+        });
+        let mut awaited = BTreeSet::new();
+        for (shard, replica, id, request, turn) in asked {
+            let _new = awaited.insert((shard, id));
+            let sends = self.late.sends((shard, id), turn, now);
+            if !sends || !self.flying.take_off(shard, id) {
+                continue;
+            }
+            let flying = self.flying.clone();
+            let fetching = shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
+            drop(tokio::spawn(async move {
+                fetching.await;
+                flying.land((shard, id));
+            }));
+        }
+        self.late.clear_but(&awaited);
     }
 
     /// Starts sending `awaited`, the outcall `id` of `replica`'s shard of
@@ -189,6 +223,8 @@ fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
 fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
+
+mod shared;
 
 #[cfg(test)]
 mod tests {

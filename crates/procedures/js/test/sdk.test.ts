@@ -82,7 +82,7 @@ test("replies read as their handler is called", () => {
     context: ctx,
     fetched: { ok: true, response: { status: 500, body: utf8.encode("body"), headers: [[utf8.encode("etag"), utf8.encode("7")]] } },
   });
-  for (const [tag, why] of [[1, "timed-out"], [2, "forbidden"], [3, "too-large"], [4, "failed"]] as const) {
+  for (const [tag, why] of [[1, "timed-out"], [2, "forbidden"], [3, "too-large"], [4, "failed"], [11, "disagreed"]] as const) {
     assert.deepEqual(answer([ctx, bytes(tag)]).fetched, { ok: false, why });
   }
   for (const broken of [[], [ctx], [ctx, bytes(9)], [ctx, bytes(0, 2, 0)], [ctx, bytes(0, 2, 0), ctx, ctx]]) {

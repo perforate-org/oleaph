@@ -1,0 +1,224 @@
+use oleaph_codec::Reader;
+use oleaph_consensus::NodeId;
+use oleaph_storage::{
+    Call, Command, Deadline, OutcallId, Outcalled, Response, Unanswered, Version,
+};
+
+use super::super::super::fixture::{installed, shop};
+use super::{Answers, MOST, Turn, WAITS, given, requests, statement};
+use crate::committee::Endorsement;
+use crate::fixture::{DOMAIN, Tick, committee, key, tick, vouchers};
+use crate::order::Order;
+use crate::replica::ledger::{Ledger, Settled};
+use crate::replica::pieces::Piece;
+use crate::view::Time;
+
+/// A ledger whose app awaits the answer to the request it returns.
+fn asking() -> (Ledger, OutcallId) {
+    let mut ledger = installed();
+    let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
+    let _asked = ledger.apply(&tick(1, vec![Command::Call(call)]), &vouchers());
+    let id = requests(ledger.kv()).next().unwrap().0;
+    assert_eq!(id, OutcallId::new(Version::new(2), 0));
+    (ledger, id)
+}
+
+fn ok(id: OutcallId, body: &str) -> Vec<u8> {
+    let response = Response::new(200, Vec::new(), body.as_bytes().to_vec());
+    given(&Outcalled::new(id, Ok(response)))
+}
+
+fn at(millis: u64) -> Time {
+    Time::new(millis.saturating_mul(1_000_000))
+}
+
+/// What becomes of `answer`, which `signer` signs as `node`'s, at `millis`.
+fn answered(
+    ledger: &mut Ledger,
+    millis: u64,
+    (node, signer): (u64, u64),
+    answer: &[u8],
+) -> Settled {
+    let signature = key(signer).sign(&statement(answer, DOMAIN));
+    let by = Endorsement::new(NodeId::new(node), signature);
+    let order = Order::Answer(answer.to_vec(), by).encode();
+    let mut settled = ledger.apply(&Tick::at(at(millis), vec![order]), &vouchers());
+    settled.pop().unwrap()
+}
+
+/// What the app was told, if it was.
+fn told(ledger: &Ledger) -> Option<Vec<u8>> {
+    let said = ledger.kv().get(b"app/shop/said").unwrap();
+    said.map(std::borrow::Cow::into_owned)
+}
+
+/// What the app is told when it got no answer for `why`.
+fn untold(id: OutcallId, why: Unanswered) -> Vec<u8> {
+    let (mut ledger, asked) = asking();
+    assert_eq!(asked, id);
+    for node in [1, 2] {
+        let answer = given(&Outcalled::new(id, Err(why)));
+        assert_eq!(
+            answered(&mut ledger, 1, (node, node), &answer),
+            Settled::Answered
+        );
+    }
+    told(&ledger).unwrap()
+}
+
+#[test]
+fn an_app_is_told_what_one_more_than_the_faults_say_alike() {
+    let (mut ledger, id) = asking();
+    let mut say = |node, body| answered(&mut ledger, 1, (node, node), &ok(id, body));
+    assert_eq!(say(3, "lie"), Settled::Answered);
+    assert_eq!(say(1, "42"), Settled::Answered);
+    assert_eq!(told(&ledger), None, "one each");
+    let mut another = ledger.clone();
+    let _second = answered(&mut another, 1, (4, 4), &ok(id, "42"));
+    let _again = answered(&mut ledger, 1, (4, 4), &ok(id, "42"));
+    assert_eq!(another, ledger, "every member's");
+    let said = told(&ledger).unwrap();
+    assert!(said.windows(2).any(|part| part == b"42"), "{said:?}");
+    assert_eq!(requests(ledger.kv()).count(), 0, "awaited no more");
+    let late = answered(&mut ledger, 1, (2, 2), &ok(id, "42"));
+    assert!(matches!(late, Settled::Disallowed(_)), "{late:?}");
+}
+
+#[test]
+fn an_answer_counts_once_and_only_a_member_s_own() {
+    let (mut ledger, id) = asking();
+    let answer = ok(id, "42");
+    let forged = answered(&mut ledger, 1, (1, 2), &answer);
+    assert!(matches!(forged, Settled::Refused(_)), "{forged:?}");
+    let stranger = answered(&mut ledger, 1, (7, 7), &answer);
+    assert!(matches!(stranger, Settled::Refused(_)), "{stranger:?}");
+    assert_eq!(answered(&mut ledger, 1, (1, 1), &answer), Settled::Answered);
+    let mut refused = |given: &[u8], node, word: &str| {
+        let settled = answered(&mut ledger, 1, (node, node), given);
+        let why = format!("{settled:?}");
+        assert!(matches!(settled, Settled::Disallowed(_)), "{why}");
+        assert!(why.contains(word), "{why}");
+    };
+    refused(&answer, 1, "already");
+    refused(&ok(OutcallId::new(Version::new(9), 0), "42"), 2, "awaits");
+    refused(b"garbage", 2, "not an answer");
+    let trailing = [answer.as_slice(), b"x"].concat();
+    refused(&trailing, 2, "not an answer");
+    refused(&vec![0; MOST.saturating_add(1)], 2, "at most");
+    assert_eq!(told(&ledger), None);
+}
+
+#[test]
+fn an_app_is_told_at_once_when_no_answer_can_reach_enough() {
+    let (mut ledger, id) = asking();
+    for (node, body) in [(1, "a"), (2, "b"), (3, "c")] {
+        let _said = answered(&mut ledger, 1, (node, node), &ok(id, body));
+        assert_eq!(told(&ledger), None, "{node}: the next may agree");
+    }
+    let _last = answered(&mut ledger, 1, (4, 4), &ok(id, "d"));
+    assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
+}
+
+#[test]
+fn an_app_waits_for_the_silent_only_so_long() {
+    let (mut ledger, id) = asking();
+    assert_eq!(ledger.errand(&committee()), None, "no one answered");
+    let _first = answered(&mut ledger, 5, (1, 1), &ok(id, "42"));
+    let until = 5_u64.saturating_add(WAITS);
+    assert_eq!(ledger.errand(&committee()), Some(Deadline::new(until)));
+    let _none = ledger.apply(&Tick::at(at(until - 1), Vec::new()), &vouchers());
+    assert_eq!(told(&ledger), None);
+    let _late = ledger.apply(&Tick::at(at(until), Vec::new()), &vouchers());
+    assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
+    assert_eq!(ledger.errand(&committee()), None);
+}
+
+#[test]
+fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
+    let (mut ledger, id) = asking();
+    let turns = |on: &Ledger| -> Vec<Option<Turn>> {
+        (1..=4)
+            .map(|node| {
+                let asked = on.requests(NodeId::new(node), &committee());
+                asked.first().map(|(about, _, turn)| {
+                    assert_eq!(*about, id);
+                    *turn
+                })
+            })
+            .collect()
+    };
+    // The request of version 2 begins with the third member.
+    let (now, later) = (Some(Turn::Now), Some(Turn::Later));
+    assert_eq!(turns(&ledger), [later, later, now, now]);
+    assert!(ledger.requests(NodeId::new(7), &committee()).is_empty());
+    let _said = answered(&mut ledger, 1, (3, 3), &ok(id, "a"));
+    assert_eq!(turns(&ledger), [later, later, None, now]);
+    let _other = answered(&mut ledger, 1, (4, 4), &ok(id, "b"));
+    assert_eq!(turns(&ledger), [now, now, None, None], "they did not agree");
+}
+
+#[test]
+fn an_answer_too_long_is_given_as_too_large() {
+    let id = OutcallId::new(Version::new(2), 0);
+    let long = "x".repeat(MOST);
+    let mut short = Vec::new();
+    let too_large = Outcalled::new(id, Err(Unanswered::TooLarge));
+    too_large.encode(&mut short).unwrap();
+    assert_eq!(given(&Outcalled::new(id, Err(Unanswered::TooLarge))), short);
+    assert_eq!(ok(id, &long), short);
+    // The body fills what the rest of the answer leaves.
+    let rest = ok(id, "").len();
+    let most = "x".repeat(MOST.saturating_sub(rest));
+    assert_eq!(ok(id, &most).len(), MOST);
+}
+
+/// Answers of members 1 to 3 to the request `id` of `ledger`, two alike.
+fn some(ledger: &Ledger, id: OutcallId) -> Answers {
+    let mut answers = Answers::default();
+    for (node, body) in [(1, "b"), (2, "a"), (3, "b")] {
+        let on = (ledger.kv(), Deadline::new(7));
+        answers.take(on, NodeId::new(node), &ok(id, body)).unwrap();
+    }
+    answers
+}
+
+#[test]
+fn answers_come_back_as_they_were_cut() {
+    let (ledger, id) = asking();
+    let mut answers = some(&ledger, id);
+    let kept = answers.clone();
+    let mut own = Vec::new();
+    let pieces = answers.cut(&mut own).unwrap();
+    let chunks: Vec<Vec<u8>> = pieces.into_iter().filter_map(Piece::into_fresh).collect();
+    assert_eq!(chunks.len(), 2, "each answer once");
+    let decode = |head: &[u8], rest: &[Vec<u8>]| {
+        let mut reader = Reader::new(head);
+        let read = Answers::decode(&mut reader, &mut rest.iter().map(Vec::as_slice))?;
+        reader.finish().map(|()| read)
+    };
+    assert_eq!(decode(&own, &chunks), Ok(kept));
+    let mut turned = chunks.clone();
+    turned.reverse();
+    assert!(decode(&own, &turned).is_err(), "out of order");
+    assert!(decode(&own, &chunks[..1]).is_err(), "one missing");
+    let other = ok(OutcallId::new(Version::new(9), 0), "z");
+    let mut mixed = vec![chunks[0].clone(), other];
+    assert!(decode(&own, &mixed).is_err(), "of two requests");
+    mixed.reverse();
+    assert!(decode(&own, &mixed).is_err(), "of two requests");
+    let mut again = Vec::new();
+    let handed = answers.cut(&mut again).unwrap();
+    assert!(handed.into_iter().all(|piece| piece.into_fresh().is_none()));
+    assert_eq!(again, own);
+}
+
+#[test]
+fn answers_no_app_awaits_are_dropped() {
+    let (ledger, id) = asking();
+    let mut answers = some(&ledger, id);
+    let kept = answers.clone();
+    answers.clear_but(ledger.kv());
+    assert_eq!(answers, kept);
+    answers.clear_but(installed().kv());
+    assert_eq!(answers, Answers::default());
+}

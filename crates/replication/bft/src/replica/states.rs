@@ -36,7 +36,7 @@ use oleaph_wal::{disk, sync_dir};
 use super::imports::Imports;
 use super::pieces::Piece;
 use super::receipts::Receipts;
-use super::rules::bodies::Bodies;
+use super::rules::apps::Apps;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
 use crate::replica::Annals;
@@ -48,23 +48,23 @@ const TEMP_PREFIX: &str = ".state-";
 const CHUNKS: &str = "chunks";
 
 /// What a replica keeps of its state at a checkpoint: the shard's state,
-/// the receipts of its recent ingress, its open imports, the bodies of
-/// its apps, its terms and the turns of its leaders on record.
+/// the receipts of its recent ingress, its open imports, what it
+/// keeps for its apps, its terms and the turns of its leaders on record.
 #[cfg(test)]
 pub(crate) type Parts<'kept> = (
     &'kept ShardState,
     &'kept Receipts,
     &'kept Imports,
-    &'kept Bodies,
+    &'kept Apps,
     &'kept Terms,
     &'kept Annals,
 );
 
 /// What a replica keeps of its state at a checkpoint, as [`decode`]
 /// reads it back: the shard's state, the receipts of its recent ingress,
-/// its open imports, the bodies of its apps, its terms and the turns of
+/// its open imports, what it keeps for its apps, its terms and the turns of
 /// its leaders on record.
-pub(crate) type Kept = (ShardState, Receipts, Imports, Bodies, Terms, Annals);
+pub(crate) type Kept = (ShardState, Receipts, Imports, Apps, Terms, Annals);
 
 /// A replica's state at one of its checkpoints, named by its manifest,
 /// with the chunks it cut afresh, which the store may lack.
@@ -83,9 +83,9 @@ impl Snapshot {
     /// When the state does not encode, as [`Manifest::of`].
     #[cfg(test)]
     pub(crate) fn take(height: Height, parts: Parts<'_>) -> io::Result<Self> {
-        let (state, receipts, imports, bodies, terms, annals) = parts;
-        let (mut receipts, mut bodies) = (receipts.clone(), bodies.clone());
-        let own = (&mut receipts, imports, &mut bodies, terms, annals);
+        let (state, receipts, imports, apps, terms, annals) = parts;
+        let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
+        let own = (&mut receipts, imports, &mut apps, terms, annals);
         let mut pieces = leading(own, &[], Milestone::NONE)?;
         for chunk in crate::checkpoint::cut(state) {
             pieces.push(Piece::fresh(chunk?));
@@ -139,7 +139,7 @@ impl Snapshot {
 
 /// The chunks of a state at a checkpoint before the shard's: the
 /// replica's own, then those of its receipts, then the parcels its
-/// imports staged, then the bodies of its apps. `start` is where
+/// imports staged, then what it keeps for its apps. `start` is where
 /// the committee's consensus starts again at that height, as it writes
 /// it: none for a consensus that starts from the last block alone.
 ///
@@ -147,13 +147,7 @@ impl Snapshot {
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
-    (receipts, imports, bodies, terms, annals): (
-        &mut Receipts,
-        &Imports,
-        &mut Bodies,
-        &Terms,
-        &Annals,
-    ),
+    (receipts, imports, apps, terms, annals): (&mut Receipts, &Imports, &mut Apps, &Terms, &Annals),
     start: &[u8],
     kept: Milestone,
 ) -> io::Result<Vec<Piece>> {
@@ -162,13 +156,13 @@ pub(crate) fn leading(
     put_bytes(&mut own, start)?;
     let rolls = receipts.cut(&mut own)?;
     let parcels = imports.encode(&mut own)?;
-    let bodies = bodies.cut(&mut own)?;
+    let apps = apps.cut(&mut own)?;
     terms.encode(&mut own)?;
     kept.encode(&mut own)?;
     let mut pieces = vec![Piece::fresh(own)];
     pieces.extend(rolls);
     pieces.extend(parcels.into_iter().map(Piece::fresh));
-    pieces.extend(bodies);
+    pieces.extend(apps);
     Ok(pieces)
 }
 
@@ -181,9 +175,9 @@ pub(crate) fn leading(
 /// When a part does not encode.
 #[cfg(test)]
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
-    let (state, receipts, imports, bodies, terms, annals) = parts;
-    let (mut receipts, mut bodies) = (receipts.clone(), bodies.clone());
-    let own = (&mut receipts, imports, &mut bodies, terms, annals);
+    let (state, receipts, imports, apps, terms, annals) = parts;
+    let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
+    let own = (&mut receipts, imports, &mut apps, terms, annals);
     let mut chunks: Vec<Vec<u8>> = leading(own, start, kept)?
         .into_iter()
         .map(|piece| match piece {
@@ -209,12 +203,12 @@ pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
     let _start = own.bytes()?;
     let receipts = Receipts::decode(&mut own, &mut chunks)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
-    let bodies = Bodies::decode(&mut own, &mut chunks)?;
+    let apps = Apps::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
     let kept = Milestone::decode(&mut own)?;
     own.finish()?;
     let state = ShardState::assemble(chunks)?;
-    Ok(((state, receipts, imports, bodies, terms, annals), kept))
+    Ok(((state, receipts, imports, apps, terms, annals), kept))
 }
 
 /// The annals that `encoded`, a state framed, holds: they come first, so
@@ -702,7 +696,7 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::super::rules::bodies::Bodies;
+    use super::super::rules::apps::Apps;
     use super::{Depot, Height, Piece, Snapshot, States, decode, name, parse};
     use crate::checkpoint::ChunkHash;
     use crate::replica::Annals;
@@ -715,7 +709,7 @@ mod tests {
             state,
             &Receipts::default(),
             &Imports::default(),
-            &Bodies::default(),
+            &Apps::default(),
             &Terms::first(),
             &Annals::default(),
         );

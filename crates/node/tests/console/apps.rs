@@ -696,18 +696,21 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
 
 /// A BFT namespace installs what the controller its charter names signs,
 /// from outside, and nothing of anyone else.
-#[test]
-fn a_controller_installs_on_a_bft_namespace() {
-    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let stranger_dir = tempfile::tempdir().unwrap();
-    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+/// A node that alone decides the BFT namespace `ledger`, whose controller
+/// is the client of the first of `clients`: its console, where it answers
+/// HTTP, and its charter.
+fn committee_of_one(
+    dir: &std::path::Path,
+    clients: (&std::path::Path, &std::path::Path),
+) -> (Console, String, String) {
+    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .to_string();
-    let charter = dir.path().join("charter");
-    let controller = principal_of(client_dir.path());
+    let charter = dir.join("charter");
+    let controller = principal_of(clients.0);
     std::fs::write(
         &charter,
         format!(
@@ -716,8 +719,8 @@ fn a_controller_installs_on_a_bft_namespace() {
         ),
     )
     .unwrap();
-    let charter = charter.to_str().unwrap();
-    let (client_key, stranger_key) = (key_of(client_dir.path()), key_of(stranger_dir.path()));
+    let charter = charter.to_str().unwrap().to_owned();
+    let (client_key, stranger_key) = (key_of(clients.0), key_of(clients.1));
     let args = [
         "--id",
         "1",
@@ -728,17 +731,71 @@ fn a_controller_installs_on_a_bft_namespace() {
         "--client",
         &stranger_key,
         "--bft",
-        charter,
+        &charter,
         "--http",
         "127.0.0.1:0",
         "--found",
     ];
-    let mut console = Console::start(&args, dir.path());
+    let console = Console::start(&args, dir);
     let calling = console.read(1);
     let addr = calling
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
+    (console, addr, charter)
+}
+
+/// Runs `oleaph` once with `command`, joining as the client of `joins`,
+/// on the namespace `ledger` of `charter`.
+fn on_ledger(
+    (command, joins, charter): (&str, &std::path::Path, &str),
+    rest: &[&str],
+) -> (bool, String) {
+    let common = [
+        "--dir",
+        joins.to_str().unwrap(),
+        "--charter",
+        charter,
+        "--namespace",
+        "ledger",
+    ];
+    once(command, &[common.as_slice(), rest].concat())
+}
+
+#[test]
+fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let (port, serving) = price_server();
+    let place = format!("127.0.0.1:{port}");
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(on_ledger(ours, &["install", "shop", GUEST]), installed);
+    assert_eq!(on_ledger(ours, &["outcalls", &place]), installed);
+    let target = format!("/ledger/shop/fetch?key=k&arg=http://{place}/price");
+    let asked = http(&addr, "POST", &target, "");
+    assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    let mut taken = String::new();
+    assert!(
+        console.rounds_within("send", 100, |_| {
+            taken = http(&addr, "POST", "/ledger/shop/take?key=k", "");
+            taken.ends_with("\r\n\r\nctx 200 price")
+        }),
+        "{taken}"
+    );
+    let request = serving.join().unwrap().to_ascii_lowercase();
+    assert!(request.contains("idempotency-key: "), "{request}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_controller_installs_on_a_bft_namespace() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stranger_dir = tempfile::tempdir().unwrap();
+    let keys = (client_dir.path(), stranger_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let charter = charter.as_str();
     drop(ask_for(&mut console, "put a plain", 1, "ok at"));
     console.after("record");
     assert_eq!(
@@ -747,16 +804,7 @@ fn a_controller_installs_on_a_bft_namespace() {
         "not the console's"
     );
     let ledger = |command: &str, joins: &std::path::Path, rest: &[&str]| {
-        let joins = joins.to_str().unwrap();
-        let common = [
-            "--dir",
-            joins,
-            "--charter",
-            charter,
-            "--namespace",
-            "ledger",
-        ];
-        once(command, &[common.as_slice(), rest].concat())
+        on_ledger((command, joins, charter), rest)
     };
     let ours = client_dir.path();
 

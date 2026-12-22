@@ -1,53 +1,23 @@
 //! What calls a shard takes, and how a ledger runs them, with an
 //! interpreter that tells who called.
 
-use std::sync::Arc;
-
 use oleaph_crypto::Principal;
-use oleaph_shard::{Applied, ShardState};
+use oleaph_shard::Applied;
 use oleaph_storage::{
-    Abort, AppName, Body, Call, Caller, Calling, Command, Deadline, Delivery, Fuel, Install,
-    Interpret, Interpreted, Language, Library, MessageId, Outcome, Version, WriteBatch,
+    Abort, Call, Caller, Command, Deadline, Delivery, Fuel, Install, Interpreted, MessageId,
+    Outcome, Version,
 };
 
+use super::super::fixture::{installed, shop};
 use super::HEIGHT_FUEL;
 use crate::fixture::{caller, tick, vouchers};
 use crate::replica::ledger::{Ledger, Settled};
-use crate::replica::terms::{Setting, Terms};
-
-/// Writes `n`, replies who called, and burns what its first argument says.
-struct Teller;
-
-impl Interpret for Teller {
-    fn interpret(
-        &self,
-        _body: Body<'_>,
-        call: &Call,
-        session: &mut Calling<'_, '_>,
-    ) -> Interpreted {
-        let fuel = call.args().first().and_then(|arg| {
-            let text = std::str::from_utf8(arg).ok()?;
-            text.parse().ok()
-        });
-        session.burn(fuel.unwrap_or(0));
-        session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
-        Interpreted::Replied(format!("{:?}", call.caller()).into_bytes())
-    }
-
-    fn register(&self, _code: &[u8]) -> Result<Library, String> {
-        Err("no libraries".to_owned())
-    }
-}
-
-fn shop() -> AppName {
-    "shop".parse().unwrap()
-}
 
 /// A call of the app that burns `fuel`.
 fn burning(fuel: u64) -> Call {
     Call::app(
         shop(),
-        b"p".to_vec(),
+        b"tells".to_vec(),
         Vec::new(),
         vec![fuel.to_string().into_bytes()],
     )
@@ -55,19 +25,6 @@ fn burning(fuel: u64) -> Call {
 
 fn me() -> Principal {
     Principal::of(&caller().verifying_key())
-}
-
-/// A ledger with the app installed, by one of its controllers.
-fn installed() -> Ledger {
-    let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Teller));
-    let terms = Terms::first().with(Setting::Control(me()));
-    let mut ledger = Ledger::new(ShardState::default()).on(terms);
-    let install = Install::App {
-        app: shop(),
-        body: b"tells who called".to_vec(),
-    };
-    let _installed = ledger.apply(&tick(0, vec![Command::Install(install)]), &vouchers());
-    ledger
 }
 
 /// What each of `commands`, of one height, came to on `ledger`.
@@ -102,7 +59,7 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     let mut ledger = installed();
     let other = Principal::from_bytes(b"other").unwrap();
     let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
-    let body = b"tells who called".to_vec();
+    let body = b"asks".to_vec();
     let by_digest = Call::procedure(
         oleaph_storage::Digest::component(&body),
         b"p".to_vec(),

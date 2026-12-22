@@ -18,7 +18,8 @@ use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
 use oleaph_storage::{
-    Command, Deadline, Draft, Finished, KeyValue, Memory, Outcome, Span, Version,
+    Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, OutcallId, Outcalled,
+    Outcome, Request, Span, Version,
 };
 use parking_lot::Mutex;
 
@@ -34,7 +35,7 @@ use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress}
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Receipt, Settled, Terms, Unlisted, errands,
+    Receipt, Settled, Terms, Turn, Unlisted, given, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -497,12 +498,54 @@ impl<H: Host> Replica<H> {
     }
 
     /// The first moment a height would do something the shard's apps asked
-    /// for, whatever commands it holds: fire a timer, or deliver a
-    /// message. `None` when they wait for nothing.
+    /// for, whatever commands it holds: fire a timer, deliver a message,
+    /// or tell that the web gave no answer. `None` when they wait for
+    /// nothing.
     #[must_use]
     pub fn errand(&self) -> Option<Deadline> {
+        self.inner.lock().member.errand()
+    }
+
+    /// The requests to the web the shard's apps await answers to that this
+    /// member is to send, and when: what comes back it gives the shard
+    /// with [`Replica::answer`].
+    #[must_use]
+    pub fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
+        self.inner.lock().member.requests()
+    }
+
+    /// The places the shard's apps may call.
+    #[must_use]
+    pub fn destinations(&self) -> Destinations {
         let inner = self.inner.lock();
-        inner.member.read(|state| errands::next(state.kv()))
+        inner.member.read(|state| state.kv().destinations().clone())
+    }
+
+    /// Gives the shard `outcalled`, what came back to this member for a
+    /// request of an app, and waits until a height holds it. Once one
+    /// member more than may be faulty gave the same, the app is handed it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, no app awaits the answer, or
+    /// as [`Replica::offer`].
+    pub async fn answer(&self, outcalled: &Outcalled) -> Result<()> {
+        let answer = given(outcalled);
+        let signed = self
+            .inner
+            .lock()
+            .member
+            .consent()
+            .countersign(|domain| statement(&answer, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Answer(answer, by)).await?;
+        if settled == Settled::Answered {
+            return Ok(());
+        }
+        Err(Error::Failed(
+            format!("the answer settled as {settled:?}").into(),
+        ))
     }
 
     /// Endorses `division` through the shard's blocks, and waits until

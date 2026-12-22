@@ -379,7 +379,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             () = sending.look(&store) => {
-                waking.look(&replicas.all());
+                let committees = replicas.all();
+                sending.share(&committees);
+                waking.look(&committees);
                 awaited.ran(Chore::Send, &mut out).await?;
                 continue;
             }

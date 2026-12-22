@@ -23,9 +23,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Command, Digest, Install, Measure, Sizes};
 
-use super::Disallowed;
-use crate::checkpoint::ChunkHash;
-use crate::replica::pieces::Piece;
+use super::super::Disallowed;
+use crate::replica::pieces::{Handed, Piece};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
@@ -41,38 +40,22 @@ const LOOSE: usize = 67_108_864;
 const LOOSE_FOR: u64 = 3_600_000_000_000;
 
 /// Bytes a checkpoint hands over once.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Stocked {
     bytes: Arc<[u8]>,
-    /// The hash of its chunk, once a checkpoint handed it over.
-    handed: Option<ChunkHash>,
+    handed: Handed,
 }
-
-/// Alike when they hold the same, whatever a checkpoint handed over.
-impl PartialEq for Stocked {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
-    }
-}
-
-impl Eq for Stocked {}
 
 impl Stocked {
     fn new(bytes: &[u8]) -> Self {
         Self {
             bytes: bytes.into(),
-            handed: None,
+            handed: Handed::default(),
         }
     }
 
-    /// Its chunk, for a checkpoint: from now on the store has it.
     fn cut(&mut self) -> Piece {
-        if let Some(hash) = self.handed {
-            return Piece::Kept(hash);
-        }
-        let piece = Piece::fresh(self.bytes.to_vec());
-        self.handed = Some(piece.hash());
-        piece
+        self.handed.cut(|| self.bytes.to_vec())
     }
 }
 
@@ -85,7 +68,7 @@ struct Loose {
 
 /// The bodies of a shard's apps, and the parts of those to come.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Bodies {
+pub(super) struct Bodies {
     loose: BTreeMap<Digest, Loose>,
     /// Each body in pieces of [`PART`] bytes, the last one shorter.
     kept: BTreeMap<Digest, Vec<Stocked>>,
@@ -93,7 +76,7 @@ pub(crate) struct Bodies {
 
 impl Bodies {
     /// An empty one.
-    pub(crate) const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             loose: BTreeMap::new(),
             kept: BTreeMap::new(),
@@ -101,7 +84,7 @@ impl Bodies {
     }
 
     /// Drops the parts no list named by `now`.
-    pub(crate) fn advance(&mut self, now: Time) {
+    pub(super) fn advance(&mut self, now: Time) {
         self.loose.retain(|_, loose| loose.until > now);
     }
 
@@ -113,7 +96,7 @@ impl Bodies {
     /// # Errors
     ///
     /// Why the part or the body is not taken. Nothing changed then.
-    pub(crate) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
+    pub(super) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
         let Command::Install(install) = command else {
             return Ok(command);
         };
@@ -200,18 +183,18 @@ impl Bodies {
 
     /// Drops the bodies of none of `installed`, the versions of the
     /// shard's apps.
-    pub(crate) fn clear_but(&mut self, installed: &[Digest]) {
+    pub(super) fn clear_but(&mut self, installed: &[Digest]) {
         self.kept.retain(|digest, _| installed.contains(digest));
     }
 
     /// The bodies of a shard split off this one's: the bodies of its apps,
     /// which are the same, and none of the parts, which their senders
     /// send again.
-    pub(crate) fn split_off(&self) -> Self {
+    pub(super) fn split_off(&self) -> Self {
         let mut kept = self.kept.clone();
         // The new shard's checkpoints handed nothing over yet.
         for piece in kept.values_mut().flatten() {
-            piece.handed = None;
+            piece.handed = Handed::default();
         }
         Self {
             loose: BTreeMap::new(),
@@ -226,7 +209,7 @@ impl Bodies {
     /// # Errors
     ///
     /// When there are more than a `u32` counts.
-    pub(crate) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
+    pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.loose.len())?;
         for loose in self.loose.values() {
             out.extend_from_slice(&loose.until.get().to_le_bytes());
@@ -248,7 +231,7 @@ impl Bodies {
     ///
     /// When a chunk is missing, or they are not in the order of their
     /// digests.
-    pub(crate) fn decode<'c>(
+    pub(super) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<Self, DecodeError> {

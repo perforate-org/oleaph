@@ -59,6 +59,33 @@ impl Piece {
     }
 }
 
+/// Whether a checkpoint handed over the chunk of something that does not
+/// change, by its hash.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Handed(Option<ChunkHash>);
+
+impl Handed {
+    /// The chunk, which holds `bytes`, for a checkpoint: from now on the
+    /// store has it.
+    pub(crate) fn cut(&mut self, bytes: impl FnOnce() -> Vec<u8>) -> Piece {
+        if let Some(hash) = self.0 {
+            return Piece::Kept(hash);
+        }
+        let piece = Piece::fresh(bytes());
+        self.0 = Some(piece.hash());
+        piece
+    }
+}
+
+/// Always alike: it only spares work.
+impl PartialEq for Handed {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Handed {}
+
 /// Entries that are only ever added, in the order they came, cut into
 /// chunks as they come: a chunk is full once it holds [`Roll::FULL`]
 /// bytes, and never changes after. A checkpoint hands over the chunks

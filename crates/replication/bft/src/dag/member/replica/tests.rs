@@ -938,6 +938,48 @@ fn the_committee_makes_the_change_its_members_signed() {
     assert!(failed(&mut late).contains("epoch"));
 }
 
+#[test]
+fn members_that_were_answered_alike_hand_the_app_the_answer() {
+    use crate::replica::Turn;
+    use crate::replica::fixture::{controlled, install, shop};
+    use oleaph_storage::{Call, Destinations, Outcalled, Response};
+
+    let cluster = Cluster::shaped((controlled, |config| config));
+    assert!(cluster.replica(1).requests().is_empty(), "nothing asked");
+    let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
+    for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
+        let bytes = command.encode().unwrap().payload().to_vec();
+        let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, bytes));
+        let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
+        assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
+        cluster.carry();
+    }
+    let replica = cluster.replica(1);
+    assert_eq!(replica.destinations(), Destinations::NONE);
+    assert_eq!(replica.errand(), None, "it waits for the web");
+    let turns: Vec<Turn> = (1..=4)
+        .map(|node| cluster.replica(node).requests().first().unwrap().2)
+        .collect();
+    let first = turns.iter().filter(|turn| **turn == Turn::Now).count();
+    assert_eq!(first, 2, "{turns:?}");
+    let id = replica.requests().first().unwrap().0;
+    let answer = Outcalled::new(id, Ok(Response::new(200, Vec::new(), b"42".to_vec())));
+    assert_eq!(cluster.read(1, "app/shop/count"), None);
+    cluster.finish(replica.answer(&answer)).unwrap();
+    assert!(replica.requests().is_empty(), "it answered");
+    assert!(replica.errand().is_some(), "the others may come so long");
+    assert_eq!(cluster.read(2, "app/shop/count"), None, "one alone");
+    cluster.finish(cluster.replica(2).answer(&answer)).unwrap();
+    cluster.carry();
+    for node in 1..=4 {
+        let counted = cluster.read(node, "app/shop/count");
+        assert_eq!(counted.as_deref(), Some(&b"."[..]), "{node}");
+        assert!(cluster.replica(node).requests().is_empty(), "{node}");
+    }
+    let late = cluster.finish(cluster.replica(3).answer(&answer));
+    assert!(late.unwrap_err().to_string().contains("awaits"));
+}
+
 /// The split of the fixture's shard at `at`.
 fn division(at: &[u8]) -> Division {
     Division::new(shard().id(), shard().epoch(), at)

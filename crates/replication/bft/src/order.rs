@@ -62,6 +62,12 @@ pub enum Order {
     /// Commands for the shard, as one client submitted and signed them
     /// together; each applies as a [`Order::Command`] does.
     Batch(SignedBatch),
+    /// What came back to one member of the committee for a request an app
+    /// of the shard made of the web, an
+    /// [`Outcalled`](oleaph_storage::Outcalled) as it encodes, which the
+    /// member signed. The ledger hands the app what enough members say
+    /// alike.
+    Answer(Vec<u8>, Endorsement),
 }
 
 const COMMAND: u8 = 0;
@@ -73,6 +79,7 @@ const ENDORSE: u8 = 5;
 const DIVIDE: u8 = 6;
 const IMPORT: u8 = 7;
 const BATCH: u8 = 10;
+const ANSWER: u8 = 11;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -116,6 +123,13 @@ impl Order {
                 batch.encode(&mut out);
                 out
             }
+            Self::Answer(answer, by) => {
+                let mut out = vec![ANSWER];
+                // Writing to a vector does not fail.
+                let _by = by.encode(&mut out);
+                out.extend_from_slice(answer);
+                out
+            }
         }
     }
 
@@ -154,6 +168,10 @@ impl Order {
                 let endorsement = Endorsement::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Divide(division, endorsement))
+            }
+            ANSWER => {
+                let by = Endorsement::decode(&mut reader)?;
+                Ok(Self::Answer(reader.rest().to_vec(), by))
             }
             BATCH => {
                 let batch = SignedBatch::decode(&mut reader)?;
@@ -876,8 +894,8 @@ mod orders {
             "trailing"
         );
         assert_eq!(
-            Order::decode(&[11, 1]),
-            Err(DecodeError::Tag(11)),
+            Order::decode(&[12, 1]),
+            Err(DecodeError::Tag(12)),
             "unknown"
         );
         assert!(Order::decode(&[]).is_err(), "empty");
@@ -922,6 +940,14 @@ mod orders {
             let ingress = fixture::ingress(1, nonce, bytes);
             let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
             let order = Order::Grounded(signed, grounds);
+            prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+        }
+
+        #[test]
+        fn answers_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+            let certificate = change_to(1, &[1, 2, 3]);
+            let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
+            let order = Order::Answer(bytes, by);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 

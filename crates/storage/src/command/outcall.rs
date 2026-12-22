@@ -381,6 +381,12 @@ impl OutcallId {
         Self { at, index }
     }
 
+    /// The version of the call that asked for it.
+    #[must_use]
+    pub const fn asked_at(self) -> Version {
+        self.at
+    }
+
     /// Appends `at u64 | index u32`.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.at.get().to_le_bytes());
@@ -494,10 +500,13 @@ pub enum Unanswered {
     /// the message, as every answer to its deliveries was lost until long
     /// after its moment: it ran once, or never, and never will now.
     Unknown,
+    /// The members of a BFT shard's committee each sent the request, and
+    /// too few of them were answered alike.
+    Disagreed,
 }
 
 impl Unanswered {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::TimedOut,
         Self::Forbidden,
         Self::TooLarge,
@@ -505,6 +514,7 @@ impl Unanswered {
         Self::Refused,
         Self::Expired,
         Self::Unknown,
+        Self::Disagreed,
     ];
 
     /// Why a message whose delivery was aborted for `abort` is never
@@ -542,6 +552,7 @@ impl Unanswered {
             Self::Refused => 5,
             Self::Expired => 6,
             Self::Unknown => 10,
+            Self::Disagreed => 11,
         }
     }
 
@@ -670,7 +681,11 @@ impl Outcalled {
     /// for an answer, `id | 7 | reply` or `id | 8 | reply` for a reply
     /// of a procedure that ended well or failed, or `id | tag u8` for why
     /// there was none.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When a part is longer than its prefix counts.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.id.encode(out);
         match &self.answer {
             Ok(Returned::Reply(Interpreted::Replied(reply))) => {
@@ -697,7 +712,11 @@ impl Outcalled {
     }
 
     /// Reads what [`Outcalled::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no answer.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = OutcallId::decode(reader)?;
         let answer = match reader.read::<u8>()? {
             ANSWERED => Ok(Returned::Response(Response::decode(reader)?)),

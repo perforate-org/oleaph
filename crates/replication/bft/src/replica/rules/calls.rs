@@ -18,23 +18,28 @@ const HEIGHT_FUEL: u64 = 1_000_000_000;
 
 /// The fuel the calls of a height burned so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Burned(u64);
+pub(super) struct Burned(u64);
 
 impl Burned {
+    /// None.
+    pub(super) const fn new() -> Self {
+        Self(0)
+    }
+
     /// Counts `fuel` more.
-    pub(crate) const fn burn(&mut self, fuel: u64) {
+    pub(super) const fn burn(&mut self, fuel: u64) {
         self.0 = self.0.saturating_add(fuel);
     }
 
     /// Whether what apps asked for burned its share of the height, half:
     /// the rest is for the calls clients make.
-    pub(crate) const fn is_half(self) -> bool {
+    pub(super) const fn is_half(self) -> bool {
         self.0 >= HEIGHT_FUEL >> 1
     }
 
     /// Whether `command` has to wait for another height: it is a call, and
     /// those before it burned all this one may.
-    pub(crate) const fn holds_back(self, command: &Command) -> bool {
+    pub(super) const fn holds_back(self, command: &Command) -> bool {
         matches!(command, Command::Call(_)) && self.0 >= HEIGHT_FUEL
     }
 }

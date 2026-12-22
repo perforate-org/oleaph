@@ -136,13 +136,13 @@ fn methods_and_reasons_have_tags_of_their_own() {
     let tags: Vec<u8> = Unanswered::ALL.into_iter().map(Unanswered::tag).collect();
     assert_eq!(
         tags,
-        [1, 2, 3, 4, 5, 6, 10],
+        [1, 2, 3, 4, 5, 6, 10, 11],
         "0 is an answer, 7 to 9 what came back"
     );
     for unanswered in Unanswered::ALL {
         assert_eq!(Unanswered::of(unanswered.tag()), Ok(unanswered));
     }
-    for tag in [0, 7, 8, 9, 11] {
+    for tag in [0, 7, 8, 9, 12] {
         assert_eq!(Unanswered::of(tag), Err(DecodeError::Invalid));
     }
 }

@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::Memory;
 use oleaph_storage::Sure as _;
+use oleaph_storage::{Deadline, Memory, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::sync::{Asked, Namer, Transfer};
@@ -47,7 +47,7 @@ use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Unlisted, start,
+    Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Turn, Unlisted, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -331,6 +331,17 @@ impl Member {
     /// What `read` makes of the state its ledger holds, its keys and its graph.
     pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R) -> R {
         read(self.ledger.reading())
+    }
+
+    /// The first moment a height would do something the shard's apps
+    /// asked for at.
+    pub(super) fn errand(&self) -> Option<Deadline> {
+        self.ledger.errand(self.vouchers.committee())
+    }
+
+    /// The requests to the web it is to send for the shard's apps.
+    pub(super) fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
+        self.ledger.requests(self.node(), self.vouchers.committee())
     }
 
     /// Whether it checked the block `id` already ([`Core::knows`]).

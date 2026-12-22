@@ -14,9 +14,12 @@ pub use self::grounds::{Grounds, Ungrounded};
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
-pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
-pub(crate) use self::rules::errands;
+pub use self::ledger::{Admit, Ledger, Settled, Writers};
+pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
+pub use self::rules::apps::Turn;
+pub(crate) use self::rules::apps::{given, statement};
+#[cfg(test)]
+pub(crate) use self::rules::fixture;
 pub use self::rules::{Disallowed, Rules};
 pub(crate) use self::states::Snapshot;
 pub(crate) use self::states::{Depot, annals, start};

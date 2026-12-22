@@ -16,9 +16,10 @@ use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
 
 use super::terms::Terms;
 
-pub(crate) mod bodies;
-pub(crate) mod calls;
-pub(crate) mod errands;
+pub(crate) mod apps;
+mod calls;
+#[cfg(test)]
+pub(crate) mod fixture;
 
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a

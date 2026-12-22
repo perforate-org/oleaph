@@ -13,7 +13,8 @@ export type Unanswered =
   | "failed"
   | "refused"
   | "expired"
-  | "unknown";
+  | "unknown"
+  | "disagreed";
 
 const UNANSWERED: Record<number, Unanswered> = {
   1: "timed-out",
@@ -23,6 +24,7 @@ const UNANSWERED: Record<number, Unanswered> = {
   5: "refused",
   6: "expired",
   10: "unknown",
+  11: "disagreed",
 };
 
 const REPLIED = 7;
