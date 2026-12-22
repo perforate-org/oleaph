@@ -78,6 +78,9 @@ use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
+use crate::NodeError;
+use crate::charter::anchors::Anchors;
+
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -422,7 +425,7 @@ pub struct Flushes {
 impl Flushes {
     /// Runs the rounds that are due, unless the last batch goes on: of
     /// the flushes whose span starts in a shard this node leads.
-    pub async fn next(&mut self, store: &Store, quic: &Quic) {
+    pub async fn next(&mut self, store: &Store, quic: &Quic, anchors: &Anchors) {
         if self
             .batch
             .as_ref()
@@ -452,7 +455,7 @@ impl Flushes {
         }
         self.ran = ran;
         let Some(client) = (!due.is_empty())
-            .then(|| crate::transacting(store, quic).ok())
+            .then(|| crate::transacting(store, quic, anchors).ok())
             .flatten()
         else {
             return;
@@ -577,7 +580,7 @@ impl Region {
         self,
         meta: &Meta<'_, Replica, Quic>,
         caller: &SigningKey,
-        (store, quic): (&Store, &Quic),
+        (store, quic, anchors): (&Store, &Quic, &Anchors),
     ) -> String {
         match self {
             Self::Operator(to) => operate(meta, caller, to).await,
@@ -594,7 +597,7 @@ impl Region {
                 let Some(into) = into else {
                     return format!("ok: {shown}, recorded");
                 };
-                let stage = match crate::transacting(store, quic) {
+                let stage = match crate::transacting(store, quic, anchors) {
                     Ok(client) => {
                         let client = client.signing(Signer::key(caller.clone()));
                         carry(&client, (&namespace, &into), span).await
@@ -606,7 +609,7 @@ impl Region {
                     .await;
                 said(&shown, &stage, advanced)
             }
-            Self::Flush(serial) => flush_now(meta, (store, quic), serial).await,
+            Self::Flush(serial) => flush_now(meta, (store, quic, anchors), serial).await,
             Self::Stop(serial) => stop(meta, serial).await,
             Self::Moves => match meta.moves().await {
                 Ok(moves) => moves.to_string(),
@@ -728,7 +731,7 @@ async fn order(
 /// knows of, reached through `quic`, and records it through `meta`.
 async fn flush_now(
     meta: &Meta<'_, Replica, Quic>,
-    (store, quic): (&Store, &Quic),
+    (store, quic, anchors): (&Store, &Quic, &Anchors),
     serial: u64,
 ) -> String {
     let flushes = match meta.moves().await {
@@ -741,7 +744,7 @@ async fn flush_now(
     else {
         return format!("error: no flush {serial} goes on");
     };
-    let client = match crate::transacting(store, quic) {
+    let client = match crate::transacting(store, quic, anchors) {
         Ok(client) => client,
         Err(error) => return format!("error: {error}"),
     };
@@ -815,6 +818,9 @@ async fn carry(
     let (Some(source), Some(target)) = (client.namespace(from), client.namespace(into)) else {
         return Carrying::Stopped(format!("{from} or {into} is not known"));
     };
+    if client.unanchored(into) {
+        return Carrying::Stopped(NodeError::Unanchored(into.clone()).to_string());
+    }
     match client
         .carry(&Carriage::new(source, target, span, Landing::Fresh))
         .await

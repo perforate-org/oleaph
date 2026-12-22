@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
-//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
-//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
+//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -24,10 +24,14 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! With `--registry`, a client also finds a namespace that no `--peer`
-//! maps by its name, in the global registry the charter names, believing
-//! only the charter: a BFT namespace at its shard's committee, a CFT one
-//! at its operator's region meta. Then it needs no `--peer`.
+//! `--charter` names the [charter](crate::charter) of a BFT namespace, or
+//! of the global registry. A client believes a BFT namespace's committee
+//! only as its charter names it and as each committee since handed on, or
+//! as the registry's committee proves it: what a `--peer` says of one is
+//! only that it exists. With the registry's charter, a client also finds
+//! namespaces by their names there: a BFT namespace at its shard's
+//! committee, a CFT one at its operator's region meta. With a charter it
+//! needs no `--peer`. See [`crate::charter::anchors::Anchors`].
 //!
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
@@ -45,7 +49,9 @@
 //! operator in the global registry (see [`crate::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
-//! [charter](crate::charter) names.
+//! [charter](crate::charter) names. A node that serves clients from
+//! inside starts from the same charters; `--charter` gives it those of
+//! BFT namespaces it keeps no replica of.
 //!
 //! `--metrics` serves the node's metrics over HTTP, at `/metrics`.
 //!
@@ -146,7 +152,7 @@ pub enum Invocation {
 pub struct Joining {
     dir: PathBuf,
     peers: Vec<(NodeId, Peer)>,
-    registry: Option<PathBuf>,
+    charters: Vec<PathBuf>,
     namespace: NamespaceName,
 }
 
@@ -163,11 +169,11 @@ impl Joining {
         &self.peers
     }
 
-    /// The charter of the global registry it finds namespaces in by
-    /// name, if any.
+    /// The charters it starts from: of BFT namespaces, or of the global
+    /// registry it finds namespaces in by name.
     #[must_use]
-    pub const fn registry(&self) -> Option<&PathBuf> {
-        self.registry.as_ref()
+    pub fn charters(&self) -> &[PathBuf] {
+        &self.charters
     }
 
     /// The namespace it works in, unless told another.
@@ -183,7 +189,7 @@ impl Joining {
 struct Joins {
     dir: Option<PathBuf>,
     peers: Vec<(NodeId, Peer)>,
-    registry: Option<PathBuf>,
+    charters: Vec<PathBuf>,
     namespace: Option<NamespaceName>,
 }
 
@@ -209,22 +215,22 @@ impl Joins {
             "--namespace" => {
                 self.namespace = Some(namespace("--namespace", &value("--namespace")?)?);
             }
-            "--registry" => self.registry = Some(PathBuf::from(value("--registry")?)),
+            "--charter" => self.charters.push(PathBuf::from(value("--charter")?)),
             _ => return Ok(Taken::Other),
         }
         Ok(Taken::Taken)
     }
 
     /// The joining the options describe: a directory, and a peer or a
-    /// registry.
+    /// charter.
     fn joining(self) -> Result<Joining, UsageError> {
-        if self.peers.is_empty() && self.registry.is_none() {
+        if self.peers.is_empty() && self.charters.is_empty() {
             return Err(UsageError::Missing("--peer"));
         }
         Ok(Joining {
             dir: self.dir.ok_or(UsageError::Missing("--dir"))?,
             peers: self.peers,
-            registry: self.registry,
+            charters: self.charters,
             namespace: self.namespace.unwrap_or_else(NamespaceName::default_name),
         })
     }
@@ -304,6 +310,7 @@ pub struct Settings {
     peers: Vec<(NodeId, Peer)>,
     clients: Vec<VerifyingKey>,
     charters: Vec<PathBuf>,
+    trusted: Vec<PathBuf>,
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
@@ -438,6 +445,13 @@ impl Settings {
     #[must_use]
     pub fn clients(&self) -> &[VerifyingKey] {
         &self.clients
+    }
+
+    /// The charters of the BFT namespaces, or of the global registry, its
+    /// clients start from besides those it holds a replica of.
+    #[must_use]
+    pub fn trusted(&self) -> &[PathBuf] {
+        &self.trusted
     }
 
     /// The charters of the BFT shards it holds a replica of.
@@ -596,6 +610,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut clients = Vec::new();
     let mut charters = Vec::new();
+    let mut trusted = Vec::new();
     let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
     let mut heat = Heat::DEFAULT;
     let mut metrics = None;
@@ -618,6 +633,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
             "--client" => clients.push(read("--client", &value("--client")?, key)?),
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
+            "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
             "--split-above" => {
                 memory = read("--split-above", &value("--split-above")?, bytes)?;
             }
@@ -662,14 +678,6 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
     };
     let (http_callers, http_apps) = beside_http(http, http_callers, http_apps)?;
-    let judge = match (judge, judge_server) {
-        (Some(model), server) => Some(Launch::new(
-            server.unwrap_or_else(|| PathBuf::from(JUDGE_SERVER)),
-            model,
-        )),
-        (None, None) => None,
-        (None, Some(_)) => return Err(UsageError::Without("--judge-server", "--judge")),
-    };
     Ok(Settings {
         id: id.ok_or(UsageError::Missing("--id"))?,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
@@ -677,6 +685,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         clients,
         charters,
+        trusted,
         ceilings: Ceilings::new(memory, pages).heated(heat),
         metrics,
         redis,
@@ -685,10 +694,23 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         http_apps,
         s3: S3::of(s3, s3_keys)?,
         embedder,
-        judge,
+        judge: judged(judge, judge_server)?,
         waiting,
         start,
     })
+}
+
+/// How the node launches the judge of `model` with `server`, the default
+/// one unless given, which means nothing without a model.
+fn judged(model: Option<ModelFile>, server: Option<PathBuf>) -> Result<Option<Launch>, UsageError> {
+    match (model, server) {
+        (Some(model), server) => Ok(Some(Launch::new(
+            server.unwrap_or_else(|| PathBuf::from(JUDGE_SERVER)),
+            model,
+        ))),
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(UsageError::Without("--judge-server", "--judge")),
+    }
 }
 
 /// What `--http-callers` (`callers`) and `--http-apps` (`apps`) ask,
@@ -1279,7 +1301,7 @@ mod tests {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
         );
         let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
             panic!("parses");
@@ -1300,6 +1322,7 @@ mod tests {
             [PathBuf::from("s40"), PathBuf::from("s41")],
             "charters"
         );
+        assert_eq!(settings.trusted(), [PathBuf::from("s50")], "trusted");
         assert_eq!(
             settings.ceilings(),
             Ceilings::new(ceiling(4096), ceiling(8192)).heated(Heat::new(
@@ -1355,17 +1378,15 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_finds_in_a_registry_needs_no_peer() {
-        let Ok(Invocation::Client(found)) = parse(args("client --dir c --registry r get a")) else {
+    fn a_client_with_a_charter_needs_no_peer() {
+        let line = "client --dir c --charter r --charter s get a";
+        let Ok(Invocation::Client(found)) = parse(args(line)) else {
             panic!("parses");
         };
         assert_eq!(
-            (
-                found.joining().peers().len(),
-                found.joining().registry().and_then(|r| r.to_str())
-            ),
-            (0, Some("r")),
-            "a registry and no peer"
+            (found.joining().peers().len(), found.joining().charters()),
+            (0, [PathBuf::from("r"), PathBuf::from("s")].as_slice()),
+            "charters and no peer"
         );
     }
 
@@ -1456,8 +1477,8 @@ mod tests {
                 UsageError::Missing("in"),
             ),
             (
-                "client --dir c get a --registry".to_owned(),
-                UsageError::Missing("--registry"),
+                "client --dir c get a --charter".to_owned(),
+                UsageError::Missing("--charter"),
             ),
             (
                 format!("client --dir c {peer} get a in Ledger"),
@@ -1474,18 +1495,18 @@ mod tests {
     #[test]
     fn an_mcp_line_parses() {
         let Ok(Invocation::Mcp(joining)) =
-            parse(args("mcp --dir c --registry r --namespace memory"))
+            parse(args("mcp --dir c --charter r --namespace memory"))
         else {
             panic!("parses");
         };
         assert_eq!(joining.namespace().as_str(), "memory", "namespace");
         assert_eq!(
-            parse(args("mcp --dir c --registry r --listen x")),
+            parse(args("mcp --dir c --charter r --listen x")),
             Err(UsageError::Option("--listen".to_owned())),
             "nothing but how to join"
         );
         assert_eq!(
-            parse(args("mcp --registry r")),
+            parse(args("mcp --charter r")),
             Err(UsageError::Missing("--dir"))
         );
     }
@@ -1506,7 +1527,7 @@ mod tests {
             "127.0.0.1:6380".parse().unwrap(),
             "listen"
         );
-        let Ok(Invocation::Redis(plain)) = parse(args("redis --dir c --registry r")) else {
+        let Ok(Invocation::Redis(plain)) = parse(args("redis --dir c --charter r")) else {
             panic!("parses");
         };
         assert_eq!(plain.listen(), Gateway::DEFAULT_LISTEN, "the default port");
@@ -1517,20 +1538,20 @@ mod tests {
         );
         for (bad, error) in [
             ("redis --dir c", UsageError::Missing("--peer")),
-            ("redis --registry r", UsageError::Missing("--dir")),
+            ("redis --charter r", UsageError::Missing("--dir")),
             (
-                "redis --dir c --registry r --listen",
+                "redis --dir c --charter r --listen",
                 UsageError::Missing("--listen"),
             ),
             (
-                "redis --dir c --registry r --listen x",
+                "redis --dir c --charter r --listen x",
                 UsageError::Value {
                     option: "--listen",
                     value: "x".to_owned(),
                 },
             ),
             (
-                "redis --dir c --registry r get",
+                "redis --dir c --charter r get",
                 UsageError::Option("get".to_owned()),
             ),
         ] {

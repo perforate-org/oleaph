@@ -11,7 +11,9 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::{Across, Client, Coordinator, Direct, Shards as _, Signer, Transacted};
+use oleaph_client::{
+    Across, Client, Coordinator, Direct, Reach, Shards as _, Signer, Transacted, Unresolved,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
@@ -29,7 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Numbered, Op, Session};
-use crate::charter::Charter;
+use crate::charter::anchors::Anchors;
 use crate::secret;
 
 /// Runs `session` as one transaction and says what it read and how it
@@ -42,10 +44,10 @@ use crate::secret;
 pub async fn session(session: &Session) -> Result<String, NodeError> {
     let joining = session.joining();
     let (_endpoint, client) = join(joining).await?;
-    let mut txn = Coordinator::new(&client).begin(id(&client, joining, joining.namespace()).await?);
+    let mut txn = Coordinator::new(&client).begin(id(&client, joining.namespace()).await?);
     let mut steps = Vec::new();
     for (namespace, op) in session.ops() {
-        steps.push((id(&client, joining, namespace).await?, op));
+        steps.push((id(&client, namespace).await?, op));
     }
     // Leave the registry gives to mix the namespaces the steps name.
     let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
@@ -84,16 +86,14 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
     // caller key, so that no node can change them or write as this
     // client.
     let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-    let mut client =
-        Client::new(endpoint.transport(), Wall::default(), entry, origin()?).signing(caller);
-    if let Some(registry) = joining.registry() {
-        client = Charter::read(registry)?.finding(client);
-    }
-    // A client that finds namespaces in the registry needs no node to map
-    // the shards.
-    if !client.learn().await && joining.registry().is_none() {
+    let anchors = Anchors::read(joining.dir(), joining.charters())?;
+    let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
+    let client = anchors.give(client.signing(caller));
+    // A client that starts from a charter needs no node to map the shards.
+    if !client.learn().await && anchors.is_empty() {
         return Err(NodeError::Unreached);
     }
+    anchors.follow(&client).await?;
     Ok((endpoint, client))
 }
 
@@ -106,7 +106,7 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
 /// or standard input or output fails.
 pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
     let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining, joining.namespace()).await?;
+    let namespace = id(&client, joining.namespace()).await?;
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
     oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
@@ -124,7 +124,7 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     crate::speak_lua();
     let joining = gateway.joining();
     let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining, joining.namespace()).await?;
+    let namespace = id(&client, joining.namespace()).await?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
@@ -444,11 +444,16 @@ async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)
 /// none, as one made since it last looked.
 async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
     let name: NamespaceName = name.parse().ok()?;
-    if let Some(id) = client.namespace(&name) {
+    let believed = || {
+        client
+            .namespace(&name)
+            .filter(|_| !client.unanchored(&name))
+    };
+    if let Some(id) = believed() {
         return Some(id);
     }
     let _learned = client.learn().await;
-    client.namespace(&name)
+    client.resolve(&name).await.ok()
 }
 
 impl oleaph_http::Apps for Apps {
@@ -661,48 +666,52 @@ async fn inside(
 ///
 /// # Errors
 ///
-/// When one is still unknown after [`FINDS`] looks.
+/// When one is still unknown after [`FINDS`] looks, or `client` has no
+/// charter of a BFT one.
 async fn found(
     client: &Client<Near, Wall>,
     names: &[&NamespaceName],
 ) -> Result<Vec<NamespaceId>, NodeError> {
-    let mut unknown = names.first().copied();
+    let mut missed = NodeError::Unreached;
     for _ in 0..FINDS {
         if client.learn().await {
-            let ids: Result<Vec<_>, _> = names
-                .iter()
-                .map(|name| client.namespace(name).ok_or(*name))
-                .collect();
-            match ids {
+            match ids(client, names).await {
                 Ok(ids) => return Ok(ids),
-                Err(name) => unknown = Some(name),
+                Err(error) => missed = error,
             }
         }
         tokio::time::sleep(FIND_PAUSE).await;
     }
-    let name = unknown.cloned().unwrap_or_else(NamespaceName::default_name);
-    Err(NodeError::NoNamespace(name))
+    Err(missed)
 }
 
-/// The namespace named `name`, as `client` learned the namespaces, or
-/// else as it finds it in the registry `joining` names.
+/// The namespaces named `names`, in their order, as [`id`] finds each.
+async fn ids(
+    client: &Client<Near, Wall>,
+    names: &[&NamespaceName],
+) -> Result<Vec<NamespaceId>, NodeError> {
+    let mut ids = Vec::new();
+    for name in names {
+        ids.push(id(client, name).await?);
+    }
+    Ok(ids)
+}
+
+/// The namespace named `name`, as [`Client::resolve`] finds it.
 ///
 /// # Errors
 ///
-/// When the cluster has no namespace of that name.
+/// When the cluster has no namespace of that name, or `client` has no
+/// charter of a BFT one.
 pub async fn id(
-    client: &Client<Quic, Wall>,
-    joining: &Joining,
+    client: &Client<impl Reach, Wall>,
     name: &NamespaceName,
 ) -> Result<NamespaceId, NodeError> {
-    if let Some(id) = client.namespace(name) {
-        return Ok(id);
-    }
-    let found = match joining.registry() {
-        Some(_) => client.learn_named(name).await,
-        None => None,
-    };
-    found.ok_or_else(|| NodeError::NoNamespace(name.clone()))
+    client.resolve(name).await.map_err(|error| match error {
+        Unresolved::Unanchored => NodeError::Unanchored(name.clone()),
+        Unresolved::Unanswered => NodeError::Unreached,
+        Unresolved::Unnamed | _ => NodeError::NoNamespace(name.clone()),
+    })
 }
 
 /// Applies `steps`, each an operation on a key of a namespace, to `txn`,

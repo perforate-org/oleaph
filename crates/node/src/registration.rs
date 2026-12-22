@@ -40,7 +40,7 @@
 //!   what it runs on. A committee seats only recorded nodes, under the
 //!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
-//!   as its [charter](crate::charter) or a [proposal](crate::proposal)
+//!   as its [charter](crate::charter) or a [proposal](crate::charter::proposal)
 //!   names them. Without an `epoch` line, or with `epoch 0`, it charters
 //!   the shard in the registry: a quorum of the shard's first committee
 //!   endorses it in the shard's domain, and a quorum of the registry's

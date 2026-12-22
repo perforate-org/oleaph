@@ -59,7 +59,7 @@
 //! across shards only on proof of how the transaction stands elsewhere,
 //! from shards whose committees its terms name as peers. Its committee
 //! amends the terms as other shards are chartered and namespaces are let
-//! mix; see [`crate::amendment`].
+//! mix; see [`crate::charter::amendment`].
 //!
 //! A charter names the shard's first committee, and stays the same
 //! however the committee changes: the committee decides each change, with
@@ -77,12 +77,11 @@ use oleaph_bft::dag::{Cadence, Config, Member};
 use oleaph_bft::{
     Change, Committee, Domain, Epoch, Ledger, Pace, Setting, Terms, Unfit, Vouchers, Writers,
 };
-use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{
     Callers, KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
 };
-use oleaph_meta::global::{Listings, Registry};
+use oleaph_meta::global::{Listings, Registry, Standing};
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Birth, Births, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -91,6 +90,10 @@ use oleaph_storage::KvState;
 
 use crate::NodeError;
 use crate::args::{addr, key, node_id};
+
+pub mod amendment;
+pub mod anchors;
+pub mod proposal;
 
 /// This node's replicas of BFT shards, by shard.
 pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
@@ -136,7 +139,7 @@ pub enum CharterError {
 }
 
 /// What is wrong with one line of a charter, a
-/// [proposal](crate::proposal) or an [amendment](crate::amendment).
+/// [proposal] or an [amendment].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Problem {
@@ -211,9 +214,9 @@ pub enum Keeps {
 pub enum Form {
     /// A [`Charter`].
     Charter,
-    /// A [proposal](crate::proposal::Proposal).
+    /// A [proposal](crate::charter::proposal::Proposal).
     Proposal,
-    /// An [amendment](crate::amendment::AmendmentFile).
+    /// An [amendment](crate::charter::amendment::AmendmentFile).
     Amendment,
     /// A [registration](crate::registration::Registration).
     Registration,
@@ -465,11 +468,19 @@ impl Charter {
         self.shard
     }
 
-    /// `client`, finding namespaces in the shard, the global meta shard,
-    /// from the first committee and where its members listen.
+    /// Where the shard stands at first: with the committee the charter
+    /// names, and where its members listen.
     #[must_use]
-    pub fn finding<R: Reach, T: Time>(&self, client: Client<R, T>) -> Client<R, T> {
-        client.finding(self.shard, &self.first)
+    pub fn standing(&self) -> Standing {
+        let vouchers = Vouchers::first(self.shard, &self.first);
+        Standing::new(self.first.epoch(), vouchers, self.first.peers().clone())
+    }
+
+    /// The namespace the shard holds all of, and its name, if the charter
+    /// names one.
+    #[must_use]
+    pub const fn namespace(&self) -> Option<&(NamespaceId, NamespaceName)> {
+        self.namespace.as_ref()
     }
 
     /// What the shard keeps.

@@ -5,7 +5,7 @@
 //! request = 1 map | 2 shard u64 call
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
-//!         | 6 status id[32] u64(expiry) | 7 certified call | 8 vouchers
+//!         | 6 status id[32] u64(expiry) | 7 certified call
 //!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
 //!         | 14 parcel version span | 15 digests span
@@ -16,7 +16,7 @@
 //!         | 8 misrouted shard | 9 refused abort | 10 no-replica
 //!         | 11 failed bytes(utf-8) | 12 status status
 //!         | 13 certified bytes(certified) | 14 uncertified
-//!         | 15 vouchers bytes(vouchers) | 16 listed bytes | 17 successions bytes
+//!         | 16 listed bytes | 17 successions bytes
 //!         | 18 divided bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
@@ -27,9 +27,8 @@
 //! An `order` is an ingress its sender signed, as a Byzantine fault
 //! tolerant shard's ledger reads it, and `id` and `expiry` name one. A
 //! `certified` call is a begin, get, scan, status or txn. A `proof` is a
-//! `certified` reply's bytes. The `certified` and
-//! `vouchers` a reply carries are as `oleaph_bft`'s `Certified` and
-//! `Vouchers` encode them.
+//! `certified` reply's bytes. The `certified` a
+//! reply carries is as `oleaph_bft`'s `Certified` encodes it.
 //!
 //! `registry`, `peer`, `shard`, `span`, `command`, `outcome`, `abort` and
 //! `parcel` are as [`Registry::encode`], [`Peer::encode`],
@@ -90,7 +89,6 @@ const PROPOSE: u8 = 4;
 const SUBMIT: u8 = 5;
 const STATUS: u8 = 6;
 const CERTIFY: u8 = 7;
-const VOUCHERS: u8 = 8;
 const TXN: u8 = 9;
 const GROUNDED: u8 = 10;
 const LIST: u8 = 11;
@@ -127,7 +125,6 @@ const FAILED: u8 = 11;
 const STATUSED: u8 = 12;
 const CERTIFIED: u8 = 13;
 const UNCERTIFIED: u8 = 14;
-const VOUCHED: u8 = 15;
 const LISTED: u8 = 16;
 const SUCCEEDED: u8 = 17;
 const DIVIDED: u8 = 18;
@@ -297,8 +294,6 @@ pub enum Call {
     /// A read or a status, as one member of a Byzantine fault tolerant
     /// shard answers it with a proof that its committee vouches for.
     Certified(Box<Self>),
-    /// Who vouches for a Byzantine fault tolerant shard's state now.
-    Vouchers,
     /// Where a transaction across shards stands, which only a Byzantine
     /// fault tolerant shard's member answers, with a proof: a
     /// [`Reply::Certified`] of it.
@@ -497,8 +492,6 @@ pub enum Reply {
     /// The member cannot prove its state yet: not enough members attested
     /// it.
     Uncertified,
-    /// The answer to [`Call::Vouchers`].
-    Vouchers(Vec<u8>),
     /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
     Listed(Vec<u8>),
     /// The answer to [`Call::Successions`]: their count, `u32`, then each
@@ -602,7 +595,6 @@ impl Call {
             | Self::Status { .. }
             | Self::Watch { .. }
             | Self::Certified(_)
-            | Self::Vouchers
             | Self::Txn(_)
             | Self::Grounded(..)
             | Self::Listed(_)
@@ -672,7 +664,6 @@ impl Call {
                 out.push(CERTIFY);
                 call.encode(out)?;
             }
-            Self::Vouchers => out.push(VOUCHERS),
             Self::Txn(id) => {
                 out.push(TXN);
                 out.extend_from_slice(&id.get().to_le_bytes());
@@ -741,7 +732,6 @@ impl Call {
             | Self::Submit(_)
             | Self::Watch { .. }
             | Self::Certified(_)
-            | Self::Vouchers
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
@@ -799,7 +789,6 @@ impl Call {
                     Err(DecodeError::Invalid)
                 }
             }
-            VOUCHERS => Ok(Self::Vouchers),
             TXN => Ok(Self::Txn(TxnId::new(reader.read()?))),
             GROUNDED => {
                 let command = Command::decode(reader.bytes()?)?;
@@ -896,7 +885,6 @@ impl Reply {
             | Self::Chunk(_)
             | Self::Certified(_)
             | Self::Uncertified
-            | Self::Vouchers(_)
             | Self::Listed(_)
             | Self::Successions(_)
             | Self::Divided(_)
@@ -985,7 +973,6 @@ impl Reply {
             }
             Self::Certified(certified) => put_tagged(&mut out, CERTIFIED, certified)?,
             Self::Uncertified => out.push(UNCERTIFIED),
-            Self::Vouchers(vouchers) => put_tagged(&mut out, VOUCHED, vouchers)?,
             Self::Listed(listed) => put_tagged(&mut out, LISTED, listed)?,
             Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
             Self::Divided(divided) => put_tagged(&mut out, DIVIDED, divided)?,
@@ -1071,7 +1058,6 @@ impl Reply {
             CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
-            VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
             SUCCEEDED => Self::Successions(reader.bytes()?.to_vec()),
             DIVIDED => Self::Divided(reader.bytes()?.to_vec()),
@@ -1507,7 +1493,6 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
         Call::Certified(_)
-        | Call::Vouchers
         | Call::Txn(_)
         | Call::Listed(_)
         | Call::Successions(_)

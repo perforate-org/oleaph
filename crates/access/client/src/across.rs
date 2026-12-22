@@ -740,7 +740,6 @@ mod tests {
                 | Call::Certified(_)
                 | Call::Successions(_)
                 | Call::Divided
-                | Call::Vouchers
                 | Call::Listed(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
@@ -1062,7 +1061,6 @@ mod tests {
                 | Call::Certified(_)
                 | Call::Successions(_)
                 | Call::Divided
-                | Call::Vouchers
                 | Call::Listed(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
