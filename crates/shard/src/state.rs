@@ -1246,6 +1246,31 @@ mod tests {
     }
 
     #[test]
+    fn states_that_differ_in_one_part_are_not_the_same() {
+        let state = ShardState::default();
+        let mut graph = state.clone();
+        let _low = vertex(&mut graph, 1, 1);
+        let mut keys = state.clone();
+        let _applied = keys.apply(Version::new(1), put("apple")).sure();
+        // The graph's change moved its keys to a version too.
+        let moved = ShardState {
+            graph: oleaph_graph::Partitions::default(),
+            ..graph.clone()
+        };
+        assert_ne!(graph, moved, "another graph");
+        assert_ne!(keys, state, "other keys");
+        let mut shard = state.clone();
+        shard.shard = Shard::whole(NamespaceId::new(7), ShardId::new(3));
+        assert_ne!(shard, state, "another shard");
+        // What it remembers of its graph is no part of it.
+        let forgot = ShardState {
+            past: oleaph_graph::Past::since(1),
+            ..graph.clone()
+        };
+        assert_eq!(forgot, graph);
+    }
+
+    #[test]
     fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
         let mut state = ShardState::default();
         let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
