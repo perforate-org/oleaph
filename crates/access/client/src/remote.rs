@@ -6,7 +6,7 @@
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call
-//!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
+//!         | 9 txn u128(id) u8(1 prepared, 2 decided) | 10 grounded bytes(command) count u32 bytes(proof)*
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 neighbors as-of (as `remote/as_of.rs` writes them)
@@ -52,7 +52,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
-    Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Unsettled, Version, WriteBatch,
+    Outcome, Parcel, ParcelDigest, Script, Span, Stage, TxnId, Unreadable, Unsettled, Version,
+    WriteBatch,
 };
 
 mod as_of;
@@ -307,8 +308,9 @@ pub enum Call {
     Certified(Box<Self>),
     /// Where a transaction across shards stands, which only a Byzantine
     /// fault tolerant shard's member answers, with a proof: a
-    /// [`Reply::Certified`] of it.
-    Txn(TxnId),
+    /// [`Reply::Certified`] of it. The member waits until its committee
+    /// vouches for a state that shows the transaction this far.
+    Txn(TxnId, Progress),
     /// [`Call::Propose`], with the proofs from other shards that a
     /// Byzantine fault tolerant shard needs to decide a transaction
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
@@ -585,6 +587,43 @@ impl Request {
     }
 }
 
+/// How far a transaction across shards is to have come on a shard: see
+/// [`Call::Txn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Progress {
+    /// Its part is prepared there, or decided already.
+    Prepared,
+    /// It is decided there.
+    Decided,
+}
+
+impl Progress {
+    /// Whether a transaction at `stage` came this far.
+    #[must_use]
+    pub const fn is_reached_at(self, stage: Stage) -> bool {
+        match self {
+            Self::Prepared => true,
+            Self::Decided => matches!(stage, Stage::Decided { .. }),
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Prepared => 1,
+            Self::Decided => 2,
+        }
+    }
+
+    const fn of(tag: u8) -> Result<Self, DecodeError> {
+        match tag {
+            1 => Ok(Self::Prepared),
+            2 => Ok(Self::Decided),
+            _ => Err(DecodeError::Invalid),
+        }
+    }
+}
+
 impl Call {
     /// The keys it reads, from the first to the last, if it reads keys of
     /// the shard as its leader: where it falls among them. A span with no
@@ -614,7 +653,7 @@ impl Call {
             | Self::Status { .. }
             | Self::Watch { .. }
             | Self::Certified(_)
-            | Self::Txn(_)
+            | Self::Txn(..)
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
@@ -684,9 +723,10 @@ impl Call {
                 out.push(CERTIFY);
                 call.encode(out)?;
             }
-            Self::Txn(id) => {
+            Self::Txn(id, progress) => {
                 out.push(TXN);
                 out.extend_from_slice(&id.get().to_le_bytes());
+                out.push(progress.tag());
             }
             Self::Grounded(command, proofs) => {
                 out.push(GROUNDED);
@@ -740,7 +780,7 @@ impl Call {
             | Self::Get { .. }
             | Self::Scan { .. }
             | Self::Status { .. }
-            | Self::Txn(_) => true,
+            | Self::Txn(..) => true,
             // One proof shows one key's newest value, not several.
             Self::Latest(keys) => keys.len() == 1,
             Self::LatestRange(_)
@@ -811,7 +851,7 @@ impl Call {
                     Err(DecodeError::Invalid)
                 }
             }
-            TXN => Ok(Self::Txn(TxnId::new(reader.read()?))),
+            TXN => read_txn(reader),
             GROUNDED => {
                 let command = Command::decode(reader.bytes()?)?;
                 let count = reader.read::<u32>()?;
@@ -1118,6 +1158,12 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
 
 /// The call tagged `tag` that names the ingress `ingress`, which
 /// expires at `expiry`.
+/// A [`Call::Txn`], after its tag.
+fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let id = TxnId::new(reader.read()?);
+    Ok(Call::Txn(id, Progress::of(reader.read()?)?))
+}
+
 /// A [`Call::Watch`], after its tag.
 fn read_watch(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let count = reader.read::<u32>()?;
@@ -1523,7 +1569,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
         Call::Certified(_)
-        | Call::Txn(_)
+        | Call::Txn(..)
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided => {

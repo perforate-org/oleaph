@@ -305,7 +305,7 @@ mod tests {
                 | Call::Status { .. }
                 | Call::Watch { .. }
                 | Call::Certified(_)
-                | Call::Txn(_)
+                | Call::Txn(..)
                 | Call::Grounded(..)
                 | Call::Listed(_)
                 | Call::Parcel { .. }

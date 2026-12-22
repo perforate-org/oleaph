@@ -21,7 +21,9 @@ use std::sync::Mutex;
 use super::AsOf;
 #[cfg(feature = "bft")]
 use super::STATUSED;
-use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
+use super::{
+    Ask, Call, Indexed, Indexing, Place, Progress, Ranked, Ranking, Reply, Request, Status, answer,
+};
 use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{DIGESTED, MAX_DIGESTS};
 use super::{Hit, Search};
@@ -620,6 +622,12 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(any::<u8>(), 0..6)
 }
 
+fn txn() -> impl Strategy<Value = Call> {
+    let progress = prop_oneof![Just(Progress::Prepared), Just(Progress::Decided)];
+    (any::<u128>(), progress)
+        .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -629,10 +637,10 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
-        any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
+        txn(),
     ];
     prop_oneof![
-        any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
+        txn(),
         (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(key, proofs)| {
             let command = Command::Kv(WriteBatch::new().delete(key));
             Call::Grounded(Box::new(command), proofs)
@@ -1081,7 +1089,10 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
     );
     assert!(
         matches!(
-            ask(&replica, Call::Txn(oleaph_storage::TxnId::new(1))),
+            ask(
+                &replica,
+                Call::Txn(oleaph_storage::TxnId::new(1), Progress::Decided)
+            ),
             Reply::Failed(_)
         ),
         "proves nothing"

@@ -959,10 +959,13 @@ impl<R: Reach, T: Time> Client<R, T> {
             let newer = self.follow(shard).await?;
             certified.open(newer.vouchers()).ok()?
         };
-        if let Call::Txn(id) = call {
+        if let Call::Txn(id, progress) = call {
             // The proof is the answer, for the shard that decides on it to
             // check again.
-            let _standing = vouched.txn(*id).ok()?;
+            let standing = vouched.txn(*id).ok()??;
+            if !progress.is_reached_at(standing.stage()) {
+                return None;
+            }
             let mut bytes = Vec::new();
             certified.encode(&mut bytes).ok()?;
             return Some(Reply::Certified(bytes));
@@ -1008,7 +1011,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Status { .. }
             | Call::Watch { .. }
             | Call::Certified(_)
-            | Call::Txn(_)
+            | Call::Txn(..)
             | Call::Listed(_)
             | Call::Successions(_)
             | Call::Divided

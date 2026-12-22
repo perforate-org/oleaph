@@ -555,6 +555,31 @@ impl StateTree {
         })
     }
 
+    /// [`StateTree::prove_txn`] against the tree of `height`, one of the
+    /// last it kept: unless it no longer keeps that tree, or the
+    /// transaction came further since.
+    pub(crate) fn prove_txn_back(&self, height: Height, kv: &KvState, id: TxnId) -> Option<Proof> {
+        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+        let label = txn_label(id);
+        let range = (
+            Bound::Included(label.as_slice()),
+            Bound::Included(label.as_slice()),
+        );
+        // One forgotten since has no content, which is not what it held.
+        let content = kv
+            .standing(id)
+            .map_or_else(Vec::new, |standing| standing_content(&standing));
+        let shown = self.show_back(sealed, range, |_| Some(content.clone()))?;
+        Some(Proof {
+            summary: summary.clone(),
+            roots: Roots {
+                tree: sealed.root(),
+                graph: *graph,
+            },
+            shows: Shows::Leaves { shown, clock: None },
+        })
+    }
+
     /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
     /// gives a leaf is not what that tree held.
     fn show_back(
@@ -1193,6 +1218,15 @@ impl Certified {
         self.proof.summary.shard.id()
     }
 
+    /// Where it says the transaction across shards `id` stands, before
+    /// anything checked its certificate: `None` too when it shows nothing
+    /// of it.
+    #[must_use]
+    pub fn claimed_txn(&self, id: TxnId) -> Option<Standing> {
+        let root = self.certificate.applied().root();
+        self.proof.txn(root, id).ok()?
+    }
+
     /// Writes the proof, then the certificate.
     ///
     /// # Errors
@@ -1287,8 +1321,8 @@ mod tests {
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::{
         Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime,
-        NamespaceId, Outline, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId,
-        Unreadable, Version, WriteBatch,
+        NamespaceId, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId, Unreadable,
+        Version, WriteBatch,
     };
 
     use std::ops::Bound;
@@ -1789,18 +1823,50 @@ mod tests {
         ))
     }
 
+    /// Transaction `id`, alone on the shard, which writes `d` past version
+    /// 4, prepared.
+    fn alone(id: TxnId) -> Prepare {
+        let mut draft = Draft::new(Version::new(4));
+        draft.put("d", "d");
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let part = draft.into_part(NamespaceId::DEFAULT);
+        Prepare::alone(id, primary, Deadline::new(1_000), part).unwrap()
+    }
+
+    #[test]
+    fn a_transaction_is_proved_at_an_earlier_height_until_it_comes_further() {
+        let mut ledger = ledger();
+        let (id, unknown) = (TxnId::new(7), TxnId::new(8));
+        let prepare = Command::Prepare(alone(id));
+        let _prepared = ledger.apply(&block(3, vec![ordered(prepare, 20)]), &vouchers());
+        let (locked, root) = (ledger.height(), ledger.attested());
+        let _applied = ledger.apply(&block(4, Vec::new()), &vouchers());
+        assert_ne!(ledger.height(), locked, "it moved on");
+        let [known, absent] =
+            [id, unknown].map(|txn| ledger.prove_back(locked, &Claim::Txn(txn)).unwrap());
+        assert_eq!(
+            known.txn(root, id),
+            Ok(ledger.state().kv().standing(id)),
+            "prepared, then as now"
+        );
+        assert_eq!(absent.txn(root, unknown), Ok(None), "unknown then");
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let decide = Decide::new(id, primary, Deadline::new(1_000), Decision::Abort);
+        let decide = ordered(Command::Decide(decide), 21);
+        let _aborted = ledger.apply(&block(5, vec![decide]), &vouchers());
+        let came_further = ledger.prove_back(locked, &Claim::Txn(id));
+        assert_eq!(came_further, None, "decided since");
+    }
+
     #[test]
     fn a_proof_shows_how_far_a_transaction_came() {
         let mut ledger = ledger();
         let id = TxnId::new(7);
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
         let deadline = Deadline::new(1_000);
-        let mut draft = Draft::new(Version::new(4));
-        draft.put("d", "d");
-        let part = draft.into_part(NamespaceId::DEFAULT);
-        let outline = Outline::alone(&part).unwrap().digest();
-        let digest = part.digest().unwrap();
-        let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+        let prepare = alone(id);
+        let outline = prepare.outline().digest();
+        let digest = prepare.part().digest().unwrap();
         let _prepared = ledger.apply(
             &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
             &vouchers(),

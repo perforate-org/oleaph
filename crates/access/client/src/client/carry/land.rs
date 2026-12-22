@@ -16,7 +16,7 @@ use oleaph_storage::{
 use super::{Carriage, Leaving, Uncarried};
 use crate::across::resolve::gather;
 use crate::proved;
-use crate::remote::{Call, Reply, Status, bounds};
+use crate::remote::{Call, Progress, Reply, Status, bounds};
 use crate::shards::Shards;
 use crate::signed::{Signer, moment};
 
@@ -321,9 +321,14 @@ impl<'a, L: Lands> Importer<'a, L> {
 }
 
 /// The proofs, as `client` gathers them, of where transaction `txn`
-/// stands on each of `shards`: the grounds a decision on it needs.
-pub(super) async fn grounds(client: &impl Shards, shards: &[ShardId], txn: TxnId) -> Grounds {
-    let proofs = gather(client, shards, txn).await;
+/// stands on each of `shards`, once it came as far as `progress` there:
+/// the grounds a decision on it needs.
+pub(super) async fn grounds(
+    client: &impl Shards,
+    shards: &[ShardId],
+    (txn, progress): (TxnId, Progress),
+) -> Grounds {
+    let proofs = gather(client, shards, (txn, progress)).await;
     let certified = proofs.iter().filter_map(|bytes| proved::decode(bytes));
     Grounds::new(certified.collect()).unwrap_or_default()
 }
@@ -464,7 +469,7 @@ mod tests {
 
     use super::{Took, Uncarried, grounds, took};
     use crate::proved::fixture::{ATTESTED, certified, encoded, ledger};
-    use crate::remote::{Call, Reply, Status};
+    use crate::remote::{Call, Progress, Reply, Status};
     use crate::shards::Shards;
 
     /// Shards whose members prove what shard 1 holds, and of which shard
@@ -486,13 +491,13 @@ mod tests {
 
         async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
             match (shard.get(), call) {
-                (1, Call::Txn(_)) => {
+                (1, Call::Txn(..)) => {
                     let span = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
                     let kept = ledger(Shard::first());
                     let proof = certified(&kept, &Claim::Keys(span), ATTESTED);
                     Some(Reply::Certified(encoded(&proof)))
                 }
-                (2, Call::Txn(_)) => Some(Reply::Certified(vec![7])),
+                (2, Call::Txn(..)) => Some(Reply::Certified(vec![7])),
                 _ => None,
             }
         }
@@ -508,7 +513,7 @@ mod tests {
 
     #[test]
     fn the_grounds_are_the_proofs_the_shards_give() {
-        let txn = TxnId::new(3);
+        let txn = (TxnId::new(3), Progress::Prepared);
         let none = grounds(&Proving, &[ShardId::new(2)], txn).now_or_never();
         assert_eq!(
             none,

@@ -3,6 +3,7 @@
 //! came out, aborting it there when it never decided.
 
 use futures_util::future::join_all;
+use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Outcome, Prepare, Primary, TxnId,
@@ -10,7 +11,7 @@ use oleaph_storage::{
 
 use std::time::Duration;
 
-use crate::remote::{Call, Reply, Status};
+use crate::remote::{Call, Progress, Reply, Status};
 use crate::shards::Shards;
 
 /// The lock a transaction across shards holds on a shard: which one,
@@ -89,8 +90,11 @@ impl Lock {
         let Some(decided) = decide(shards, primary_shard, abort, &[]).await else {
             return;
         };
+        let namespace = primary.namespace();
         let outcome = Decide::new(id, primary, deadline, decision(decided));
-        let _decided: Option<Decided> = decide(shards, shard.id(), outcome, &[primary_shard]).await;
+        let primary_shard = [primary_shard];
+        let witnesses = proving(shards.assurance(namespace), &primary_shard);
+        let _decided: Option<Decided> = decide(shards, shard.id(), outcome, witnesses).await;
     }
 }
 
@@ -112,40 +116,63 @@ const GROUNDING_ROUNDS: u32 = 8;
 /// How long a coordinator waits before it gathers proofs again.
 const GROUNDING_PAUSE: Duration = Duration::from_millis(500);
 
+/// Those of `witnesses` that prove where a transaction stands, decided in
+/// a namespace kept as `assurance` says: all, or none for one that is not
+/// Byzantine fault tolerant, whose decision every shard takes on the
+/// coordinator's word. A Byzantine fault tolerant primary has no part of
+/// another assurance beside it.
+pub(crate) const fn proving(assurance: Option<Assurance>, witnesses: &[ShardId]) -> &[ShardId] {
+    match assurance {
+        Some(Assurance::Bft) => witnesses,
+        Some(Assurance::Cft | _) | None => &[],
+    }
+}
+
 /// Tells `shard`'s leader `decide`: how the shard decided, or `None` when
-/// it did not say. A Byzantine fault tolerant shard that asks for proofs
-/// is given those of where the transaction stands on each of
-/// `witnesses`: the other parts' shards, for the primary to commit; the
-/// primary's, for another shard to decide as it did.
+/// it did not say. With it go the proofs of where the transaction stands
+/// on each of `witnesses`, which a Byzantine fault tolerant shard may ask
+/// for: the other parts' shards, for the primary to commit; the primary's,
+/// for another shard to decide as it did. They are gathered first: a
+/// committee orders a decision it then refuses, which takes as long as one
+/// it takes.
 pub(crate) async fn decide(
     shards: &impl Shards,
     shard: ShardId,
     decide: Decide,
     witnesses: &[ShardId],
 ) -> Option<Decided> {
-    let command = Command::Decide(decide.clone());
-    let mut reply = shards.call(shard, Call::Propose(command.clone())).await?;
+    let progress = match decide.decision() {
+        Decision::Commit(_) => Progress::Prepared,
+        Decision::Committed(_) | Decision::Abort | _ => Progress::Decided,
+    };
+    let sought = (decide.id(), progress);
+    let command = Command::Decide(decide);
     for _ in 0..GROUNDING_ROUNDS {
+        let proofs = gather(shards, witnesses, sought).await;
+        let call = if proofs.is_empty() {
+            Call::Propose(command.clone())
+        } else {
+            Call::Grounded(Box::new(command.clone()), proofs)
+        };
+        let reply = shards.call(shard, call).await?;
         if reply != Reply::Status(Status::Ungrounded) {
-            break;
+            return decided(reply);
         }
-        let proofs = gather(shards, witnesses, decide.id()).await;
-        reply = shards
-            .call(shard, Call::Grounded(Box::new(command.clone()), proofs))
-            .await?;
-        if reply == Reply::Status(Status::Ungrounded) {
-            shards.pause(GROUNDING_PAUSE).await;
-        }
+        shards.pause(GROUNDING_PAUSE).await;
     }
-    decided(reply)
+    None
 }
 
-/// The proofs of where transaction `id` stands on each of `witnesses`
-/// that a member proves.
-pub(crate) async fn gather(shards: &impl Shards, witnesses: &[ShardId], id: TxnId) -> Vec<Vec<u8>> {
+/// The proofs of where a transaction stands on each of `witnesses`, once
+/// it came as far as `sought` there, that a member proves.
+pub(crate) async fn gather(
+    shards: &impl Shards,
+    witnesses: &[ShardId],
+    (id, progress): (TxnId, Progress),
+) -> Vec<Vec<u8>> {
     let asked = witnesses
         .iter()
-        .map(|witness| shards.call(*witness, Call::Txn(id)));
+        .map(|witness| shards.call(*witness, Call::Txn(id, progress)));
     let replies = join_all(asked).await.into_iter().flatten();
     replies
         .filter_map(|reply| {
@@ -191,7 +218,7 @@ mod tests {
     use oleaph_storage::{End, Span};
     use parking_lot::Mutex;
 
-    use super::{Lock, resolve_expired};
+    use super::{Lock, proving, resolve_expired};
     use crate::remote::{Call, Reply, Status};
     use crate::shards::Shards;
 
@@ -391,8 +418,8 @@ mod tests {
             let rolled_back = Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
             Some(match (shard.get(), call) {
                 (1, Call::Propose(Command::Decide(_))) => rolled_back,
-                (1, Call::Txn(id)) => self.prove(id),
-                (2, Call::Propose(Command::Decide(_))) => Reply::Status(Status::Ungrounded),
+                (1, Call::Txn(id, _)) => self.prove(id),
+                (2, Call::Propose(Command::Decide(_))) => self.offer(Vec::new(), rolled_back),
                 (2, Call::Grounded(_, proofs)) => self.offer(proofs, rolled_back),
                 _ => return None,
             })
@@ -425,6 +452,26 @@ mod tests {
             "offered again once the primary's member proved it"
         );
         assert_eq!(*shards.pauses.lock(), 1, "a pause while unproved");
+    }
+
+    #[test]
+    fn a_proof_goes_with_the_first_offer() {
+        let shards = Grounding::after(1);
+        let (second, abort) = (second(), locked(99));
+        let resolved = resolve_expired(&shards, &second, &abort);
+        assert!(resolved.now_or_never().unwrap(), "resolved");
+        let proof = TxnId::new(3).get().to_le_bytes().to_vec();
+        assert_eq!(*shards.offered.lock(), [vec![proof]], "offered once");
+        assert_eq!(*shards.pauses.lock(), 0, "without a pause");
+    }
+
+    #[test]
+    fn only_a_byzantine_fault_tolerant_primary_is_proved() {
+        let shards = [ShardId::new(2)];
+        assert_eq!(proving(Some(Assurance::Bft), &shards), shards);
+        for unproved in [Some(Assurance::Cft), None] {
+            assert!(proving(unproved, &shards).is_empty(), "{unproved:?}");
+        }
     }
 
     #[test]

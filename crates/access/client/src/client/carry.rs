@@ -62,7 +62,7 @@ pub(crate) use self::land::Lands;
 use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 #[cfg(doc)]
 use super::Client;
-use crate::remote::{Call, Reply, bounds};
+use crate::remote::{Call, Progress, Reply, bounds};
 use crate::signed::Signer;
 
 /// The most parcels a client carries in one import: four times as many
@@ -537,7 +537,7 @@ async fn across<'p, L: Lands>(
                 .collect();
             (
                 Decision::Commit(past),
-                land::grounds(client, &shards, frozen.id()).await,
+                land::grounds(client, &shards, (frozen.id(), Progress::Prepared)).await,
             )
         }
         Some(_) => (Decision::Abort, Grounds::default()),
@@ -599,7 +599,7 @@ async fn follow<L: Lands>(
     if others.is_empty() {
         return;
     }
-    let grounds = land::grounds(client, &[primary], frozen.id()).await;
+    let grounds = land::grounds(client, &[primary], (frozen.id(), Progress::Decided)).await;
     for (importer, draft) in others {
         let _settled = importer
             .settle(draft.import(), decision, grounds.clone())

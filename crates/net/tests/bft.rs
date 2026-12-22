@@ -14,17 +14,21 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Config, Member};
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement, Epoch,
-    Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress,
-    Terms, Vouchers,
+    Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Endorsement,
+    Epoch, Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting,
+    SignedIngress, Terms, Vouchers,
 };
-use oleaph_client::{Call, Reach as _, Reply, Request, Status};
+use oleaph_client::{Call, Progress, Reach as _, Reply, Request, Status};
+use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::Principal;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_net::{BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Wiring};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, KvState, Outcome, Span, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, Decide, Decision, Draft, KvState, Outcome, Prepare, Primary, Span, Stage,
+    TxnId, Version, WriteBatch,
+};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
@@ -330,6 +334,77 @@ async fn signed() {
     }
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_proves_a_transaction_once_it_came_as_far_as_asked() {
+    tokio::time::timeout(TEST_TIMEOUT, proves())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn proves() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let client = client();
+    let id = TxnId::new(7);
+    let stage = |reply| {
+        if reply == Reply::Uncertified {
+            return None;
+        }
+        let Reply::Certified(bytes) = reply else {
+            panic!("{reply:?}");
+        };
+        let certified = Certified::decode(&mut Reader::new(&bytes)).unwrap();
+        Some(certified.claimed_txn(id).unwrap().stage())
+    };
+    let txn = |progress| Call::Txn(id, progress);
+    assert_eq!(
+        stage(ask(&client, &nodes, 3, txn(Progress::Prepared)).await),
+        None,
+        "nothing to show for a while"
+    );
+
+    let mut draft = Draft::new(Version::ZERO);
+    draft.put("a", "1");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let deadline = Deadline::new(u64::MAX);
+    let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+    let prepare = Call::Propose(Command::Prepare(prepare));
+    // Asked before it is prepared, a member answers once it is; so does
+    // the same call as one that asks for a proof.
+    let asked = Call::Certified(Box::new(txn(Progress::Prepared)));
+    let (prepared, shown) = tokio::join!(ask(&client, &nodes, 2, prepare), async {
+        loop {
+            let shown = stage(ask(&client, &nodes, 3, asked.clone()).await);
+            if shown.is_some() {
+                return shown;
+            }
+        }
+    });
+    assert!(
+        matches!(prepared, Reply::Applied(Outcome::Prepared(_))),
+        "{prepared:?}"
+    );
+    assert!(matches!(shown, Some(Stage::Prepared { .. })), "{shown:?}");
+    assert_eq!(
+        stage(ask(&client, &nodes, 3, txn(Progress::Decided)).await),
+        None,
+        "it is not decided"
+    );
+
+    let abort = Decide::new(id, primary, deadline, Decision::Abort);
+    let aborted = ask(&client, &nodes, 2, Call::Propose(Command::Decide(abort))).await;
+    assert!(
+        matches!(aborted, Reply::Applied(Outcome::Aborted(_))),
+        "{aborted:?}"
+    );
+    let decided = stage(ask(&client, &nodes, 3, txn(Progress::Decided)).await);
+    assert!(
+        matches!(decided, Some(Stage::Decided { .. })),
+        "{decided:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

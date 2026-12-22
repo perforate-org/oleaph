@@ -48,10 +48,10 @@ pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Hit, Indexed,
     Indexing, JUDGE_PATIENCE, Judging, MOST_CHUNK, MOST_HITS, MOST_JUDGED, MOST_LATEST,
-    MOST_PROCEDURES, MOST_RANKED, NotAChunkName, Order, Place, Placed, Procedure, Quality, Ranked,
-    Ranking, Reach, Reply, Request, Routed, Search, Sorted, Standing, Status, UnknownQuality,
-    answer,
+    MOST_PROCEDURES, MOST_RANKED, NotAChunkName, Order, Place, Placed, Procedure, Progress,
+    Quality, Ranked, Ranking, Reach, Reply, Request, Routed, Search, Sorted, Standing, Status,
+    UnknownQuality, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
-pub use signed::{Signer, answer_bft};
+pub use signed::{Signer, answer_bft, patience};

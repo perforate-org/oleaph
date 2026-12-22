@@ -42,7 +42,7 @@ use oleaph_storage::{
     WriteBatch,
 };
 
-use self::resolve::{decide, decision, resolve_expired};
+use self::resolve::{decide, decision, proving, resolve_expired};
 use self::scout::{Missing, Scout};
 use crate::remote::{Call, Reply, bounds};
 use crate::shards::{Error, Shards};
@@ -543,6 +543,7 @@ impl<S: Shards> Across<'_, S> {
             .max()
             .unwrap_or(LOCK_TTL);
         let deadline = coordinator.deadline(ttl);
+        let assurance = coordinator.shards.assurance(primary_key.namespace());
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
         };
@@ -561,14 +562,20 @@ impl<S: Shards> Across<'_, S> {
             .into_iter()
             .find_map(|(_, prepared)| prepared.reason());
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
-        let Some(decided) = decide(coordinator.shards, primary_shard, proposal, &others).await
-        else {
+        // The primary aborts on no grounds.
+        let shown = match proposed {
+            Decision::Abort => &[],
+            Decision::Commit(_) | Decision::Committed(_) | _ => proving(assurance, &others),
+        };
+        let Some(decided) = decide(coordinator.shards, primary_shard, proposal, shown).await else {
             return Ending::Out(Transacted::Unknown);
         };
         let outcome = Decide::new(id, primary_key, deadline, decision(decided));
+        let primary_shard = [primary_shard];
+        let primary = proving(assurance, &primary_shard);
         let _told: Vec<Option<Decided>> = join_all(others.into_iter().map(|shard| {
             let outcome = outcome.clone();
-            async move { decide(coordinator.shards, shard, outcome, &[primary_shard]).await }
+            async move { decide(coordinator.shards, shard, outcome, primary).await }
         }))
         .await;
         match decided {
@@ -728,8 +735,8 @@ mod tests {
     use oleaph_meta::{Assurance, Mix};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, AppName, Command, Deadline, Decision, Digest, End, KvOp, Lifetime, Outcome, Primary,
-        Span, Stamp, TxnId, Version,
+        Abort, AppName, Command, Deadline, Decide, Decision, Digest, End, KvOp, Lifetime, Outcome,
+        Primary, Span, Stamp, TxnId, Version,
     };
     use parking_lot::Mutex;
 
@@ -742,7 +749,7 @@ mod tests {
     fn prepared_on(id: ShardId) -> Stamp {
         Stamp::new(Version::new(2), Deadline::new(id.get().saturating_mul(10)))
     }
-    use crate::remote::{Call, Reply};
+    use crate::remote::{Call, Progress, Reply};
     use crate::shards::{Error, Shards};
 
     /// Keys before `m` on the first shard, the rest on shard 2.
@@ -768,6 +775,8 @@ mod tests {
         prepared: Mutex<Vec<(ShardId, Vec<KvOp>)>>,
         /// The app whose call wrote each part prepared, if one did.
         writers: Mutex<Vec<Option<(AppName, Digest)>>>,
+        /// The proofs asked for.
+        proved: Mutex<Vec<(ShardId, Progress)>>,
     }
 
     impl Two {
@@ -779,6 +788,25 @@ mod tests {
                 decided: Mutex::new(Vec::new()),
                 prepared: Mutex::new(Vec::new()),
                 writers: Mutex::new(Vec::new()),
+                proved: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// How shard `id` takes `decide`.
+        fn decide(&self, id: ShardId, decide: &Decide) -> Reply {
+            self.decided.lock().push((id, decide.decision()));
+            Reply::Applied(match decide.decision() {
+                Decision::Commit(_) | Decision::Committed(_) => Outcome::Decided(COMMITTED),
+                Decision::Abort | _ => Outcome::Aborted(Abort::RolledBack(decide.id())),
+            })
+        }
+
+        /// How shard `id` takes `command`, a decision with proofs.
+        fn grounded(&self, id: ShardId, command: &Command) -> Option<Reply> {
+            if let Command::Decide(decide) = command {
+                Some(self.decide(id, decide))
+            } else {
+                None
             }
         }
 
@@ -828,13 +856,12 @@ mod tests {
                 Call::Get { at, .. } if at == Version::new(1) => {
                     Reply::Value(Some(b"old".to_vec()))
                 }
-                Call::Propose(Command::Decide(decide)) => {
-                    self.decided.lock().push((id, decide.decision()));
-                    Reply::Applied(match decide.decision() {
-                        Decision::Commit(_) | Decision::Committed(_) => Outcome::Decided(COMMITTED),
-                        Decision::Abort | _ => Outcome::Aborted(Abort::RolledBack(decide.id())),
-                    })
+                Call::Txn(_, progress) => {
+                    self.proved.lock().push((id, progress));
+                    Reply::Certified(vec![1])
                 }
+                Call::Grounded(command, _) => self.grounded(id, &command)?,
+                Call::Propose(Command::Decide(decide)) => self.decide(id, &decide),
                 other @ (Call::Get { .. }
                 | Call::Latest(_)
                 | Call::LatestRange(_)
@@ -850,8 +877,6 @@ mod tests {
                 | Call::Await { .. }
                 | Call::Scan { .. }
                 | Call::Propose(_)
-                | Call::Txn(_)
-                | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }
                 | Call::Watch { .. }
@@ -1010,6 +1035,35 @@ mod tests {
             ],
             "past the last part, then as the primary committed"
         );
+    }
+
+    #[test]
+    fn a_committee_is_shown_what_a_decision_stands_on() {
+        let second = ShardId::new(2);
+        let bft = |refusing| Two {
+            assurance: Assurance::Bft,
+            ..Two::new(refusing)
+        };
+        let shards = bft(None);
+        assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
+        assert_eq!(
+            *shards.proved.lock(),
+            [
+                (second, Progress::Prepared),
+                (ShardId::FIRST, Progress::Decided),
+            ],
+            "the part to the primary, then the decision to the part"
+        );
+        let refused = bft(Some((ShardId::FIRST, Reply::Misrouted(held(second)))));
+        assert_eq!(put_a_and_z(&refused), Transacted::Aborted);
+        assert_eq!(
+            *refused.proved.lock(),
+            [(ShardId::FIRST, Progress::Decided)],
+            "the primary aborts on nothing"
+        );
+        let crash = Two::new(None);
+        let _committed = put_a_and_z(&crash);
+        assert!(crash.proved.lock().is_empty(), "taken on word");
     }
 
     #[test]
@@ -1192,7 +1246,7 @@ mod tests {
                 | Call::Chunk(_)
                 | Call::Await { .. }
                 | Call::Propose(_)
-                | Call::Txn(_)
+                | Call::Txn(..)
                 | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }

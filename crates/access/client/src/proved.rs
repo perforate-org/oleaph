@@ -85,7 +85,7 @@ pub(crate) fn answer(
             (fresh || !matches!(lookup, Lookup::Pending)).then(|| Reply::Status(status(lookup)))
         }
         // The proof itself answers where a transaction stands.
-        Call::Txn(_)
+        Call::Txn(..)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
