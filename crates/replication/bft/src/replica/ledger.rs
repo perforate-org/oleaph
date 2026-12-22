@@ -184,8 +184,9 @@ pub struct Ledger {
     /// The chunks of keys at its last checkpoint, and the keys written
     /// since.
     recut: Recut,
-    /// The leaves of the tree the block it applies changed: empty but
-    /// while it applies one.
+    /// The leaves of the tree the blocks applied since it last named its
+    /// state changed: empty but between [`Ledger::pass`] and
+    /// [`Ledger::name`].
     touched: Touched,
     /// The state it kept at its last checkpoint before its height, which
     /// its attested root says.
@@ -386,6 +387,21 @@ impl Ledger {
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
     ) -> Vec<Settled> {
+        let settled = self.pass(time, commands, vouchers);
+        self.name();
+        settled
+    }
+
+    /// As [`Ledger::advance`], but leaves the state without a name: its
+    /// attested root and its proofs are of the state it last named, until
+    /// [`Ledger::name`]. What several heights change of the tree is
+    /// brought up to date once for them all.
+    pub(crate) fn pass<'a>(
+        &mut self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        vouchers: &Vouchers,
+    ) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -402,17 +418,21 @@ impl Ledger {
         for id in dropped {
             self.touched.import(id);
         }
-        let settled = commands
+        commands
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
-            .collect();
+            .collect()
+    }
+
+    /// Names the state at the height it reached: brings the tree up to
+    /// date with it, and keeps that tree to prove reads against.
+    pub(crate) fn name(&mut self) {
         self.tree.update(
             mem::take(&mut self.touched),
             &self.state,
             (&self.receipts, &self.imports),
         );
         self.tree.seal(self.height, self.summary());
-        settled
     }
 
     /// The state at the height it reached, with `annals`, the
@@ -1165,10 +1185,10 @@ mod tests {
     use std::num::NonZeroU64;
 
     use oleaph_consensus::NodeId;
-    use oleaph_storage::{KvState, NamespaceId, Retention};
+    use oleaph_storage::{KvState, NamespaceId, Retention, Span};
     use proptest::prelude::*;
 
-    use crate::replica::certified::StateTree;
+    use crate::replica::certified::{Claim, StateTree};
 
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
@@ -1249,6 +1269,37 @@ mod tests {
         assert_eq!(other.advance(later, [], &vouchers()), Vec::new());
         assert_eq!((other.height(), other.now()), (Height::new(2), later));
         assert_ne!(other.attested(), chained.attested());
+    }
+
+    #[test]
+    fn a_state_is_named_alike_whether_each_height_before_it_was_or_none() {
+        let heights = [
+            vec![put("a", "1"), put("b", "2")],
+            vec![put("a", "3")],
+            vec![],
+            vec![put("c", "4")],
+        ];
+        let at = |height: usize| Time::new(u64::try_from(height).unwrap() + 1);
+        let mut each = Ledger::new(ShardState::default());
+        let mut last = each.clone();
+        for (height, commands) in heights.iter().enumerate() {
+            let orders = || commands.iter().map(Vec::as_slice);
+            let settled = each.advance(at(height), orders(), &vouchers());
+            assert_eq!(last.pass(at(height), orders(), &vouchers()), settled);
+        }
+        last.name();
+        assert_eq!(last.height(), Height::new(4));
+        assert_eq!(last.attested(), each.attested());
+        assert_eq!(last.attested(), last.afresh());
+        // It proves reads of the height it named, and of none it passed.
+        let claim = Claim::Keys(Span::FULL);
+        for height in 1..=4 {
+            let height = Height::new(height);
+            let proved = each.prove_back(height, &claim);
+            assert!(proved.is_some(), "{height:?}");
+            let named = last.prove_back(height, &claim);
+            assert_eq!(named, proved.filter(|_| height == last.height()));
+        }
     }
 
     #[test]
