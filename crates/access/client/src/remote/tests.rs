@@ -538,7 +538,6 @@ fn call() -> impl Strategy<Value = Call> {
             Call::Grounded(Box::new(command), proofs)
         }),
         read.prop_map(|call| Call::Certified(Box::new(call))),
-        Just(Call::Vouchers),
         Just(Call::Begin),
         (any::<u64>(), bytes()).prop_map(|(at, key)| Call::Get {
             at: Version::new(at),
@@ -684,7 +683,6 @@ fn reply() -> impl Strategy<Value = Reply> {
         proptest::collection::vec(status(), 0..4).prop_map(Reply::Statuses),
         bytes().prop_map(Reply::Certified),
         Just(Reply::Uncertified),
-        bytes().prop_map(Reply::Vouchers),
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Divided),
@@ -929,7 +927,6 @@ fn only_a_read_or_a_status_is_certified() {
     }
     for call in [
         Call::Submit(vec![1]),
-        Call::Vouchers,
         Call::Grounded(
             Box::new(Command::Kv(WriteBatch::new().put("k", "v"))),
             Vec::new(),

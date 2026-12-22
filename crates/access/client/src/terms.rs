@@ -39,7 +39,6 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Vouchers
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided
@@ -153,7 +152,6 @@ mod tests {
             Call::Submit(Vec::new()),
             Call::Grounded(Box::new(Command::Kv(WriteBatch::new())), vec![Vec::new()]),
             Call::Certified(Box::new(Call::Begin)),
-            Call::Vouchers,
         ] {
             assert_eq!(claim(&call), None, "{call:?}");
         }

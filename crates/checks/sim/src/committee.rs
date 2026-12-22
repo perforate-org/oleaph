@@ -25,6 +25,7 @@ use oleaph_bft::{
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
+use oleaph_meta::global::Standing;
 use oleaph_meta::{Created, NamespaceName, Registry};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Ceiling, NamespaceId, Shard, ShardId, ShardState};
@@ -87,6 +88,7 @@ pub enum Lie {
 #[derive(Debug)]
 pub struct Committee {
     _root: tempfile::TempDir,
+    name: NamespaceName,
     shard: Shard,
     network: Network,
     members: BTreeMap<NodeId, Arc<SimReplica>>,
@@ -95,6 +97,8 @@ pub struct Committee {
     /// What a client learns where the shards are.
     registry: Registry,
     peers: BTreeMap<NodeId, Peer>,
+    /// Where the shard stands by its charter.
+    charter: Standing,
     /// The key the committee's clients sign with.
     writer: SigningKey,
     /// Draws a liar's versions and the nonces of its forgeries.
@@ -173,11 +177,17 @@ impl Committee {
         }
         Ok(Self {
             _root: root,
+            name,
             shard,
             network,
             members,
             liar,
             registry,
+            charter: Standing::new(
+                Epoch::FIRST,
+                Vouchers::new(committee, domain),
+                peers.clone(),
+            ),
             peers,
             writer: NodeSecret::from_seed([WRITER; 32]).signing_key(KeyPurpose::Caller),
             rng: Mutex::new(Rng::new(seed)),
@@ -201,7 +211,7 @@ impl Committee {
     /// transaction ids from `origin`.
     #[must_use]
     pub fn client(&self, origin: u64) -> Client<&Self, SimClock> {
-        Client::new(self, SimClock, self.peers.clone(), origin)
+        self.trusting(Client::new(self, SimClock, self.peers.clone(), origin))
             .signing(Signer::key(self.writer.clone()).counting(origin))
     }
 
@@ -218,8 +228,14 @@ impl Committee {
             cluster,
             committee: self,
         };
-        Client::new(carrier, SimClock, self.peers.clone(), origin)
+        self.trusting(Client::new(carrier, SimClock, self.peers.clone(), origin))
             .signing(Signer::key(self.writer.clone()).counting(origin))
+    }
+
+    /// `client`, given the committee's charter.
+    fn trusting<R: Reach>(&self, client: Client<R, SimClock>) -> Client<R, SimClock> {
+        let at = (self.shard.namespace(), self.shard.id());
+        client.anchored(&self.name, at, self.charter.clone())
     }
 
     /// Amends the committee's terms so that its clients import the keys
@@ -393,7 +409,6 @@ impl Committee {
                 Reply::Begun { shard, at }
             }
             Reply::Certified(proof) => Reply::Certified(tamper(&mut self.rng.lock(), proof)),
-            Reply::Vouchers(vouchers) => Reply::Vouchers(tamper(&mut self.rng.lock(), vouchers)),
             other @ (Reply::Map { .. }
             | Reply::Applied(_)
             | Reply::Misrouted(_)
@@ -688,14 +703,19 @@ mod tests {
             assert!(!write(&client, b"b").await, "one silent, one cut off");
             committee.heal();
             assert!(write(&client, FORGED).await, "healed");
-            // A write commits once a quorum applies it; the member that
-            // lagged applies it a little later.
+            // A write commits once a quorum applies it; a member that lagged
+            // applies it a little later. The silent one asks nobody for a
+            // block it missed, so nothing says that it ever does.
+            let spoken = [one, two, three];
+            let mut written = committee.forged().await;
             let mut waited = 0;
-            while waited < 100 && committee.forged().await.len() < 4 {
+            while waited < 100 && !spoken.iter().all(|id| written.contains(id)) {
                 SimRuntime::sleep(Duration::from_millis(100)).await;
+                written = committee.forged().await;
                 waited += 1;
             }
-            assert_eq!(committee.forged().await, [one, two, three, four], "written");
+            written.retain(|id| *id != four);
+            assert_eq!(written, spoken, "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
             let listed = client
                 .listed(SHARD, committee.members(), vec![Span::FULL], |_| true)

@@ -1,63 +1,77 @@
-//! How a client finds where a namespace lives by its name, in the global
-//! meta shard s0, believing only what s0's committee proves.
+//! Whom a client believes about a Byzantine fault tolerant shard, and how
+//! it follows the shard's committee on as it changes.
 //!
-//! The client trusts s0's charter alone: its first committee, the domain
-//! it signs in, and where its members listen. From there it follows how
-//! each of s0's epochs succeeded the one before, each succession signed
-//! by the committee before it, so a member can withhold successions but
-//! not forge one. It then reads the registry key by key ([`Finding`]),
-//! all at one version, each read proved by one member or agreed on by
-//! enough.
+//! A client starts from an anchor someone it trusts gave it: a shard's
+//! charter, which names the first committee, the domain it signs in, and
+//! where its members listen; or the global meta shard, whose committee
+//! proves where another shard stands. From there it follows how each of
+//! the shard's epochs succeeded the one before, each succession signed by
+//! the committee before it, so a member can withhold successions but not
+//! forge one. What a region meta says of the shard, no committee signed:
+//! the client takes neither members, keys nor addresses from it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use oleaph_bft::{Change, Epoch, Succession, Vouchers};
+use oleaph_bft::{Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_meta::global::Standing;
 use oleaph_shard::ShardId;
 
-use crate::proved::{self, Provers};
+use crate::proved;
 use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Request};
 
-/// The global meta shard a client finds namespaces in, as far as it
-/// followed its epochs.
-#[derive(Debug, Clone)]
-pub(super) struct Global {
+/// Where a shard stands, as far as a client followed its epochs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Anchor {
     shard: ShardId,
-    epoch: Epoch,
-    vouchers: Vouchers,
-    /// Where the members of each committee it followed listen.
-    peers: BTreeMap<NodeId, Peer>,
+    standing: Standing,
 }
 
-impl Global {
-    /// Shard `shard`, from the first committee its charter names,
-    /// `first`.
-    pub(super) fn chartered(shard: ShardId, first: &Change) -> Self {
-        Self {
-            shard,
-            epoch: first.epoch(),
-            vouchers: Vouchers::first(shard, first),
-            peers: first.peers().clone(),
-        }
+impl Anchor {
+    /// `shard`, which stands as `standing` says.
+    pub(super) const fn new(shard: ShardId, standing: Standing) -> Self {
+        Self { shard, standing }
     }
 
-    /// Teaches `provers` who vouches for the shard in the epoch it
-    /// followed to; the shard, and the members of that committee.
-    pub(super) fn vouch(&self, provers: &mut Provers) -> (ShardId, BTreeSet<NodeId>) {
-        provers.learn(self.shard, self.vouchers.clone());
-        (self.shard, self.vouchers.committee().members().collect())
+    /// The shard.
+    pub(super) const fn shard(&self) -> ShardId {
+        self.shard
     }
 
-    /// How many members of the committee it followed to are enough that
-    /// one of them is honest: `f + 1`.
+    /// Where the shard stands.
+    pub(super) const fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// Who vouches for the shard's state.
+    pub(super) const fn vouchers(&self) -> &Vouchers {
+        self.standing.vouchers()
+    }
+
+    /// The members of the committee it followed to.
+    pub(super) fn committee(&self) -> BTreeSet<NodeId> {
+        self.vouchers().committee().members().collect()
+    }
+
+    /// Where `id`, a member of that committee, listens.
+    pub(super) fn peer(&self, id: NodeId) -> Option<&Peer> {
+        self.standing.peers().get(&id)
+    }
+
+    /// Whether it followed the shard further than `other` did.
+    pub(super) fn past(&self, other: &Self) -> bool {
+        self.standing.epoch() > other.standing.epoch()
+    }
+
+    /// How many members of the committee are enough that one of them is
+    /// honest: `f + 1`.
     const fn enough(&self) -> usize {
-        self.vouchers.committee().tolerance().one_honest()
+        self.vouchers().committee().tolerance().one_honest()
     }
 
-    /// The first member of the committee it followed to that `asked`
-    /// does not hold.
+    /// The first member of the committee that `asked` does not hold.
     fn unasked(&self, asked: &BTreeSet<NodeId>) -> Option<NodeId> {
-        self.vouchers
+        self.vouchers()
             .committee()
             .members()
             .find(|id| !asked.contains(id))
@@ -66,41 +80,32 @@ impl Global {
     /// What to ask a member for the successions after the epoch it
     /// followed to.
     const fn successions(&self) -> Request {
-        Request::Shard(self.shard, Call::Successions(self.epoch.get()))
-    }
-
-    /// Where `id`, a member it followed, listens.
-    pub(super) fn peer(&self, id: NodeId) -> Option<&Peer> {
-        self.peers.get(&id)
+        let epoch = self.standing.epoch();
+        Request::Shard(self.shard, Call::Successions(epoch.get()))
     }
 
     /// The same, after `successions`, if each follows from the committee
     /// before it; and whether there may be more after them.
     fn after(&self, successions: &[Succession]) -> Option<(Self, bool)> {
-        let (epoch, vouchers) = Succession::chain(&self.vouchers, self.epoch, successions).ok()?;
-        let mut peers = self.peers.clone();
-        for succession in successions {
-            peers.extend(succession.peers());
-        }
-        let followed = Self {
-            shard: self.shard,
-            epoch,
-            vouchers,
-            peers,
-        };
+        let (epoch, vouchers) =
+            Succession::chain(self.vouchers(), self.standing.epoch(), successions).ok()?;
+        let peers = successions.last().map_or_else(
+            || self.standing.peers().clone(),
+            |last| last.peers().collect(),
+        );
+        let followed = Self::new(self.shard, Standing::new(epoch, vouchers, peers));
         Some((followed, successions.len() >= MAX_SUCCESSIONS))
     }
 }
 
-/// Following the global meta shard through the successions its members
-/// give: from one member after another, each new committee's once the
-/// one before handed on, until more than `f` members of the newest
-/// committee told of nothing newer, so that one of them is honest. A
-/// member that does not answer, or whose successions do not follow, is
-/// passed over.
+/// Following a shard through the successions its members give: from one
+/// member after another, each new committee's once the one before handed
+/// on, until more than `f` members of the newest committee told of
+/// nothing newer, so that one of them is honest. A member that does not
+/// answer, or whose successions do not follow, is passed over.
 #[derive(Debug)]
 pub(super) struct Following {
-    global: Global,
+    anchor: Anchor,
     /// The members asked since the last new epoch.
     asked: BTreeSet<NodeId>,
     /// How many of them told of nothing newer.
@@ -108,10 +113,10 @@ pub(super) struct Following {
 }
 
 impl Following {
-    /// Following on from `global`.
-    pub(super) const fn from(global: Global) -> Self {
+    /// Following on from `anchor`.
+    pub(super) const fn from(anchor: Anchor) -> Self {
         Self {
-            global,
+            anchor,
             asked: BTreeSet::new(),
             told: 0,
         }
@@ -120,12 +125,12 @@ impl Following {
     /// The member to ask next, where it listens, and what to ask it; or
     /// none once enough told of nothing newer, or every member was asked.
     pub(super) fn next(&mut self) -> Option<(NodeId, Peer, Request)> {
-        if self.told >= self.global.enough() {
+        if self.told >= self.anchor.enough() {
             return None;
         }
-        let id = self.global.unasked(&self.asked)?;
+        let id = self.anchor.unasked(&self.asked)?;
         let _first = self.asked.insert(id);
-        Some((id, self.global.peer(id)?.clone(), self.global.successions()))
+        Some((id, self.anchor.peer(id)?.clone(), self.anchor.successions()))
     }
 
     /// Takes the `reply` of `id`, the member asked last, if it answered.
@@ -134,23 +139,23 @@ impl Following {
             return;
         };
         let Some((followed, more)) =
-            proved::successions(&bytes).and_then(|successions| self.global.after(&successions))
+            proved::successions(&bytes).and_then(|successions| self.anchor.after(&successions))
         else {
             return;
         };
-        if followed.epoch == self.global.epoch {
+        if !followed.past(&self.anchor) {
             self.told = self.told.saturating_add(1);
             return;
         }
-        (self.global, self.told) = (followed, 0);
+        (self.anchor, self.told) = (followed, 0);
         if more {
             let _again = self.asked.remove(&id);
         }
     }
 
     /// Where it led.
-    pub(super) fn into_global(self) -> Global {
-        self.global
+    pub(super) fn into_anchor(self) -> Anchor {
+        self.anchor
     }
 }
 
@@ -181,12 +186,13 @@ mod tests {
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
+    use super::{Anchor, Following};
     use crate::client::tests::placed;
     use crate::remote::{Call, MAX_SUCCESSIONS, Reach, Reply, Request, put_count};
     use crate::{Client, Shards as _, Time};
 
     /// The global meta shard of the tests.
-    const GLOBAL: ShardId = ShardId::new(0);
+    const GLOBAL: ShardId = ShardId::new(80);
 
     fn key(node: u64) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
@@ -298,7 +304,6 @@ mod tests {
                 | Call::Status { .. }
                 | Call::Watch { .. }
                 | Call::Certified(_)
-                | Call::Vouchers
                 | Call::Txn(_)
                 | Call::Grounded(..)
                 | Call::Listed(_)
@@ -367,8 +372,15 @@ mod tests {
         text.parse().unwrap()
     }
 
+    /// Where the shard stands by its charter: with nodes 1 to 4.
+    fn charter() -> Standing {
+        let first = change(0, &[1, 2, 3, 4]);
+        let peers = first.peers().clone();
+        Standing::new(Epoch::FIRST, Vouchers::first(GLOBAL, &first), peers)
+    }
+
     fn client(members: Members) -> Client<Members, Now> {
-        Client::new(members, Now, BTreeMap::new(), 7).finding(GLOBAL, &change(0, &[1, 2, 3, 4]))
+        Client::new(members, Now, BTreeMap::new(), 7).finding(GLOBAL, charter())
     }
 
     /// What `client` finds of `text`.
@@ -404,9 +416,9 @@ mod tests {
             },
             "a crash fault tolerant namespace"
         );
-        let global = client.global.lock().clone().unwrap();
+        let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
-            (global.epoch, global.vouchers.clone()),
+            (global.standing().epoch(), global.vouchers().clone()),
             (Epoch::new(1), next.vouchers()),
             "the committee a forger, one down and an honest member led to"
         );
@@ -517,10 +529,100 @@ mod tests {
         let client = client(members);
         assert_ne!(found(&client, "logs"), Found::Unnamed, "found");
         assert_eq!(
-            client.global.lock().clone().unwrap().epoch,
+            client.anchor(GLOBAL).unwrap().standing().epoch(),
             Epoch::new(1),
             "past a member that withholds what the next one tells"
         );
+    }
+
+    /// What `client` reads of `k` in the ledger's one shard.
+    fn read_k(client: &Client<Members, Now>) -> Option<Reply> {
+        let call = Call::Get {
+            at: Version::new(4),
+            key: b"k".to_vec(),
+        };
+        client.call(GLOBAL, call).now_or_never()?
+    }
+
+    #[test]
+    fn a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers() {
+        let first = charter().vouchers().domain();
+        let next = succession(first, change(1, &[4, 5, 6, 7]), &[1, 2, 3]);
+        let value = Some(b"v".to_vec());
+        let told = |successions: Vec<Succession>| Members {
+            registry: BTreeMap::from([(b"k".to_vec(), b"v".to_vec())]),
+            successions: BTreeMap::from([(NodeId::new(4), successions)]),
+            down: (1..=3).map(NodeId::new).collect(),
+            ..Members::default()
+        };
+        let ledger = NamespaceId::new(5);
+        let start = |members, standing| {
+            Client::new(members, Now, BTreeMap::new(), 7).anchored(
+                &name("ledger"),
+                (ledger, GLOBAL),
+                standing,
+            )
+        };
+        let hidden = start(told(Vec::new()), charter());
+        assert_eq!(read_k(&hidden), None, "a member hides who took over");
+        assert_eq!(hidden.standings().get(&GLOBAL), Some(&charter()), "so far");
+
+        let followed = start(told(vec![next.clone()]), charter());
+        assert_eq!(
+            followed.locate(ledger, b"k"),
+            Some(GLOBAL),
+            "by the charter"
+        );
+        assert_eq!(read_k(&followed), Some(Reply::Value(value.clone())), "read");
+        let standing = followed.standings().remove(&GLOBAL).unwrap();
+        assert_eq!(standing.epoch(), Epoch::new(1), "followed on");
+        assert_eq!(
+            standing.vouchers(),
+            &next.vouchers(),
+            "to the new committee"
+        );
+
+        // A later client starts where that one got to, though no member
+        // of the first committee is left to tell of the second.
+        let mut gone = told(Vec::new());
+        assert!(gone.down.insert(NodeId::new(4)), "all four");
+        let later = start(gone, standing.clone());
+        assert_eq!(read_k(&later), Some(Reply::Value(value)), "read");
+        let again = later.anchored(&name("ledger"), (ledger, GLOBAL), charter());
+        assert_eq!(
+            again.standings().get(&GLOBAL),
+            Some(&standing),
+            "never back to an older committee"
+        );
+    }
+
+    #[test]
+    fn a_client_follows_each_shard_it_has_a_charter_of_on_when_asked() {
+        let next = succession(
+            charter().vouchers().domain(),
+            change(1, &[1, 2, 3, 5]),
+            &[1, 2, 3],
+        );
+        let client = client(Members {
+            successions: BTreeMap::from([(NodeId::new(2), vec![next])]),
+            ..Members::default()
+        });
+        client.follow_on().now_or_never().unwrap();
+        let epoch = client.standings().get(&GLOBAL).map(Standing::epoch);
+        assert_eq!(epoch, Some(Epoch::new(1)), "to the newest told");
+    }
+
+    #[test]
+    fn no_member_is_asked_once_one_honest_one_told_of_nothing_newer() {
+        let mut following = Following::from(Anchor::new(GLOBAL, charter()));
+        let nothing = || Some(Reply::Successions(0_u32.to_le_bytes().to_vec()));
+        for id in [1, 2] {
+            let member = NodeId::new(id);
+            let asked = following.next().map(|(asked, ..)| asked);
+            assert_eq!(asked, Some(member), "one of f + 1");
+            following.take(member, nothing());
+        }
+        assert_eq!(following.next(), None, "enough");
     }
 
     /// A registry in which the name `text` leads, read after read, to
@@ -573,7 +675,7 @@ mod tests {
             "its committee"
         );
         assert!(
-            client.reached(NodeId::new(12)).is_some(),
+            client.keeper(shard, NodeId::new(12)).is_some(),
             "where a member listens"
         );
         assert_eq!(
@@ -703,7 +805,7 @@ mod tests {
         let client = client(members);
         assert_ne!(found(&client, "logs"), Found::Unnamed, "found");
         assert_eq!(
-            client.global.lock().clone().unwrap().epoch,
+            client.anchor(GLOBAL).unwrap().standing().epoch(),
             Epoch::new(65),
             "past the first reply's 64"
         );

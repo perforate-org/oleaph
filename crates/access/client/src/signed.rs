@@ -270,13 +270,6 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         ),
         Call::Certified(call) => certified(replica, &call),
         Call::Txn(_) => certified(replica, &call),
-        Call::Vouchers => {
-            let mut bytes = Vec::new();
-            match replica.vouchers().encode(&mut bytes) {
-                Ok(()) => Reply::Vouchers(bytes),
-                Err(error) => Reply::Failed(error.to_string()),
-            }
-        }
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Divided => divided(replica),

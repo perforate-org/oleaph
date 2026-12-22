@@ -356,8 +356,19 @@ member 4 127.0.0.1:7004 <通信鍵> <合意鍵> dave
 ジャーナルは `<dir>/bft/<shard>/` に置かれる。
 
 `namespace <id> <名前>` 行があると、そのシャードは BFT 名前空間 `<名前>` のキー全部を
-持つ。メタシャードのレプリカを持つメンバーが起動後に名前空間を登録簿へ記録するので、
-`oleaph client --namespace ledger ...` で読み書きできる。委員会ファイルは ID を固定するため、
+持つ。メタシャードのレプリカを持つメンバーが起動後に名前空間を登録簿へ記録する。クライアントは
+同じ charter を渡して `oleaph client --charter <file> --namespace ledger ...` で読み書きする
+(`oleaph redis` も同じ)。
+
+メタシャードの記録には委員会の署名がないので、クライアントは BFT 名前空間の委員会・鍵・宛先を
+そこから受け取らない。charter の最初の委員会から始めて、前の委員会が署名した交代の記録を
+順にたどる。たどり着いた委員会は `<dir>/anchors/<shard>` に残し、次はそこから続ける。charter を
+渡さないと、BFT 名前空間の読み書きはエラーになる。ノードの中の入口(`--redis`・`--http`・`--s3`)は
+`--bft` の charter から始める。レプリカを持たない BFT 名前空間の charter は、ノードにも
+`--charter <file>` で渡す。シャードが分割されたあとの行き先は登録簿の委員会が証明するので、
+分割する名前空間には、登録簿の charter も `--charter` で渡す。
+
+委員会ファイルは ID を固定するため、
 メタシャードがまだ払い出していない名前空間 ID とシャード ID だけを受け付け、以後はその先の
 ID を払い出す(使用中の ID より大きい値を選ぶ)。断られた理由は標準エラーに出る。
 `namespace` 行がなければ、シャードは `default` の中の、クライアントが振り分けられない
@@ -435,15 +446,15 @@ find registry ledger   # ledger is ns7, kept by s40 in epoch 0 with members 1@12
 find registry logs     # logs is ns5, run by <運営者> with region meta 1@127.0.0.1:7101
 ```
 
-クライアントは `--registry <登録簿の charter>` を付けると、`--peer` の地図にない名前空間を
-登録簿で名前から引く(`--peer` は省ける)。信じるのは charter の最初の委員会だけで、
+クライアントは `--charter <登録簿の charter>` を付けると、名前空間を登録簿で名前から引く
+(`--peer` は省ける)。登録簿にない名前は `--peer` の地図で探す。信じるのは charter の最初の委員会だけで、
 登録簿の委員会の変更は、前の委員会の署名をたどって確かめる。読んだ記録は、委員 1 台の
 証明か f+1 台の一致で確かめる。BFT 名前空間ならそのシャードの委員へ、CFT 名前空間なら
 運営者の領域メタの地図に従って送る。
 
 ```sh
-$K client --dir client --registry registry --namespace ledger put a 1
-$K client --dir client --registry registry get a in ledger
+$K client --dir client --charter registry --namespace ledger put a 1
+$K client --dir client --charter registry get a in ledger
 ```
 
 開発の決まりと品質ゲートは [CLAUDE.md](CLAUDE.md) を参照。

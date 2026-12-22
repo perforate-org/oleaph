@@ -15,6 +15,11 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # So too for a bucket's operations on objects.
     "procedures/guest/src/objects.rs.*Bucket::",
+    # So too for a job's start, stop and firing, which read and write its
+    # maps and set its timers; the web guest's job runs them
+    # (a_handlers_job_runs_every_period_until_it_stops).
+    "procedures/guest/src/every.rs.*Every::(running|start|start_at|stop|fired|set)",
+    "procedures/guest/src/every.rs.*replace (running|started) -> Map",
     # A call's catalog neither holds nor reads chunks: it puts only bodies
     # that lie in the entry and reads only those, so nothing asks these.
     "replace <impl Store for Shared>::(hold|chunk) ",

@@ -9,7 +9,6 @@
 //! <dir>/bft/<id>/                the journal of each BFT shard's replica
 //! ```
 
-pub mod amendment;
 pub mod args;
 pub mod charter;
 pub mod chores;
@@ -18,7 +17,6 @@ pub mod console;
 pub mod lineage;
 pub mod metrics;
 pub mod namespace;
-pub mod proposal;
 pub mod registration;
 pub mod secret;
 
@@ -43,6 +41,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
+use crate::charter::anchors::Anchors;
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{
     Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
@@ -85,6 +84,14 @@ pub enum NodeError {
         /// What is wrong with it.
         error: CharterError,
     },
+    /// A charter given to a client leads it nowhere: its shard keeps
+    /// neither the global registry nor a namespace.
+    #[error("{}: a client needs a charter with a `namespace` or a `registry` line", .0.display())]
+    Aimless(PathBuf),
+    /// Only a region meta tells of the BFT namespace: nothing vouches for
+    /// who keeps it.
+    #[error("{0} is a byzantine fault tolerant namespace: name its charter with --charter")]
+    Unanchored(oleaph_meta::NamespaceName),
     /// A BFT replica's journal failed.
     #[error(transparent)]
     Journal(#[from] oleaph_wal::Error),
@@ -315,6 +322,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
+        anchors,
     } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
@@ -358,7 +366,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = keeps.tick() => {
                 keep_namespaces(&store).await;
                 placing.next(&store);
-                flushes.next(&store, &quic).await;
+                flushes.next(&store, &quic, &anchors).await;
                 awaited.ran(Chore::Keep, &mut out).await?;
                 continue;
             }
@@ -374,7 +382,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = sweeps.tick() => {
                 // A sweep that did not finish is made again on the next one.
-                let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic).await;
+                let _swept: Option<oleaph_client::Collected> = sweep::sweep(&store, &quic, &anchors).await;
                 awaited.ran(Chore::Sweep, &mut out).await?;
                 continue;
             }
@@ -436,7 +444,15 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         let Some(line) = line else {
             break;
         };
-        match execute((&store, &indexes), &replicas.all(), &quic, &caller, &line).await {
+        match execute(
+            (&store, &indexes),
+            &replicas.all(),
+            (&quic, &anchors),
+            &caller,
+            &line,
+        )
+        .await
+        {
             Reply::Show(text) => say(&mut out, &text).await?,
             // Charters left to record are all recorded: no round comes.
             Reply::After(Chore::Record) if unrecorded.is_empty() => {
@@ -622,7 +638,7 @@ impl oleaph_net::Routing for Routes {
 /// for it.
 async fn redis(
     settings: &Settings,
-    me: Peer,
+    (me, anchors): (Peer, &Anchors),
     server: &Server,
     store: &Store,
     (quic, hearers): (Quic, &client::Hearers),
@@ -640,7 +656,7 @@ async fn redis(
             (Some(clustering), Numbered::default())
         }
     };
-    let client = inside(settings, me, server)?;
+    let client = inside(settings, me, server, anchors)?;
     let publishing = Publishing::new(settings.id(), quic, hearers);
     Ok(Some(client::Inside::start(
         listener, client, clustering, numbered, publishing,
@@ -648,11 +664,13 @@ async fn redis(
 }
 
 /// A client that reaches the cluster from inside node `me`, through
-/// `server`, entering at the nodes `settings` name.
+/// `server`, entering at the nodes `settings` name, and starts from
+/// `anchors`.
 fn inside(
     settings: &Settings,
     me: Peer,
     server: &Server,
+    anchors: &Anchors,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
     let entry = settings
         .peers()
@@ -660,19 +678,19 @@ fn inside(
         .cloned()
         .chain([(settings.id(), me)])
         .collect();
-    Ok(oleaph_client::Client::new(
+    Ok(anchors.give(oleaph_client::Client::new(
         server.near(settings.id()),
         oleaph_net::Wall::default(),
         entry,
         client::origin()?,
-    ))
+    )))
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
 /// if `settings` ask for it.
 async fn http(
     settings: &Settings,
-    me: Peer,
+    (me, anchors): (Peer, &Anchors),
     server: &Server,
     (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Web>, NodeError> {
@@ -680,7 +698,7 @@ async fn http(
         return Ok(None);
     };
     let listener = TcpListener::bind(addr).await?;
-    let client = inside(settings, me, server)?;
+    let client = inside(settings, me, server, anchors)?;
     let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
     let broadcasting = client::Broadcasting::new(settings.id(), quic, hearers);
     Ok(Some(client::Web::start(
@@ -695,7 +713,7 @@ async fn http(
 /// of the file `settings` name, if they ask for it.
 async fn s3(
     settings: &Settings,
-    me: Peer,
+    (me, anchors): (Peer, &Anchors),
     server: &Server,
 ) -> Result<Option<client::Buckets>, NodeError> {
     let Some(s3) = settings.s3() else {
@@ -708,7 +726,7 @@ async fn s3(
             error,
         })?;
     let listener = TcpListener::bind(s3.addr()).await?;
-    let client = inside(settings, me, server)?;
+    let client = inside(settings, me, server, anchors)?;
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
@@ -794,6 +812,7 @@ struct Opened {
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
+    anchors: Anchors,
 }
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
@@ -811,7 +830,9 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let (births, born) = mpsc::unbounded_channel();
     let mut kin = BTreeMap::new();
     let mut chartered = Vec::new();
+    let mut kept = Vec::new();
     for path in settings.charters() {
+        kept.push(Charter::read(path)?);
         let started = bft(
             path,
             settings,
@@ -824,6 +845,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         drop(kin.insert(shard, family));
         chartered.extend(namespace);
     }
+    let anchors = Anchors::read(settings.dir(), settings.trusted())?.with(&kept);
     let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
@@ -849,13 +871,19 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
-    let tidying = chunks.tidy(inside(settings, me.clone(), &server)?);
+    let tidying = chunks.tidy(inside(settings, me.clone(), &server, &anchors)?);
     let hearers = Arc::new(client::Hearers::default());
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(settings, me.clone(), &server, &store, hearing).await?;
-    let http = http(settings, me.clone(), &server, (quic.clone(), &hearers)).await?;
-    let s3 = s3(settings, me.clone(), &server).await?;
+    let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
+    let http = http(
+        settings,
+        (me.clone(), &anchors),
+        &server,
+        (quic.clone(), &hearers),
+    )
+    .await?;
+    let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -885,6 +913,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         lineage,
         born,
         unrecorded: chartered,
+        anchors,
     })
 }
 
@@ -959,12 +988,13 @@ pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, 
 }
 
 /// A client like [`client`] that starts transactions, under ids no other
-/// client picks, but by chance.
+/// client picks, but by chance, and starts from `anchors`.
 pub(crate) fn transacting(
     store: &Store,
     quic: &Quic,
+    anchors: &Anchors,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(starting(store, quic, client::origin()?))
+    Ok(anchors.give(starting(store, quic, client::origin()?)))
 }
 
 /// A client that reaches the nodes `store` knows of through `quic`, and

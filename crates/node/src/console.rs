@@ -96,8 +96,8 @@
 //! quit
 //! ```
 //!
-//! See [`crate::namespace`] for how the operator moves keys, [`crate::proposal`] for how a BFT shard's committee
-//! changes, [`crate::amendment`] for how its terms do, and
+//! See [`crate::namespace`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
+//! changes, [`crate::charter::amendment`] for how its terms do, and
 //! [`crate::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
@@ -131,14 +131,15 @@ use oleaph_storage::{
     Sizes, Spent, WriteBatch, Writers,
 };
 
-use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
+use crate::charter::amendment::{AmendmentFile, peer_lines};
+use crate::charter::anchors::Anchors;
+use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
 use crate::chores::index::{self, Indexes};
 use crate::chores::{follow, report};
 use crate::namespace::{self, Region};
-use crate::proposal::Proposal;
 use crate::registration::Registration;
 
 pub use crate::charter::Committees;
@@ -416,11 +417,11 @@ impl Command {
 }
 
 /// Runs one line against `store` and `committees`, asking other nodes
-/// through `ask`.
+/// through `ask`, as clients that start from `anchors`.
 pub async fn execute(
     (store, indexes): (&Store, &Indexes),
     committees: &Committees,
-    ask: &Quic,
+    (ask, anchors): (&Quic, &Anchors),
     caller: &SigningKey,
     line: &str,
 ) -> Reply {
@@ -459,7 +460,9 @@ pub async fn execute(
         Command::Apps => apps(store, ask).await,
         Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
         Command::Region(region) => match meta(store).await {
-            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
+            Some(meta) => {
+                Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask, anchors))).await
+            }
             None => no_meta(),
         },
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
@@ -503,7 +506,7 @@ pub async fn execute(
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
         Command::Find(file, name) => find(store, ask, &file, &name).await,
-        Command::Collect => match crate::chores::sweep::collect(store, ask).await {
+        Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
@@ -827,7 +830,7 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
         Ok(charter) => charter,
         Err(error) => return format!("error: {error}"),
     };
-    let client = charter.finding(crate::client(store, quic));
+    let client = crate::client(store, quic).finding(charter.shard(), charter.standing());
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
         Some(Found::Unnamed) => format!("no namespace is named {name}"),

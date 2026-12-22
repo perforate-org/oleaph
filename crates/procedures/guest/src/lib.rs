@@ -80,13 +80,14 @@
 //!   on them fails.
 //! - Its randomness is the same on every replica.
 //! - It cannot make HTTP requests itself.
-//! - It does not yet call out, send messages or set timers, whose answers
-//!   run a procedure of the app.
+//! - What it calls out, sends or sets a timer for answers to a procedure
+//!   of the app ([`Procedures`]), which is also where an [`Every`] job runs.
 
 mod call;
 mod caller;
 mod card;
 mod error;
+mod every;
 mod objects;
 mod outcall;
 mod place;
@@ -114,6 +115,7 @@ pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
+pub use every::{Due, Every};
 pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
 pub use outcall::{

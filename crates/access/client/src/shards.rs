@@ -296,7 +296,6 @@ impl Error {
             | Reply::Statuses(_)
             | Reply::Certified(_)
             | Reply::Uncertified
-            | Reply::Vouchers(_)
             | Reply::Listed(_)
             | Reply::Successions(_)
             | Reply::Divided(_)

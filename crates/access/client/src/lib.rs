@@ -21,6 +21,7 @@
 //!   runs the same code on its replicas.
 
 mod across;
+#[cfg(feature = "bft")]
 mod agree;
 mod client;
 mod direct;
@@ -38,7 +39,7 @@ pub use across::collect::{Collected, Collector};
 pub use across::resolve::{Lock, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 #[cfg(feature = "bft")]
-pub use client::{Carriage, Carried, Uncarried};
+pub use client::{Carriage, Carried, Uncarried, Unresolved};
 pub use client::{Client, Time};
 pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
