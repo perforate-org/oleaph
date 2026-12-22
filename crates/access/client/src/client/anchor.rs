@@ -186,6 +186,7 @@ mod tests {
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
+    use super::{Anchor, Following};
     use crate::client::tests::placed;
     use crate::remote::{Call, MAX_SUCCESSIONS, Reach, Reply, Request, put_count};
     use crate::{Client, Shards as _, Time};
@@ -609,6 +610,19 @@ mod tests {
         client.follow_on().now_or_never().unwrap();
         let epoch = client.standings().get(&GLOBAL).map(Standing::epoch);
         assert_eq!(epoch, Some(Epoch::new(1)), "to the newest told");
+    }
+
+    #[test]
+    fn no_member_is_asked_once_one_honest_one_told_of_nothing_newer() {
+        let mut following = Following::from(Anchor::new(GLOBAL, charter()));
+        let nothing = || Some(Reply::Successions(0_u32.to_le_bytes().to_vec()));
+        for id in [1, 2] {
+            let member = NodeId::new(id);
+            let asked = following.next().map(|(asked, ..)| asked);
+            assert_eq!(asked, Some(member), "one of f + 1");
+            following.take(member, nothing());
+        }
+        assert_eq!(following.next(), None, "enough");
     }
 
     /// A registry in which the name `text` leads, read after read, to
