@@ -502,16 +502,19 @@ fn operator_flushes_keys(console: &mut Console) {
     );
     // The first round runs at once, the next a tick later: by then the
     // other flush would have run too, were it due.
-    let flushed_twice = |listed: &str| {
-        listed
-            .lines()
-            .any(|line| line.starts_with("move 3:") && line.ends_with(", flushed 2 times"))
+    // It goes on, so more rounds may have run by the time it is listed.
+    let flushed_again = |listed: &str| {
+        listed.lines().any(|line| {
+            line.starts_with("move 3:")
+                && line.contains(", flushed ")
+                && !line.ends_with(", flushed 1 times")
+        })
     };
     let mut listed = String::new();
     assert!(
         console.rounds_until("keep", |console| {
             listed = console.ask("moves", 6);
-            flushed_twice(&listed)
+            flushed_again(&listed)
         }),
         "{listed}"
     );
