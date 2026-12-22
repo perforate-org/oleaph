@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
 
-use super::states::Piece;
+use super::pieces::Piece;
 use crate::checkpoint::ChunkHash;
 
 /// What a ledger remembers of the chunks of keys at its last checkpoint,
@@ -144,7 +144,7 @@ mod tests {
 
     use super::Recut;
     use crate::checkpoint::ChunkHash;
-    use crate::replica::states::Piece;
+    use crate::replica::pieces::Piece;
 
     /// Small chunks, so that a few keys make many.
     const CUT: Cut = Cut::new(NonZeroU64::new(96).unwrap(), NonZeroU64::new(400).unwrap());
