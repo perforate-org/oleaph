@@ -466,8 +466,7 @@ impl Dag {
         let last = self.tallies.get(&own).copied().unwrap_or(Tally::FIRST);
         let mut tally = last.after(own);
         // A block under the floor waits no more: no leader block will
-        // commit it, and its commands are for the client to submit
-        // again.
+        // commit it, and its author puts its commands in a later one.
         if let Some((round, made)) = self.sunk(header, own) {
             tally.sweep(round, made);
         }

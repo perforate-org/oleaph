@@ -51,6 +51,8 @@ struct Seat {
     waits: Vec<Wait>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
+    /// The commands of those, in the order they run.
+    ran: Vec<Vec<u8>>,
     certified: Vec<Certificate>,
     /// How many of the sub-DAGs it committed its node has applied.
     applied: usize,
@@ -327,6 +329,7 @@ impl Seat {
             waits: Vec::new(),
             decided: Vec::new(),
             committed: Vec::new(),
+            ran: Vec::new(),
             certified: Vec::new(),
             applied: 0,
         }
@@ -351,6 +354,10 @@ impl Seat {
         self.waits.extend(step.timer());
         self.decided.extend(step.decided());
         self.committed.extend(step.committed().iter().cloned());
+        for subdag in step.committed() {
+            let ran = self.core.commands(subdag);
+            self.ran.extend(ran.map(<[u8]>::to_vec));
+        }
         self.certified.extend(step.certified().cloned());
     }
 }
@@ -1507,6 +1514,64 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
     assert!(whole.base(Height::new(3)).is_some(), "not that one");
     assert!(whole.block(first).is_some(), "and it lets nothing go");
     assert!(!whole.left(Round::FIRST));
+}
+
+#[test]
+fn a_member_carries_again_what_its_blocks_carried_that_came_under_the_floor() {
+    let mut network = Network::of(CALM, &[], shedding);
+    // Member 4 hears the others, and its blocks reach none of them.
+    network.seats[3].hears = Vec::new();
+    let given = [command(1, 10), command(2, Batch::LIMIT - 4), command(3, 10)];
+    let load = parcel(9, 1);
+    for command in &given {
+        network.act(3, Event::Submitted(command.clone()));
+    }
+    network.act(3, Event::Consigned(load.clone()));
+    network.run(12);
+    let own = |seat: &Seat| {
+        seat.kept
+            .iter()
+            .filter(|block| block.header().payload() != Payload::Empty)
+            .count()
+    };
+    assert!(own(&network.seats[3]) > 1, "its blocks carried them");
+    assert!(network.ordered().iter().all(|of| of.height().is_none()));
+    // They reach the others again: what it was given commits, each
+    // once, and the others hold the parcel though the block that first
+    // named it is long gone.
+    network.seats[3].hears = (1..=4).collect();
+    network.run(40);
+    let named = |run: &[u8]| (run[0], run.len());
+    let expected = given.iter().map(Command::as_bytes);
+    let expected: BTreeSet<_> = expected.chain([load.as_bytes()]).map(named).collect();
+    for seat in &network.seats {
+        let ran: BTreeSet<_> = seat.ran.iter().map(|run| named(run)).collect();
+        assert_eq!(ran, expected, "member {}", seat.core.node());
+        assert_eq!(seat.ran.len(), expected.len(), "each once");
+    }
+}
+
+#[test]
+fn a_block_that_never_commits_keeps_no_member_from_resting() {
+    let mut network = Network::of(CALM, &[], |node| {
+        resting(node).reaching(Depth::new(3)).keeping()
+    });
+    // Member 4's block reaches the others only once they have committed
+    // leader blocks past it.
+    network.seats[3].hears = Vec::new();
+    network.act(3, Event::Submitted(command(100, 1)));
+    for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 3)) {
+        network.act(0, Event::Submitted(command(tag, 1)));
+        network.run(round);
+    }
+    network.seats[3].hears = (1..=4).collect();
+    network.act(0, Event::Submitted(command(7, 1)));
+    network.rest();
+    for seat in &network.seats {
+        let ran: BTreeSet<u8> = seat.ran.iter().map(|run| run[0]).collect();
+        assert_eq!(ran, (1..=7).chain([100]).collect(), "{}", seat.core.node());
+        assert_eq!(seat.ran.len(), 8, "each once");
+    }
 }
 
 /// Gives member 2 of `network` a command for each of `parts`, and runs

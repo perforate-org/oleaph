@@ -56,7 +56,7 @@ if runs mutants; then
     "passes over an undecided anchor|s/\| Undecided => \{ \.\.\.search, settled: true \}/| Undecided => search/"
     "gives the decisions past an undecided slot|s/if \(out\.length\(\) == i and each\.get\(i\) != Undecided\)/if (each.get(i) != Undecided)/"
     "stops holding a command|s/      not\(s\.pending\),\n//"
-    "stops holding a command no ledger has|s/      s\.seen\.forall\(b => not\(blocks\.get\(b\)\.load\) or s\.done\.contains\(b\)\),\n//"
+    "stops holding a command no ledger has|s/      s\.seen\.forall\(b => not\(blocks\.get\(b\)\.load\) or s\.done\.contains\(b\) or b\.round <= s\.committed - Depth\),\n//"
     "stops before its own block attests the ledger|s/    blocks\.get\(block\(v, replicas\.get\(v\)\.round\)\)\.ledger == replicas\.get\(v\)\.applied,\n//"
     "stops a round behind the others|s/    replicas\.get\(v\)\.seen\.forall\(b => b\.round <= replicas\.get\(v\)\.round\),\n//"
     "stops without a certificate|s/      certified\(s\.seen, s\.applied\),\n    \}\n  \}/    }\n  }/"
@@ -79,6 +79,7 @@ if runs mutants; then
     "takes a block in of a round it keeps none of|s/    b\.round > gone\(last\),\n//"
     "needs what a block refers to in the rounds it keeps none of|s/p\.round > gone\(last\) and \(above\(b, p\) or p\.round >= last\)/(above(b, p) or p.round >= last)/"
     "keeps the blocks of one floor under what it committed|s/gone\(last: int\): int = last - 2 \* Depth/gone(last: int): int = last - Depth/"
+    "loses the command of a block under the floor|s/pending: replicas\.get\(v\)\.pending or sunk\(v, replicas\.get\(v\)\.committed, committed, done\),/pending: replicas.get(v).pending,/"
     "a floor one round deeper|s/p\.round > b\.round - Depth/p.round >= b.round - Depth/"
   )
   check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f0p n4f1g

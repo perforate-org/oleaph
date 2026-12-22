@@ -14,7 +14,7 @@
 //!
 //! Only the author's blocks above the floor of the new one count: a
 //! block under it is taken by no leader block that commits later, so
-//! its commands wait no more, and are the client's to submit again. A
+//! its commands wait no more, and go with a later one of the author's. A
 //! member that keeps fewer rounds counts fewer, of blocks too old to be
 //! committed.
 

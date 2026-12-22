@@ -58,6 +58,11 @@ impl Waiting {
         authors.collect()
     }
 
+    /// Those that wait.
+    pub(super) fn blocks(&self) -> impl Iterator<Item = &Block> {
+        self.by_id.values().map(|(block, _)| block)
+    }
+
     /// The headers of those that wait.
     pub(super) fn headers(&self) -> impl Iterator<Item = &Header> {
         self.by_id.values().map(|(_, header)| header)
