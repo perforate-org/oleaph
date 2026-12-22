@@ -21,8 +21,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
-use super::card::{Access, Card};
-use super::digest::Digest;
+use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
@@ -37,8 +36,6 @@ use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Span};
-
-pub(crate) mod ahead;
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.

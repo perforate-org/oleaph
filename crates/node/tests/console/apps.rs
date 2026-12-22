@@ -4,7 +4,10 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
-use super::{ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, key_of, once, principal_of};
+use super::{
+    ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, enrol, enter, key_of, once, principal_of,
+    split_ledger,
+};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -915,5 +918,76 @@ fn a_controller_installs_on_a_bft_namespace() {
     );
     let app_set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=w", "");
     assert!(app_set.starts_with("HTTP/1.1 200 "), "an app: {app_set}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The members of each shard run the call themselves, so neither believes
+/// the node that coordinates it of what it read on the other.
+#[test]
+fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let controller = principal_of(client_dir.path());
+    let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
+    let [registry, ledger, file] = ["registry", "ledger", "registration"]
+        .map(|name| dir.path().join(name).to_str().unwrap().to_owned());
+    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&ledger, format!("{charter}controller {controller}\n")).unwrap();
+    let client_key = key_of(client_dir.path());
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        &listen,
+        "--client",
+        &client_key,
+        "--bft",
+        &registry,
+        "--bft",
+        &ledger,
+        "--charter",
+        &registry,
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    enrol(&mut console, dir.path(), &file, &consensus);
+    enter(&mut console, &file, &charter);
+    let ours = |command: &str, rest: &[&str]| {
+        on_ledger((command, client_dir.path(), registry.as_str()), rest)
+    };
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(ours("apps", &["install", "shop", GUEST]), installed);
+    let grant = ["grant", "shop", "read:users/", "write:users/"];
+    assert_eq!(ours("apps", &grant), installed);
+    for (key, value) in [("users/1", "one"), ("users/1z", "last")] {
+        let put = ours("client", &["put", key, value]);
+        assert!(put.1.starts_with("committed at"), "{put:?}");
+    }
+    split_ledger(&mut console, dir.path(), (&file, "users/1z"));
+
+    // It moves users/1, on the first shard, to users/2, on the second, and
+    // lists what both hold.
+    let shared = http(&addr, "POST", "/ledger/shop/share?shared=users%2F", "");
+    assert!(shared.starts_with("HTTP/1.1 200 "), "{shared}");
+    assert!(
+        shared.contains("one") && shared.contains("last"),
+        "{shared}"
+    );
+    let (read, moved) = ours("client", &["get", "users/2"]);
+    assert!(read && moved.starts_with("users/2 = one"), "{moved}");
+    let (_, left) = ours("client", &["get", "users/1"]);
+    assert!(left.starts_with("users/1 = (none)"), "{left}");
     assert!(console.quit().is_empty(), "nothing more");
 }

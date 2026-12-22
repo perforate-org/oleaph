@@ -17,6 +17,7 @@ use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::install::AppName;
 use crate::command::kept::Procedures;
 use crate::command::script::asked::Published;
+use crate::command::two_phase::ahead::Scout;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
@@ -383,10 +384,10 @@ impl<M: Keys> KvStateOn<M> {
         if prepare.part().writer().is_some() && !prepare.part().edges().is_empty() {
             return Ok(Outcome::Aborted(Abort::Guarded));
         }
-        if let Some((app, digest)) = prepare.part().writer()
+        if let Some(by) = prepare.part().writer()
             && let Err(abort) =
                 self.procedures
-                    .written_by(app, *digest, prepare.transaction().writes())
+                    .written_by(by.app(), by.digest(), prepare.transaction().writes())
         {
             return Ok(Outcome::Aborted(abort));
         }
@@ -847,6 +848,23 @@ impl<M: Keys> KvStateOn<M> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the newest values are as `read` says.
+    fn bears_out(&self, read: &Scout) -> Result<bool, M::Error> {
+        let latest = self.latest();
+        for (key, value) in read.values() {
+            if latest.get(key)?.as_deref() != value {
+                return Ok(false);
+            }
+        }
+        for (span, said) in read.spans() {
+            let held = latest.range(Bound::Included(span.start()), span.end().bound());
+            if !holds_just(held, said)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `transaction`'s read version is readable, nothing it read
@@ -1713,6 +1731,23 @@ impl<'a, M: Keys> View<'a, M> {
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);
+
+/// Whether `held`, the entries of a span in order, are those `said` holds:
+/// looks no further than the first that is not.
+fn holds_just<'state, E>(
+    held: impl Iterator<Item = Result<Entry<'state>, E>>,
+    said: &[(Vec<u8>, Vec<u8>)],
+) -> Result<bool, E> {
+    let mut said = said.iter();
+    for entry in held {
+        let (key, value) = entry?;
+        let alike = said.next().is_some_and(|(k, v)| *k == *key && *v == *value);
+        if !alike {
+            return Ok(false);
+        }
+    }
+    Ok(said.next().is_none())
+}
 
 #[cfg(test)]
 mod tests;

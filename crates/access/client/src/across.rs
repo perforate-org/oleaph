@@ -38,8 +38,8 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, End, KeyValue,
-    KvOp, Lifetime, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Scout, Span,
-    TxnId, Version, WriteBatch,
+    KvOp, Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Scout,
+    Span, TxnId, Version, WriteBatch,
 };
 
 use self::ahead::too_many;
@@ -270,6 +270,9 @@ struct Part {
     edges: Vec<EdgeIntent>,
 }
 
+/// A shard the transaction touched, with its part.
+type Touched = (ShardId, Part);
+
 /// How a shard answered a prepare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prepared {
@@ -497,7 +500,7 @@ impl<S: Shards> Across<'_, S> {
                 Ok(Ok(ran)) => ran,
                 Ok(Err(abort)) => return Ok(Err(abort)),
                 Err(missing) => {
-                    ahead::supply(self, namespace, (&mut scout, missing)).await?;
+                    self.supply(namespace, (&mut scout, missing)).await?;
                     continue;
                 }
             };
@@ -517,6 +520,35 @@ impl<S: Shards> Across<'_, S> {
             return Ok(Ok(reply));
         }
         Err(too_many())
+    }
+
+    /// Reads `missing` of `namespace` for a call that runs on `read`.
+    async fn supply(
+        &mut self,
+        namespace: NamespaceId,
+        (read, missing): (&mut Scout, Missing),
+    ) -> Result<(), Error> {
+        match missing {
+            Missing::Key(key) => {
+                let value = self.get_in(namespace, &key).await?;
+                read.read(key, value);
+            }
+            Missing::Span(span) => {
+                let entries = self.scan_in(namespace, &span).await?;
+                read.scanned(&span, entries);
+            }
+        }
+        Ok(())
+    }
+
+    /// The shards it touched, in the order of their keys, each with its
+    /// part.
+    fn into_touched(self) -> Vec<Touched> {
+        let mut touched: Vec<Touched> = self.parts.into_iter().collect();
+        touched.sort_by(|(_, one), (_, other)| {
+            one.shard.span().start().cmp(other.shard.span().start())
+        });
+        touched
     }
 
     /// Makes `writes` to `namespace` the transaction's own.
@@ -883,7 +915,10 @@ mod tests {
                     self.deadlines.lock().push(prepare.deadline());
                     let writes = prepare.transaction().writes().ops().to_vec();
                     self.prepared.lock().push((id, writes));
-                    self.writers.lock().push(prepare.part().writer().cloned());
+                    let by = prepare.part().writer();
+                    self.writers
+                        .lock()
+                        .push(by.map(|by| (by.app().clone(), by.digest())));
                     Reply::Applied(Outcome::Prepared(prepared_on(id)))
                 }
                 Call::Get { at, .. } if at == Version::new(1) => {

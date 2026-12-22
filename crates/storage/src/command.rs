@@ -2,9 +2,8 @@
 //! kind of command.
 
 pub(crate) mod batch;
+pub(crate) mod body;
 pub(crate) mod call;
-pub(crate) mod card;
-pub(crate) mod digest;
 pub(crate) mod install;
 pub(crate) mod kept;
 pub(crate) mod outcall;
@@ -17,10 +16,10 @@ use oleaph_graph::Change;
 
 use crate::command::batch::WriteBatch;
 use crate::command::call::Call;
-use crate::command::call::ahead::Ahead;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::script::Script;
+use crate::command::two_phase::ahead::Ahead;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};

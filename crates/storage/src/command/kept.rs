@@ -30,9 +30,8 @@ use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
-use crate::command::card::Access;
-use crate::command::digest::Digest;
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };

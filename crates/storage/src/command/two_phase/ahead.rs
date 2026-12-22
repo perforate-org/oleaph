@@ -25,11 +25,11 @@ use oleaph_codec::{DecodeError, Reader};
 
 use self::scout::put_len;
 pub use self::scout::{Missing, Scout};
-use super::{Call, Kept};
+use super::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::digest::Digest;
-use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
+use crate::command::body::Digest;
+use crate::command::call::{Call, Kept};
 use crate::command::txn::Transaction;
 use crate::error::Result;
 use crate::outcome::Abort;
@@ -147,8 +147,11 @@ impl Claim {
     }
 }
 
-/// The first phase of a call across shards, on one of them: see the
-/// [module](self).
+/// The first phase of a call across shards, on one of them.
+///
+/// The shard trusts the [`Claim`] only as far as it can check it: it runs the call on the
+/// claim, checks what the claim says of its own keys, and prepares its own
+/// part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ahead {
     id: TxnId,

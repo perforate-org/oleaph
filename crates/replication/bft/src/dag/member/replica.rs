@@ -34,8 +34,8 @@ use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Posted, Receipt, Settled, Terms, Turn, Unlisted, given, statement,
+    Amendment, AmendmentCertificate, Certified, Claim, Grounds, LIFETIME, Ledger, Listed, Lookup,
+    Parted, Posted, Receipt, Settled, Terms, Turn, Unlisted, given, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -791,13 +791,29 @@ impl<H: Host> Replica<H> {
     ///
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
+        self.offer(self.sign(command)).await
+    }
+
+    /// Issues `command`, a decision on a transaction across shards, with
+    /// the `grounds` it needs, as [`Replica::issue`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`], and when a proof is too long to carry.
+    pub async fn issue_grounded(&self, command: Vec<u8>, grounds: &Grounds) -> Result<Settled> {
+        let order = grounds.order(self.sign(command));
+        self.submit(&order.map_err(|error| Error::Failed(error.to_string().into()))?)
+            .await
+    }
+
+    /// `command` as an ingress of this node's caller.
+    fn sign(&self, command: Vec<u8>) -> SignedIngress {
         let expiry = self.host.now().after(LIFETIME);
         let caller = self.host.caller();
         let sender = Principal::of(&caller.verifying_key());
         let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
         let shard = self.inner.lock().member.shard();
-        self.offer(SignedIngress::sign(caller, &shard, ingress))
-            .await
+        SignedIngress::sign(caller, &shard, ingress)
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and

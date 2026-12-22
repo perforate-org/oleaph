@@ -18,6 +18,7 @@ use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
+use crate::proved;
 use crate::remote::{Call, MAX_SUCCESSIONS, NONE, Reply, SOME, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
@@ -273,9 +274,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Divided => divided(replica),
-        Call::Grounded(..) => {
-            Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
-        }
+        Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         // A client moves the shard's clock on itself, with a write it signs.
         Call::NeighborsAsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
@@ -300,6 +299,24 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Propose(_)
         | Call::Accept { .. }
         | Call::Witness { .. }) => answer(replica, other).await,
+    }
+}
+
+/// Has `replica` write `command`, a decision with `proofs` as its grounds,
+/// for a client that signs nothing, as it proposes any command for one.
+/// The committee checks the proofs, whoever signs.
+async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u8>]) -> Reply {
+    let proofs: Option<Vec<_>> = proofs.iter().map(|bytes| proved::decode(bytes)).collect();
+    let Some(grounds) = proofs.and_then(Grounds::new) else {
+        return Reply::Failed("the grounds are garbled".to_owned());
+    };
+    let bytes = match command.encode() {
+        Ok(encoded) => encoded.payload().to_vec(),
+        Err(error) => return Reply::Failed(error.to_string()),
+    };
+    match replica.issue_grounded(bytes, &grounds).await {
+        Ok(done) => settled(told(done)).unwrap_or(Reply::Status(Status::Pending)),
+        Err(error) => Reply::Failed(error.to_string()),
     }
 }
 

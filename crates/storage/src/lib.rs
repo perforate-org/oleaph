@@ -52,13 +52,11 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
-pub use command::call::ahead::{Ahead, Claim, Missing, Scout};
+pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
     Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
-pub use command::card::{Access, Card, Kind, Need, Parameter};
-pub use command::digest::Digest;
 pub use command::install::{
     AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
@@ -81,9 +79,10 @@ pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,
 };
+pub use command::two_phase::ahead::{Ahead, Claim, Missing, Scout};
 pub use command::two_phase::{
-    Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
-    Prepare,
+    Author, Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part,
+    PartDigest, Prepare,
 };
 pub use command::txn::{ReadOnly, Transaction};
 pub use command::{Command, Encoded};

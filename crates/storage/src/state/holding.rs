@@ -7,19 +7,18 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::medium::is_ordered;
-use super::{Entry, Keys, KvStateOn, Medium, Noted, View};
+use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
-use crate::command::call::ahead::{Ahead, Scout};
+use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
-use crate::command::digest::Digest;
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
-use crate::draft::KeyValue;
+use crate::command::two_phase::ahead::Ahead;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -359,23 +358,6 @@ impl<M: Medium> KvStateOn<M> {
         Ok(outcome)
     }
 
-    /// Whether the newest values are as `read` says.
-    fn bears_out(&self, read: &Scout) -> Result<bool, M::Error> {
-        let latest = self.latest();
-        for (key, value) in read.values() {
-            if latest.get(key)?.as_deref() != value {
-                return Ok(false);
-            }
-        }
-        for (span, said) in read.spans() {
-            let held = latest.range(Bound::Included(span.start()), span.end().bound());
-            if !holds_just(held, said)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// What each app spent on the shard, in name order, for the apps that
     /// spent anything: see [`Spent`].
     pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
@@ -387,23 +369,6 @@ impl<M: Medium> KvStateOn<M> {
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
     }
-}
-
-/// Whether `held`, the entries of a span in order, are those `said` holds:
-/// looks no further than the first that is not.
-fn holds_just<'state, E>(
-    held: impl Iterator<Item = Result<Entry<'state>, E>>,
-    said: &[KeyValue],
-) -> Result<bool, E> {
-    let mut said = said.iter();
-    for entry in held {
-        let (key, value) = entry?;
-        let alike = said.next().is_some_and(|(k, v)| *k == *key && *v == *value);
-        if !alike {
-            return Ok(false);
-        }
-    }
-    Ok(said.next().is_none())
 }
 
 /// The bytes each app's space holds among `keys`, whose newest version is

@@ -71,12 +71,14 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{EdgeIntent, EdgeIntents};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
-use crate::command::digest::Digest;
+use crate::command::body::Digest;
 use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::span::{NamespaceId, Span};
+
+pub(crate) mod ahead;
 
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
@@ -277,34 +279,35 @@ impl Part {
     /// shard checks, with the version the app runs there.
     #[must_use]
     pub fn by(self, app: AppName, digest: Digest) -> Self {
-        let writer = (app, digest);
-        Self {
-            by: Some(Box::new(Author {
-                writer,
-                claim: None,
-            })),
-            ..self
-        }
+        self.written_by(Author {
+            app,
+            digest,
+            claim: None,
+        })
     }
 
     /// The part as [`Part::by`] says, as a shard found it running the call
     /// on what `claim` says.
     #[must_use]
     pub(crate) fn claimed(self, app: AppName, digest: Digest, claim: ClaimDigest) -> Self {
-        let writer = (app, digest);
+        self.written_by(Author {
+            app,
+            digest,
+            claim: Some(claim),
+        })
+    }
+
+    fn written_by(self, author: Author) -> Self {
         Self {
-            by: Some(Box::new(Author {
-                writer,
-                claim: Some(claim),
-            })),
+            by: Some(Box::new(author)),
             ..self
         }
     }
 
-    /// The app, and the version of it, whose call wrote it, if one did.
+    /// Whose call wrote it, if one of an app did.
     #[must_use]
-    pub fn writer(&self) -> Option<&(AppName, Digest)> {
-        self.by.as_deref().map(|author| &author.writer)
+    pub fn writer(&self) -> Option<&Author> {
+        self.by.as_deref()
     }
 
     /// The namespace its keys are keys of.
@@ -344,10 +347,7 @@ impl Part {
         self.transaction.encode(out)?;
         match self.by.as_deref() {
             None => out.push(0),
-            Some(Author {
-                writer: (app, digest),
-                claim,
-            }) => {
+            Some(Author { app, digest, claim }) => {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 digest.encode(out);
@@ -381,12 +381,27 @@ impl Part {
     }
 }
 
-/// Whose call wrote a part, and the claim a shard found that from, if it
-/// did.
+/// The app whose call wrote a part, at the version it ran, and the claim a
+/// shard found that from, if it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Author {
-    writer: (AppName, Digest),
+pub struct Author {
+    app: AppName,
+    digest: Digest,
     claim: Option<ClaimDigest>,
+}
+
+impl Author {
+    /// The app.
+    #[must_use]
+    pub const fn app(&self) -> &AppName {
+        &self.app
+    }
+
+    /// The version of it that ran.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
 }
 
 /// What names a [`Claim`](crate::Claim) in the parts it makes: the hash of
@@ -787,7 +802,8 @@ mod tests {
         let digest = crate::Digest::component(b"shop 1");
         let plain = part(1, "a");
         let by = part(1, "a").by(app.clone(), digest);
-        assert_eq!(by.writer(), Some(&(app.clone(), digest)));
+        let author = by.writer().unwrap();
+        assert_eq!((author.app(), author.digest()), (&app, digest));
         assert_eq!(plain.writer(), None);
         assert_ne!(
             by.digest().unwrap(),

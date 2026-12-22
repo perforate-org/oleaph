@@ -97,7 +97,7 @@ impl Deadline {
     }
 
     /// Whether a client that says it is this moment may be believed at
-    /// `clock`: its clock is within [`DRIFT`] of it.
+    /// `clock`: the two are at most a minute apart.
     #[must_use]
     pub const fn is_near(self, clock: Self) -> bool {
         self.0.abs_diff(clock.0) <= DRIFT

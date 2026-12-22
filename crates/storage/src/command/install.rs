@@ -15,7 +15,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::command::digest::Digest;
+use crate::command::body::Digest;
 use crate::error::{Error, Result};
 
 mod caller;
