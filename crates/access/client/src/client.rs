@@ -194,21 +194,15 @@ struct Known {
 impl Known {
     /// Where each node listens that `shard` may be asked of: the members
     /// of its committee, when a charter or the global meta shard vouches
-    /// for one, or else every node a region meta tells of.
-    #[cfg(feature = "bft")]
-    fn keepers(&self, shard: ShardId) -> &BTreeMap<NodeId, Peer> {
+    /// for one, or else every node a region meta tells of. `None` for a
+    /// Byzantine fault tolerant shard nothing but a region meta tells of:
+    /// nobody the client believes keeps it.
+    fn keepers(&self, shard: ShardId) -> Option<&BTreeMap<NodeId, Peer>> {
+        #[cfg(feature = "bft")]
         if let Some(anchor) = self.anchors.get(&shard) {
-            return anchor.standing().peers();
+            return Some(anchor.standing().peers());
         }
-        &self.peers
-    }
-
-    /// Where each node listens that a shard may be asked of: every node a
-    /// region meta tells of, as each shard this client reads is crash fault
-    /// tolerant.
-    #[cfg(not(feature = "bft"))]
-    const fn keepers(&self, _shard: ShardId) -> &BTreeMap<NodeId, Peer> {
-        &self.peers
+        (!self.claimed.contains(&shard)).then_some(&self.peers)
     }
 
     /// Whether a region meta's word on `namespace`, named `name`, counts:
@@ -221,7 +215,7 @@ impl Known {
     /// The `attempt`th node to try for `shard`: the one that answered for
     /// it last, then each of its [keepers](Known::keepers) in turn.
     fn guess(&self, shard: ShardId, attempt: usize) -> Option<(NodeId, Peer)> {
-        let peers = self.keepers(shard);
+        let peers = self.keepers(shard)?;
         let last = self.leaders.get(&shard).filter(|_| attempt == 0);
         let (id, peer) = if let Some(id) = last {
             (id, peers.get(id)?)
@@ -830,7 +824,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// `shard`: a member of its committee, when it is Byzantine fault
     /// tolerant, or else any node.
     fn keeper(&self, shard: ShardId, id: NodeId) -> Option<(NodeId, Peer)> {
-        Some((id, self.known.lock().keepers(shard).get(&id)?.clone()))
+        Some((id, self.known.lock().keepers(shard)?.get(&id)?.clone()))
     }
 
     /// Makes `request` on `shard`'s leader, following the leaders that
@@ -1333,7 +1327,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             // Its state would weigh on every call, of any shard.
             return Box::pin(self.call_committee(committee, shard, call)).await;
         }
-        if self.known.lock().claimed.contains(&shard) {
+        if self.known.lock().keepers(shard).is_none() {
             let refused = format!("no charter vouches for {shard}'s committee");
             return Some(Reply::Failed(refused));
         }
