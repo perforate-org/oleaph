@@ -13,7 +13,9 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Division, Domain, Endorsement, Signatures};
+use crate::committee::{
+    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping,
+};
 use crate::dag::{Config, Event, Given};
 use crate::order::Order;
 use crate::rejection::Rejection;
@@ -111,14 +113,14 @@ impl Consent<'_> {
         Ok(self.config.endorse(self.sits()?, change))
     }
 
-    /// The member's consent to `division`, a split of the shard.
+    /// The member's consent to `reshaping`, a change of the shard's span.
     ///
     /// # Errors
     ///
     /// [`Rejection::Stranger`] when the committee does not hold the
     /// member.
-    pub fn divide(&self, division: &Division) -> Result<Endorsement, Rejection> {
-        Ok(self.config.divide(self.sits()?, division))
+    pub fn reshape(&self, reshaping: &Reshaping) -> Result<Endorsement, Rejection> {
+        Ok(self.config.reshape(self.sits()?, reshaping))
     }
 
     /// Checks that the committee of the member's epoch can make
@@ -165,19 +167,20 @@ impl Consent<'_> {
     }
 
     /// Whether the heights hold the member's own endorsement of
-    /// `division` as its latest of a split.
+    /// `reshaping` as its latest of a split, or of a handover, whichever
+    /// it is.
     #[must_use]
-    pub fn divides(&self, division: &Division) -> bool {
-        self.annals.divides(self.config.node(), division)
+    pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
+        self.annals.reshapes(self.config.node(), reshaping)
     }
 
-    /// The split of `shard`, as it is, that a quorum of the committee
-    /// endorsed in the heights, with their signatures: what the
-    /// registry takes to record it.
+    /// The split of `shard`, as it is, and the handover of its keys that
+    /// a quorum of the committee endorsed in the heights, if any, each
+    /// with their signatures: what the registry takes to record it.
     #[must_use]
-    pub fn divided(&self, shard: &Shard) -> Option<(Division, Signatures)> {
+    pub fn reshaped(&self, shard: &Shard) -> Vec<Consented> {
         let committee = self.config.vouchers().committee();
-        self.annals.divided(committee, shard)
+        self.annals.reshaped(committee, shard)
     }
 
     /// The split of `shard`, as it is, that the most members endorse

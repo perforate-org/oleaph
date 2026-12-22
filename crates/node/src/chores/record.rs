@@ -1,22 +1,31 @@
-//! Recording each shard's committee changes, and its splits, in the
-//! registry.
+//! Recording each shard's committee changes, its splits, and the handovers
+//! of its keys, in the registry.
 //!
 //! Each member of the registry's committee asks, now and then, how every
 //! shard the registry records went on past the epoch it records, and
 //! records each change it learns, in order, as the shard's committee
 //! made it; and whether a quorum of the shard's committee endorsed a
-//! split of the span the registry records for it, and records the split
-//! if so.
+//! split of the span the registry records for it, or a handover of its
+//! keys, and records it if so. A handover, which takes both shards'
+//! quorums, it holds open until a proof of the giver's state shows whether
+//! it was made.
 //!
 //! A change proves itself: its endorsements are a quorum of the committee
-//! it follows, which the registry checks as it records it. So does a
-//! split. So it takes the word of any member of the shard, and of none it
+//! it follows, which the registry checks as it records it. So do a split
+//! and a handover. So it takes the word of any member of the shard, and of none it
 //! does not check.
 
-use oleaph_bft::{Settled, Succession};
+use std::sync::Arc;
+
+use oleaph_bft::{
+    Certified, Claim, Conveyance, Division, Reshaping, Settled, Signatures, Succession,
+};
+use oleaph_client::Client;
 use oleaph_consensus::Replicated as _;
-use oleaph_meta::global::{DivisionCertificate, Mutation, Refusal, Registry};
-use oleaph_net::{Quic, Store};
+use oleaph_meta::global::{
+    ConveyanceCertificate, DivisionCertificate, Mutation, Refusal, Registry, Standing,
+};
+use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
 
@@ -90,37 +99,34 @@ pub async fn record(
         };
         for succession in successions {
             let certificate = succession.change().clone();
-            let command = Mutation::Change { shard, certificate }
-                .encode()
-                .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
-            let settled = replica.issue(command).await?;
-            let Settled::Applied(Applied::Data(Outcome::Committed(_))) = &settled else {
-                return Err(Unrecorded::Unsettled {
-                    shard,
-                    settled: format!("{settled:?}"),
-                });
-            };
+            enter(replica, shard, &Mutation::Change { shard, certificate }).await?;
             recorded.push((shard, succession.epoch().get()));
         }
     }
     Ok(recorded)
 }
 
-/// Has this node's replica of `registry` record the splits its shards'
-/// committees endorsed, and returns each shard it split.
+/// Has this node's replica of `registry` record how its shards' spans
+/// change, and returns the shards concerned, a handover's giver for both
+/// its sides.
+///
+/// It records the splits and the handovers the shards' committees
+/// endorsed, and what became of the handovers it holds open.
 ///
 /// It records a split of a shard the registry records once a quorum of
 /// the shard's committee endorsed it, if it splits the span the registry
-/// records for the shard.
+/// records for the shard, and a handover once a quorum of either side's
+/// did, if the registry opens it. It settles one by a proof of the giver's
+/// state.
 ///
 /// It learns of them as [`record`] learns of changes: from this node's
 /// own replica of a shard, if it keeps one, or else from the shard's
-/// members. The registry itself never splits.
+/// members. The registry's own span never changes.
 ///
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
-pub async fn divide(
+pub async fn reshape(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
@@ -136,37 +142,125 @@ pub async fn divide(
         .read(|state| Registry::recorded_shards(state.kv()))
         .await??;
     let client = client(store, quic);
-    let mut split = Vec::new();
+    let mut changed = Vec::new();
+    // What a quorum of one side of a handover endorsed, until the other's
+    // did too.
+    let mut sides: Vec<(ShardId, Conveyance, Signatures)> = Vec::new();
     for (shard, standing) in shards {
         if shard == registry {
             continue;
         }
-        let divided = match committees.get(&shard) {
-            Some(own) => own.divided(),
-            None => client.divided(shard, &standing).await,
-        };
-        let Some((division, signatures)) = divided else {
-            continue;
-        };
-        // A split it recorded already, which the shard did not make yet,
-        // splits a span the registry no longer records.
-        let span = replica
-            .read(|state| Registry::span(state.kv(), shard))
-            .await??;
-        if !span.is_some_and(|span| division.splits(&span)) {
-            continue;
+        let own = committees.get(&shard);
+        if let Some(proof) = settling(replica, own, &client, (shard, &standing)).await? {
+            enter(replica, shard, &Mutation::Settle(Box::new(proof))).await?;
+            changed.push(shard);
         }
-        let command = Mutation::Split(DivisionCertificate::new(division, signatures))
-            .encode()
-            .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
-        let settled = replica.issue(command).await?;
-        let Settled::Applied(Applied::Data(Outcome::Committed(_))) = &settled else {
-            return Err(Unrecorded::Unsettled {
-                shard,
-                settled: format!("{settled:?}"),
-            });
+        let reshaped = match own {
+            Some(own) => own
+                .reshaped()
+                .into_iter()
+                .filter_map(|each| each.open(shard, standing.vouchers()))
+                .collect(),
+            None => client.reshaped(shard, &standing).await,
         };
-        split.push(shard);
+        for (reshaping, signatures) in reshaped {
+            match reshaping {
+                Reshaping::Split(division) => {
+                    let split = split(replica, shard, division, signatures);
+                    changed.extend(split.await?);
+                }
+                Reshaping::Convey(conveyance) => sides.push((shard, conveyance, signatures)),
+                _ => {}
+            }
+        }
     }
-    Ok(split)
+    for (giver, conveyance, by_giver) in &sides {
+        let taken = sides.iter().find(|(shard, other, _)| {
+            conveyance.giver() == *giver && conveyance.taker() == *shard && other == conveyance
+        });
+        let Some((_, _, by_taker)) = taken else {
+            continue;
+        };
+        // One it opened already, or that is no longer to be, stays endorsed
+        // until its shards' spans change.
+        let opens = replica
+            .read(|state| Registry::opens(state.kv(), conveyance).is_ok())
+            .await?;
+        if opens {
+            let (by_giver, by_taker) = (by_giver.clone(), by_taker.clone());
+            let opening = ConveyanceCertificate::new(conveyance.clone(), by_giver, by_taker);
+            enter(replica, *giver, &Mutation::Convey(opening)).await?;
+            changed.push(*giver);
+        }
+    }
+    Ok(changed)
+}
+
+/// Has `registry` record the split of `shard` that `division` is, which
+/// `signatures`, a quorum of the shard's committee, endorsed, and returns
+/// the shard if it did: a split it recorded already, which the shard did
+/// not make yet, splits a span the registry no longer records.
+async fn split(
+    registry: &BftReplica,
+    shard: ShardId,
+    division: Division,
+    signatures: Signatures,
+) -> Result<Option<ShardId>, Unrecorded> {
+    let span = registry
+        .read(|state| Registry::span(state.kv(), shard))
+        .await??;
+    if !span.is_some_and(|span| division.splits(&span)) {
+        return Ok(None);
+    }
+    let split = DivisionCertificate::new(division, signatures);
+    enter(registry, shard, &Mutation::Split(split)).await?;
+    Ok(Some(shard))
+}
+
+/// The proof that settles the handover `registry` holds open for `shard`
+/// to give keys by, if it does and its state decides it by now: from
+/// `own`, this node's replica of the shard, or else from its members.
+async fn settling(
+    registry: &BftReplica,
+    own: Option<&Arc<BftReplica>>,
+    client: &Client<Quic, Wall>,
+    (shard, standing): (ShardId, &Standing),
+) -> Result<Option<Certified>, Unrecorded> {
+    let open = registry
+        .read(|state| Registry::conveyance(state.kv(), shard))
+        .await??;
+    let Some(conveyance) = open.filter(|open| open.giver() == shard) else {
+        return Ok(None);
+    };
+    let id = conveyance.id();
+    let proof = match own {
+        Some(own) => own.certify(&Claim::Txn(id)),
+        None => client.stands(shard, standing, id).await,
+    };
+    let Some(proof) = proof else {
+        return Ok(None);
+    };
+    let settles = registry
+        .read(|state| Registry::settles(state.kv(), &proof, standing))
+        .await?;
+    Ok(settles.is_ok_and(|settles| settles).then_some(proof))
+}
+
+/// Has `registry` make `mutation`, of `shard`.
+async fn enter(
+    registry: &BftReplica,
+    shard: ShardId,
+    mutation: &Mutation,
+) -> Result<(), Unrecorded> {
+    let command = mutation
+        .encode()
+        .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
+    let settled = registry.issue(command).await?;
+    if let Settled::Applied(Applied::Data(Outcome::Committed(_))) = &settled {
+        return Ok(());
+    }
+    Err(Unrecorded::Unsettled {
+        shard,
+        settled: format!("{settled:?}"),
+    })
 }

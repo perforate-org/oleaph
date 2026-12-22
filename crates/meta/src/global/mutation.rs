@@ -3,11 +3,12 @@
 
 use std::io::{self, Write};
 
-use oleaph_bft::{Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers};
+use oleaph_bft::{Certified, Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
 use super::anchor::AnchorCertificate;
+use super::conveying::ConveyanceCertificate;
 use super::division::DivisionCertificate;
 use super::enrolment::{NodeCertificate, OperatorCertificate};
 use super::feeding::FeedingCertificate;
@@ -43,6 +44,10 @@ const SPLIT_TAG: u8 = 9;
 const FEED_TAG: u8 = 10;
 /// The tag of an anchor.
 const ANCHOR_TAG: u8 = 11;
+/// The tag of a handover between two shards, to open.
+const CONVEY_TAG: u8 = 12;
+/// The tag of a proof that settles one.
+const SETTLE_TAG: u8 = 13;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -249,6 +254,12 @@ pub enum Mutation {
     /// Anchors a shard's ledger, which more than `f` of its committee of
     /// today say they applied.
     Anchor(AnchorCertificate),
+    /// Opens a handover of keys between two shards of a namespace, with
+    /// the consent of a quorum of each one's committee of today.
+    Convey(ConveyanceCertificate),
+    /// Settles the open handover a shard is to give keys by, as this proof
+    /// of the shard's state shows: made, or never to be.
+    Settle(Box<Certified>),
 }
 
 impl Mutation {
@@ -309,6 +320,14 @@ impl Mutation {
                 out.push(ANCHOR_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Convey(certificate) => {
+                out.push(CONVEY_TAG);
+                certificate.encode(&mut out)?;
+            }
+            Self::Settle(giver) => {
+                out.push(SETTLE_TAG);
+                giver.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -337,6 +356,8 @@ impl Mutation {
             SPLIT_TAG => Self::Split(DivisionCertificate::decode(&mut reader)?),
             FEED_TAG => Self::Feed(FeedingCertificate::decode(&mut reader)?),
             ANCHOR_TAG => Self::Anchor(AnchorCertificate::decode(&mut reader)?),
+            CONVEY_TAG => Self::Convey(ConveyanceCertificate::decode(&mut reader)?),
+            SETTLE_TAG => Self::Settle(Box::new(Certified::decode(&mut reader)?)),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

@@ -12,15 +12,19 @@ use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
+use oleaph_shard::Shard;
+use oleaph_storage::{Collect, Command, Deadline, Encoded, Hand, KvState, Passage, Way};
 
-use super::terms::Terms;
+use crate::committee::Conveyance;
 
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a
 /// lock of the transaction can still ask how it was decided. An honest
 /// collector waits longer, so that its clock may be ahead of the shard's.
 const DECISIONS_KEPT: u64 = 300_000;
+
+/// Why a shard does not hand keys over.
+const UNRECORDED: &str = "the registry the shard follows records no such handover";
 
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
@@ -70,26 +74,101 @@ pub(crate) enum Unread {
     Disallowed(Disallowed),
 }
 
+/// Who signed a command, by what the shard lets it do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// One that controls the shard's apps: it changes what is installed.
+    Controller(Principal),
+    /// Any other.
+    Writer(Principal),
+}
+
+impl Asker {
+    const fn principal(self) -> Principal {
+        match self {
+            Self::Controller(principal) | Self::Writer(principal) => principal,
+        }
+    }
+}
+
+/// What a shard may hand over to another now, or take: the conveyance the
+/// registry it follows holds open, if any.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Passing<'terms> {
+    conveyance: &'terms Conveyance,
+    way: Way,
+}
+
+impl<'terms> Passing<'terms> {
+    /// As `conveyance` says of `here`, as it is, at the moment `now`.
+    pub(crate) fn of(conveyance: &'terms Conveyance, here: &Shard, now: Deadline) -> Option<Self> {
+        if conveyance.until().has_passed(now) {
+            return None;
+        }
+        let way = conveyance.way(here)?;
+        Some(Self { conveyance, way })
+    }
+
+    /// Whether `command`, which moves keys between shards, is a step of it:
+    /// of its transaction, over its span, going its way, and with no
+    /// deadline past the conveyance's.
+    fn lets(self, command: &Command) -> bool {
+        let passes = |way: Way, passage: &Passage| {
+            let (id, span, until) = (passage.id(), passage.span(), passage.deadline());
+            way == self.way && self.conveyance.is_made_by(id, span, until)
+        };
+        match command {
+            Command::Hand(Hand::Open(passage)) => passes(Way::Take, passage),
+            Command::Hand(Hand::Still(passage)) => passes(Way::Give, passage),
+            // Its span and deadline are the passage's it was opened with.
+            Command::Hand(Hand::Stage(id, _)) => {
+                self.way == Way::Take && *id == self.conveyance.id()
+            }
+            Command::Prepare(prepare) => prepare.part().hands().is_some_and(|handing| {
+                let (id, until) = (prepare.id(), prepare.deadline());
+                handing.way() == self.way && self.conveyance.is_made_by(id, handing.span(), until)
+            }),
+            Command::Kv(_)
+            | Command::Txn(_)
+            | Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Script(_)
+            | Command::Call(_)
+            | Command::Install(_)
+            | Command::Outcalled(_)
+            | Command::Graph(_)
+            | Command::Hand(_)
+            | Command::Tick
+            | _ => false,
+        }
+    }
+}
+
 impl Commands {
-    /// What `command`, which `sender` signed, does to `kv` at `now`, on
-    /// `terms`.
+    /// What `command`, which `asker` signed, does to `kv` at `now`,
+    /// where only what `passing` lets moves keys between shards.
     pub(crate) fn read(
         &self,
-        (kv, terms): (&KvState, &Terms),
-        (sender, now): (Principal, Deadline),
+        (kv, passing): (&KvState, Option<Passing<'_>>),
+        (asker, now): (Asker, Deadline),
         command: Vec<u8>,
     ) -> Result<Command, Unread> {
         match self {
             Self::KeyValue => Encoded::decode(command)
                 .map_err(|_| Unread::Garbled)
                 .and_then(|encoded| {
-                    let asked = encoded.into_command();
-                    if matches!(asked, Command::Install(_)) && terms.controls(sender) {
-                        return Ok(asked);
+                    let wanted = encoded.into_command();
+                    if matches!(
+                        (&wanted, asker),
+                        (Command::Install(_), Asker::Controller(_))
+                    ) {
+                        return Ok(wanted);
                     }
-                    ordinary(asked, now).map_err(Unread::Disallowed)
+                    ordinary(wanted, passing, now).map_err(Unread::Disallowed)
                 }),
-            Self::Ruled(rules) => rules.read(kv, sender, &command).map_err(Unread::Disallowed),
+            Self::Ruled(rules) => rules
+                .read(kv, asker.principal(), &command)
+                .map_err(Unread::Disallowed),
         }
     }
 }
@@ -100,14 +179,20 @@ impl Commands {
 /// answer to an outcall is not one writer's to give: both are refused, as is
 /// a call, which runs what is installed or a body that a replica may lack.
 /// Decisions on transactions across shards are forgotten only once they were
-/// kept [`DECISIONS_KEPT`] long. No step hands keys to another shard or takes
-/// them: the shard cannot check yet what its members would hold after.
-fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
+/// kept [`DECISIONS_KEPT`] long. Only a step `passing` lets hands keys to
+/// another shard or takes them; sweeping what a handover left changes
+/// nothing a read sees, and is always let.
+fn ordinary(
+    command: Command,
+    passing: Option<Passing<'_>>,
+    now: Deadline,
+) -> Result<Command, Disallowed> {
+    let let_pass = passing.is_some_and(|passing| passing.lets(&command));
     let refused = match &command {
-        Command::Prepare(prepare) if prepare.part().hands().is_some() => {
-            "a bft shard does not hand keys over"
-        }
-        Command::Hand(_) => "a bft shard does not hand keys over",
+        Command::Hand(Hand::Sweep) => return Ok(command),
+        Command::Hand(_) if let_pass => return Ok(command),
+        Command::Prepare(prepare) if prepare.part().hands().is_some() && !let_pass => UNRECORDED,
+        Command::Hand(_) => UNRECORDED,
         Command::Kv(_)
         | Command::Txn(_)
         | Command::Prepare(_)
@@ -149,8 +234,8 @@ mod tests {
     use oleaph_crypto::Principal;
     use oleaph_storage::{
         Call, Collect, Command, Contents, Deadline, Digest, Draft, End, Hand, Handing, Install,
-        KvState, NamespaceId, OutcallId, Outcalled, Outline, Part, Prepare, Primary, Span, TxnId,
-        Version, Way, WriteBatch, Writers,
+        KvState, NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span,
+        TxnId, Version, Way, WriteBatch, Writers,
     };
 
     use super::{Commands, DECISIONS_KEPT, Unread};
@@ -169,10 +254,9 @@ mod tests {
     /// Why the shard refuses `command` at `now`, on `terms`; nothing when
     /// it takes it as it is.
     fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
-        let sender = sender();
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        let signed = (sender, Deadline::new(now));
-        match Commands::KeyValue.read((&KvState::default(), terms), signed, bytes) {
+        let signed = (terms.asker(sender()), Deadline::new(now));
+        match Commands::KeyValue.read((&KvState::default(), None), signed, bytes) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()
@@ -214,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn no_command_hands_keys_over() {
+    fn no_command_hands_keys_over_unrecorded() {
         let nothing = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
         let prepare = |part: Part| {
             let outline = Outline::of([part.digest().unwrap()]).unwrap();
@@ -225,15 +309,18 @@ mod tests {
         };
         let contents = Contents::new([0; 32]);
         let span = Span::new("m", End::Unbounded).unwrap();
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let passage = Passage::new(TxnId::new(1), primary, Deadline::new(9), span.clone());
         let handing = Handing::new(Way::Take, span, contents);
         for command in [
-            Command::Hand(Hand::Sweep),
+            Command::Hand(Hand::Still(passage)),
             prepare(nothing().handing(handing)),
         ] {
             let refused = refusal(&command, 0);
-            assert!(refused.contains("hand keys over"), "{refused}");
+            assert!(refused.contains("no such handover"), "{refused}");
         }
         assert_eq!(refusal(&prepare(nothing()), 0), "", "it hands nothing");
+        assert_eq!(refusal(&Command::Hand(Hand::Sweep), 0), "", "sweeping");
     }
 
     #[test]

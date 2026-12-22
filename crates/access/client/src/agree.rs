@@ -62,7 +62,7 @@ impl Tally {
             | Reply::Certified(_)
             | Reply::Listed(_)
             | Reply::Successions(_)
-            | Reply::Divided(_)
+            | Reply::Reshaped(_)
             | Reply::Uncertified
             | Reply::Appended { .. }
             | Reply::Witnessed(_)

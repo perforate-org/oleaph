@@ -3,6 +3,7 @@
 //! again on the next.
 
 pub mod balance;
+pub mod convey;
 pub mod endorse;
 pub mod follow;
 pub mod index;
