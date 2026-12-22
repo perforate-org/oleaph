@@ -22,7 +22,8 @@ type Page = [u8; PAGE];
 /// page; a write copies the one page it lands on first, if another copy
 /// still holds it. So a replica can set its graph aside as it is now in
 /// an instant, for a snapshot or a reader, and go on writing. Pages grown
-/// and never written share one page of zeros.
+/// and never written to but with zeros share one page of zeros, which
+/// takes nothing.
 ///
 /// The pages are the graph's own page size: lara-graph lays its records
 /// out in 4 KiB pages, so a change touches few of them.
@@ -60,6 +61,19 @@ impl SharedMemory {
     #[must_use]
     pub const fn pages(&self) -> usize {
         self.pages.len()
+    }
+
+    /// The bytes of the pages written, which are those it takes.
+    #[must_use]
+    pub fn written(&self) -> u64 {
+        let written = self
+            .pages
+            .iter()
+            .filter(|page| !Arc::ptr_eq(page, &self.zeros))
+            .count();
+        u64::try_from(written)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(PAGE_LEN)
     }
 
     /// The page numbered `page`, if it holds one.
@@ -172,9 +186,15 @@ impl Memory for SharedMemory {
         let mut done = 0_usize;
         for (page, within, len) in Self::spans(offset, buf.len()) {
             let from = buf.get(done..done.saturating_add(len));
+            // Zeros change nothing on the page of zeros, as when a page
+            // never written is read back from a chunk.
             let to = self
                 .pages
                 .get_mut(page)
+                .filter(|page| {
+                    !Arc::ptr_eq(page, &self.zeros)
+                        || from.is_some_and(|from| from.iter().any(|byte| *byte != 0))
+                })
                 .and_then(|page| Arc::make_mut(page).get_mut(within..within.saturating_add(len)));
             if let (Some(from), Some(to)) = (from, to) {
                 to.copy_from_slice(from);
@@ -202,6 +222,24 @@ impl Memory for SharedMemory {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn it_takes_the_pages_written_with_more_than_zeros() {
+        let mut memory = SharedMemory::default();
+        assert_eq!(memory.written(), 0, "none");
+        assert_eq!(memory.grow(1), Ok(0));
+        memory.write(0, &[0; 3 * PAGE]);
+        assert_eq!(memory.written(), 0, "zeros");
+        memory.write(PAGE_LEN - 1, &[1, 0]);
+        assert_eq!(memory.written(), PAGE_LEN, "one page, zeros past it");
+        memory.write(PAGE_LEN - 1, &[0]);
+        assert_eq!(memory.written(), PAGE_LEN, "written, whatever it holds");
+        let mut last = [7; 1];
+        memory.read(PAGE_LEN - 1, &mut last);
+        assert_eq!(last, [0], "zeros are written over what was there");
+        memory.write(2 * PAGE_LEN, &[1]);
+        assert_eq!(memory.written(), 2 * PAGE_LEN, "and another");
+    }
 
     proptest! {
         /// Reads give back what was last written, across page bounds, and a

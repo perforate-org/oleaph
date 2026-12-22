@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use lara_graph::low_level::LowLevel;
-use lara_graph::memory::Memory;
+use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod chunks;
@@ -165,12 +165,20 @@ impl<M: Memory + Default> Partitions<M> {
     /// partition's graph refuses, as for an end that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
         match change {
-            Change::AddNode { vgp, labels } => self.holding(core::iter::once(*vgp), |held| {
-                held.add_node(*vgp, labels).map(Applied::Added)
-            }),
+            Change::AddNode { vgp, labels } => self.add(*vgp, labels),
+            Change::PlaceNode { place, labels } => {
+                self.add(place.choose(|vgp| self.grown(vgp)), labels)
+            }
             Change::AddEdge(ends) => self.carry_out(&EdgeIntent::link(*ends)),
             Change::RemoveEdge(ends) => self.carry_out(&EdgeIntent::unlink(*ends)),
         }
+    }
+
+    /// Adds a vertex with `labels` to `vgp`.
+    fn add(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<Applied, Error> {
+        self.holding(core::iter::once(vgp), |held| {
+            held.add_node(vgp, labels).map(Applied::Added)
+        })
     }
 
     /// Changes an edge as `intent` says, at the ends of it held here, as
@@ -397,6 +405,17 @@ impl<M: Memory> Partitions<M> {
             removed = self.partition(vgp)?.unlink(vgp, intent.ends());
         }
         Ok(removed)
+    }
+
+    /// The bytes `vgp`'s memory grew to, none when it is not held: the same
+    /// on every replica, whichever of its pages it keeps.
+    fn grown(&self, vgp: Vgp) -> u64 {
+        self.graph(vgp).map_or(0, |graph| {
+            LowLevel::new(graph)
+                .memory()
+                .size()
+                .saturating_mul(PAGE_SIZE)
+        })
     }
 
     fn partition(&mut self, vgp: Vgp) -> Result<&mut Partition<M>, Error> {

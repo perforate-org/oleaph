@@ -309,7 +309,7 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
             let held = agreed(&cluster, &acked);
             let points: Vec<Vec<u8>> = held
                 .shards()
-                .filter_map(|state| ceiling.split_point(state.kv()).unwrap())
+                .filter_map(|state| ceiling.split_point(state.into()).unwrap())
                 .collect();
             if points.is_empty() {
                 break;

@@ -11,7 +11,7 @@ use lara_graph::EdgeLabel;
 use lara_graph::memory::{GrowFailed, Memory};
 
 use oleaph_graph::{
-    Applied, Change, Ends, Error, GHOST, GlobalVertexId, Partitions, SharedMemory, Vgp,
+    Applied, Change, Ends, Error, GHOST, GlobalVertexId, Partitions, Place, SharedMemory, Vgp,
 };
 
 thread_local! {
@@ -62,6 +62,21 @@ fn add<M: Memory + Default>(partitions: &mut Partitions<M>, vgp: u16) -> GlobalV
         None
     }
     .unwrap()
+}
+
+/// Two partitions with a neighbor each: the one that holds more is worth
+/// less.
+#[test]
+fn a_vertex_goes_to_the_emptier_partition_of_two_as_near() {
+    let mut partitions = Partitions::<SharedMemory>::default();
+    let _first = add(&mut partitions, 1);
+    let place = Place::near([1, 2].map(Vgp::new), Vgp::new(1));
+    let labels = Vec::new();
+    let applied = partitions.apply(&Change::PlaceNode { place, labels });
+    assert!(
+        matches!(applied, Ok(Applied::Added(vertex)) if vertex.vgp() == Vgp::new(2)),
+        "nothing is there yet: {applied:?}"
+    );
 }
 
 fn ghosts<M: Memory>(partitions: &Partitions<M>, vgp: u16) -> usize {

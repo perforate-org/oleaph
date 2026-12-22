@@ -9,7 +9,8 @@ use std::net::SocketAddr;
 use oleaph_consensus::Role;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
-use oleaph_storage::{AnyMedium, KvStateOn, PagedError};
+use oleaph_shard::Reading;
+use oleaph_storage::{AnyMedium, PagedError};
 
 use crate::types::{NodeId, Peer};
 
@@ -150,7 +151,7 @@ const APPLIED: Values = Values::gauge(
 );
 const FOOTPRINT: Values = Values::gauge(
     "oleaph_shard_footprint_bytes",
-    "The bytes the shard's keys take with every version they keep: about its snapshot's size.",
+    "The bytes the shard's keys, with every version they keep, and its graph take: about its snapshot's size.",
 );
 const KEYS: Values = Values::gauge(
     "oleaph_shard_keys",
@@ -188,12 +189,14 @@ pub(crate) fn expose_shard(
     }
 }
 
-/// The bytes `kv` takes and the keys it keeps, walking them.
-pub(crate) fn size(kv: &KvStateOn<AnyMedium>) -> Result<(u64, u64), PagedError> {
-    let keys = kv
+/// The bytes the shard's keys and graph take and the keys it keeps, walking
+/// them.
+pub(crate) fn size(state: Reading<'_, AnyMedium>) -> Result<(u64, u64), PagedError> {
+    let keys = state
+        .kv()
         .keys()
         .try_fold(0_u64, |keys, key| key.map(|_| keys.saturating_add(1)))?;
-    Ok((kv.footprint()?.bytes(), keys))
+    Ok((state.footprint()?.bytes(), keys))
 }
 
 #[cfg(test)]

@@ -6,10 +6,12 @@ use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::Vgp;
 use crate::intent::{EdgeIntent, Ends};
+use crate::place::Place;
 
 const ADD_NODE: u8 = 1;
 const ADD_EDGE: u8 = 2;
 const REMOVE_EDGE: u8 = 3;
+const PLACE_NODE: u8 = 4;
 
 /// A change to a shard's graph.
 ///
@@ -27,6 +29,14 @@ pub enum Change {
         /// Its labels, in any order, repeats counted once.
         labels: Vec<NodeLabel>,
     },
+    /// A vertex with `labels`, as [`Change::AddNode`], in the partition of
+    /// `place` that is worth the most as it is added.
+    PlaceNode {
+        /// The partitions it may live in.
+        place: Place,
+        /// Its labels, in any order, repeats counted once.
+        labels: Vec<NodeLabel>,
+    },
     /// An edge, alongside any it already has with the same ends and label.
     AddEdge(Ends),
     /// One edge with these ends and label, if there is one.
@@ -34,14 +44,17 @@ pub enum Change {
 }
 
 impl Change {
-    /// The partitions it changes, each once, ascending.
+    /// The partitions it changes, or may choose among to change one, each
+    /// once, ascending.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
-        let alone = match self {
-            Self::AddNode { vgp, .. } => Some(*vgp),
+        let place = match self {
+            Self::AddNode { vgp, .. } => Some(Place::from(*vgp)),
+            Self::PlaceNode { place, .. } => Some(place.clone()),
             Self::AddEdge(_) | Self::RemoveEdge(_) => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
-        alone.into_iter().chain(ends)
+        let places = place.into_iter().flat_map(|place| place.vgps());
+        places.chain(ends)
     }
 
     /// What it means to do to an edge, on a shard that holds both ends;
@@ -49,7 +62,7 @@ impl Change {
     #[must_use]
     pub const fn intent(&self) -> Option<EdgeIntent> {
         match self {
-            Self::AddNode { .. } => None,
+            Self::AddNode { .. } | Self::PlaceNode { .. } => None,
             Self::AddEdge(ends) => Some(EdgeIntent::link(*ends)),
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
         }
@@ -61,6 +74,8 @@ impl Change {
     /// AddNode:    1 | vgp u16 | count u32 | label u16 * count
     /// AddEdge:    2 | from u64 | label u16 | to u64
     /// RemoveEdge: 3 | from u64 | label u16 | to u64
+    /// PlaceNode:  4 | otherwise u16 | near u16 | (vgp u16 | neighbors u32) * near
+    ///               | count u32 | label u16 * count
     /// ```
     ///
     /// # Errors
@@ -70,13 +85,16 @@ impl Change {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooManyLabels> {
         match self {
             Self::AddNode { vgp, labels } => {
-                let count = u32::try_from(labels.len()).map_err(|_| TooManyLabels)?;
+                let count = count(labels)?;
                 out.push(ADD_NODE);
                 out.extend_from_slice(&vgp.get().to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-                for label in labels {
-                    out.extend_from_slice(&label.id().to_le_bytes());
-                }
+                put_labels(out, count, labels);
+            }
+            Self::PlaceNode { place, labels } => {
+                let count = count(labels)?;
+                out.push(PLACE_NODE);
+                place.encode(out);
+                put_labels(out, count, labels);
             }
             Self::AddEdge(ends) => {
                 out.push(ADD_EDGE);
@@ -101,24 +119,48 @@ impl Change {
         match reader.read::<u8>()? {
             ADD_NODE => {
                 let vgp = Vgp::new(reader.read::<u16>()?);
-                let count = reader.read::<u32>()?;
-                // Each label takes two bytes, so a count the input cannot
-                // hold fails before anything is reserved for it.
-                let mut labels = Vec::with_capacity(
-                    reader
-                        .remaining()
-                        .min(usize::try_from(count).unwrap_or(usize::MAX)),
-                );
-                for _ in 0..count {
-                    labels.push(NodeLabel::new(reader.read::<u16>()?));
-                }
+                let labels = labels(reader)?;
                 Ok(Self::AddNode { vgp, labels })
+            }
+            PLACE_NODE => {
+                let place = Place::decode(reader)?;
+                let labels = labels(reader)?;
+                Ok(Self::PlaceNode { place, labels })
             }
             ADD_EDGE => Ok(Self::AddEdge(Ends::decode(reader)?)),
             REMOVE_EDGE => Ok(Self::RemoveEdge(Ends::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// How many `labels` there are.
+fn count(labels: &[NodeLabel]) -> Result<u32, TooManyLabels> {
+    u32::try_from(labels.len()).map_err(|_| TooManyLabels)
+}
+
+/// Appends `count`, how many `labels` there are, and each.
+fn put_labels(out: &mut Vec<u8>, count: u32, labels: &[NodeLabel]) {
+    out.extend_from_slice(&count.to_le_bytes());
+    for label in labels {
+        out.extend_from_slice(&label.id().to_le_bytes());
+    }
+}
+
+/// Takes labels, as [`put_labels`] wrote them, off the front of `reader`.
+fn labels(reader: &mut Reader<'_>) -> Result<Vec<NodeLabel>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    // Each label takes two bytes, so a count the input cannot hold fails
+    // before anything is reserved for it.
+    let mut labels = Vec::with_capacity(
+        reader
+            .remaining()
+            .min(usize::try_from(count).unwrap_or(usize::MAX)),
+    );
+    for _ in 0..count {
+        labels.push(NodeLabel::new(reader.read::<u16>()?));
+    }
+    Ok(labels)
 }
 
 /// A vertex given more labels than a `u32` counts.
@@ -153,6 +195,15 @@ mod tests {
                     labels: labels.into_iter().map(NodeLabel::new).collect(),
                 }
             ),
+            (
+                proptest::collection::vec(0_u16..4, 0..8),
+                any::<u16>(),
+                proptest::collection::vec(any::<u16>(), 0..8)
+            )
+                .prop_map(|(near, otherwise, labels)| Change::PlaceNode {
+                    place: Place::near(near.into_iter().map(Vgp::new), Vgp::new(otherwise)),
+                    labels: labels.into_iter().map(NodeLabel::new).collect(),
+                }),
             ends().prop_map(Change::AddEdge),
             ends().prop_map(Change::RemoveEdge),
         ]

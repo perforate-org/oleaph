@@ -17,8 +17,12 @@ use std::collections::BTreeMap;
 use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
+use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
-use oleaph_graph::{Answer as GraphAnswer, Change, EdgeIntent, Neighboring, Neighbors};
+use oleaph_graph::{
+    Answer as GraphAnswer, Applied as GraphApplied, Change, EdgeIntent, GlobalVertexId,
+    Neighboring, Neighbors, Refusal,
+};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -952,6 +956,46 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Adds a vertex with `labels` to the graph of `namespace`, near
+    /// `neighbors`, the vertices its edges will lead to or from: the vertex,
+    /// or why the graph took none. It takes one command, as
+    /// [`Direct::change_graph`].
+    ///
+    /// Edges inside a partition are the cheapest, and ones between shards
+    /// take a transaction. So it goes to the shard that holds the most of
+    /// `neighbors`, which picks among their partitions there by how many
+    /// each holds and how full it is ([`Place`](oleaph_graph::Place)).
+    /// Without neighbors it goes anywhere.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::change_graph`].
+    pub async fn add_vertex(
+        self,
+        namespace: NamespaceId,
+        labels: &[NodeLabel],
+        neighbors: &[GlobalVertexId],
+    ) -> Result<Result<GlobalVertexId, Refusal>, Error> {
+        let anywhere = placing::draw(self.shards);
+        let mut pauses = pauses();
+        loop {
+            let (shard, place) = placing::place(self.shards, namespace, neighbors, anywhere)?;
+            let labels = labels.to_vec();
+            let command = Command::Graph(Change::PlaceNode { place, labels });
+            let error = match self.propose(shard, command, graphed).await {
+                Ok(Ok(GraphAnswer::Applied(GraphApplied::Added(vertex)))) => return Ok(Ok(vertex)),
+                Ok(Ok(GraphAnswer::Refused(refusal))) => return Ok(Err(refusal)),
+                Ok(Ok(other)) => return Err(Error::Failed(format!("not a vertex: {other:?}"))),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
     /// Changes an edge of the graph of `namespace` whose ends two shards
     /// hold, in a transaction across them: what the graph answers, or why
     /// other work was in the way, to try again.
@@ -1442,6 +1486,7 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
 
 mod fast;
 mod held;
+mod placing;
 mod snapshot;
 #[cfg(test)]
 mod tests;
