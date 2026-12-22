@@ -233,8 +233,17 @@ fn answers_come_back_as_they_were_cut() {
     turned.reverse();
     assert!(decode(&own, &turned).is_err(), "out of order");
     assert!(decode(&own, &chunks[..1]).is_err(), "one missing");
+    // One request, until 7, with so many answers, of which one member gave
+    // the first.
+    let one_gave = |held: u32| {
+        let count = |count: u32| count.to_le_bytes().to_vec();
+        let (until, member) = (7_u64.to_le_bytes(), 1_u64.to_le_bytes());
+        let [one, none] = [count(1), count(0)];
+        [&one, &until[..], &count(held), &one, &member, &none].concat()
+    };
     let twice = vec![chunks[0].clone(); 2];
-    assert!(decode(&own, &twice).is_err(), "one twice");
+    assert!(decode(&one_gave(1), &twice[..1]).is_ok());
+    assert!(decode(&one_gave(2), &twice).is_err(), "one twice");
     let other = ok(OutcallId::new(Version::new(9), 0), "z");
     let mut mixed = vec![chunks[0].clone(), other];
     assert!(decode(&own, &mixed).is_err(), "of two requests");
