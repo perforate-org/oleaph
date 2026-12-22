@@ -6,12 +6,12 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Answer, Partitions, StoredError, Vgp};
+use oleaph_graph::{Answer, Neighboring, Neighbors, Partitions, Past, StoredError, Vgp};
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
     AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
     Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
-    Version, WriteBatch, Writers,
+    Unsettled, Version, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -154,12 +154,24 @@ impl From<Unsplit> for Applied {
 /// is in memory, in pages that a copy shares, and is sent in chunks of
 /// them after the keys. A replica that keeps its keys in pages does not
 /// keep its graph across a restart yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ShardStateOn<M> {
     shard: Shard,
     kv: KvStateOn<M>,
     graph: Partitions,
+    /// How the graph was since this replica has held it.
+    past: Past,
 }
+
+impl<M: PartialEq> PartialEq for ShardStateOn<M> {
+    /// Whether they are the same state, whatever each still remembers of
+    /// how its graph was.
+    fn eq(&self, other: &Self) -> bool {
+        self.shard == other.shard && self.kv == other.kv && self.graph == other.graph
+    }
+}
+
+impl<M: Eq> Eq for ShardStateOn<M> {}
 
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
@@ -170,6 +182,7 @@ pub type ShardState = ShardStateOn<Memory>;
 pub struct Reading<'s, M> {
     kv: &'s KvStateOn<M>,
     graph: &'s Partitions,
+    past: &'s Past,
 }
 
 impl<M> Clone for Reading<'_, M> {
@@ -186,6 +199,7 @@ impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
         Self {
             kv: &state.kv,
             graph: &state.graph,
+            past: &state.past,
         }
     }
 }
@@ -202,6 +216,32 @@ impl<'s, M> Reading<'s, M> {
     pub const fn graph(self) -> &'s Partitions {
         self.graph
     }
+
+    /// Reads `neighbors` in the graph as of `moment`, as
+    /// [`KvStateOn::as_of`] reads the keys.
+    ///
+    /// # Errors
+    ///
+    /// The outer error as [`KvStateOn::as_of`] says, and
+    /// [`Unsettled::Forgotten`] when this replica has not held the graph
+    /// since `moment`: another may have. The inner one as
+    /// [`Past::neighbors`] says.
+    pub fn neighbors_as_of(
+        self,
+        moment: Deadline,
+        neighbors: &Neighbors,
+    ) -> Result<Neighboring, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.kv.as_of(moment)?;
+        if !self.past.reaches(view.at().get()) {
+            return Err(Unsettled::Forgotten);
+        }
+        Ok(self.past.neighbors(self.graph, neighbors, |version| {
+            view.sees(Version::new(version))
+        }))
+    }
 }
 
 impl ShardStateOn<AnyMedium> {
@@ -213,6 +253,7 @@ impl ShardStateOn<AnyMedium> {
             shard: self.shard.clone(),
             kv: self.kv.share()?,
             graph: self.graph.clone(),
+            past: Past::since(self.kv.version().get()),
         })
     }
 }
@@ -229,6 +270,7 @@ impl<M: Keys> ShardStateOn<M> {
     pub fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
         Self {
             shard,
+            past: Past::since(kv.version().get()),
             kv,
             graph: Partitions::default(),
         }
@@ -322,6 +364,10 @@ impl<M: Keys> ShardStateOn<M> {
         let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
         Ok(Applied::Data(if let Outcome::Committed(at) = outcome {
             let answer = Answer::from(self.graph.apply(&change));
+            if let Answer::Applied(applied) = answer {
+                self.past.note(at.get(), &change, applied);
+            }
+            self.past.forget(self.kv.horizon().get());
             // A change that failed took back what it made, but may have
             // left a bare ghost: its partitions are noted either way.
             change.vgps().for_each(|vgp| noted(Noted::Partition(vgp)));
@@ -358,14 +404,19 @@ impl<M: Keys> ShardStateOn<M> {
         }
         let kv = self.kv.split_off(split.at(), into)?;
         // A partition goes with the half its slot's keys begin in.
-        let graph = Slots::of(halves.right().span()).map_or_else(Partitions::default, |slots| {
-            self.graph.split_off(Vgp::new(slots.first().get()))
-        });
+        let (graph, past) = Slots::of(halves.right().span()).map_or_else(
+            || (Partitions::default(), Past::since(kv.version().get())),
+            |slots| {
+                let first = Vgp::new(slots.first().get());
+                (self.graph.split_off(first), self.past.split_off(first))
+            },
+        );
         self.shard = halves.left().clone();
         let right = Self {
             shard: halves.right().clone(),
             kv,
             graph,
+            past,
         };
         Ok(Ok((halves, right)))
     }
@@ -702,6 +753,7 @@ impl<M: Keys> ShardStateOn<M> {
         self.kv.refill(state.kv)?;
         self.shard = state.shard;
         self.graph = state.graph;
+        self.past = Past::since(self.kv.version().get());
         Ok(())
     }
 
@@ -848,15 +900,17 @@ mod tests {
     use oleaph_storage::{
         Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End,
         Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Method,
-        Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Version, When,
-        WriteBatch, Writers, interpret_with,
+        Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Unsettled, Version,
+        When, WriteBatch, Writers, interpret_with,
     };
 
     use lara_graph::{Direction, EdgeLabel};
-    use oleaph_graph::{Answer, Applied as GraphApplied, Change, Ends, GlobalVertexId, Vgp};
+    use oleaph_graph::{
+        Answer, Applied as GraphApplied, Change, Ends, GlobalVertexId, Neighbors, Vgp,
+    };
 
     use super::{
-        Admission, Applied, Cursor, Mark, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
+        Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
     };
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
@@ -1195,6 +1249,50 @@ mod tests {
             state.graph(),
             "a copy shares the graph"
         );
+    }
+
+    #[test]
+    fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
+        let mut state = ShardState::default();
+        let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
+        let follows = EdgeLabel::new(0);
+        let apply = |on: &mut ShardState, version, moment, command| {
+            let version = Version::new(version);
+            let applied = on.apply_noting(version, Deadline::new(moment), command, |_| {});
+            assert!(matches!(applied.sure(), Applied::Data(_)), "at {version}");
+        };
+        let ends = Ends::new(low, follows, high);
+        apply(&mut state, 3, 20, Command::Graph(Change::AddEdge(ends)));
+        apply(&mut state, 4, 30, Command::Graph(Change::RemoveEdge(ends)));
+        apply(&mut state, 5, 40, put("a"));
+        let as_of = |on: &ShardState, moment, read| {
+            Reading::from(on).neighbors_as_of(Deadline::new(moment), &read)
+        };
+        let out = Neighbors::new(low, follows, Direction::Outgoing);
+        assert_eq!(as_of(&state, 19, out), Ok(Ok(vec![])), "before the edge");
+        assert_eq!(as_of(&state, 20, out), Ok(Ok(vec![high])), "with it");
+        assert_eq!(as_of(&state, 30, out), Ok(Ok(vec![])), "once removed");
+        let closed = Deadline::new(39);
+        assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
+
+        let chunks = state.chunks_after(None).collect::<Result<Vec<_>, _>>();
+        let chunks = chunks.unwrap();
+        let restored =
+            ShardState::assemble(chunks.iter().map(|(chunk, _)| chunk.as_slice())).unwrap();
+        assert_eq!(restored, state, "the past is no part of the state");
+        let forgotten = Err(Unsettled::Forgotten);
+        assert_eq!(as_of(&restored, 20, out), forgotten, "before it began");
+        let mut restored = restored;
+        apply(&mut restored, 6, 50, put("a"));
+        assert_eq!(as_of(&restored, 40, out), Ok(Ok(vec![])), "since");
+
+        let slot = oleaph_storage::group::Slot::new(8192).unwrap();
+        let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
+        let halves = state.split(&split, oleaph_storage::Memory::default());
+        let (_halves, right) = halves.sure().unwrap();
+        assert_eq!(as_of(&state, 20, out), Ok(Ok(vec![high])), "the left half");
+        let into = Neighbors::new(high, follows, Direction::Incoming);
+        assert_eq!(as_of(&right, 20, into), Ok(Ok(vec![low])), "the right");
     }
 
     /// A handler that puts `1` at the key its request's body names, as

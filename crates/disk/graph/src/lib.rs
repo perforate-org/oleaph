@@ -37,6 +37,7 @@ mod id;
 mod memory;
 mod neighbors;
 mod partitions;
+mod past;
 mod roots;
 mod stored;
 
@@ -47,5 +48,6 @@ pub use memory::{PAGE, SharedMemory};
 pub use neighbors::{Neighboring, Neighbors, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use past::Past;
 pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};

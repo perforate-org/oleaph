@@ -255,7 +255,7 @@ pub(super) struct Seen<'c> {
     late: &'c [Late],
 }
 
-impl Seen<'_> {
+impl<'c> Seen<'c> {
     /// The last version of those it sees whole.
     pub(super) const fn at(self) -> Version {
         self.at
@@ -266,15 +266,25 @@ impl Seen<'_> {
         self.moment
     }
 
+    /// Whether it sees what `version` wrote.
+    pub(super) fn sees(self, version: Version) -> bool {
+        version <= self.at || self.late().any(|made| made == version)
+    }
+
+    /// The late versions that committed by its moment, newest first.
+    fn late(self) -> impl Iterator<Item = Version> + use<'c> {
+        self.late
+            .iter()
+            .rev()
+            .filter(move |&&(_, at)| at <= self.moment)
+            .map(|&(made, _)| made)
+    }
+
     /// The version it sees the key of `history` at: the last late one it
     /// sees that wrote the key, which was locked from before the read's
     /// moment until then, so nothing it sees wrote it in between.
     pub(super) fn last_of(self, history: &Versions) -> Version {
-        self.late
-            .iter()
-            .rev()
-            .filter(|&&(_, at)| at <= self.moment)
-            .map(|&(made, _)| made)
+        self.late()
             .find(|made| history.wrote_at(*made))
             .map_or(self.at, |made| made.max(self.at))
     }

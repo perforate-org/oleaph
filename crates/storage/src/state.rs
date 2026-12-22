@@ -1512,6 +1512,14 @@ impl<'a, M: Keys> View<'a, M> {
         self.seen.at()
     }
 
+    /// Whether it shows what `version` wrote: every version up to the one
+    /// it shows, and, as of a moment, the later ones that had committed
+    /// by then.
+    #[must_use]
+    pub fn sees(self, version: Version) -> bool {
+        self.seen.sees(version)
+    }
+
     /// The moment it judges deadlines at.
     #[must_use]
     pub const fn moment(self) -> Deadline {

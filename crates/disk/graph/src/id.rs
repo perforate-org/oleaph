@@ -24,6 +24,11 @@ impl Vgp {
     pub const fn get(self) -> u16 {
         self.0
     }
+
+    /// The first vertex it may hold.
+    pub(crate) const fn first(self) -> GlobalVertexId {
+        GlobalVertexId { vgp: self, node: 0 }
+    }
 }
 
 impl fmt::Display for Vgp {
