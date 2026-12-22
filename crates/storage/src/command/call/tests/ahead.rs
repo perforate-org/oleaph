@@ -1,0 +1,425 @@
+//! Calls across shards that trust no coordinator.
+
+use super::apps::{command, install, prepare, shop, version};
+use super::interpreting;
+use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::command::Command;
+use crate::command::batch::WriteBatch;
+use crate::command::call::ahead::{Ahead, Claim, Missing, Scout};
+use crate::command::call::{Call, Kept};
+use crate::command::digest::Digest;
+use crate::command::install::Install;
+use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::two_phase::{Decide, Decision, Prepare};
+use crate::outcome::{Abort, Outcome};
+use crate::span::{End, NamespaceId, Span};
+use crate::state::{KvState, Noted};
+use crate::version::Version;
+
+/// Reads a key of each shard and all of the space, and writes one of each.
+const SUMS: &str =
+    "read app/shop/a\nread app/shop/z\nall\nput app/shop/b 1\nput app/shop/y 1\nburn 7";
+
+const ID: TxnId = TxnId::new(9);
+
+fn txn() -> (TxnId, Primary, Deadline) {
+    let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/b");
+    (ID, primary, Deadline::new(100))
+}
+
+/// The spans of the two shards.
+fn spans() -> [Span; 2] {
+    let at = b"app/shop/m".to_vec();
+    [
+        Span::new("", End::Before(at.clone())).unwrap(),
+        Span::new(at, End::Unbounded).unwrap(),
+    ]
+}
+
+/// The two shards at version 2, with an app of `body`: `app/shop/a` holds
+/// `1` on the first, `app/shop/z` holds `2` on the second.
+fn shards(body: &str) -> [KvState; 2] {
+    interpreting();
+    [("app/shop/a", "1"), ("app/shop/z", "2")].map(|(key, value)| {
+        let mut state = KvState::default();
+        let batch = WriteBatch::new().put(key, value);
+        let _written = command(&mut state, 1, Command::Kv(batch));
+        let _installed = install(&mut state, 2, version(body));
+        state
+    })
+}
+
+/// Has another transaction of the app, which ran [`SUMS`], write `value` to
+/// `key`, at versions 3 and 4.
+fn write(state: &mut KvState, key: &str, value: &str) {
+    let batch = WriteBatch::new().put(key, value);
+    let sums = Digest::component(SUMS.as_bytes());
+    assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
+    let primary = Primary::new(NamespaceId::DEFAULT, key);
+    let commit = Decision::Commit(Deadline::new(0));
+    let decide = Decide::new(TxnId::new(3), primary, Deadline::new(100), commit);
+    let decided = command(state, 4, Command::Decide(decide));
+    assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+}
+
+fn call() -> Call {
+    Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
+}
+
+/// Everything the app of `body` reads on `states`, as a coordinator finds
+/// it.
+fn read(states: &[KvState; 2], body: &str) -> Scout {
+    let digest = Digest::component(body.as_bytes());
+    let kept = Kept::installed(states[0].procedure(digest), states[0].fuel(), digest);
+    let mut scout = Scout::default();
+    loop {
+        match call().run(Deadline::new(0), &mut scout, &kept) {
+            Ok(ran) => {
+                assert!(ran.is_ok());
+                return scout;
+            }
+            Err(Missing::Key(key)) => {
+                let holder = states.iter().zip(spans()).find(|(_, s)| s.contains(&key));
+                let value = holder.unwrap().0.get(&key).unwrap().map(Into::into);
+                scout.read(key, value);
+            }
+            Err(Missing::Span(span)) => {
+                let start = std::ops::Bound::Included(span.start());
+                let entries = states.iter().flat_map(|state| {
+                    let held = state.range(start, span.end().bound()).map(Result::unwrap);
+                    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
+                });
+                scout.scanned(&span, entries.collect());
+            }
+        }
+    }
+}
+
+/// The claim that the app of `body` read `read` on the two shards.
+fn claim(body: &str, read: Scout) -> Claim {
+    let at = Version::new(2);
+    let digest = Digest::component(body.as_bytes());
+    let shards = spans().map(|span| (span, at)).to_vec();
+    let namespace = NamespaceId::DEFAULT;
+    Claim::new(
+        (namespace, call()),
+        (digest, Deadline::new(0)),
+        read,
+        shards,
+    )
+    .unwrap()
+}
+
+/// How the shard at `place` takes `claim` at version 3.
+fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
+    let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
+    command(state, 3, Command::Ahead(Box::new(ahead)))
+}
+
+fn prepared() -> Outcome {
+    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0)))
+}
+
+/// The part the shard holds prepared.
+fn part(state: &KvState) -> &Prepare {
+    state.prepared(ID).unwrap()
+}
+
+#[test]
+fn each_shard_finds_its_own_part_of_what_the_call_wrote() {
+    let mut states = shards(SUMS);
+    let claim = claim(SUMS, read(&states, SUMS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+        assert_eq!(send(state, &claim, place), prepared(), "sent twice");
+    }
+    let [left, right] = &states;
+    assert_eq!(part(left).outline(), part(right).outline());
+    assert_eq!(part(left).outline().parts().len(), 2);
+    let writes = |state| part(state).transaction().writes().clone();
+    assert_eq!(writes(left), WriteBatch::new().put("app/shop/b", "1"));
+    assert_eq!(writes(right), WriteBatch::new().put("app/shop/y", "1"));
+    for (state, span) in states.iter().zip(spans()) {
+        assert!(part(state).fits(NamespaceId::DEFAULT, &span));
+    }
+    // What it read stays as it is until the call is decided: keys it read
+    // by themselves, and keys that would come up among those it read all
+    // of.
+    let mut held = states[0].clone();
+    for key in ["app/shop/a", "app/shop/c"] {
+        let late = WriteBatch::new().put(key, "9");
+        let sums = Digest::component(SUMS.as_bytes());
+        assert!(matches!(
+            prepare(&mut held, 4, late, Some(sums)),
+            Outcome::Aborted(Abort::Locked { .. })
+        ));
+    }
+    let (id, primary, deadline) = txn();
+    let commit = Decide::new(id, primary, deadline, Decision::Commit(Deadline::new(1)));
+    let _decided = command(&mut held, 5, Command::Decide(commit));
+    let written = held.get(b"app/shop/b").unwrap();
+    assert_eq!(written.as_deref(), Some(b"1".as_slice()));
+}
+
+#[test]
+fn a_shard_counts_the_fuel_the_call_burned_on_it() {
+    let mut states = shards(SUMS);
+    let claim = claim(SUMS, read(&states, SUMS));
+    let ahead = Box::new(Ahead::new(txn(), claim, 0).unwrap());
+    let (mut burned, mut named) = (Vec::new(), Vec::new());
+    let outcome = states[0].apply_noting(
+        Version::new(3),
+        Deadline::new(0),
+        Command::Ahead(ahead),
+        |noted| match noted {
+            Noted::Burned(fuel) => burned.push(fuel),
+            Noted::Txn(id) => named.push(id),
+            Noted::Published(..) | _ => {}
+        },
+    );
+    assert_eq!(outcome, Ok(prepared()));
+    assert_eq!((burned, named), (vec![7], vec![ID]));
+    let spent: Vec<u64> = states[0].usage().map(|(_, spent)| spent.fuel()).collect();
+    assert_eq!(spent, [7]);
+}
+
+/// A lie about a shard's own keys: it refuses it.
+#[test]
+fn a_shard_refuses_a_claim_its_keys_do_not_bear_out() {
+    let states = shards(SUMS);
+    let honest = read(&states, SUMS);
+    let lies = |lie: &dyn Fn(&mut Scout)| {
+        let mut read = honest.clone();
+        lie(&mut read);
+        send(&mut states[0].clone(), &claim(SUMS, read), 0)
+    };
+    let refused = Outcome::Aborted(Abort::Unfounded(ID));
+    assert_eq!(lies(&|_| {}), prepared());
+    let whole = |entries: &[(&str, &str)]| {
+        let space = Span::new("app/shop/", End::past_prefix(b"app/shop/")).unwrap();
+        let entries = entries.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        let mut read = Scout::default();
+        read.scanned(&space, entries.collect());
+        read
+    };
+    let told = |entries: &[(&str, &str)]| lies(&|read| *read = whole(entries));
+    let (a, z) = (("app/shop/a", "1"), ("app/shop/z", "2"));
+    assert_eq!(told(&[a, z]), prepared(), "all of it");
+    assert_eq!(told(&[("app/shop/a", "9"), z]), refused, "another value");
+    assert_eq!(told(&[z]), refused, "a key left out");
+    assert_eq!(told(&[a, ("app/shop/c", "1"), z]), refused, "one made up");
+    assert_eq!(
+        told(&[a, ("app/shop/z", "9")]),
+        prepared(),
+        "the other shard's to refuse"
+    );
+}
+
+#[test]
+fn a_shard_refuses_a_lie_about_a_key_read_by_itself() {
+    let body = "read app/shop/a\nread app/shop/c\nput app/shop/b 1";
+    let states = shards(body);
+    let told = |a: Option<&str>, c: Option<&str>| {
+        let mut read = read(&states, body);
+        for (key, value) in [("app/shop/a", a), ("app/shop/c", c)] {
+            read.read(key.into(), value.map(Into::into));
+        }
+        send(&mut states[0].clone(), &claim(body, read), 0)
+    };
+    let refused = Outcome::Aborted(Abort::Unfounded(ID));
+    assert_eq!(told(Some("1"), None), prepared());
+    assert_eq!(told(Some("2"), None), refused);
+    assert_eq!(told(None, None), refused);
+    assert_eq!(told(Some("1"), Some("1")), refused);
+}
+
+/// Told two claims, each true of its own keys, the shards prepare parts of
+/// two transactions, though they write the same.
+#[test]
+fn parts_of_two_claims_are_of_two_transactions() {
+    let mut states = shards(SUMS);
+    let honest = read(&states, SUMS);
+    let mut lying = [states[0].clone(), states[1].clone()];
+    write(&mut lying[1], "app/shop/z", "9");
+    let other = read(&lying, SUMS);
+    let [left, right] = &mut states;
+    assert_eq!(send(right, &claim(SUMS, honest), 1), prepared());
+    assert_eq!(send(left, &claim(SUMS, other), 0), prepared());
+    let digests = [&*left, &*right].map(|state| part(state).outline().digest());
+    assert_ne!(digests[0], digests[1]);
+    let writes = |state| part(state).transaction().writes().clone();
+    assert_eq!(writes(left), WriteBatch::new().put("app/shop/b", "1"));
+}
+
+#[test]
+fn a_write_since_the_call_read_is_told_as_a_conflict() {
+    let mut states = shards(SUMS);
+    let claim = claim(SUMS, read(&states, SUMS));
+    write(&mut states[0], "app/shop/a", "3");
+    let ahead = Ahead::new(txn(), claim, 0).unwrap();
+    assert!(matches!(
+        command(&mut states[0], 5, Command::Ahead(Box::new(ahead))),
+        Outcome::Aborted(Abort::Conflict { .. })
+    ));
+}
+
+#[test]
+fn a_claim_that_leaves_out_what_the_call_read_is_refused() {
+    let mut states = shards(SUMS);
+    let mut read = Scout::default();
+    read.read(b"app/shop/a".to_vec(), Some(b"1".to_vec()));
+    assert_eq!(
+        send(&mut states[0], &claim(SUMS, read), 0),
+        Outcome::Aborted(Abort::Unfounded(ID))
+    );
+}
+
+#[test]
+fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
+    let digest = Digest::component(SUMS.as_bytes());
+    let states = shards(SUMS);
+    let read = read(&states, SUMS);
+    let [left, right] = spans();
+    let told = |spans: &[&Span]| {
+        let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
+        let made = (NamespaceId::DEFAULT, call());
+        let ran = (digest, Deadline::new(0));
+        let claim = Claim::new(made, ran, read.clone(), shards.collect()).unwrap();
+        send(&mut states[0].clone(), &claim, 0)
+    };
+    assert_eq!(told(&[&right, &left]), prepared(), "in any order");
+    assert_eq!(
+        told(&[&left]),
+        Outcome::Aborted(Abort::Unfounded(ID)),
+        "nobody checks the rest"
+    );
+    let far = Span::new("app/shop/n", End::Unbounded).unwrap();
+    assert_eq!(
+        told(&[&left, &far]),
+        Outcome::Aborted(Abort::Unfounded(ID)),
+        "nor what lies between"
+    );
+}
+
+#[test]
+fn a_call_that_writes_on_no_shard_it_names_is_refused() {
+    let body = "read app/shop/a\nput app/shop/y 1";
+    let states = shards(body);
+    let [left, _right] = spans();
+    let made = (NamespaceId::DEFAULT, call());
+    let ran = (Digest::component(body.as_bytes()), Deadline::new(0));
+    let shards = vec![(left, Version::new(2))];
+    let claim = Claim::new(made, ran, read(&states, body), shards).unwrap();
+    assert_eq!(
+        send(&mut states[0].clone(), &claim, 0),
+        Outcome::Aborted(Abort::Unfounded(ID))
+    );
+}
+
+#[test]
+fn a_call_across_shards_asks_for_nothing_and_strays_nowhere() {
+    let asks = "read app/shop/a\nlater";
+    let mut states = shards(asks);
+    let asking = claim(asks, read(&states, asks));
+    assert_eq!(
+        send(&mut states[0], &asking, 0),
+        Outcome::Aborted(Abort::Unanswerable)
+    );
+    let strays = "put elsewhere 1";
+    let mut others = shards(strays);
+    let straying = claim(strays, read(&others, strays));
+    assert_eq!(
+        send(&mut others[0], &straying, 0),
+        Outcome::Aborted(Abort::Undeclared(b"elsewhere".to_vec()))
+    );
+}
+
+#[test]
+fn a_shard_runs_the_version_it_installed_near_its_clock() {
+    let mut states = shards(SUMS);
+    let read = read(&states, SUMS);
+    let claimed = claim(SUMS, read.clone());
+    let made = (NamespaceId::DEFAULT, call());
+    let late = (Digest::component(SUMS.as_bytes()), Deadline::new(60_001));
+    let shards = spans().map(|span| (span, Version::new(2))).to_vec();
+    let late = Claim::new(made, late, read, shards).unwrap();
+    assert_eq!(
+        send(&mut states[0].clone(), &late, 0),
+        Outcome::Aborted(Abort::Unfounded(ID)),
+        "a moment far from now"
+    );
+    let _newer = install(&mut states[0], 3, version("echo"));
+    let ahead = || Command::Ahead(Box::new(Ahead::new(txn(), claimed.clone(), 0).unwrap()));
+    assert_eq!(
+        command(&mut states[0], 4, ahead()),
+        Outcome::Aborted(Abort::Reinstalled)
+    );
+    let _removed = install(&mut states[0], 5, Install::Removal(shop()));
+    assert_eq!(
+        command(&mut states[0], 6, ahead()),
+        Outcome::Aborted(Abort::Uninstalled)
+    );
+}
+
+#[test]
+fn a_claim_is_of_an_app_s_call_on_shards_apart() {
+    let at = Version::new(2);
+    let [left, right] = spans();
+    let digest = Digest::component(SUMS.as_bytes());
+    let made = |call: Call, shards: &[&Span]| {
+        let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
+        let ran = (digest, Deadline::new(0));
+        Claim::new((NamespaceId::DEFAULT, call), ran, Scout::default(), shards)
+    };
+    assert!(made(call(), &[&left, &right]).is_some());
+    assert!(made(call(), &[]).is_none());
+    assert!(
+        made(call(), &[&left, &Span::FULL]).is_none(),
+        "they overlap"
+    );
+    assert!(made(call(), &[&right, &right]).is_none(), "twice the same");
+    let by_digest = Call::procedure(digest, b"p".to_vec(), Vec::new(), Vec::new());
+    assert!(made(by_digest, &[&left]).is_none(), "no app's");
+    assert!(made(call().with_body(b"x".to_vec()), &[&left]).is_none());
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(1));
+    assert!(made(call().delivering(delivery), &[&left]).is_none());
+    let whole = made(call(), &[&left, &right]).unwrap();
+    assert!(Ahead::new(txn(), whole.clone(), 1).is_some());
+    assert!(Ahead::new(txn(), whole, 2).is_none(), "no third shard");
+}
+
+#[test]
+fn it_goes_to_the_shard_that_holds_its_place() {
+    let states = shards(SUMS);
+    let claim = claim(SUMS, read(&states, SUMS));
+    let fits = |place, namespace, span: &Span| {
+        let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
+        Command::Ahead(Box::new(ahead)).fits(namespace, span)
+    };
+    let [left, right] = spans();
+    assert!(fits(0, NamespaceId::DEFAULT, &left));
+    assert!(fits(1, NamespaceId::DEFAULT, &right));
+    assert!(fits(0, NamespaceId::DEFAULT, &Span::FULL), "it grew since");
+    assert!(!fits(1, NamespaceId::DEFAULT, &left));
+    assert!(!fits(0, NamespaceId::new(5), &left));
+    let half = Span::new("", End::Before(b"app/shop/c".to_vec())).unwrap();
+    assert!(!fits(0, NamespaceId::DEFAULT, &half), "split since");
+}
+
+#[test]
+fn it_round_trips_as_a_command_and_within_a_part() {
+    let mut states = shards(SUMS);
+    let claim = claim(SUMS, read(&states, SUMS));
+    let ahead = Ahead::new(txn(), claim.clone(), 1).unwrap();
+    assert_eq!(ahead.id(), ID);
+    assert_eq!(ahead.deadline(), Deadline::new(100));
+    let asked = Command::Ahead(Box::new(ahead));
+    assert!(asked.is_repeatable());
+    assert_eq!(asked.reach(), None);
+    let encoded = asked.clone().encode().unwrap();
+    assert_eq!(Command::decode(encoded.payload()), Ok(asked));
+    assert_eq!(send(&mut states[0], &claim, 0), prepared());
+    let held = Command::Prepare(part(&states[0]).clone());
+    let written = held.clone().encode().unwrap();
+    assert_eq!(Command::decode(written.payload()), Ok(held));
+}

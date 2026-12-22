@@ -215,6 +215,9 @@ const PART: &str = "oleaph 2026-11 transaction part";
 /// The context of an outline's digest.
 const OUTLINE: &str = "oleaph 2026-11 transaction outline";
 
+/// The context the digests of claims are derived in.
+const CLAIM: &str = "oleaph 2026-12 call claim";
+
 /// The most parts an outline names: far more shards than one transaction
 /// should touch, and few enough to decode without fear.
 pub const MAX_PARTS: usize = 1024;
@@ -232,7 +235,7 @@ pub struct Part {
     /// The app, at the version of its digest, whose call ran ahead to
     /// write it, if one did: boxed, as parts travel inside futures that
     /// grow with them.
-    by: Option<Box<(AppName, Digest)>>,
+    by: Option<Box<Author>>,
     /// What it does to edges of the shard's graph.
     edges: EdgeIntents,
 }
@@ -274,8 +277,26 @@ impl Part {
     /// shard checks, with the version the app runs there.
     #[must_use]
     pub fn by(self, app: AppName, digest: Digest) -> Self {
+        let writer = (app, digest);
         Self {
-            by: Some(Box::new((app, digest))),
+            by: Some(Box::new(Author {
+                writer,
+                claim: None,
+            })),
+            ..self
+        }
+    }
+
+    /// The part as [`Part::by`] says, as a shard found it running the call
+    /// on what `claim` says.
+    #[must_use]
+    pub(crate) fn claimed(self, app: AppName, digest: Digest, claim: ClaimDigest) -> Self {
+        let writer = (app, digest);
+        Self {
+            by: Some(Box::new(Author {
+                writer,
+                claim: Some(claim),
+            })),
             ..self
         }
     }
@@ -283,7 +304,7 @@ impl Part {
     /// The app, and the version of it, whose call wrote it, if one did.
     #[must_use]
     pub fn writer(&self) -> Option<&(AppName, Digest)> {
-        self.by.as_deref()
+        self.by.as_deref().map(|author| &author.writer)
     }
 
     /// The namespace its keys are keys of.
@@ -315,17 +336,24 @@ impl Part {
 
     /// Appends `namespace u32 | transaction | by | edges`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
-    /// a 1, the app's name length prefixed and its digest,
+    /// a 1, the app's name length prefixed and its digest, or a 2, the same
+    /// and the digest of the claim the shard found it from,
     /// and the edges as [`EdgeIntents::encode`] writes them.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.transaction.encode(out)?;
         match self.by.as_deref() {
             None => out.push(0),
-            Some((app, digest)) => {
-                out.push(1);
+            Some(Author {
+                writer: (app, digest),
+                claim,
+            }) => {
+                out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 digest.encode(out);
+                if let Some(ClaimDigest(claim)) = claim {
+                    out.extend_from_slice(claim);
+                }
             }
         }
         let edges = self.edges.encode(out).map_err(std::io::Error::other);
@@ -342,9 +370,34 @@ impl Part {
                 let app = AppName::decode(reader)?;
                 part.by(app, Digest::decode(reader)?)
             }
+            2 => {
+                let app = AppName::decode(reader)?;
+                let digest = Digest::decode(reader)?;
+                part.claimed(app, digest, ClaimDigest(reader.read()?))
+            }
             _ => return Err(DecodeError::Invalid),
         };
         Ok(part.changing(EdgeIntents::decode(reader)?))
+    }
+}
+
+/// Whose call wrote a part, and the claim a shard found that from, if it
+/// did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Author {
+    writer: (AppName, Digest),
+    claim: Option<ClaimDigest>,
+}
+
+/// What names a [`Claim`](crate::Claim) in the parts it makes: the hash of
+/// its encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClaimDigest([u8; 32]);
+
+impl ClaimDigest {
+    /// The digest of the claim that encodes as `encoded`.
+    pub(crate) fn of(encoded: &[u8]) -> Self {
+        Self(hash(CLAIM, encoded))
     }
 }
 

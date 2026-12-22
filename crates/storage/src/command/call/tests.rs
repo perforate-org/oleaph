@@ -37,6 +37,16 @@ fn prepared(digest: Digest) -> bool {
 /// moment: the same lines run on as its handler, given more.
 struct Lines;
 
+/// The values of every key of the space of the app `call` asks, one after
+/// another; none once the session refuses them.
+fn everything(call: &Call, session: &mut Calling<'_, '_>) -> Vec<u8> {
+    let space = call.space().unwrap_or_default();
+    let past = End::past_prefix(&space);
+    let entries = session.entries(Included(&space), past.bound());
+    let entries = entries.unwrap_or_default().into_iter();
+    entries.flat_map(|(_, value)| value).collect()
+}
+
 impl Interpret for Lines {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
@@ -55,6 +65,16 @@ impl Interpret for Lines {
                 let timer = Recipient::Later(Deadline::new(0));
                 session.call_out(Outcall::to(timer, b"rang"));
                 break;
+            }
+            // Every key of the app's space.
+            if line == b"all" {
+                reply.extend(everything(call, session));
+                continue;
+            }
+            if let Some(fuel) = line.strip_prefix(b"burn ") {
+                let fuel = String::from_utf8_lossy(fuel);
+                session.burn(fuel.parse().unwrap_or(0));
+                continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
             // A call of an app names its keys from the app's space.
@@ -644,6 +664,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
     );
 }
 
+mod ahead;
 mod apps;
 mod web;
 

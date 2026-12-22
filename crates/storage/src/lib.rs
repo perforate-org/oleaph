@@ -52,6 +52,7 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
+pub use command::call::ahead::{Ahead, Claim, Missing, Scout};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
     Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,

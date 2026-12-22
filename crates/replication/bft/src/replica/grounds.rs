@@ -224,8 +224,8 @@ mod tests {
 
     use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, NamespaceId, Outcome, Outline,
-        Part, Prepare, Primary, Span, TxnId, Version,
+        Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, End, KvState,
+        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, Span, TxnId, Version,
     };
 
     use super::{Grounds, Ungrounded};
@@ -233,6 +233,7 @@ mod tests {
     use crate::fixture::Tick;
     use crate::fixture::{caller, certificate, committee, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
+    use crate::replica::rules::fixture::{controlling, install, shop};
     use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
     use crate::view::Time;
@@ -240,13 +241,16 @@ mod tests {
     const ID: TxnId = TxnId::new(7);
     const DEADLINE: Deadline = Deadline::new(1_000);
 
-    /// Shard 1 holds the keys before `m`, the primary key `a` among them;
-    /// shard 2 the rest.
+    /// Where shard 2 starts, among the keys of an app.
+    const HALF: &[u8] = b"app/shop/m";
+
+    /// Shard 1 holds the keys before [`HALF`], the primary key `a` among
+    /// them; shard 2 the rest.
     fn shard(id: u64) -> Shard {
         let span = if id == 1 {
-            Span::new("", End::Before(b"m".to_vec()))
+            Span::new("", End::Before(HALF.to_vec()))
         } else {
-            Span::new("m", End::Unbounded)
+            Span::new(HALF, End::Unbounded)
         };
         Shard::new(
             NamespaceId::DEFAULT,
@@ -565,5 +569,69 @@ mod tests {
 
     fn signed() -> SignedIngress {
         SignedIngress::sign(&caller(), &shard(2), ingress(100, 1, Vec::new()))
+    }
+
+    /// Shard `id`, on which the tests' client installed the app.
+    fn with_app(id: u64) -> Ledger {
+        let state = ShardState::new(shard(id), KvState::default());
+        let mut ledger = Ledger::new(state).on(controlling(proving()));
+        let installed = apply(&mut ledger, ordered(id, &install(), 1, None));
+        assert!(matches!(installed, Settled::Applied(_)), "{installed:?}");
+        ledger
+    }
+
+    /// The first phase, on shard `id`, of a call that writes `said` on each
+    /// shard: it adds to `count` on shard 1, which its coordinator claims
+    /// held `count`, and writes `said` on shard 2.
+    fn ahead(id: u64, count: Option<&str>) -> Command {
+        let args = vec![b"hi".to_vec()];
+        let call = Call::app(shop(), b"note".to_vec(), Vec::new(), args);
+        let mut read = Scout::default();
+        read.read(COUNT.to_vec(), count.map(Into::into));
+        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let spans = [1, 2].map(|each| (shard(each).span().clone(), Version::new(1)));
+        let made = (NamespaceId::DEFAULT, call);
+        let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();
+        let place = usize::try_from(id).unwrap().checked_sub(1).unwrap();
+        let ahead = Ahead::new((ID, counted(), DEADLINE), claim, place);
+        Command::Ahead(Box::new(ahead.unwrap()))
+    }
+
+    const COUNT: &[u8] = b"app/shop/count";
+
+    fn counted() -> Primary {
+        Primary::new(NamespaceId::DEFAULT, COUNT)
+    }
+
+    /// Whether shard `id` prepares what [`ahead`] asks of it.
+    fn prepares(ledger: &mut Ledger, id: u64, count: Option<&str>) -> bool {
+        let settled = apply(ledger, ordered(id, &ahead(id, count), 2, None));
+        matches!(
+            settled,
+            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+        )
+    }
+
+    #[test]
+    fn a_call_commits_on_the_shards_that_ran_it_on_one_claim() {
+        let decided = |decision| Command::Decide(Decide::new(ID, counted(), DEADLINE, decision));
+        for (told, commits) in [(None, true), (Some(".."), false)] {
+            let (mut here, mut there) = (with_app(1), with_app(2));
+            assert!(prepares(&mut here, 1, None));
+            // Shard 2 cannot tell what the count of shard 1 is.
+            assert!(prepares(&mut there, 2, told));
+            let shown = grounds(vec![certified(&there, 2)]);
+            let commit = ordered(1, &decided(COMMIT), 3, Some(&shown));
+            let settled = apply(&mut here, commit);
+            assert_eq!(committed(&settled), commits, "{settled:?}");
+            assert_eq!(matches!(settled, Settled::Ungrounded(_)), !commits);
+            let primary = grounds(vec![certified(&here, 1)]);
+            let follow = ordered(2, &decided(COMMITTED), 3, Some(&primary));
+            assert_eq!(committed(&apply(&mut there, follow)), commits);
+            let value = |ledger: &Ledger, key: &[u8]| ledger.kv().get(key).unwrap().is_some();
+            assert_eq!(value(&here, COUNT), commits);
+            assert_eq!(value(&there, b"app/shop/said"), commits);
+        }
+        assert!(!prepares(&mut with_app(1), 1, Some("..")), "its own count");
     }
 }

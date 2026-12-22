@@ -94,6 +94,7 @@ impl Commands {
                             calls::install(install)
                         }
                         Command::Call(call) => calls::call(call, sender),
+                        Command::Ahead(ahead) => calls::ahead(ahead, sender),
                         other @ (Command::Kv(_) | _) => ordinary(other, now),
                     }
                     .map_err(Unread::Disallowed)
@@ -128,7 +129,9 @@ fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
         }
         Command::Install(_) => "only a controller may change what the shard has installed",
         Command::Outcalled(_) => "a writer may not answer an outcall",
-        Command::Call(_) | Command::Collect(_) | _ => "the shard takes no such command",
+        Command::Call(_) | Command::Ahead(_) | Command::Collect(_) | _ => {
+            "the shard takes no such command"
+        }
     };
     Err(Disallowed::new(refused))
 }

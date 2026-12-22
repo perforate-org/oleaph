@@ -346,6 +346,10 @@ impl<M: Keys> KvStateOn<M> {
                 let _written: Outcome = self.write(version, writes, noted)?;
                 return Ok(Outcome::Decided(Stamp::new(version, at)));
             }
+            Command::Ahead(ahead) => {
+                noted(Noted::Txn(ahead.id()));
+                return self.run_ahead(version, *ahead, noted);
+            }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, &call, noted),
@@ -366,40 +370,46 @@ impl<M: Keys> KvStateOn<M> {
     /// prepared, nor a part its outline does not name.
     fn prepare(&mut self, version: Version, prepare: Prepare) -> Result<Outcome, M::Error> {
         let id = prepare.id();
-        if let Some(outcome) = self.locks.told(id) {
+        if let Some(outcome) = self.settled(version, (id, prepare.deadline())) {
             return Ok(outcome);
         }
-        if self.locks.is_fenced(prepare.deadline()) {
-            return Ok(Outcome::Aborted(Abort::Fenced(prepare.id())));
+        let Some(part) = prepare.listed() else {
+            return Ok(Outcome::Aborted(Abort::Unlisted(id)));
+        };
+        if let Err(abort) = self.check(version, prepare.transaction())? {
+            return Ok(Outcome::Aborted(abort));
         }
-        if !self.locks.is_prepared(prepare.id()) {
-            let Some(part) = prepare.listed() else {
-                return Ok(Outcome::Aborted(Abort::Unlisted(prepare.id())));
-            };
-            if let Err(abort) = self.check(version, prepare.transaction())? {
-                return Ok(Outcome::Aborted(abort));
-            }
-            // What an app may do is told by its keys: none are of a graph.
-            if prepare.part().writer().is_some() && !prepare.part().edges().is_empty() {
-                return Ok(Outcome::Aborted(Abort::Guarded));
-            }
-            if let Some((app, digest)) = prepare.part().writer()
-                && let Err(abort) =
-                    self.procedures
-                        .written_by(app, *digest, prepare.transaction().writes())
-            {
-                return Ok(Outcome::Aborted(abort));
-            }
-            if let Some(key) = self.expiring(prepare.transaction())? {
-                return Ok(Outcome::Aborted(Abort::Expiring(key)));
-            }
-            self.locks.lock(prepare, part, self.clock.now());
+        // What an app may do is told by its keys: none are of a graph.
+        if prepare.part().writer().is_some() && !prepare.part().edges().is_empty() {
+            return Ok(Outcome::Aborted(Abort::Guarded));
         }
-        let at = self
-            .locks
-            .prepared_at(id)
-            .unwrap_or_else(|| self.clock.now());
-        Ok(Outcome::Prepared(Stamp::new(version, at)))
+        if let Some((app, digest)) = prepare.part().writer()
+            && let Err(abort) =
+                self.procedures
+                    .written_by(app, *digest, prepare.transaction().writes())
+        {
+            return Ok(Outcome::Aborted(abort));
+        }
+        if let Some(key) = self.expiring(prepare.transaction())? {
+            return Ok(Outcome::Aborted(Abort::Expiring(key)));
+        }
+        let now = self.clock.now();
+        self.locks.lock(prepare, part, now);
+        Ok(Outcome::Prepared(Stamp::new(version, now)))
+    }
+
+    /// What a prepare of transaction `id`, meant to be decided by
+    /// `deadline`, comes to at `version` whatever its part: it was decided
+    /// already, is behind the fence, or is prepared.
+    fn settled(&self, version: Version, (id, deadline): (TxnId, Deadline)) -> Option<Outcome> {
+        if let Some(outcome) = self.locks.told(id) {
+            return Some(outcome);
+        }
+        if self.locks.is_fenced(deadline) {
+            return Some(Outcome::Aborted(Abort::Fenced(id)));
+        }
+        let at = self.locks.prepared_at(id)?;
+        Some(Outcome::Prepared(Stamp::new(version, at)))
     }
 
     /// Decides `decide` at `version`: the writes to apply when it commits

@@ -64,6 +64,7 @@ pub mod json;
 mod procedure;
 mod query;
 mod ranking;
+mod rehearse;
 mod route;
 mod search;
 mod writers;
@@ -79,6 +80,7 @@ pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
 pub use self::query::Query;
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
+pub use self::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::route::{Asking, Chosen, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
@@ -120,6 +122,7 @@ const LATEST_NEIGHBORS: u8 = 29;
 const NEIGHBORS_AS_OF: u8 = 30;
 const QUERY: u8 = 31;
 const FACE: u8 = 32;
+const REHEARSE: u8 = 33;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -156,6 +159,7 @@ const NEIGHBORS: u8 = 33;
 const NEIGHBORS_THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
 const FACED: u8 = 36;
+const REHEARSED: u8 = 37;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -368,6 +372,9 @@ pub enum Call {
     /// How an app, as the shard installed it, meets the web: a
     /// [`Reply::Face`].
     Face(AppName),
+    /// Runs a call of an app ahead, writing nothing: a
+    /// [`Reply::Rehearsed`], or a refusal of the version.
+    Rehearse(Box<Rehearse>),
     /// Has the node keep `chunk` of the shard's namespace beside its
     /// replica of the shard, outside the shard's history: a
     /// [`Reply::Held`] once it holds it durably. A node that keeps no
@@ -515,6 +522,8 @@ pub enum Reply {
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`].
     Face(Face),
+    /// The answer to [`Call::Rehearse`].
+    Rehearsed(Box<Rehearsed>),
     /// The answer to [`Call::Hold`]: the node holds the chunk so named.
     Held(ChunkName),
     /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
@@ -678,6 +687,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Accept { .. }
@@ -725,6 +735,7 @@ impl Call {
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
             Self::Query(query) => query.encode(out)?,
+            Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
@@ -821,6 +832,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Digests(_)
@@ -850,6 +862,7 @@ impl Call {
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
+            REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
@@ -958,6 +971,7 @@ impl Reply {
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Face(_)
+            | Self::Rehearsed(_)
             | Self::Held(_)
             | Self::Chunk(_)
             | Self::Certified(_)
@@ -1044,6 +1058,7 @@ impl Reply {
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
+            Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Face(face) => query::put_face(&mut out, *face),
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1135,6 +1150,7 @@ impl Reply {
             }
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
+            REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
             FACED => Self::Face(query::read_face(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1541,6 +1557,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Query(asked) => {
             Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
         }
+        Call::Rehearse(asked) => {
+            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
+        }
         Call::Face(app) => query::face(replica, &app).await,
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
@@ -1941,4 +1960,4 @@ fn failed(error: oleaph_consensus::Error) -> Reply {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

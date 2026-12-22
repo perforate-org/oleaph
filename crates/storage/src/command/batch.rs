@@ -123,6 +123,14 @@ impl WriteBatch {
         self.ops.iter().all(|op| span.contains(op.key()))
     }
 
+    /// Its changes of keys in `span`.
+    pub(crate) fn within(&self, span: &Span) -> Self {
+        let ops = self.ops.iter().filter(|op| span.contains(op.key()));
+        Self {
+            ops: ops.cloned().collect(),
+        }
+    }
+
     /// Consumes the batch, yielding its changes in order.
     pub(crate) fn into_ops(self) -> impl Iterator<Item = KvOp> {
         self.ops.into_iter()

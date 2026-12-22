@@ -107,9 +107,15 @@ pub(crate) fn install() -> Command {
 
 /// `ledger`, whose controller is the tests' client.
 pub(crate) fn controlled(ledger: Ledger) -> Ledger {
+    ledger.on(controlling(Terms::first()))
+}
+
+/// `terms`, with the tests' client as a controller, whose app this process
+/// then runs.
+pub(crate) fn controlling(terms: Terms) -> Terms {
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
     let me = oleaph_crypto::Principal::of(&caller().verifying_key());
-    ledger.on(Terms::first().with(Setting::Control(me)))
+    terms.with(Setting::Control(me))
 }
 
 /// A ledger with the app installed, by its controller.

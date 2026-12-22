@@ -50,8 +50,8 @@ pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Hit, Indexed,
     Indexing, JUDGE_PATIENCE, Judging, MOST_CHUNK, MOST_HITS, MOST_JUDGED, MOST_LATEST,
     MOST_PROCEDURES, MOST_RANKED, NotAChunkName, Order, Place, Placed, Procedure, Progress,
-    Quality, Query, Ranked, Ranking, Reach, Reply, Request, Routed, Search, Sorted, Standing,
-    Status, UnknownQuality, answer,
+    Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed,
+    Search, Sorted, Standing, Status, UnknownQuality, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -60,16 +60,20 @@ pub use signed::{Signer, answer_bft, patience};
 /// An app and an interpreter of it, for the tests of this crate.
 #[cfg(test)]
 mod fixture {
+    use std::ops::Bound;
     use std::sync::Arc;
 
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Face, Interpret, Interpreted, Language, Library, Published,
-        Said, WriteBatch,
+        AppName, Body, Call, Calling, End, Face, Interpret, Interpreted, Language, Library,
+        Published, Said, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
     /// arguments name, and replies `ok`; `get` replies the value of the key its argument names,
-    /// `@` and the moment it is told; `say` publishes, and replies `ok`.
+    /// `@` and the moment it is told; `all` replies every value of the app;
+    /// `copy` writes the value of the key its first argument names to each
+    /// key the others name, and replies it; `say` publishes, and replies
+    /// `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -90,6 +94,22 @@ mod fixture {
                     let value = session.value(&key).ok().flatten().unwrap_or_default();
                     let told = format!("@{}", session.now().millis());
                     return Interpreted::Replied([value, told.into_bytes()].concat());
+                }
+                Some(b"all") => {
+                    let space = call.space().unwrap_or_default();
+                    let past = End::past_prefix(&space);
+                    let start = Bound::Included(space.as_slice());
+                    let entries = session.entries(start, past.bound()).unwrap_or_default();
+                    let values = entries.into_iter().flat_map(|(_, value)| value);
+                    return Interpreted::Replied(values.collect());
+                }
+                Some(b"copy") => {
+                    let mut keys = call.args().iter().cloned();
+                    let from = keys.next().unwrap_or_default();
+                    let value = session.value(&from).ok().flatten().unwrap_or_default();
+                    let put = |batch: WriteBatch, key| batch.put(key, value.clone());
+                    session.write(keys.fold(WriteBatch::new(), put));
+                    return Interpreted::Replied(value);
                 }
                 _ => session.publish(Published::new("news", Said::Text("hi".into()))),
             }

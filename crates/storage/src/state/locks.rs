@@ -194,11 +194,6 @@ impl Locks {
         self.prepared.get(&id).map(|held| &held.prepare)
     }
 
-    /// Whether `id` is prepared and not decided yet.
-    pub(super) fn is_prepared(&self, id: TxnId) -> bool {
-        self.prepared(id).is_some()
-    }
-
     /// Whether every prepared part is in `span`.
     pub(super) fn fits(&self, span: &Span) -> bool {
         self.pending().all(|prepared| prepared.part().fits(span))

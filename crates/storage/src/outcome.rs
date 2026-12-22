@@ -86,6 +86,8 @@ const SKEWED: u8 = 27;
 const GRAPH: u8 = 28;
 /// The tag of [`Abort::Crowded`].
 const CROWDED: u8 = 29;
+/// The tag of [`Abort::Unfounded`].
+const UNFOUNDED: u8 = 30;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -345,6 +347,12 @@ pub enum Abort {
     /// not name this shard's part: the part is not in the transaction.
     #[error("{0} does not name this part")]
     Unlisted(TxnId),
+    /// What a coordinator says the call of an app read across shards does
+    /// not hold together, is not what this shard's keys hold, or was read at
+    /// a moment far from the shard's clock: it locked nothing. Running the
+    /// call again reads them again.
+    #[error("{0} was not made of what the shards hold")]
+    Unfounded(TxnId),
     /// An operation of a [`Script`](crate::Script) could not run on what
     /// its key held. Running it again fails the same way until the key
     /// changes.
@@ -523,14 +531,8 @@ impl Abort {
                 primary.encode(out)?;
                 deadline.encode(out);
             }
-            Self::RolledBack(id) => {
-                out.push(ROLLED_BACK);
-                id.encode(out);
-            }
-            Self::Fenced(id) => {
-                out.push(FENCED);
-                id.encode(out);
-            }
+            Self::RolledBack(id) => put_txn(out, ROLLED_BACK, *id),
+            Self::Fenced(id) => put_txn(out, FENCED, *id),
             Self::Held {
                 by,
                 primary,
@@ -541,19 +543,14 @@ impl Abort {
                 primary.encode(out)?;
                 deadline.encode(out);
             }
-            Self::Skewed(id) => {
-                out.push(SKEWED);
-                id.encode(out);
-            }
+            Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Graph(refusal) => {
                 out.push(GRAPH);
                 refusal.encode(out);
             }
-            Self::Unlisted(id) => {
-                out.push(UNLISTED);
-                id.encode(out);
-            }
+            Self::Unlisted(id) => put_txn(out, UNLISTED, *id),
+            Self::Unfounded(id) => put_txn(out, UNFOUNDED, *id),
             Self::Failed(failure) => {
                 out.push(FAILED);
                 let (tag, key) = match failure {
@@ -628,6 +625,7 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
+            UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
@@ -695,6 +693,12 @@ fn read_unreadable(reader: &mut Reader<'_>) -> Result<Unreadable, DecodeError> {
         },
         other => return Err(DecodeError::Tag(other)),
     })
+}
+
+/// Appends `tag`, then the transaction it is about.
+fn put_txn(out: &mut Vec<u8>, tag: u8, id: TxnId) {
+    out.push(tag);
+    id.encode(out);
 }
 
 fn put_version(out: &mut Vec<u8>, tag: u8, version: Version) {
@@ -873,6 +877,7 @@ mod tests {
             txn.clone().prop_map(Abort::Fenced),
             txn.clone().prop_map(Abort::Unlisted),
             txn.clone().prop_map(Abort::Skewed),
+            txn.clone().prop_map(Abort::Unfounded),
             Just(Abort::Graph(oleaph_graph::Refusal::Absent)),
             (txn, primary, deadline).prop_map(|(by, primary, deadline)| Abort::Held {
                 by,

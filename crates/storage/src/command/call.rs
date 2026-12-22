@@ -38,6 +38,8 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Span};
 
+pub(crate) mod ahead;
+
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

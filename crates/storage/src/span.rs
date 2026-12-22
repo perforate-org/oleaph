@@ -290,6 +290,17 @@ impl Span {
         (start, end)
     }
 
+    /// The keys in both this span and `other`, if there may be any.
+    #[must_use]
+    #[verifier::external]
+    pub fn and(&self, other: &Self) -> Option<Self> {
+        let end = match (&self.end, &other.end) {
+            (End::Before(one), End::Before(another)) => End::Before(one.min(another).clone()),
+            (End::Unbounded, end) | (end, End::Unbounded) => end.clone(),
+        };
+        Self::new(self.start().max(other.start()), end)
+    }
+
     /// The two spans either side of `at`, which must be in the span and
     /// after its start, so that neither is empty. Every key of the span is
     /// in exactly one of them, the left one before `at`.
