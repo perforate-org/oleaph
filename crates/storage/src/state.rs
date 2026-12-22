@@ -1106,21 +1106,55 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the medium fails.
     pub fn middle(&self) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
-        let Some(middle) = self.keys.middle(self.version)? else {
+        if self.keys.count() < 2 {
+            return Ok(None);
+        }
+        // Half rounded up, so an even cut is taken at once.
+        let half = self.footprint()?.bytes().div_ceil(2);
+        let Some(reached) = self.reaching(half)? else {
             return Ok(None);
         };
+        let middle = self.after(&reached)?.unwrap_or(reached);
         let Some(start) = crate::group::whole(&middle) else {
             return Ok(Some(middle));
         };
         let start = start.to_vec();
-        match self
-            .histories(Bound::Unbounded, Bound::Excluded(&start))
-            .next()
-        {
-            Some(Err(error)) => Err(error),
-            Some(Ok(_)) => Ok(Some(Cow::Owned(start))),
-            None => Ok(None),
-        }
+        Ok(self.holds_before(&start)?.then_some(Cow::Owned(start)))
+    }
+
+    /// The first key with which the keys up to it take at least `bytes`,
+    /// more than none; `None` when all the keys take less. It goes down
+    /// the tree as [`Self::middle`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn reaching(&self, bytes: u64) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
+        self.keys.reaching(bytes, self.version)
+    }
+
+    /// The first key it keeps after `key`, removed or not.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn after(&self, key: &[u8]) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
+        let next = self
+            .histories(Bound::Excluded(key), Bound::Unbounded)
+            .next();
+        Ok(next.transpose()?.map(|(after, _)| after))
+    }
+
+    /// Whether it keeps a key before `key`, removed or not.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn holds_before(&self, key: &[u8]) -> Result<bool, M::Error> {
+        let first = self
+            .histories(Bound::Unbounded, Bound::Excluded(key))
+            .next();
+        Ok(first.transpose()?.is_some())
     }
 
     /// The keys between `start` and `end` with their histories. An empty or

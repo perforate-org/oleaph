@@ -138,47 +138,39 @@ pub trait Keys: Sync {
         Ok(footprint)
     }
 
-    /// The key to split it at so that its footprint, none of its versions
-    /// newer than `newest`, is cut in two halves as nearly even as whole
-    /// keys allow: as [`KvStateOn::middle`](super::KvStateOn::middle) says.
-    /// It walks every key unless the medium keeps a tally of its parts.
+    /// The first key with which the keys up to it take at least `bytes`,
+    /// more than none, with none of their versions newer than `newest`;
+    /// `None` when all its keys take less. It walks every key unless the
+    /// medium keeps a tally of its parts.
     ///
     /// # Errors
     ///
     /// When it cannot read a key.
-    fn middle(&self, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
-        middle_of_all(self, newest)
+    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
+        reaching_of_all(self, bytes, newest)
     }
 }
 
-/// The middle of `keys`, as [`Keys::middle`] says, found by walking them
-/// all.
+/// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
+/// by walking them.
 ///
 /// # Errors
 ///
 /// When a key cannot be read.
-pub(super) fn middle_of_all<K: Keys + ?Sized>(
+pub(super) fn reaching_of_all<K: Keys + ?Sized>(
     keys: &K,
+    bytes: u64,
     newest: Version,
 ) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
-    // Half rounded up, so an even cut is taken at once.
-    let half = keys.footprint(newest)?.bytes().div_ceil(2);
-    let mut keys = keys.range(Bound::Unbounded, Bound::Unbounded, newest);
-    let Some(first) = keys.next() else {
-        return Ok(None);
-    };
-    let (first, kept) = first?;
-    let mut before = Footprint::of(&first, &kept).bytes();
-    let mut last = None;
-    for record in keys {
+    let mut taken = 0_u64;
+    for record in keys.range(Bound::Unbounded, Bound::Unbounded, newest) {
         let (key, history) = record?;
-        if before >= half {
+        taken = taken.saturating_add(Footprint::of(&key, &history).bytes());
+        if taken >= bytes {
             return Ok(Some(key));
         }
-        before = before.saturating_add(Footprint::of(&key, &history).bytes());
-        last = Some(key);
     }
-    Ok(last)
+    Ok(None)
 }
 
 /// Whether `BTreeMap::range` accepts the bounds: it panics when start is
@@ -401,22 +393,11 @@ impl Keys for Memory {
         Ok(Footprint::new(self.0.bytes()))
     }
 
-    /// Found down one path of its tree, and one step on.
-    fn middle(&self, _: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
-        if self.0.len() < 2 {
-            return Ok(None);
-        }
-        // The first key with which the keys up to it take half, rounded
-        // up, so an even cut is taken at once; the split is after it.
-        let half = self.0.bytes().div_ceil(2);
-        let Some(reached) = self.0.reaching(half.saturating_sub(1)) else {
-            return Ok(None);
-        };
-        let after = self
-            .0
-            .range(Bound::Excluded(reached), Bound::Unbounded)
-            .next();
-        Ok(Some(Cow::Borrowed(after.map_or(reached, |(key, _)| key))))
+    /// Found down one path of its tree.
+    fn reaching(&self, bytes: u64, _: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
+        // The tree finds the key that takes the keys up to it past a count.
+        let reached = self.0.reaching(bytes.saturating_sub(1));
+        Ok(reached.map(Cow::Borrowed))
     }
 }
 

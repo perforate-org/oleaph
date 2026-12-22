@@ -50,6 +50,12 @@ impl Mark {
 }
 
 impl Partitions<SharedMemory> {
+    /// The partitions held, ascending, each with the bytes its graph takes.
+    pub fn footprints(&self) -> impl Iterator<Item = (Vgp, u64)> + '_ {
+        self.held()
+            .filter_map(|vgp| Some((vgp, LowLevel::new(self.graph(vgp)?).memory().written())))
+    }
+
     /// Puts the chunk `chunk` in, as [`Partitions::chunk_after`] cut it,
     /// after the chunks put in before it: a partition is held once its
     /// last page is in, opened and checked whole, if `holds` lets it be.

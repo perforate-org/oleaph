@@ -1,11 +1,12 @@
 //! When a shard grows too large: the footprint above which it splits.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
-use oleaph_storage::{Footprint, KvStateOn, Medium};
+use oleaph_storage::{Footprint, Medium};
+
+use crate::state::Reading;
 
 /// The largest [`Footprint`] a shard keeps before it splits in two.
 ///
@@ -65,17 +66,20 @@ impl Ceiling {
         self.0
     }
 
-    /// Where a shard whose state is `kv` should split: its
-    /// [middle](KvStateOn::middle) when its footprint is above the ceiling,
-    /// otherwise `None`. Also `None` when the shard is a single key, which
-    /// no split can cut.
+    /// Where a shard whose state is `reading` should split: where what it
+    /// holds, its keys and its graph, halves when its footprint is above the
+    /// ceiling, otherwise `None`. Also `None` when the shard is a single key
+    /// or a single partition, which no split can cut.
     ///
     /// # Errors
     ///
-    /// When the medium of `kv` fails.
-    pub fn split_point<M: Medium>(self, kv: &KvStateOn<M>) -> Result<Option<Vec<u8>>, M::Error> {
-        if kv.footprint()? > Footprint::new(self.0.get()) {
-            Ok(kv.middle()?.map(Cow::into_owned))
+    /// When the medium of its keys fails.
+    pub fn split_point<M: Medium>(
+        self,
+        reading: Reading<'_, M>,
+    ) -> Result<Option<Vec<u8>>, M::Error> {
+        if reading.footprint()? > Footprint::new(self.0.get()) {
+            reading.middle()
         } else {
             Ok(None)
         }
@@ -135,16 +139,17 @@ mod tests {
     use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
-    use oleaph_storage::{Command, KvState, Version, WriteBatch};
+    use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::{BadCeiling, Ceiling};
+    use crate::state::{Reading, ShardState};
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())
     }
 
-    fn state(keys: &[&str]) -> KvState {
-        let mut state = KvState::default();
+    fn state(keys: &[&str]) -> ShardState {
+        let mut state = ShardState::default();
         for (step, key) in (1..).zip(keys) {
             let batch = WriteBatch::new().put(*key, "value");
             let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
@@ -155,15 +160,17 @@ mod tests {
     #[test]
     fn a_shard_splits_only_above_the_ceiling() {
         let four = state(&["a", "b", "c", "d"]);
+        let four = Reading::from(&four);
         let footprint = four.footprint().sure().bytes();
-        assert_eq!(ceiling(footprint).split_point(&four).sure(), None, "at it");
+        assert_eq!(ceiling(footprint).split_point(four).sure(), None, "at it");
         assert_eq!(
-            ceiling(footprint - 1).split_point(&four).sure(),
+            ceiling(footprint - 1).split_point(four).sure(),
             Some(b"c".to_vec()),
             "just above it"
         );
         let one = state(&["a"]);
-        assert_eq!(ceiling(1).split_point(&one).sure(), None, "one key");
+        let one = Reading::from(&one);
+        assert_eq!(ceiling(1).split_point(one).sure(), None, "one key");
         assert_eq!(Ceiling::default(), Ceiling::DEFAULT, "default");
         assert_eq!(Ceiling::DEFAULT.bytes().get(), 128 << 20, "128 MiB");
         assert_eq!(ceiling(12).to_string(), "12 B", "display");
