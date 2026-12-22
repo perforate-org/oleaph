@@ -48,7 +48,7 @@ pub use ceiling::{BadCeiling, Ceiling};
 pub use id::{Epoch, NamespaceId, ShardId};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
-pub use shard::{Halves, Shard, Split};
+pub use shard::{Halves, Handover, Shard, Split};
 pub use state::{
     Admission, Applied, Mark, Opened, Reading, ShardCheckpoint, ShardState, ShardStateOn, Taken,
     Unheld, Unopened, Unsplit,

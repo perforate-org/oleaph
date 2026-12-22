@@ -39,7 +39,7 @@ use crate::command::install::{
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Span};
+use crate::span::{End, Spans};
 use crate::version::Version;
 
 /// The bodies a shard keeps, its apps and who may write it: see the
@@ -108,19 +108,19 @@ impl Procedures {
         Ok(Kept::installed(modules::body(digest), self.fuel(), digest))
     }
 
-    /// `call` as it runs on a shard of `span`: the call of an HTTP
+    /// `call` as it runs on a shard of `held`: the call of an HTTP
     /// handler also reaches the keys its app's grants open that lie in
-    /// `span`, see [`Call::opened`]. A grant's keys that lie partly on
+    /// `held`, see [`Call::opened`]. A grant's keys that lie partly on
     /// another shard stay out of reach, as the shared keys of any call
     /// that does not fit one shard do.
-    pub(crate) fn opening<'call>(&self, call: &'call Call, span: &Span) -> Cow<'call, Call> {
+    pub(crate) fn opening<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
         let Some(app) = call.app_name().filter(|_| call.is_web()) else {
             return Cow::Borrowed(call);
         };
         let prefixes: Vec<Vec<u8>> = self
             .granted(app)
             .prefixes()
-            .filter(|prefix| span.holds(Bound::Included(prefix), End::past_prefix(prefix).bound()))
+            .filter(|prefix| held.holds(Bound::Included(prefix), End::past_prefix(prefix).bound()))
             .map(<[u8]>::to_vec)
             .collect();
         if prefixes.is_empty() {

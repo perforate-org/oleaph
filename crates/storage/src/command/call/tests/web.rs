@@ -13,7 +13,7 @@ use crate::command::install::{AppName, Install};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Span};
+use crate::span::{End, Span, Spans};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -239,12 +239,12 @@ fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
         Outcome::Aborted(Abort::Undeclared(b"objects/a".to_vec())),
         "a request names no keys"
     );
-    let opened = state.opened(&put, &Span::FULL).into_owned();
+    let opened = state.opened(&put, &Spans::from(Span::FULL)).into_owned();
     assert!(opened.declares(b"objects/a") && opened.declares(b"app/shop/x"));
     assert!(!opened.declares(b"users/a"), "no grant opens it");
     assert_eq!(answered(apply(&mut state, 4, opened)), b"");
     let read = running(Method::Get, "read objects/a");
-    let read = state.opened(&read, &Span::FULL).into_owned();
+    let read = state.opened(&read, &Spans::from(Span::FULL)).into_owned();
     assert_eq!(read.access(), Access::Read, "as the request asks");
     assert_eq!(answered(apply(&mut state, 5, read)), b"1");
 }
@@ -253,7 +253,7 @@ fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
 fn a_handler_writes_no_key_its_grants_only_let_it_read() {
     let mut state = granted("read:objects/");
     let put = running(Method::Post, "put objects/a 1");
-    let put = state.opened(&put, &Span::FULL).into_owned();
+    let put = state.opened(&put, &Spans::from(Span::FULL)).into_owned();
     assert!(put.declares(b"objects/a"));
     assert_eq!(
         apply(&mut state, 3, put),
@@ -267,19 +267,26 @@ fn only_a_handler_is_opened_and_only_where_its_shard_holds_the_keys() {
     let put = running(Method::Post, "put objects/a 1");
     let left = Span::new(Vec::new(), End::Before(b"objects/b".to_vec())).unwrap();
     assert!(
-        matches!(state.opened(&put, &left), Cow::Borrowed(_)),
+        matches!(state.opened(&put, &Spans::from(&left)), Cow::Borrowed(_)),
         "objects/ lies partly on another shard"
     );
     let right = Span::new(b"objects/".to_vec(), End::Unbounded).unwrap();
-    assert!(state.opened(&put, &right).declares(b"objects/a"));
+    assert!(
+        state
+            .opened(&put, &Spans::from(&right))
+            .declares(b"objects/a")
+    );
     let procedure = Call::app(shop(), b"put".to_vec(), Vec::new(), Vec::new());
     assert!(
-        matches!(state.opened(&procedure, &Span::FULL), Cow::Borrowed(_)),
+        matches!(
+            state.opened(&procedure, &Spans::from(Span::FULL)),
+            Cow::Borrowed(_)
+        ),
         "a procedure declares what it reaches"
     );
     let ungranted = installed("lines");
     assert!(matches!(
-        ungranted.opened(&put, &Span::FULL),
+        ungranted.opened(&put, &Spans::from(Span::FULL)),
         Cow::Borrowed(_)
     ));
 }

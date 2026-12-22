@@ -16,11 +16,7 @@ use super::medium::{
 };
 use super::paged::{Paged, PagedError, PagedRange, Shift};
 use super::{Footprint, Version, Versions};
-use crate::span::{End, Span};
-
-mod spans;
-
-pub use self::spans::Spans;
+use crate::span::{End, Span, Spans};
 
 /// Where a medium is to keep its keys, for [`Stratified::restrata`]: the
 /// spans whose keys go into pages, the rest into memory, and how many
@@ -222,7 +218,7 @@ impl Strata {
         Self {
             pages,
             memory,
-            resident: Spans::full(),
+            resident: Spans::from(Span::FULL),
             unsettled: Unsettled {
                 keys: BTreeSet::new(),
                 from: Some(Vec::new()),
@@ -333,7 +329,7 @@ impl Strata {
             let _left = self.memory.take(key);
         }
         self.shadowed = self.shadowed.saturating_sub(counted(leaving.len()));
-        self.resident.remove(&region);
+        self.resident = self.resident.without(&Spans::from(region));
         Ok(())
     }
 
@@ -540,12 +536,12 @@ impl Stratified for Strata {
             self.seed(budget)?;
             return Ok(Restrata::Going);
         }
-        let resident = Spans::full().without(layering.paged());
-        if let Some(leaving) = self.resident.without(&resident).first() {
+        let resident = Spans::from(Span::FULL).without(layering.paged());
+        if let Some(leaving) = self.resident.without(&resident).iter().next() {
             self.evict(&leaving, budget, newest)?;
             return Ok(Restrata::Going);
         }
-        if let Some(entering) = resident.without(&self.resident).first() {
+        if let Some(entering) = resident.without(&self.resident).iter().next() {
             self.load(&entering, budget, newest)?;
             return Ok(Restrata::Going);
         }
@@ -588,8 +584,8 @@ fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece
     let Some(range) = span_of(start, end) else {
         return Vec::new();
     };
-    let memory = resident.within(&range);
-    let pages = Spans::of(&range).without(resident);
+    let memory = resident.within(&Spans::from(&range));
+    let pages = Spans::from(&range).without(resident);
     let mut pieces: Vec<Piece> = memory
         .iter()
         .map(|keys| Piece {

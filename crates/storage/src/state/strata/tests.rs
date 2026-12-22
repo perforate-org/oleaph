@@ -262,7 +262,7 @@ fn spans_move_a_budget_of_keys_at_a_time() {
         memory.keep(&[key], versions);
     }
     let mut strata = Strata::over(pages(dir.path()), memory);
-    let paged = Spans::of(&span(2, 8).unwrap());
+    let paged = Spans::from(&span(2, 8).unwrap());
     let step = |moved: &mut Strata, to: &Spans| {
         moved
             .restrata(Layering::new(to, budget(4)), newest)
@@ -275,12 +275,13 @@ fn spans_move_a_budget_of_keys_at_a_time() {
     assert_eq!(strata.pages.count(), 10, "seeded");
     assert_eq!(strata.count(), 10, "counted once");
     assert_eq!(step(&mut strata, &paged), Restrata::Going, "four leave");
-    let mut left = Spans::full();
-    left.remove(&Span::new([2], End::Before(vec![5, 0])).unwrap());
+    let mut left = Spans::from(Span::FULL);
+    let gone = Span::new([2], End::Before(vec![5, 0])).unwrap();
+    left = left.without(&Spans::from(gone));
     assert_eq!(strata.resident(), &left, "up to the fourth");
     assert_eq!(step(&mut strata, &paged), Restrata::Going, "two leave");
-    let mut resident = Spans::full();
-    resident.remove(&span(2, 8).unwrap());
+    let mut resident = Spans::from(Span::FULL);
+    resident = resident.without(&Spans::from(span(2, 8).unwrap()));
     assert_eq!(strata.resident(), &resident, "the span");
     assert_eq!(strata.memory.count(), 4, "in memory");
     assert_eq!(strata.count(), 10, "counted once");
@@ -289,7 +290,7 @@ fn spans_move_a_budget_of_keys_at_a_time() {
     let none = Spans::default();
     assert_eq!(step(&mut strata, &none), Restrata::Going, "four come back");
     assert_eq!(step(&mut strata, &none), Restrata::Going, "the rest");
-    assert_eq!(strata.resident(), &Spans::full(), "all");
+    assert_eq!(strata.resident(), &Spans::from(Span::FULL), "all");
     assert_eq!(strata.memory.count(), 10, "all in memory");
     assert_eq!(strata.count(), 10, "counted once");
     assert_eq!(step(&mut strata, &none), Restrata::Settled, "settled");
@@ -300,7 +301,7 @@ fn spans_move_a_budget_of_keys_at_a_time() {
 #[test]
 fn memory_takes_pages_to_page_keys() {
     let dir = tempfile::tempdir().unwrap();
-    let paged = Spans::of(&span(2, 8).unwrap());
+    let paged = Spans::from(&span(2, 8).unwrap());
     let mut any = AnyMedium::default();
     assert_eq!(
         any.restrata(Layering::new(&Spans::default(), budget(1)), Version::ZERO)

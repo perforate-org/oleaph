@@ -14,8 +14,8 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
-    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Stage, Stamp, Standing, Transaction,
-    TxnId, Version, WriteBatch,
+    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Spans, Stage, Stamp, Standing,
+    Transaction, TxnId, Version, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -223,9 +223,12 @@ fn a_state_fits_a_span_only_with_every_part_it_holds() {
         .apply(Version::new(1), Command::Prepare(part(&state, 7)))
         .sure();
     let all = Span::new("", End::Unbounded).unwrap();
-    assert!(state.fits(&all).sure(), "every key");
+    assert!(state.fits(&Spans::from(&all)).sure(), "every key");
     let after = Span::new("c", End::Unbounded).unwrap();
-    assert!(!state.fits(&after).sure(), "the part reads a and writes b");
+    assert!(
+        !state.fits(&Spans::from(&after)).sure(),
+        "the part reads a and writes b"
+    );
 }
 
 #[test]
@@ -650,8 +653,14 @@ fn a_part_fits_only_a_shard_of_its_namespace() {
     let state = state();
     let span = Span::new("", End::Unbounded).unwrap();
     let prepare = Command::Prepare(part(&state, 1));
-    assert!(prepare.fits(NamespaceId::DEFAULT, &span), "its namespace");
-    assert!(!prepare.fits(NamespaceId::new(1), &span), "another");
+    assert!(
+        prepare.fits(NamespaceId::DEFAULT, &Spans::from(&span)),
+        "its namespace"
+    );
+    assert!(
+        !prepare.fits(NamespaceId::new(1), &Spans::from(&span)),
+        "another"
+    );
 }
 
 #[test]

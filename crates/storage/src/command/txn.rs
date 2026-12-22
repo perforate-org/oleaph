@@ -25,7 +25,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::batch::WriteBatch;
 use crate::error::{Error, Result};
-use crate::span::Span;
+use crate::span::Spans;
 use crate::version::Version;
 
 /// A transaction as it goes into the log: what it read, at which version,
@@ -61,16 +61,16 @@ impl Transaction {
     }
 
     /// Whether every key it reads or writes, and every range it scans, is
-    /// in `span`.
+    /// in `held`.
     #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        let reads = self.reads.keys.iter().all(|key| span.contains(key));
+    pub fn fits(&self, held: &Spans) -> bool {
+        let reads = self.reads.keys.iter().all(|key| held.contains(key));
         let scans = self
             .reads
             .ranges
             .iter()
-            .all(|range| span.holds(range.start(), range.end()));
-        reads && scans && self.writes.fits(span)
+            .all(|range| held.holds(range.start(), range.end()));
+        reads && scans && self.writes.fits(held)
     }
 
     pub(crate) const fn reads(&self) -> &ReadSet {

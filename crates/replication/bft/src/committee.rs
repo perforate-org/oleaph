@@ -552,7 +552,7 @@ impl Division {
     pub fn splits(&self, shard: &oleaph_shard::Shard) -> bool {
         self.shard == shard.id()
             && self.epoch == shard.epoch()
-            && shard.span().split_at(&self.at).is_some()
+            && shard.keys().split_at(&self.at).is_some()
     }
 
     /// The split of the shard's span it is, with the keys from the split

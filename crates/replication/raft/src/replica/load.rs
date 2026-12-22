@@ -14,7 +14,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oleaph_storage::{Reach, Span, group};
+use oleaph_storage::{Reach, Spans, group};
 use parking_lot::Mutex;
 
 /// How many seconds a rate is averaged over, and how long a sample of
@@ -399,14 +399,14 @@ impl Busy {
         self.split.as_ref()
     }
 
-    /// Where the shard, which holds `span`, would split so that its
+    /// Where the shard, which holds the keys `held`, would split so that its
     /// requests fall about evenly: at its candidate, if no more than four
     /// in five of the sampled requests would fall on one side. A shard
     /// whose requests stay on one side, a hot key, gains nothing from a
     /// split there. A candidate sampled before an earlier split may fall
-    /// outside `span`, or at its start, where it splits nothing.
+    /// outside `held`, or at its start, where it splits nothing.
     #[must_use]
-    pub fn even(&self, span: &Span) -> Option<&[u8]> {
+    pub fn even(&self, held: &Spans) -> Option<&[u8]> {
         let candidate = self.split.as_ref()?;
         let all = candidate
             .before
@@ -414,7 +414,7 @@ impl Busy {
             .saturating_add(candidate.across);
         let side = candidate.before.max(candidate.after);
         let at = candidate.key.as_slice();
-        let inside = span.contains(at) && at != span.start();
+        let inside = held.contains(at) && held.start() != Some(at);
         (inside && side.saturating_mul(LOPSIDED_OF) <= all.saturating_mul(LOPSIDED)).then_some(at)
     }
 }

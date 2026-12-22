@@ -43,7 +43,7 @@ pub(super) fn due(
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
             Recipient::App(message) => Call::delivered(&message)
-                .filter(|call| call.fits(shard.span()))
+                .filter(|call| call.fits(shard.keys()))
                 .map_or_else(|| refused(id), |call| Errand::Deliver(id, Box::new(call))),
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
             _ => refused(id),

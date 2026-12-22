@@ -236,7 +236,7 @@ fn second(cluster: &Cluster) -> ShardId {
     cluster
         .shards()
         .into_iter()
-        .find(|shard| shard.span().contains(b"z"))
+        .find(|shard| shard.keys().contains(b"z"))
         .expect("the second shard")
         .id()
 }

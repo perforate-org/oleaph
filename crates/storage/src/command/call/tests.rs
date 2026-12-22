@@ -16,7 +16,7 @@ use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
-use crate::span::{End, Span};
+use crate::span::{End, Span, Spans};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -244,9 +244,12 @@ fn a_call_reaches_and_fits_the_keys_of_its_names() {
     assert!(reach.last() >= Some(group::end(b"b").as_slice()));
     assert!(call.declares(&group::key(b"a", b"x")));
     assert!(!call.declares(&group::key(b"c", b"x")));
-    assert!(call.fits(&Span::FULL));
+    assert!(call.fits(&Spans::from(Span::FULL)));
     let narrow = Span::new(group::prefix(b"a"), End::Before(group::end(b"a"))).unwrap();
-    assert!(!call.fits(&narrow), "b and the body lie outside");
+    assert!(
+        !call.fits(&Spans::from(&narrow)),
+        "b and the body lie outside"
+    );
     assert_eq!(Call::new(digest(1), Vec::new(), Vec::new()).reach(), None);
 }
 
@@ -463,8 +466,8 @@ fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
     let slot = Slot::of(b"a");
     let with_body = Span::new(slot.start(), End::Before(group::end(b"a"))).unwrap();
     assert!(with_body.contains(&declaring.body_key()));
-    assert!(!declaring.fits(&with_body), "b lies outside");
-    assert!(call(&["a"], None).fits(&with_body));
+    assert!(!declaring.fits(&Spans::from(&with_body)), "b lies outside");
+    assert!(call(&["a"], None).fits(&Spans::from(&with_body)));
 }
 
 /// The digest of the body every procedure of these tests carries, or
@@ -617,14 +620,14 @@ fn a_procedure_declares_the_keys_under_its_prefixes() {
     assert_eq!(two.home(), b"item:".to_vec(), "the first key it may touch");
     assert!(two.declares_between(Included(b"user:a"), Excluded(b"user;")));
     assert!(!two.declares_between(Included(b"item:a"), Excluded(b"user:")));
-    assert!(two.fits(&Span::FULL), "no body among the keys");
+    assert!(two.fits(&Spans::from(Span::FULL)), "no body among the keys");
     let left = Span::new(Vec::new(), End::Before(b"m".to_vec())).unwrap();
-    assert!(!two.fits(&left), "user: lies past m");
+    assert!(!two.fits(&Spans::from(&left)), "user: lies past m");
     let whole = call(&[b""]);
     assert_eq!(whole.reach().unwrap().last(), None, "past every key");
     assert!(whole.declares(&[0xFF; 3]));
     assert!(whole.declares_between(Included(b"a"), Unbounded));
-    assert!(whole.fits(&Span::FULL) && !whole.fits(&left));
+    assert!(whole.fits(&Spans::from(Span::FULL)) && !whole.fits(&Spans::from(&left)));
     let high = call(&[&[0xFF, 0xFF]]);
     assert!(high.declares(&[0xFF, 0xFF, 0]) && !high.declares(&[0xFF, 0xFE]));
     assert_eq!(call(&[]).home(), Vec::<u8>::new(), "the first shard's");

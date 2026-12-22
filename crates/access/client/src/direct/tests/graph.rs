@@ -75,7 +75,7 @@ fn two(replies: impl IntoIterator<Item = Reply>) -> Scripted {
             NamespaceId::DEFAULT,
             ShardId::new(id),
             oleaph_storage::Span::new(start, end).unwrap(),
-            oleaph_shard::Epoch::ZERO,
+            Epoch::ZERO,
         ),
         at: Version::new(4),
     };

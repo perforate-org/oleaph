@@ -8,7 +8,7 @@ use crate::command::batch::WriteBatch;
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::lifetime::Lifetime;
-use crate::span::NamespaceId;
+use crate::span::{NamespaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
 use crate::version::Unreadable;
 use crate::version::Version;
@@ -133,6 +133,31 @@ impl Draft {
             .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
             .collect::<Result<_, _>>()?;
         Ok(Ok(self.scanned(range, entries)))
+    }
+
+    /// The entries of `state` between `start` and `end` that are in `held`,
+    /// the keys of its shard: as [`Draft::range`] reads each span of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::range`].
+    pub fn range_in<M: Medium>(
+        &mut self,
+        held: &Spans,
+        state: &KvStateOn<M>,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Result<Vec<KeyValue>, Unreadable>, M::Error> {
+        let mut entries = Vec::new();
+        let asked = Span::between(start, end).map(Spans::from);
+        for span in held.within(&asked.unwrap_or_default()).iter() {
+            let (from, to) = (Bound::Included(span.start()), span.end().bound());
+            match self.range(state, from, to)? {
+                Ok(found) => entries.extend(found),
+                Err(unreadable) => return Ok(Err(unreadable)),
+            }
+        }
+        Ok(Ok(entries))
     }
 
     /// The entries `scanned` between `start` and `end` at its read

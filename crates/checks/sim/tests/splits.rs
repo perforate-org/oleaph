@@ -88,7 +88,7 @@ fn both_halves_keep_their_keys_and_take_writes() {
         // The rejected split used up the id 3.
         assert_eq!(shards, [(1, 10), (2, 20), (4, 10)], "keys by shard");
         for state in held.shards() {
-            let span = state.shard().span();
+            let span = state.shard().keys();
             assert!(
                 state
                     .kv()

@@ -11,7 +11,7 @@ use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
 use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
@@ -33,6 +33,8 @@ struct Scripted {
     assurance: Option<Assurance>,
     /// Where a second shard starts, if there is one.
     second: Option<&'static [u8]>,
+    /// The shards there are, if not these.
+    map: Option<ShardMap>,
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
     /// The shard each call was made on.
@@ -68,6 +70,9 @@ impl Scripted {
 
 impl Shards for Scripted {
     fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        if let Some(map) = &self.map {
+            return Some(map.locate(key).id());
+        }
         match self.second {
             Some(start) if key >= start => Some(ShardId::new(2)),
             Some(_) | None => Some(ShardId::FIRST),
@@ -241,11 +246,7 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
     );
     assert_eq!(procedure.home(), b"a".to_vec(), "its first prefix");
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
-            b"m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
+        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
         .expect("splits");
     let shards = Scripted::new([Reply::Misrouted(halves.left().clone())]);
     let ran = Direct::new(&shards)
@@ -265,11 +266,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
         Vec::new(),
     );
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
-            b"m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
+        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
         .expect("splits");
     let shards = Scripted::new([
         Reply::Misrouted(halves.right().clone()),
@@ -301,11 +298,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let _fetched = oleaph_storage::fetch_modules_with(std::sync::Arc::new(Shop));
     let call = crate::fixture::call("put", &["app/shop/a", "z"]).with_shared(vec![b"z".to_vec()]);
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
-            b"m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
+        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
         .expect("splits");
     let run = |shards: &Scripted| {
         Direct::new(shards)
@@ -408,7 +401,7 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
         (Err(Error::Refused(Abort::Crowded)), TRIES)
     );
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
+        .split(&Split::new(
             b"app/shop/m".to_vec(),
             ShardId::new(2),
             shard().epoch(),
@@ -426,7 +419,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     use oleaph_storage::{Access, Caller};
     let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
+        .split(&Split::new(
             b"app/shop/m".to_vec(),
             ShardId::new(2),
             shard().epoch(),
@@ -1346,7 +1339,7 @@ fn stretch(id: u64, start: &[u8], end: oleaph_storage::End) -> Shard {
         NamespaceId::DEFAULT,
         ShardId::new(id),
         oleaph_storage::Span::new(start, end).unwrap(),
-        oleaph_shard::Epoch::ZERO,
+        Epoch::ZERO,
     )
 }
 
@@ -1377,6 +1370,64 @@ fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
         *shards.calls.lock(),
         vec![Call::Search(search.clone()), Call::Search(search)],
         "one call a shard"
+    );
+}
+
+/// Two shards: the first holds the keys before `c` and from `f` to `m`, the
+/// second the others.
+fn interleaved() -> ShardMap {
+    let mut map = ShardMap::new();
+    let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
+    let halves = map.locate(b"").split(&split).unwrap();
+    map.split(&halves).unwrap();
+    let given = oleaph_storage::Span::new("c", oleaph_storage::End::Before(b"f".to_vec()));
+    let handover = halves.left().hand_over(&given.unwrap(), halves.right());
+    map.hand_over(&handover.unwrap()).unwrap();
+    map
+}
+
+#[test]
+fn a_search_asks_a_shard_with_several_spans_once() {
+    let map = interleaved();
+    let [one, two] = [1, 2].map(|id| map.get(ShardId::new(id)).unwrap().clone());
+    let shards = Scripted {
+        map: Some(map),
+        ..Scripted::new([
+            Reply::Found(one, vec![hit("apple", 3)]),
+            Reply::Found(two, vec![hit("dill", 1), hit("tea", 2)]),
+        ])
+    };
+    let found = Direct::new(&shards)
+        .search(NamespaceId::DEFAULT, &Search::new("tea", 3), Quality::Fast)
+        .now_or_never()
+        .unwrap();
+    let best = vec![hit("apple", 3), hit("tea", 2), hit("dill", 1)];
+    assert_eq!(found, Ok(best));
+    assert_eq!(shards.calls.lock().len(), 2, "one call a shard");
+}
+
+#[test]
+fn a_page_ends_where_the_keys_of_another_shard_start() {
+    let map = interleaved();
+    let begun = Reply::Begun {
+        shard: map.locate(b"").clone(),
+        at: Version::new(1),
+    };
+    let shards = Scripted {
+        map: Some(map),
+        ..Scripted::new([begun, Reply::Parcel(None)])
+    };
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.into_parts(), (Vec::new(), Some(b"c".to_vec())));
+    let last = shards.calls.lock().pop();
+    let span = oleaph_storage::Span::new("a", oleaph_storage::End::Before(b"c".to_vec()));
+    assert!(
+        matches!(&last, Some(Call::Parcel { span: read, .. }) if Some(read) == span.as_ref()),
+        "only what it holds there: {last:?}"
     );
 }
 
@@ -1806,11 +1857,7 @@ fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
     .with_shared(vec![b"z".to_vec()])
     .delivering(delivery);
     let halves = shard()
-        .split(&oleaph_shard::Split::new(
-            b"m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
+        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
         .expect("splits");
     let shards = Scripted {
         installed: Some((

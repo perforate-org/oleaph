@@ -25,7 +25,7 @@ pub(crate) fn restrata(
 ) -> Result<Restrata> {
     // Only the spans' keys in the shard count: a replica given none stays
     // as it is.
-    let clipped = paged.within(state.shard().span());
+    let clipped = paged.within(state.shard().keys());
     let step = state
         .restrata(Layering::new(&clipped, Budget::STEP))
         .map_err(Error::Medium)?;
