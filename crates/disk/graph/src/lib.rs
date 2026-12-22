@@ -50,7 +50,7 @@ pub use intent::{EdgeIntent, EdgeIntents, Ends};
 pub use memory::{PAGE, SharedMemory};
 pub use neighbors::Neighbors;
 pub use neighbors::found::{self, Neighboring, TooManyVertices};
-pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
+pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
 pub use past::Past;
 pub use place::Place;

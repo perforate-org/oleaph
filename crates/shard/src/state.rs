@@ -7,7 +7,7 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError,
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError, Keeping,
     Neighboring, Neighbors, Partitions, Past, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slots, holds_partition};
@@ -958,8 +958,9 @@ impl<M: Keys> ShardStateOn<M> {
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
     fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
         let held = self.shard.keys();
-        self.graph
-            .take_chunk(pages, |vgp| holds_partition(held, vgp))
+        self.graph.take_chunk(pages, |vgp| {
+            holds_partition(held, vgp).then_some(Keeping::Held)
+        })
     }
 }
 
