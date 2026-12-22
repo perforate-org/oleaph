@@ -14,7 +14,7 @@ use super::{
     AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
-use crate::across::Deadline;
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::script::{Script, Watch, When};
@@ -322,11 +322,8 @@ fn old_versions_and_removed_keys_are_forgotten() {
     }
     assert!(state.versions(b"k").sure().is_none(), "removed key swept");
     let history = state.versions(b"other").sure().unwrap();
-    assert_eq!(
-        history.0.first().map(|(version, _)| *version),
-        Some(Version::new(4)),
-        "only what the horizon sees"
-    );
+    assert_eq!(history.at(Version::new(3)), None, "behind the horizon");
+    assert!(history.at(Version::new(4)).is_some(), "what it sees");
 }
 
 #[test]
@@ -448,8 +445,8 @@ fn malformed_states_are_rejected() {
         let mut out = Vec::new();
         out.extend_from_slice(&retention.to_le_bytes());
         out.extend_from_slice(&version.to_le_bytes());
-        // A clock at its start, without marks.
-        out.extend_from_slice(&[0; 12]);
+        // A clock at its start, without marks or late versions.
+        out.extend_from_slice(&[0; 16]);
         out.extend_from_slice(&u64::try_from(keys.len()).unwrap().to_le_bytes());
         for (key, versions) in keys {
             oleaph_codec::put_bytes(&mut out, key).unwrap();
@@ -1078,7 +1075,7 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         state
             .apply(Version::new(3), Command::Prepare(prepare))
             .sure(),
-        Outcome::Prepared(Version::new(3)),
+        Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0))),
         "prepared"
     );
     for (version, script) in [
@@ -1719,33 +1716,6 @@ fn pages_count_and_rank_as_memory_does() {
     );
 }
 
-proptest! {
-    /// A history's load is what its versions encode to, however it was
-    /// written and forgotten.
-    #[test]
-    fn a_history_keeps_what_its_versions_take(
-        steps in proptest::collection::vec(
-            (0_u64..3, proptest::option::of(proptest::collection::vec(any::<u8>(), 0..40)), 0_u64..4),
-            1..60,
-        ),
-    ) {
-        use super::footprint::Footprint;
-        let mut history = Versions::default();
-        let mut version = 1_u64;
-        for (gap, value, behind) in steps {
-            version = version.saturating_add(gap);
-            history.write(Version::new(version), value);
-            let _forgot = history.forget(Version::new(version.saturating_sub(behind)));
-            prop_assert_eq!(history.1, Footprint::of_versions(&history.0));
-        }
-        let mut encoded = Vec::new();
-        history.encode(&mut encoded).unwrap();
-        let encoded = u64::try_from(encoded.len()).unwrap();
-        prop_assert_eq!(history.1.checked_add(4), Some(encoded), "the count, then the versions");
-        prop_assert_eq!(Footprint::of(b"", &history).bytes().checked_sub(history.1), Some(8));
-    }
-}
-
 #[test]
 fn a_key_written_on_every_version_is_swept_in_steps_alike_after_a_restore() {
     let mut state = KvState::new(retention(64));
@@ -1758,7 +1728,10 @@ fn a_key_written_on_every_version_is_swept_in_steps_alike_after_a_restore() {
     let mut longest = 0;
     for version in 1..=300 {
         put(&mut state, version);
-        let kept = state.versions(b"hot").sure().unwrap().0.len();
+        let mut history = Vec::new();
+        let versions = state.versions(b"hot").sure().unwrap();
+        versions.encode(&mut history).unwrap();
+        let kept: u32 = Reader::new(&history).read().unwrap();
         longest = longest.max(kept);
     }
     assert!((64..=73).contains(&longest), "an eighth late: {longest}");

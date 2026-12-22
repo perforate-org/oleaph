@@ -848,8 +848,8 @@ mod tests {
     use oleaph_storage::{
         Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End,
         Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Method,
-        Noted, Op, Outcome, Prepare, Primary, Response, Span, TxnId, Version, When, WriteBatch,
-        Writers, interpret_with,
+        Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Version, When,
+        WriteBatch, Writers, interpret_with,
     };
 
     use lara_graph::{Direction, EdgeLabel};
@@ -1360,7 +1360,10 @@ mod tests {
         let prepared = state.apply(Version::new(1), prepare).sure();
         assert_eq!(
             prepared,
-            Applied::Data(Outcome::Prepared(Version::new(1))),
+            Applied::Data(Outcome::Prepared(Stamp::new(
+                Version::new(1),
+                Deadline::new(0)
+            ))),
             "prepared"
         );
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
@@ -1376,7 +1379,7 @@ mod tests {
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "zucchini"),
             Deadline::new(0),
-            Decision::Commit,
+            Decision::Commit(Deadline::new(0)),
         ));
         let _committed = state.apply(Version::new(2), decide).sure();
         let (_halves, right) = state

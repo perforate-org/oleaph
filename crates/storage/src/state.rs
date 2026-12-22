@@ -10,7 +10,7 @@ use std::ops::{Bound, RangeInclusive};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_tree::TreeError;
 
-use crate::across::{Deadline, TxnId};
+use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::kept::Procedures;
@@ -19,19 +19,12 @@ use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Span;
-use crate::version::{Retention, Unreadable, Version};
-#[cfg(not(feature = "verify"))]
-use verus_builtin_macros::verus;
-#[cfg(feature = "verify")]
-use vstd::prelude::*;
-#[cfg(feature = "verify")]
-use vstd::view::View as _;
+use crate::version::{Retention, Unreadable, Unsettled, Version};
 
 pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
-use self::clock::{Clock, Stamped};
-pub use self::footprint::Footprint;
+use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Record,
@@ -42,11 +35,12 @@ pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Spans, Strata, StrataRange, Stratified};
+use self::versions::value_at;
+pub use self::versions::{Footprint, Versions};
 
 mod any;
 mod chunks;
 mod clock;
-mod footprint;
 mod holding;
 mod locks;
 mod medium;
@@ -54,6 +48,7 @@ mod paged;
 mod parcel;
 mod standing;
 mod strata;
+mod versions;
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -88,7 +83,8 @@ pub enum Noted<'key> {
 /// holds the parts it prepared, locked, until they are decided.
 ///
 /// Reads look at one version through a [`View`]: [`KvState::latest`] for
-/// the newest, [`KvState::view`] for an older one.
+/// the newest, [`KvState::view`] for an older one, [`KvState::as_of`] for
+/// what had committed by a moment, on this shard and every other.
 ///
 /// Reads hand back keys, values and versions as [`Cow`]s: a state in
 /// memory lends them, and a state kept on disk hands back what it read,
@@ -113,6 +109,12 @@ pub struct KvStateOn<M> {
     /// [`Due`]. It follows from the keys, and is not encoded.
     due: Due,
 }
+
+/// How far past a command's moment a shard follows a commit of a transaction
+/// across shards, in milliseconds: further than the clocks of leaders kept
+/// on time drift apart, and short enough that a wrong moment does not
+/// spoil the deadlines of the shard's values.
+const MOST_AHEAD: u64 = 10_000;
 
 /// The key-value state in memory.
 pub type KvState = KvStateOn<Memory>;
@@ -290,7 +292,7 @@ impl<M: Keys> KvStateOn<M> {
     {
         debug_assert!(version > self.version, "versions only grow");
         let stamped = self.clock.stamp(moment);
-        let outcome = self.apply_stamped(version, command, &mut noted)?;
+        let outcome = self.apply_stamped((version, moment), command, &mut noted)?;
         // The command made `version` already, or wrote nothing.
         if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
@@ -298,10 +300,11 @@ impl<M: Keys> KvStateOn<M> {
         Ok(outcome)
     }
 
-    /// Applies `command` at `version`, at the clock's moment.
+    /// Applies `command` at `version`, at the clock's moment, stamped with
+    /// `moment`.
     fn apply_stamped(
         &mut self,
-        version: Version,
+        (version, moment): (Version, Deadline),
         command: Command,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
@@ -326,10 +329,13 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Decide(decide) => {
                 noted(Noted::Txn(decide.id()));
-                match self.decide(version, &decide) {
-                    Ok(writes) => writes,
+                let (writes, at) = match self.decide((version, moment), &decide) {
+                    Ok(committed) => committed,
                     Err(outcome) => return Ok(outcome),
-                }
+                };
+                self.clock.commit(version, at);
+                let _written: Outcome = self.write(version, writes, noted)?;
+                return Ok(Outcome::Decided(Stamp::new(version, at)));
             }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
@@ -350,7 +356,8 @@ impl<M: Keys> KvStateOn<M> {
     /// already: then this is how. A transaction behind the fence is not
     /// prepared, nor a part its outline does not name.
     fn prepare(&mut self, version: Version, prepare: Prepare) -> Result<Outcome, M::Error> {
-        if let Some(outcome) = self.locks.told(prepare.id()) {
+        let id = prepare.id();
+        if let Some(outcome) = self.locks.told(id) {
             return Ok(outcome);
         }
         if self.locks.is_fenced(prepare.deadline()) {
@@ -373,37 +380,59 @@ impl<M: Keys> KvStateOn<M> {
             if let Some(key) = self.expiring(prepare.transaction())? {
                 return Ok(Outcome::Aborted(Abort::Expiring(key)));
             }
-            self.locks.lock(prepare, part);
+            self.locks.lock(prepare, part, self.clock.now());
         }
-        Ok(Outcome::Prepared(version))
+        let at = self
+            .locks
+            .prepared_at(id)
+            .unwrap_or_else(|| self.clock.now());
+        Ok(Outcome::Prepared(Stamp::new(version, at)))
     }
 
     /// Decides `decide` at `version`: the writes to apply when it commits
-    /// a part this state prepared, otherwise how the transaction came out.
+    /// a part this state prepared, and the moment it commits at, otherwise
+    /// how the transaction came out.
     /// A transaction behind the fence that this state does not know of is
-    /// not decided: it may have been, and been forgotten.
-    fn decide(&mut self, version: Version, decide: &Decide) -> Result<WriteBatch, Outcome> {
+    /// not decided: it may have been, and been forgotten. Nor is one that
+    /// told to commit too far past `moment`, by a coordinator or a primary
+    /// whose clock is wrong: past the command's own stamp, not the state's
+    /// clock, which such commits would move on one after another.
+    fn decide(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        decide: &Decide,
+    ) -> Result<(WriteBatch, Deadline), Outcome> {
         let id = decide.id();
         if let Some(outcome) = self.locks.told(id) {
             return Err(outcome);
         }
-        let held = self.locks.is_prepared(id);
-        if !held && self.locks.is_fenced(decide.deadline()) {
+        let held = self.locks.prepared_at(id);
+        if held.is_none() && self.locks.is_fenced(decide.deadline()) {
             return Err(Outcome::Aborted(Abort::Fenced(id)));
         }
-        let commits = decide.decision() == Decision::Commit && held;
-        let decided = if commits {
-            Decided::Committed(version)
-        } else {
-            Decided::Aborted
+        let told = match decide.decision() {
+            Decision::Commit(at) | Decision::Committed(at) => Some(at),
+            Decision::Abort => None,
         };
-        match self
-            .locks
-            .decide(id, decide.primary(), decide.deadline(), decided)
-        {
-            Some(prepared) if commits => Ok(prepared.into_transaction().into_writes()),
-            Some(_) | None => Err(Outcome::Aborted(Abort::RolledBack(id))),
+        let furthest = moment.millis().saturating_add(MOST_AHEAD);
+        if held.is_some() && told.is_some_and(|at| at.millis() > furthest) {
+            return Err(Outcome::Aborted(Abort::Skewed(id)));
         }
+        let commits = held.and_then(|prepared| match decide.decision() {
+            Decision::Commit(past) => Some(self.clock.now().max(past).max(prepared.next())),
+            Decision::Committed(at) => Some(at),
+            Decision::Abort => None,
+        });
+        let decided = commits.map_or(Decided::Aborted, |at| {
+            Decided::Committed(Stamp::new(version, at))
+        });
+        let prepared = self
+            .locks
+            .decide(id, decide.primary(), decide.deadline(), decided);
+        prepared
+            .zip(commits)
+            .map(|(prepared, at)| (prepared.into_transaction().into_writes(), at))
+            .ok_or(Outcome::Aborted(Abort::RolledBack(id)))
     }
 
     /// Takes `step` of forgetting decisions, at `version`, telling `noted`
@@ -866,11 +895,39 @@ impl<M: Keys> KvStateOn<M> {
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
-        Ok(View {
-            state: self,
-            at,
-            moment: self.clock.at(at),
-        })
+        Ok(View::new(self, self.clock.at_version(at)))
+    }
+
+    /// The last moment nothing can still commit at here, on the clock the
+    /// shards share: before the last command's, since more may apply at
+    /// that, and no later than any part prepared and not decided yet,
+    /// which commits past the moment it was prepared at.
+    #[must_use]
+    pub fn closed(&self) -> Deadline {
+        let before = self.clock.now().before();
+        self.locks
+            .earliest()
+            .map_or(before, |prepared| prepared.min(before))
+    }
+
+    /// The state as of `moment`: what had committed by then, whenever the
+    /// shard was told, and nothing after. Reads of several shards as of
+    /// one moment see each transaction across them whole or not at all,
+    /// with no lock and nothing to check later
+    /// (`specs/snapshot/snapshot.qnt`).
+    ///
+    /// # Errors
+    ///
+    /// When `moment` is past [`KvState::closed`], or behind the
+    /// [`KvState::horizon`].
+    pub fn as_of(&self, moment: Deadline) -> Result<View<'_, M>, Unsettled> {
+        let closed = self.closed();
+        if moment > closed {
+            return Err(Unsettled::Open { closed });
+        }
+        let seen = self.clock.as_of(moment, self.version);
+        self.readable(seen.at()).map_err(|_| Unsettled::Forgotten)?;
+        Ok(View::new(self, seen))
     }
 
     /// The state at its newest version, at the moment the last command
@@ -886,11 +943,7 @@ impl<M: Keys> KvStateOn<M> {
     /// the clock it reads by, such as a leader's.
     #[must_use]
     pub fn latest_by(&self, moment: Deadline) -> View<'_, M> {
-        View {
-            state: self,
-            at: self.version,
-            moment: moment.max(self.clock.now()),
-        }
+        View::new(self, self.clock.latest_by(moment, self.version))
     }
 
     /// The moment the last command applied at, on the clock the shard's
@@ -1423,13 +1476,15 @@ impl Held {
     }
 }
 
+/// The keys [`KvStateOn::expired`] found expired, and the key to look on
+/// from.
+pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
+
 /// The state as it was at one version.
 #[derive(Debug)]
 pub struct View<'a, M = Memory> {
     state: &'a KvStateOn<M>,
-    at: Version,
-    /// The moment it judges deadlines at.
-    moment: Deadline,
+    seen: Seen<'a>,
 }
 
 impl<M> Clone for View<'_, M> {
@@ -1443,21 +1498,31 @@ impl<M> Copy for View<'_, M> {}
 /// A key and its value.
 pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
 
-/// The keys [`KvStateOn::expired`] found expired, and the key to look on
-/// from.
-pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
+impl<'a, M> View<'a, M> {
+    /// What `state` holds of the versions `seen`.
+    const fn new(state: &'a KvStateOn<M>, seen: Seen<'a>) -> Self {
+        Self { state, seen }
+    }
+}
 
 impl<'a, M: Keys> View<'a, M> {
     /// The version it shows.
     #[must_use]
     pub const fn at(self) -> Version {
-        self.at
+        self.seen.at()
     }
 
     /// The moment it judges deadlines at.
     #[must_use]
     pub const fn moment(self) -> Deadline {
-        self.moment
+        self.seen.moment()
+    }
+
+    /// What a key with `history` holds in this view, as the state stores
+    /// it.
+    fn shown(self, history: Cow<'a, Versions>) -> Option<Cow<'a, [u8]>> {
+        let last = self.seen.last_of(&history);
+        value_at(history, last)
     }
 
     /// The value of `key` at this version, if it is there at its moment.
@@ -1468,8 +1533,8 @@ impl<'a, M: Keys> View<'a, M> {
     pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
         let versions = self.state.keys.versions(key, self.state.version)?;
         Ok(versions
-            .and_then(|versions| value_at(versions, self.at))
-            .and_then(|stored| alive(stored, self.moment)))
+            .and_then(|versions| self.shown(versions))
+            .and_then(|stored| alive(stored, self.seen.moment())))
     }
 
     /// The entries with keys between `start` and `end` at this version
@@ -1480,7 +1545,7 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
-        let moment = self.moment;
+        let moment = self.seen.moment();
         self.stored_range(start, end)
             .filter_map(move |record| match record {
                 Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
@@ -1495,11 +1560,10 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
-        let at = self.at;
         self.state
             .histories(start, end)
             .filter_map(move |record| match record {
-                Ok((key, history)) => Some(Ok((key, value_at(history, at)?))),
+                Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
                 Err(error) => Some(Err(error)),
             })
     }
@@ -1513,8 +1577,8 @@ impl<'a, M: Keys> View<'a, M> {
     ///
     /// When the medium fails.
     pub fn count_stored(self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
-        if self.at == self.state.version {
-            return self.state.keys.holding(start, end, self.at);
+        if self.at() == self.state.version {
+            return self.state.keys.holding(start, end, self.at());
         }
         self.stored_range(start, end)
             .try_fold(0_u64, |count, record| {
@@ -1534,437 +1598,14 @@ impl<'a, M: Keys> View<'a, M> {
         end: Bound<&[u8]>,
         index: u64,
     ) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
-        if self.at == self.state.version {
-            let found = self.state.keys.nth_holding(start, index, self.at)?;
+        if self.at() == self.state.version {
+            let found = self.state.keys.nth_holding(start, index, self.at())?;
             // Within the end as a range from just past the key would be.
             return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
         }
         let skip = usize::try_from(index).unwrap_or(usize::MAX);
         let found = self.stored_range(start, end).nth(skip);
         found.map(|record| record.map(|(key, _)| key)).transpose()
-    }
-}
-
-verus! {
-
-/// The versions of one key's value that are still readable, oldest
-/// first, each a value or a removal, each newer than the one before.
-///
-/// It encodes as the count of versions, `u32`, then each version, `u64`,
-/// with tag `1` and a length prefixed value, or tag `0` for a removal.
-///
-/// Verus proves the reads and forgetting for histories of every length
-/// (`verus/README.md`).
-/// Next to them it keeps the bytes they encode to, as [`Footprint`] counts
-/// them: a key written often keeps thousands, weighed on every write.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Versions(Vec<(Version, Option<Vec<u8>>)>, u64);
-
-/// The entries of `history` at or before version `at`, in proofs: a read
-/// at `at` sees the last of them.
-pub open spec fn seen(history: Seq<(Version, Option<Vec<u8>>)>, at: int) -> int
-    decreases history.len(),
-{
-    if history.len() == 0 || history[0].0.raw() > at {
-        0
-    } else {
-        1 + seen(history.drop_first(), at)
-    }
-}
-
-impl Versions {
-    /// The entries, in proofs.
-    pub closed spec fn entries(self) -> Seq<(Version, Option<Vec<u8>>)> {
-        self.0@
-    }
-
-    /// Each version is newer than the one before: what `decode` checks
-    /// and `write` and `forget` keep.
-    pub closed spec fn ordered(self) -> bool {
-        forall|i: int, j: int|
-            0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw()
-    }
-
-    /// The entry a read at `at` sees, in proofs: the last one written at or
-    /// before it.
-    pub closed spec fn visible(self, at: int) -> Option<(Version, Option<Vec<u8>>)> {
-        let k = seen(self.0@, at);
-        if k == 0 {
-            None
-        } else {
-            Some(self.0@[k - 1])
-        }
-    }
-
-    /// How many entries are at or before `at`: by bisection, as the
-    /// versions are ordered.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        clippy::indexing_slicing,
-        reason = "Verus proves every index in bounds and every step without overflow"
-    )]
-    fn written(&self, at: Version) -> (count: usize)
-        requires
-            self.ordered(),
-        ensures
-            count <= self.0.len(),
-            forall|i: int| 0 <= i < count ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
-            forall|i: int| count <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
-    {
-        let (mut low, mut high) = (0_usize, self.0.len());
-        while low < high
-            invariant
-                low <= high <= self.0.len(),
-                forall|i: int| 0 <= i < low ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
-                forall|i: int| high <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
-                forall|i: int, j: int|
-                    0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw(),
-            decreases high - low,
-        {
-            let middle = low + (high - low) / 2;
-            if self.0[middle].0.get() <= at.get() {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
-    }
-
-    /// The entry a read at `at` sees: the last one written at or before it.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
-    )]
-    fn entry(&self, at: Version) -> (entry: Option<&(Version, Option<Vec<u8>>)>)
-        requires
-            self.ordered(),
-        ensures
-            entry matches Some(e) ==> self.visible(at.raw()) == Some(*e),
-            entry is None ==> self.visible(at.raw()) is None,
-    {
-        let count = self.written(at);
-        proof { seen_is_counted(self.0@, at.raw(), count as int); }
-        if count == 0 {
-            None
-        } else {
-            Some(&self.0[count - 1])
-        }
-    }
-
-    /// The value at version `at`: the one written last at or before it.
-    #[must_use]
-    #[verifier::external_body]
-    pub fn at(&self, at: Version) -> Option<&[u8]> {
-        self.entry(at).and_then(|(_, value)| value.as_deref())
-    }
-
-    /// The version that wrote the key last.
-    #[expect(
-        clippy::option_if_let_else,
-        reason = "Verus has no specification of `map_or`"
-    )]
-    #[must_use]
-    pub fn newest(&self) -> (newest: Version)
-        ensures
-            self.entries().len() == 0 ==> newest.raw() == 0,
-            self.entries().len() > 0 ==> newest == self.entries().last().0,
-    {
-        match self.0.last() {
-            Some(last) => last.0,
-            None => Version::new(0),
-        }
-    }
-
-    /// The versions as they were at `at`: those written at or before it,
-    /// borrowed when that is all of them. `None` when all were written
-    /// later.
-    #[verifier::external]
-    #[must_use]
-    pub fn as_of(&self, at: Version) -> Option<Cow<'_, Self>> {
-        if self.newest() <= at {
-            return Some(Cow::Borrowed(self));
-        }
-        let written = self.0.iter().take_while(|(version, _)| *version <= at);
-        let kept: Vec<_> = written.cloned().collect();
-        (!kept.is_empty()).then_some(Cow::Owned(Self::holding(kept)))
-    }
-
-    /// The history of `entries`, oldest first, each newer than the one
-    /// before.
-    #[verifier::external]
-    fn holding(entries: Vec<(Version, Option<Vec<u8>>)>) -> Self {
-        let load = Footprint::of_versions(&entries);
-        Self(entries, load)
-    }
-
-    /// Records `value` at `version`, the newest. A batch that writes a
-    /// key twice keeps the last write.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
-    )]
-    fn write(&mut self, version: Version, value: Option<Vec<u8>>)
-        requires
-            old(self).ordered(),
-            old(self).0.len() > 0 ==> old(self).0@.last().0.raw() <= version.raw(),
-        ensures
-            final(self).ordered(),
-            final(self).0.len() > 0,
-            final(self).0@.last() == (version, value),
-    {
-        let len = self.0.len();
-        if len > 0 && self.0[len - 1].0.get() == version.get() {
-            let rewritten = self.0.pop();
-            lighten(&mut self.1, rewritten.as_ref());
-        }
-        add_load(&mut self.1, value.as_ref());
-        self.0.push((version, value));
-    }
-
-    /// Drops the versions no read at `horizon` or later can see: all but
-    /// the newest at or before it. Says whether it dropped any. Every read
-    /// at `horizon` or later sees what it saw before, the version that
-    /// wrote the key last stays, and a history that was not empty stays so.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "Verus proves it cannot underflow"
-    )]
-    fn forget(&mut self, horizon: Version) -> (forgot: Forgot)
-        requires
-            old(self).ordered(),
-        ensures
-            final(self).ordered(),
-            forall|at: int| at >= horizon.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
-            final(self).entries().len() == 0 <==> old(self).entries().len() == 0,
-            old(self).entries().len() > 0 ==> final(self).entries().last() == old(self).entries().last(),
-    {
-        let ghost before = self.0@;
-        let kept = self.written(horizon);
-        let dropped = if kept == 0 { 0 } else { kept - 1 };
-        drop_front(&mut self.0, dropped, &mut self.1);
-        proof {
-            let after = self.0@;
-            assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) == old(self).visible(at) by {
-                seen_partitions(before, at);
-                let k = seen(before, at);
-                if k < kept {
-                    assert(before[k as int].0.raw() <= horizon.raw());
-                }
-                assert forall|i: int| 0 <= i < k - dropped implies #[trigger] after[i].0.raw() <= at by {
-                    assert(after[i] == before[i + dropped]);
-                }
-                assert forall|i: int| k - dropped <= i < after.len() implies #[trigger] after[i].0.raw() > at by {
-                    assert(after[i] == before[i + dropped]);
-                }
-                seen_is_counted(after, at, k - dropped);
-            }
-        }
-        if dropped == 0 {
-            Forgot::Nothing
-        } else {
-            Forgot::Some
-        }
-    }
-
-    /// The oldest horizon at which forgetting changes these versions:
-    /// where the second one was written, behind which the first is
-    /// forgotten, or where a lone removal was, behind which the key goes.
-    /// `None` when no horizon changes them: a lone value.
-    #[verifier::external_body]
-    fn due(&self) -> Option<Version> {
-        match self.0.as_slice() {
-            [(_, _), (second, _), ..] => Some(*second),
-            [(removed, None)] => Some(*removed),
-            [] | [(_, Some(_))] => None,
-        }
-    }
-
-    /// Whether every readable version sees the key removed, so the key can
-    /// go. A transaction that read it at a readable version cannot
-    /// conflict with the removal either: the removal is not after it.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
-    )]
-    fn is_gone(&self, horizon: Version) -> (gone: bool)
-        requires
-            self.ordered(),
-        ensures
-            gone ==> forall|at: int| at >= horizon.raw() ==> #[trigger] self.visible(at) matches Some((_, None)),
-    {
-        if self.0.len() != 1 {
-            return false;
-        }
-        let (version, value) = &self.0[0];
-        let gone = value.is_none() && version.get() <= horizon.get();
-        proof {
-            if gone {
-                assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) matches Some((_, None)) by {
-                    seen_is_counted(self.0@, at, 1);
-                }
-            }
-        }
-        gone
-    }
-
-    /// Writes the versions.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails or there are too many versions, or a value is too
-    /// long, for its prefix.
-    #[verifier::external]
-    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        for (version, value) in &self.0 {
-            out.write_all(&version.get().to_le_bytes())?;
-            match value {
-                Some(value) => {
-                    out.write_all(&[1])?;
-                    put_bytes(out, value)?;
-                }
-                None => out.write_all(&[0])?,
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads versions [`Versions::encode`] wrote, none newer than
-    /// `newest`.
-    ///
-    /// # Errors
-    ///
-    /// When the input ends early, a tag is unknown, or the versions are
-    /// none, out of order or newer than `newest`.
-    #[verifier::external]
-    pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let count = reader.read::<u32>()?;
-        let mut versions: Vec<(Version, Option<Vec<u8>>)> = Vec::new();
-        for _ in 0..count {
-            let version = Version::new(reader.read()?);
-            let value = match reader.read::<u8>()? {
-                0 => None,
-                1 => Some(reader.bytes()?.to_vec()),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let ordered = versions.last().is_none_or(|(last, _)| *last < version);
-            if !ordered || version > newest {
-                return Err(DecodeError::Invalid);
-            }
-            versions.push((version, value));
-        }
-        if versions.is_empty() {
-            return Err(DecodeError::Invalid);
-        }
-        Ok(Self::holding(versions))
-    }
-}
-
-/// `seen` counts the entries at or before `at` when they come first.
-proof fn seen_is_counted(history: Seq<(Version, Option<Vec<u8>>)>, at: int, count: int)
-    requires
-        0 <= count <= history.len(),
-        forall|i: int| 0 <= i < count ==> #[trigger] history[i].0.raw() <= at,
-        forall|i: int| count <= i < history.len() ==> #[trigger] history[i].0.raw() > at,
-    ensures
-        seen(history, at) == count,
-    decreases history.len(),
-{
-    if history.len() > 0 && count > 0 {
-        let rest = history.drop_first();
-        assert forall|i: int| 0 <= i < count - 1 implies #[trigger] rest[i].0.raw() <= at by {
-            assert(rest[i] == history[i + 1]);
-        }
-        assert forall|i: int| count - 1 <= i < rest.len() implies #[trigger] rest[i].0.raw() > at by {
-            assert(rest[i] == history[i + 1]);
-        }
-        seen_is_counted(rest, at, count - 1);
-    }
-}
-
-/// In an ordered history, the entries `seen` counts come first.
-proof fn seen_partitions(history: Seq<(Version, Option<Vec<u8>>)>, at: int)
-    requires
-        forall|i: int, j: int|
-            0 <= i < j < history.len() ==> #[trigger] history[i].0.raw() < #[trigger] history[j].0.raw(),
-    ensures
-        0 <= seen(history, at) <= history.len(),
-        forall|i: int| 0 <= i < seen(history, at) ==> #[trigger] history[i].0.raw() <= at,
-        forall|i: int| seen(history, at) <= i < history.len() ==> #[trigger] history[i].0.raw() > at,
-    decreases history.len(),
-{
-    if history.len() > 0 && history[0].0.raw() <= at {
-        let rest = history.drop_first();
-        assert forall|i: int, j: int| 0 <= i < j < rest.len() implies #[trigger] rest[i].0.raw() < #[trigger] rest[j].0.raw() by {
-            assert(rest[i] == history[i + 1] && rest[j] == history[j + 1]);
-        }
-        seen_partitions(rest, at);
-        assert forall|i: int| 0 <= i < seen(history, at) implies #[trigger] history[i].0.raw() <= at by {
-            if i > 0 {
-                assert(history[i] == rest[i - 1]);
-            }
-        }
-        assert forall|i: int| seen(history, at) <= i < history.len() implies #[trigger] history[i].0.raw() > at by {
-            assert(history[i] == rest[i - 1]);
-        }
-    } else if history.len() > 0 {
-        assert forall|i: int| 0 <= i < history.len() implies #[trigger] history[i].0.raw() > at by {
-            if i > 0 {
-                assert(history[0].0.raw() < history[i].0.raw());
-            }
-        }
-    }
-}
-
-/// Drops the first `count` entries of `entries`, keeping the rest in
-/// order, and takes what they encode to off `load`. Trusted: it is
-/// `Vec::drain`, which Verus has no specification of.
-#[verifier::external_body]
-fn drop_front(entries: &mut Vec<(Version, Option<Vec<u8>>)>, count: usize, load: &mut u64)
-    requires
-        count <= old(entries).len(),
-    ensures
-        final(entries)@ == old(entries)@.subrange(count as int, old(entries).len() as int),
-{
-    let dropped = Footprint::of_versions(entries.drain(..count).as_slice());
-    *load = load.saturating_sub(dropped);
-}
-
-/// Takes what the version `entry` encodes to off `load`, if there is one.
-/// Trusted: the load is outside what Verus proves of a history.
-#[verifier::external_body]
-fn lighten(load: &mut u64, entry: Option<&(Version, Option<Vec<u8>>)>) {
-    if let Some((_, value)) = entry {
-        *load = load.saturating_sub(Footprint::of_version(value.as_ref()));
-    }
-}
-
-/// Adds what a version holding `value` encodes to to `load`. Trusted, as
-/// [`lighten`].
-#[verifier::external_body]
-fn add_load(load: &mut u64, value: Option<&Vec<u8>>) {
-    *load = load.saturating_add(Footprint::of_version(value));
-}
-
-/// Whether forgetting dropped any version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Forgot {
-    Nothing,
-    Some,
-}
-
-} // verus!
-
-/// The value `history` reads at `at`, lent when `history` is.
-fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
-    match history {
-        Cow::Borrowed(history) => history.at(at).map(Cow::Borrowed),
-        Cow::Owned(history) => history.at(at).map(|value| Cow::Owned(value.to_vec())),
     }
 }
 

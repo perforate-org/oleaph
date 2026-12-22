@@ -4,7 +4,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting};
-use crate::across::Deadline;
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Digest, Target};
@@ -463,7 +463,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     );
     assert_eq!(
         prepare(&mut state, 4, own(b"b"), Some(digest)),
-        Outcome::Prepared(Version::new(4)),
+        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::new(0))),
         "the app's own space"
     );
     let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());

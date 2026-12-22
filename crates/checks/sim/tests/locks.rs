@@ -275,20 +275,24 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
             .map(|(_, part)| part.digest().expect("a small part")),
     )
     .expect("some parts");
+    let mut past = Deadline::new(0);
     for (shard, part) in parts {
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
         let prepare = Prepare::new(id, primary, deadline, outline.clone(), part);
         let prepared = propose(cluster, shard, Command::Prepare(prepare)).await;
-        assert!(matches!(prepared, Applied::Prepared(_)), "{prepared:?}");
+        let Applied::Prepared(at) = prepared else {
+            panic!("{shard}: {prepared:?}");
+        };
+        past = past.max(at.moment().next());
     }
     let decide = Decide::new(
         id,
         Primary::new(NamespaceId::DEFAULT, "a"),
         deadline,
-        Decision::Commit,
+        Decision::Commit(past),
     );
     let committed = propose(cluster, ShardId::FIRST, Command::Decide(decide)).await;
-    assert!(matches!(committed, Applied::Committed(_)), "{committed:?}");
+    assert!(matches!(committed, Applied::Decided(_)), "{committed:?}");
 }
 
 #[test]

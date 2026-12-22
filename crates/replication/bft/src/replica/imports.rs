@@ -366,10 +366,6 @@ const READY: u8 = 6;
 const SETTLE: u8 = 7;
 /// The tag of [`ImportStep::Draft`].
 const DRAFT: u8 = 8;
-/// The tags of the decisions an [`ImportStep::Settle`] carries.
-const COMMIT: u8 = 1;
-const ABORT: u8 = 2;
-
 impl ImportStep {
     /// The step's bytes: `1 opening | 2 id u128 parcel | 3 id u128 | 4 id
     /// u128 | 5 asking | 6 id u128 joining | 7 id u128 decision u8 | 8 id
@@ -410,10 +406,7 @@ impl ImportStep {
             Self::Settle(id, decision) => {
                 out.push(SETTLE);
                 out.extend_from_slice(&id.0.to_le_bytes());
-                out.push(match decision {
-                    Decision::Commit => COMMIT,
-                    Decision::Abort | _ => ABORT,
-                });
+                decision.encode(&mut out);
             }
             Self::Draft(id) => {
                 out.push(DRAFT);
@@ -439,12 +432,7 @@ impl ImportStep {
             READY => Self::Ready(ImportId(reader.read()?), Joining::decode(&mut reader)?),
             SETTLE => {
                 let id = ImportId(reader.read()?);
-                let decision = match reader.read::<u8>()? {
-                    COMMIT => Decision::Commit,
-                    ABORT => Decision::Abort,
-                    other => return Err(DecodeError::Tag(other)),
-                };
-                Self::Settle(id, decision)
+                Self::Settle(id, Decision::decode(&mut reader)?)
             }
             DRAFT => Self::Draft(ImportId(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),

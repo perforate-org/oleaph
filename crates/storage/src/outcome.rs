@@ -3,10 +3,10 @@
 //! An outcome travels to clients, so it has an encoding:
 //!
 //! ```text
-//! outcome = 1 committed version | 2 prepared version | 3 aborted abort
+//! outcome = 1 committed version | 2 prepared stamp | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
 //!         | 5 called version (1 bytes(reply) | 2 bytes(failure))
-//!         | 6 graphed version graph-answer
+//!         | 6 graphed version graph-answer | 7 decided stamp
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
@@ -15,12 +15,12 @@
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
 //!         | 9 expiring bytes(key)
 //!         | 10 withheld | 11 watched stale | 12 unscripted
-//!         | 13 undeclared bytes(key) | 14 uninterpreted
+//!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
-//! version = u64, txn = u128, deadline = u64
+//! version = u64, txn = u128, deadline = u64, stamp = version deadline
 //! ```
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it.
@@ -30,7 +30,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::Answer as GraphAnswer;
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
 use crate::version::{Unreadable, Version};
 
@@ -40,6 +40,7 @@ const ABORTED: u8 = 3;
 const RAN: u8 = 4;
 const CALLED: u8 = 5;
 const GRAPHED: u8 = 6;
+const DECIDED: u8 = 7;
 
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
@@ -77,6 +78,8 @@ const FULL: u8 = 24;
 const EXHAUSTED: u8 = 25;
 /// The tag of [`Abort::Unrecalled`].
 const UNRECALLED: u8 = 26;
+/// The tag of [`Abort::Skewed`].
+const SKEWED: u8 = 27;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -96,9 +99,15 @@ const AHEAD: u8 = 2;
 pub enum Outcome {
     /// Its writes applied at this version.
     Committed(Version),
-    /// The shard prepared its part of a transaction across shards, at this
-    /// version, and holds its writes back until it is decided.
-    Prepared(Version),
+    /// The shard prepared its part of a transaction across shards, and
+    /// holds its writes back until it is decided: the version this
+    /// applied at, and the moment the part was first prepared at, which
+    /// the transaction commits past.
+    Prepared(Stamp),
+    /// A transaction across shards committed here: the version its writes
+    /// applied at, and the moment it committed at, the same on every
+    /// shard.
+    Decided(Stamp),
     /// It wrote nothing.
     Aborted(Abort),
     /// A [`Script`](crate::Script) ran: its writes applied at `at`, and
@@ -142,7 +151,14 @@ impl Outcome {
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Committed(version) => put_version(out, COMMITTED, *version),
-            Self::Prepared(version) => put_version(out, PREPARED, *version),
+            Self::Prepared(at) => {
+                out.push(PREPARED);
+                at.encode(out);
+            }
+            Self::Decided(at) => {
+                out.push(DECIDED);
+                at.encode(out);
+            }
             Self::Aborted(abort) => {
                 out.push(ABORTED);
                 abort.encode(out)?;
@@ -174,7 +190,8 @@ impl Outcome {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             COMMITTED => Ok(Self::Committed(read_version(reader)?)),
-            PREPARED => Ok(Self::Prepared(read_version(reader)?)),
+            PREPARED => Ok(Self::Prepared(Stamp::decode(reader)?)),
+            DECIDED => Ok(Self::Decided(Stamp::decode(reader)?)),
             ABORTED => Ok(Self::Aborted(Abort::decode(reader)?)),
             RAN => {
                 let at = read_version(reader)?;
@@ -204,10 +221,10 @@ impl Outcome {
     pub fn into_result(self) -> Result<Version, Abort> {
         match self {
             Self::Committed(version)
-            | Self::Prepared(version)
             | Self::Ran { at: version, .. }
             | Self::Called { at: version, .. }
             | Self::Graphed { at: version, .. } => Ok(version),
+            Self::Prepared(at) | Self::Decided(at) => Ok(at.version()),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -427,6 +444,11 @@ pub enum Abort {
     /// ran nothing, and the message ran once or never.
     #[error("the shard no longer remembers whether it took the message")]
     Unrecalled,
+    /// A transaction across shards commits at a moment too far past the
+    /// shard's clock to move it there: the shard keeps the part prepared.
+    /// Deciding it again once the clock is closer may succeed.
+    #[error("{0} commits too far past the shard's clock")]
+    Skewed(TxnId),
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -500,6 +522,10 @@ impl Abort {
                 by.encode(out);
                 primary.encode(out)?;
                 deadline.encode(out);
+            }
+            Self::Skewed(id) => {
+                out.push(SKEWED);
+                id.encode(out);
             }
             Self::Unlisted(id) => {
                 out.push(UNLISTED);
@@ -577,6 +603,7 @@ impl Abort {
             ROLLED_BACK => Self::RolledBack(TxnId::decode(reader)?),
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
+            SKEWED => Self::Skewed(TxnId::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
             UNSCRIPTED => Self::Unscripted,
@@ -793,7 +820,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
     use crate::version::Unreadable;
@@ -820,6 +847,7 @@ mod tests {
             txn.clone().prop_map(Abort::RolledBack),
             txn.clone().prop_map(Abort::Fenced),
             txn.clone().prop_map(Abort::Unlisted),
+            txn.clone().prop_map(Abort::Skewed),
             (txn, primary, deadline).prop_map(|(by, primary, deadline)| Abort::Held {
                 by,
                 primary,
@@ -864,10 +892,16 @@ mod tests {
         ]
     }
 
+    fn stamp() -> impl Strategy<Value = Stamp> {
+        (any::<u64>(), any::<u64>())
+            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::new(at)))
+    }
+
     fn outcome() -> impl Strategy<Value = Outcome> {
         prop_oneof![
             any::<u64>().prop_map(|version| Outcome::Committed(Version::new(version))),
-            any::<u64>().prop_map(|version| Outcome::Prepared(Version::new(version))),
+            stamp().prop_map(Outcome::Prepared),
+            stamp().prop_map(Outcome::Decided),
             abort().prop_map(Outcome::Aborted),
             (any::<u64>(), proptest::collection::vec(answer(), 0..4)).prop_map(|(at, answers)| {
                 Outcome::Ran {

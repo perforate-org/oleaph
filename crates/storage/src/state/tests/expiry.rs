@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound::Unbounded;
 
 use super::{KvState, Noted, Sure, reading, roundtrip, transaction};
-use crate::across::Deadline;
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::script::{Op, Script};
@@ -343,7 +343,7 @@ fn a_part_across_shards_does_not_hold_a_value_that_expires() {
     );
     assert_eq!(
         prepare(&mut state, 4, 10, reading(&[b"a", b"z"], Vec::new())),
-        Outcome::Prepared(Version::new(4)),
+        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::new(10))),
         "a lasts, z holds nothing"
     );
 }

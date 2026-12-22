@@ -8,12 +8,20 @@
 //! version a read may still look at: a read at a version judges deadlines
 //! at the moment that version applied, so that every key it reads is as
 //! it was at one moment.
+//!
+//! A transaction across shards commits at one moment on all of them,
+//! however late a shard is told: the shard moves its clock up to that
+//! moment, or, when its clock is past it already, notes the version it
+//! applied the writes at as *late*. A read as of a moment sees the state
+//! at the last version made by then, and the late versions that committed
+//! by then (`specs/snapshot/snapshot.qnt`).
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 
+use super::Versions;
 use crate::across::Deadline;
 use crate::version::Version;
 
@@ -31,7 +39,14 @@ pub(super) struct Clock {
     /// Versions and the moments they were made at, both growing, none
     /// later than `now`.
     marks: VecDeque<(Version, Deadline)>,
+    /// The versions made as of a moment before the clock's, growing, with
+    /// the moment, past the horizon.
+    late: Vec<Late>,
 }
+
+/// A version that applied a transaction's writes later than the moment
+/// the transaction committed at, with that moment.
+type Late = (Version, Deadline);
 
 impl Default for Clock {
     fn default() -> Self {
@@ -63,6 +78,7 @@ impl Clock {
         Self {
             now: Deadline::new(0),
             marks: VecDeque::new(),
+            late: Vec::new(),
         }
     }
 
@@ -92,6 +108,51 @@ impl Clock {
             .map_or(Deadline::new(0), |&(_, moment)| moment)
     }
 
+    /// Notes that `version`, the newest, applies writes that committed at
+    /// `at`: the clock moves up to it, or, being past it already, notes
+    /// the version as late.
+    pub(super) fn commit(&mut self, version: Version, at: Deadline) {
+        if at < self.now {
+            self.late.push((version, at));
+        } else {
+            let _moved = self.stamp(at);
+        }
+    }
+
+    /// What a read at `version` sees.
+    pub(super) fn at_version(&self, version: Version) -> Seen<'_> {
+        Seen {
+            at: version,
+            moment: self.at(version),
+            late: &[],
+        }
+    }
+
+    /// What a read at `newest`, the newest version, sees at `moment`, or
+    /// at the clock's if that is later.
+    pub(super) fn latest_by(&self, moment: Deadline, newest: Version) -> Seen<'_> {
+        Seen {
+            at: newest,
+            moment: moment.max(self.now),
+            late: &[],
+        }
+    }
+
+    /// What a read as of `moment` sees, of the versions up to `newest`:
+    /// those made by then, and the later ones whose writes had committed
+    /// by then.
+    pub(super) fn as_of(&self, moment: Deadline, newest: Version) -> Seen<'_> {
+        let after = self.marks.partition_point(|&(_, made)| made <= moment);
+        let at = self.marks.get(after).map_or(newest, |&(marked, _)| {
+            Version::new(marked.get().saturating_sub(1))
+        });
+        Seen {
+            at,
+            moment,
+            late: &self.late,
+        }
+    }
+
     /// Makes `version` at the clock's moment, marking it if the clock
     /// moved on since the last mark, and forgets marks no version from
     /// `horizon` on needs, telling `noted` of each version it marks or
@@ -119,6 +180,7 @@ impl Clock {
         for (forgot, _) in self.marks.drain(..stale) {
             noted(forgot);
         }
+        self.late.retain(|&(made, _)| made > horizon);
         marked
     }
 
@@ -136,27 +198,23 @@ impl Clock {
         self.marks.iter().copied()
     }
 
-    /// Writes `now u64 | count u32 | (version u64 | moment u64)*`, marks
-    /// oldest first.
+    /// Writes `now u64 | count u32 | (version u64 | moment u64)* | late u32
+    /// | (version u64 | moment u64)*`, marks and late versions oldest
+    /// first.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.now.millis().to_le_bytes())?;
-        let count = u32::try_from(self.marks.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        for &(version, moment) in &self.marks {
-            out.write_all(&version.get().to_le_bytes())?;
-            out.write_all(&moment.millis().to_le_bytes())?;
-        }
-        Ok(())
+        put_moments(out, self.marks.iter())?;
+        put_moments(out, self.late.iter())
     }
 
-    /// Reads what [`Clock::encode`] wrote, none of its marks past
+    /// Reads what [`Clock::encode`] wrote, none of its versions past
     /// `newest`.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Invalid`] when the versions or the moments do not
-    /// grow, a moment is past the clock's or zero, or a version is past
-    /// `newest`.
+    /// grow, a moment is past the clock's or zero, a version is past
+    /// `newest`, or a late version is not late.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let now = Deadline::new(reader.read()?);
         let mut marks = VecDeque::new();
@@ -173,8 +231,67 @@ impl Clock {
             last = Some(mark);
             marks.push_back(mark);
         }
-        Ok(Self { now, marks })
+        let mut late: Vec<Late> = Vec::new();
+        for _ in 0..reader.read::<u32>()? {
+            let (version, moment) = (Version::new(reader.read()?), Deadline::new(reader.read()?));
+            let grows = late.last().is_none_or(|&(before, _)| before < version);
+            if !grows || version > newest || moment >= now {
+                return Err(DecodeError::Invalid);
+            }
+            late.push((version, moment));
+        }
+        Ok(Self { now, marks, late })
     }
+}
+
+/// The versions a read sees, and the moment it judges deadlines at.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Seen<'c> {
+    /// It sees every version up to this one.
+    at: Version,
+    moment: Deadline,
+    /// Versions of which it sees those past `at` that committed by its
+    /// moment.
+    late: &'c [Late],
+}
+
+impl Seen<'_> {
+    /// The last version of those it sees whole.
+    pub(super) const fn at(self) -> Version {
+        self.at
+    }
+
+    /// The moment it judges deadlines at.
+    pub(super) const fn moment(self) -> Deadline {
+        self.moment
+    }
+
+    /// The version it sees the key of `history` at: the last late one it
+    /// sees that wrote the key, which was locked from before the read's
+    /// moment until then, so nothing it sees wrote it in between.
+    pub(super) fn last_of(self, history: &Versions) -> Version {
+        self.late
+            .iter()
+            .rev()
+            .filter(|&&(_, at)| at <= self.moment)
+            .map(|&(made, _)| made)
+            .find(|made| history.wrote_at(*made))
+            .map_or(self.at, |made| made.max(self.at))
+    }
+}
+
+/// Writes `count u32 | (version u64 | moment u64)*`.
+fn put_moments<'m>(
+    out: &mut (impl Write + ?Sized),
+    moments: impl ExactSizeIterator<Item = &'m (Version, Deadline)>,
+) -> io::Result<()> {
+    let count = u32::try_from(moments.len()).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())?;
+    for &(version, moment) in moments {
+        out.write_all(&version.get().to_le_bytes())?;
+        out.write_all(&moment.millis().to_le_bytes())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -262,15 +379,18 @@ mod tests {
 
     #[test]
     fn decoding_refuses_marks_that_do_not_grow() {
-        let encoded = |now: u64, marks: &[(u64, u64)]| {
-            let mut out = now.to_le_bytes().to_vec();
-            out.extend_from_slice(&u32::try_from(marks.len()).unwrap().to_le_bytes());
-            for (version, moment) in marks {
+        let moments = |moments: &[(u64, u64)]| {
+            let mut out = u32::try_from(moments.len()).unwrap().to_le_bytes().to_vec();
+            for (version, moment) in moments {
                 out.extend_from_slice(&version.to_le_bytes());
                 out.extend_from_slice(&moment.to_le_bytes());
             }
             out
         };
+        let clock = |now: u64, marks: &[(u64, u64)], late: &[(u64, u64)]| {
+            [now.to_le_bytes().to_vec(), moments(marks), moments(late)].concat()
+        };
+        let encoded = |now, marks: &[(u64, u64)]| clock(now, marks, &[]);
         let decode = |bytes: &[u8]| Clock::decode(&mut Reader::new(bytes), Version::new(9));
         assert!(decode(&encoded(2, &[(1, 1), (2, 2)])).is_ok());
         assert!(decode(&encoded(2, &[(2, 1), (2, 2)])).is_err(), "versions");
@@ -279,6 +399,29 @@ mod tests {
         assert!(decode(&encoded(1, &[(1, 2)])).is_err(), "past now");
         assert!(decode(&encoded(1, &[(10, 1)])).is_err(), "past the newest");
         assert!(decode(&encoded(1, &[(1, 1)])[..18]).is_err(), "short");
+        let late = |late: &[(u64, u64)]| decode(&clock(5, &[], late));
+        assert!(late(&[(1, 4), (2, 1)]).is_ok(), "late versions");
+        assert!(late(&[(9, 4)]).is_ok(), "the newest late");
+        assert!(late(&[(1, 5)]).is_err(), "not late");
+        assert!(late(&[(2, 1), (2, 1)]).is_err(), "a late version twice");
+        assert!(late(&[(10, 1)]).is_err(), "late past the newest");
+    }
+
+    #[test]
+    fn late_versions_are_forgotten_behind_the_horizon() {
+        let mut clock = Clock::default();
+        let _made = make(&mut clock, 1, 10, 0);
+        clock.commit(Version::new(2), Deadline::new(10));
+        assert_eq!(clock.late, [], "at the clock's moment");
+        clock.commit(Version::new(3), Deadline::new(4));
+        assert_eq!(clock.late, [(Version::new(3), Deadline::new(4))]);
+        assert_eq!(clock.now(), Deadline::new(10), "it does not go back");
+        let _newer = make(&mut clock, 4, 10, 2);
+        assert_eq!(clock.late.len(), 1, "past the horizon");
+        let _newest = make(&mut clock, 5, 10, 3);
+        assert_eq!(clock.late, [], "at the horizon");
+        clock.commit(Version::new(6), Deadline::new(12));
+        assert_eq!(clock.now(), Deadline::new(12), "it moves up to a commit");
     }
 
     proptest! {

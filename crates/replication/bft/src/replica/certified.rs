@@ -1287,7 +1287,7 @@ mod tests {
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::{
         Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime,
-        NamespaceId, Outline, Prepare, Primary, Retention, Span, Stage, Standing, TxnId,
+        NamespaceId, Outline, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId,
         Unreadable, Version, WriteBatch,
     };
 
@@ -1812,6 +1812,7 @@ mod tests {
             Stage::Prepared {
                 outline,
                 part: digest,
+                at: Deadline::new(0),
             },
         );
         assert_eq!(
@@ -1841,7 +1842,12 @@ mod tests {
             Ok(entries(&["a", "c"])),
             "the transaction is not a key"
         );
-        let decide = Decide::new(id, primary.clone(), deadline, Decision::Commit);
+        let decide = Decide::new(
+            id,
+            primary.clone(),
+            deadline,
+            Decision::Commit(Deadline::new(0)),
+        );
         let _decided = ledger.apply(
             &block(4, vec![ordered(Command::Decide(decide), 21)]),
             &vouchers(),
@@ -1851,7 +1857,7 @@ mod tests {
             deadline,
             Stage::Decided {
                 outline: Some(outline),
-                decided: Decided::Committed(Version::new(5)),
+                decided: Decided::Committed(Stamp::new(Version::new(5), Deadline::new(1))),
             },
         );
         let root = ledger.attested();

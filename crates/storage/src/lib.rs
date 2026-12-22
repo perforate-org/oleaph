@@ -50,7 +50,7 @@ mod span;
 mod state;
 mod version;
 
-pub use across::{Deadline, Primary, TxnId};
+pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
     Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, Readiness, Target,
@@ -101,4 +101,4 @@ pub use state::{
     PagedState, Parcel, ParcelDigest, Record, Restrata, Spans, Stage, Standing, Strata,
     StrataRange, Stratified, Sure, Swept, Uncut, Versions, View, Written,
 };
-pub use version::{Retention, Unreadable, Version};
+pub use version::{Retention, Unreadable, Unsettled, Version};
