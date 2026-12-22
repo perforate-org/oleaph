@@ -338,20 +338,15 @@ impl<'state, M: Medium> Home<'state, M> {
         &mut self,
         mut ask: impl FnMut(&mut Scout) -> Result<T, Missing>,
     ) -> Result<T, Stopped<M::Error>> {
-        let mut filled = None;
-        loop {
+        // Each time it reads a key, or all that is asked for of one of the
+        // spans the shard holds: what is missing after is not to be had here.
+        for _span in self.keys.iter() {
             match ask(&mut self.read) {
                 Ok(found) => return Ok(found),
-                // Asked for again, it is not to be had here.
-                Err(missing) if filled.as_ref() == Some(&missing) => {
-                    return Err(Stopped::Lacks(missing));
-                }
-                Err(missing) => {
-                    self.fill(missing.clone())?;
-                    filled = Some(missing);
-                }
+                Err(missing) => self.fill(missing)?,
             }
         }
+        ask(&mut self.read).map_err(Stopped::Lacks)
     }
 }
 
