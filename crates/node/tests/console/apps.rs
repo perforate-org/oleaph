@@ -843,16 +843,26 @@ fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node
     assert!(served, "the gateway serves the committee's app");
     let mut near = websocket(&addr, "/ledger/site/room");
     let mut far = websocket(&gate_addr, "/ledger/site/room");
-    let said = http(&addr, "POST", "/ledger/site/say", "hi");
-    assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
-    assert_eq!(heard(&mut near), "hi", "at the member's node");
-    assert_eq!(heard(&mut far), "hi", "at the gateway");
+    // The two nodes learn of each other as each next looks: what is
+    // published before reaches no one at the other.
+    let briefly = std::time::Duration::from_millis(500);
+    far.set_read_timeout(Some(briefly)).unwrap();
+    let reached = console.rounds_within("send", 100, |_| {
+        let said = http(&addr, "POST", "/ledger/site/say", "hi");
+        assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+        far.peek(&mut [0]).is_ok()
+    });
+    assert!(reached, "at the gateway");
+    far.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     // What no request at either asked for: a timer long due.
     let set = http(&gate_addr, "POST", "/ledger/site/later", "1");
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
     assert!(console.rounds_within("send", 1, |_| true), "a look");
-    assert_eq!(heard(&mut near), "rang 10");
-    assert_eq!(heard(&mut far), "rang 10");
+    for stream in [&mut near, &mut far] {
+        assert_eq!(heard(stream), "hi");
+        let after = std::iter::repeat_with(|| heard(stream)).find(|text| text != "hi");
+        assert_eq!(after.as_deref(), Some("rang 10"));
+    }
     assert!(gate.quit().is_empty(), "nothing more");
     assert!(console.quit().is_empty(), "nothing more");
 }
