@@ -13,12 +13,12 @@
 //! quorum's blocks of its round, which members at rest do not make. So
 //! each makes its block of every round it holds a block of.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
 use crate::dag::{Applied, BlockHeader, Payload};
-use crate::dag::{BlockId, Round};
+use crate::dag::{BlockId, Depth, Round};
 
 /// What a member holds that keeps it from resting, or lets it.
 #[derive(Debug, Clone)]
@@ -26,8 +26,9 @@ pub(super) struct Drain {
     /// The ledger each member's last block says it applied, and the
     /// block's round: of one that made none, the ledger of no block.
     said: BTreeMap<NodeId, (Round, Applied)>,
-    /// The blocks held that carry commands and are not committed.
-    loads: BTreeSet<BlockId>,
+    /// The blocks held that carry commands and are not committed, each
+    /// with its round.
+    loads: BTreeMap<BlockId, Round>,
     /// The last round it holds a block of.
     top: Round,
     /// How many members are a quorum.
@@ -43,7 +44,7 @@ impl Drain {
                 .into_iter()
                 .map(|member| (member, (Round::FIRST, Applied::NONE)))
                 .collect(),
-            loads: BTreeSet::new(),
+            loads: BTreeMap::new(),
             top: Round::FIRST,
             quorum: tolerance.quorum(),
         }
@@ -54,7 +55,7 @@ impl Drain {
     pub(super) fn note(&mut self, id: BlockId, block: &BlockHeader) {
         self.top = self.top.max(block.round());
         if block.payload() != Payload::Empty {
-            let _new = self.loads.insert(id);
+            let _new = self.loads.insert(id, block.round());
         }
         if let Some(last) = self.said.get_mut(&block.author())
             && block.round() >= last.0
@@ -72,7 +73,15 @@ impl Drain {
         }
     }
 
-    /// Whether every block held that carries commands is committed.
+    /// Notes that a leader block of round `led` is committed: the blocks
+    /// under its floor, `depth` deep, commit never, and keep it from
+    /// resting no more.
+    pub(super) fn sunk(&mut self, depth: Depth, led: Round) {
+        self.loads.retain(|_, round| depth.reaches(led, *round));
+    }
+
+    /// Whether every block held that carries commands is committed, or
+    /// never will be.
     pub(super) fn unladen(&self) -> bool {
         self.loads.is_empty()
     }
@@ -101,7 +110,8 @@ mod tests {
     use super::Drain;
     use crate::checkpoint::Height;
     use crate::dag::{
-        Applied, Attested, Batch, BlockHeader, BlockId, Claims, Command, Origin, Payload, Round,
+        Applied, Attested, Batch, BlockHeader, BlockId, Claims, Command, Depth, Origin, Payload,
+        Round,
     };
     use crate::fixture::committee;
     use crate::view::{Epoch, Time};
@@ -206,6 +216,15 @@ mod tests {
         let late = note(&mut drain, &header(1, 1, Applied::NONE, batch.payload()));
         assert!(!drain.unladen());
         drain.settled(&[late]);
+        assert!(drain.unladen());
+        // Nor one that the leader blocks passed without taking it in.
+        let _passed = note(&mut drain, &header(1, 2, Applied::NONE, batch.payload()));
+        let _late = note(&mut drain, &header(2, 3, Applied::NONE, batch.payload()));
+        drain.sunk(Depth::new(3), Round::new(4));
+        assert!(!drain.unladen());
+        drain.sunk(Depth::new(3), Round::new(5));
+        assert!(!drain.unladen(), "one is above the floor yet");
+        drain.sunk(Depth::new(3), Round::new(6));
         assert!(drain.unladen());
     }
 }

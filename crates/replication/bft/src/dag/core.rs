@@ -27,6 +27,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::{Signature, SigningKey};
 
 use self::freight::Freight;
+use self::laden::Laden;
 use self::rest::Drain;
 use self::spread::Spread;
 use self::waiting::Waiting;
@@ -46,6 +47,7 @@ use crate::view::{Epoch, Rank, Time};
 mod freight;
 mod handover;
 mod journal;
+mod laden;
 mod propose;
 mod rest;
 mod spread;
@@ -597,6 +599,8 @@ pub struct Core {
     /// The commands it was given that none of its blocks carries yet, in
     /// the order they came.
     pending: VecDeque<Command>,
+    /// Its own blocks whose commands no leader block has taken in yet.
+    laden: Laden,
     /// The parcels it holds, was given and waits for.
     freight: Freight,
     /// What its next blocks say it has applied.
@@ -646,6 +650,7 @@ impl Core {
             drain,
             wake: Wake::Rested,
             pending: VecDeque::new(),
+            laden: Laden::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
             now: Time::ZERO,
@@ -667,7 +672,8 @@ impl Core {
     /// A member that starts again where `base` has the ledger, with the
     /// blocks it kept for that ([`Core::held`]) and since, and the
     /// parcels they name: it makes no second block of a round it made
-    /// one of. It has given the decisions of no slot after the base's
+    /// one of. Others among `kept`, of rounds it keeps no blocks of,
+    /// it passes over. It has given the decisions of no slot after the base's
     /// yet.
     #[must_use]
     pub fn resume(
@@ -678,6 +684,24 @@ impl Core {
     ) -> Self {
         let mut core = Self::new(config);
         core.found(base);
+        let keeps = core.kept();
+        let kept: Vec<Block> = kept.into_iter().collect();
+        let own = kept
+            .iter()
+            .map(Block::header)
+            .filter(|header| header.author() == core.config.node)
+            .map(BlockHeader::round)
+            .max();
+        let kept = kept.into_iter().filter(|block| {
+            let header = block.header();
+            let last = header.author() == core.config.node && Some(header.round()) == own;
+            keeps(header.round()) || last
+        });
+        let kept: Vec<Block> = kept.collect();
+        let named = kept.iter().map(|block| block.header().payload().apart());
+        let named: BTreeSet<Carried> = named.flatten().collect();
+        let parcels = parcels.into_iter();
+        let parcels = parcels.filter(|parcel| named.contains(&parcel.named()));
         core.restarted(kept, parcels)
     }
 
@@ -1145,6 +1169,13 @@ impl Core {
         // after: its commands wait for no leader block.
         if self.ledger.holds(id) {
             self.drain.settled(&[id]);
+        } else if header.author() == self.config.node
+            && block.header().payload() != Payload::Empty
+            // Of a round it keeps no blocks of, it knows not whether the
+            // block is committed.
+            && self.dag.keeps(header.round())
+        {
+            self.laden.note(header.round(), id);
         }
         let _none = self.blocks.insert(id, block);
     }
@@ -1439,9 +1470,11 @@ impl Core {
                 .iter()
                 .filter_map(|id| self.dag.get(*id))
                 .filter(|header| header.author() == self.config.node)
-                .map(Header::round)
-                .max();
-            self.taken = self.taken.max(own.unwrap_or(Round::FIRST));
+                .map(Header::round);
+            for round in own {
+                self.taken = self.taken.max(round);
+                self.laden.settled(round);
+            }
         }
         self.owed.extend(committed.iter().cloned());
         step.committed.extend(committed);
@@ -1456,8 +1489,26 @@ impl Core {
         }
         if let Some(led) = led {
             self.dag.commit(led);
+            self.reload(led);
             let taken = self.pass();
             self.sweep(taken, step);
+        }
+    }
+
+    /// Gives up on the blocks that no leader block will take in, now
+    /// that one of round `led` is committed: the commands of its own go
+    /// with its next blocks, before those it was given since.
+    fn reload(&mut self, led: Round) {
+        let depth = self.dag.depth();
+        self.drain.sunk(depth, led);
+        let sunk = self.laden.sunk(depth, led);
+        for block in sunk.filter_map(|id| self.blocks.get(&id)) {
+            let commands = block.batch().commands();
+            for command in commands.iter().rev() {
+                self.pending.push_front(command.clone());
+            }
+            self.freight
+                .reload(commands.len(), block.header().payload().apart());
         }
     }
 
@@ -1558,12 +1609,24 @@ impl Core {
         self.ledger.forget(&old);
         self.drain.settled(&old);
         self.witnesses.forget(&old.iter().copied().collect());
-        for id in &old {
-            let named = self
-                .blocks
-                .remove(id)
-                .and_then(|block| block.header().payload().apart());
-            self.freight.forget(*id, named);
+        let mut gone: Vec<Block> = old.iter().filter_map(|id| self.blocks.remove(id)).collect();
+        let dag = &self.dag;
+        gone.extend(self.waiting.shed(|round| dag.keeps(round)));
+        for id in gone.iter().map(|block| block.header().id()) {
+            let _claim = self.claims.remove(&id);
+            self.freight.settled(id);
+        }
+        let named = gone.iter();
+        let named = named.filter_map(|block| block.header().payload().apart());
+        let named: BTreeSet<Carried> = named.collect();
+        if !named.is_empty() {
+            // A later block may name the same parcel.
+            let kept = self.blocks.values().chain(self.waiting.blocks());
+            let still = kept.filter_map(|block| block.header().payload().apart());
+            let still: BTreeSet<Carried> = still.collect();
+            for unnamed in named.difference(&still) {
+                self.freight.forget(*unnamed);
+            }
         }
         // The rounds it keeps are those from the first it keeps on: the
         // others are the earliest.
@@ -1572,13 +1635,7 @@ impl Core {
             if entry.key().0 >= floor {
                 break;
             }
-            let _gone = entry.remove();
-        }
-        let dag = &self.dag;
-        let late = self.waiting.shed(|round| dag.keeps(round));
-        for id in late {
-            let _claim = self.claims.remove(&id);
-            self.freight.forget(id, None);
+            let _first = entry.remove();
         }
     }
 }

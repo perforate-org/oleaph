@@ -380,8 +380,8 @@ module dag {
   /// blocks it comes after, above the floor of the new block, that are
   /// later than the last of them swept up, by a leader block that one of
   /// them or the new block claims committed. A block under the floor
-  /// waits no more: no leader block will commit it, and its commands are
-  /// for the client to submit again. Every member checks those claims
+  /// waits no more: no leader block will commit it, and its commands go
+  /// with a later one (`commit`). Every member checks those claims
   /// and reads the same references, so all that keep the blocks down to
   /// the floor count alike, whatever each has committed; one that keeps
   /// fewer counts fewer, of a block too old to be committed.
@@ -587,12 +587,13 @@ module dag {
 
   /// Whether correct member `v` wants nothing more of the DAG: it holds
   /// no command, each block it holds that carries commands is in the
-  /// ledger it has applied, and it holds a certificate of that ledger.
+  /// ledger it has applied or under the floor of the last leader block
+  /// it committed, and it holds a certificate of that ledger.
   def served(v: str): bool = {
     val s = replicas.get(v)
     and {
       not(s.pending),
-      s.seen.forall(b => not(blocks.get(b).load) or s.done.contains(b)),
+      s.seen.forall(b => not(blocks.get(b).load) or s.done.contains(b) or b.round <= s.committed - Depth),
       certified(s.seen, s.applied),
     }
   }
@@ -748,23 +749,40 @@ module dag {
     left' = left - 1,
   }
 
+  /// Whether `v`, which last committed a leader block of round `last`,
+  /// lost a block with commands once it has committed `done` and a
+  /// leader block of round `now`: the block came under the floor and is
+  /// not committed, so it never is.
+  def sunk(v: str, last: int, now: int, done: Set[Block]): bool =
+    replicas.get(v).seen.exists(b => and {
+      b.author == v,
+      b.round > last - Depth,
+      b.round <= now - Depth,
+      blocks.get(b).load,
+      not(done.contains(b)),
+    })
+
   /// Correct member `v` decides what its DAG commits, gives it and
-  /// applies it.
+  /// applies it. The commands of a block of its own that never commits
+  /// it holds again, for a later one to carry.
   action commit(v: str): bool = {
     val each = decisions(replicas.get(v).seen)
     val decided = decidedPrefix(each.decided)
     val subdags = subdagsOf(replicas.get(v).seen, decided)
+    val done = subdags.foldl(Set(), (every, sub) => every.union(sub))
+    val committed = decided.foldl(0, (last, d) => match d {
+      | Commit(b) => b.round
+      | Skip => last
+      | Undecided => last
+    })
     all {
       blocks' = blocks,
       replicas' = replicas.set(v, {
         ...replicas.get(v),
         applied: ledgerOf(replicas.get(v).seen, decided),
-        done: subdags.foldl(Set(), (every, sub) => every.union(sub)),
-        committed: decided.foldl(0, (last, d) => match d {
-          | Commit(b) => b.round
-          | Skip => last
-          | Undecided => last
-        }),
+        done: done,
+        committed: committed,
+        pending: replicas.get(v).pending or sunk(v, replicas.get(v).committed, committed, done),
       }),
       outputs' = outputs.union(Set({ decided: decided, subdags: subdags })),
       ways' = ways.union(each.ways),
@@ -1653,6 +1671,28 @@ module n4f0p {
       .expect(blocks.get(block("n4", 3)).load and not(replicas.get("n4").pending))
       .then(take(Three, at(1, Set("n4")).union(at(2, Set("n4"))).union(at(3, Replicas))))
       .expect(Three.forall(v => replicas.get(v).seen.contains(block("n4", 3))) and safety)
+
+  /// n4's block of round 1 carries a command and reaches no one. Once n4
+  /// has committed the leader block of round 6 it holds the command
+  /// again: the block is under the floor. It starts again abreast of the
+  /// others with a block that carries none, and holds the command still.
+  run aCommandUnderTheFloorIsHeldAgainTest =
+    init
+      .then(submit("n4"))
+      .then(propose(Replicas, 0))
+      .expect(blocks.get(block("n4", 1)).load and not(replicas.get("n4").pending))
+      .then(take(Replicas, at(1, Three)))
+      .then(round(2))
+      .then(round(3))
+      .then(round(4))
+      .then(round(5))
+      .then(round(6))
+      .then(round(7))
+      .expect(not(replicas.get("n4").pending))
+      .then(commit("n4"))
+      .expect(replicas.get("n4").committed == 6 and replicas.get("n4").pending)
+      .then(rejoin("n4", 0))
+      .expect(not(blocks.get(block("n4", 8)).load) and replicas.get("n4").pending and safety)
 }
 
 /// n4f0g with a faulty member, n1, and leaders that make the scenario

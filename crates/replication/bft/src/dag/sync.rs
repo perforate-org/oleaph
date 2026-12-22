@@ -385,6 +385,31 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
     (!blocks.is_empty()).then_some(Message::Blocks(blocks))
 }
 
+/// The blocks a member asked each of the others for since its last beat.
+///
+/// Every block that comes and waits for others names them, and one far
+/// behind is sent many that wait for the same: were it to ask for them
+/// each time, it would be sent each many times over, and take longer to
+/// catch up the further behind it is. It asks a member for a block once
+/// a beat, and each member for it: the first asked may be faulty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Asked(BTreeSet<(NodeId, BlockId)>);
+
+impl Asked {
+    /// The messages that ask `whom` for the blocks of `names` it was
+    /// not asked for since the last beat.
+    pub(super) fn of(&mut self, whom: NodeId, names: &BTreeSet<BlockId>) -> Vec<Message> {
+        let fresh = names.iter().copied();
+        Message::wants(fresh.filter(|name| self.0.insert((whom, *name))))
+    }
+
+    /// A beat went by: what was asked for and has not come may be lost,
+    /// and is asked for again.
+    pub(super) fn beat(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// How many times more a member asks for the blocks of a round it
 /// lacks, after the first.
 const AGAIN: u8 = 3;

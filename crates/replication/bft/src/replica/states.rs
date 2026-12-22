@@ -10,9 +10,10 @@
 //! named it are forgotten.
 //!
 //! The first chunk of a state holds the record of the leaders' last turns,
-//! then the receipts of its recent ingress, then the open imports, then
-//! the shard's terms; a chunk of each parcel the imports staged follows,
-//! in the order they list them, and the other chunks hold the shard's
+//! then the clock and which chunks hold the receipts of its recent
+//! ingress, then the open imports, then the shard's terms; the chunks of
+//! the receipts follow, then one of each parcel the imports staged, in
+//! the order they list them, and the other chunks hold the shard's
 //! state as [`ShardState::chunks_after`] cuts it. The root of a certified
 //! checkpoint names the chunks, so loading checks them against the
 //! certificate.
@@ -33,6 +34,7 @@ use oleaph_shard::ShardState;
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
+use super::pieces::Piece;
 use super::receipts::Receipts;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
@@ -61,31 +63,6 @@ pub(crate) type Parts<'kept> = (
 /// its open imports, its terms and the turns of its leaders on record.
 pub(crate) type Kept = (ShardState, Receipts, Imports, Terms, Annals);
 
-/// One chunk of a state at a checkpoint, as the replica hands it over to
-/// be kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Piece {
-    /// Cut afresh, with its hash: the store may lack it.
-    Fresh(ChunkHash, Vec<u8>),
-    /// The chunk of this hash, which the state at the replica's last
-    /// checkpoint holds, and so the store too.
-    Kept(ChunkHash),
-}
-
-impl Piece {
-    /// `bytes`, cut afresh.
-    pub(crate) fn fresh(bytes: Vec<u8>) -> Self {
-        Self::Fresh(ChunkHash::of(&bytes), bytes)
-    }
-
-    /// The hash of the chunk.
-    pub(crate) const fn hash(&self) -> ChunkHash {
-        match self {
-            Self::Fresh(hash, _) | Self::Kept(hash) => *hash,
-        }
-    }
-}
-
 /// A replica's state at one of its checkpoints, named by its manifest,
 /// with the chunks it cut afresh, which the store may lack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,11 +81,13 @@ impl Snapshot {
     #[cfg(test)]
     pub(crate) fn take(height: Height, parts: Parts<'_>) -> io::Result<Self> {
         let (state, receipts, imports, terms, annals) = parts;
-        let mut chunks = leading((receipts, imports, terms, annals), &[], Milestone::NONE)?;
+        let mut receipts = receipts.clone();
+        let own = (&mut receipts, imports, terms, annals);
+        let mut pieces = leading(own, &[], Milestone::NONE)?;
         for chunk in crate::checkpoint::cut(state) {
-            chunks.push(chunk?);
+            pieces.push(Piece::fresh(chunk?));
         }
-        Ok(Self::of(height, chunks.into_iter().map(Piece::fresh)))
+        Ok(Self::of(height, pieces))
     }
 
     /// The state in `pieces`, in order, at `height`.
@@ -156,7 +135,8 @@ impl Snapshot {
 }
 
 /// The chunks of a state at a checkpoint before the shard's: the
-/// replica's own, then the parcels its imports staged. `start` is where
+/// replica's own, then those of its receipts, then the parcels its
+/// imports staged. `start` is where
 /// the committee's consensus starts again at that height, as it writes
 /// it: none for a consensus that starts from the last block alone.
 ///
@@ -164,20 +144,21 @@ impl Snapshot {
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
-    (receipts, imports, terms, annals): (&Receipts, &Imports, &Terms, &Annals),
+    (receipts, imports, terms, annals): (&mut Receipts, &Imports, &Terms, &Annals),
     start: &[u8],
     kept: Milestone,
-) -> io::Result<Vec<Vec<u8>>> {
+) -> io::Result<Vec<Piece>> {
     let mut own = Vec::new();
     annals.encode(&mut own)?;
     put_bytes(&mut own, start)?;
-    receipts.encode(&mut own)?;
+    let rolls = receipts.cut(&mut own)?;
     let parcels = imports.encode(&mut own)?;
     terms.encode(&mut own)?;
     kept.encode(&mut own)?;
-    let mut chunks = vec![own];
-    chunks.extend(parcels);
-    Ok(chunks)
+    let mut pieces = vec![Piece::fresh(own)];
+    pieces.extend(rolls);
+    pieces.extend(parcels.into_iter().map(Piece::fresh));
+    Ok(pieces)
 }
 
 /// `parts` framed, with where the consensus starts again, `start`, and
@@ -190,7 +171,15 @@ pub(crate) fn leading(
 #[cfg(test)]
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
     let (state, receipts, imports, terms, annals) = parts;
-    let mut chunks = leading((receipts, imports, terms, annals), start, kept)?;
+    let mut receipts = receipts.clone();
+    let own = (&mut receipts, imports, terms, annals);
+    let mut chunks: Vec<Vec<u8>> = leading(own, start, kept)?
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Fresh(_, bytes) => Ok(bytes),
+            Piece::Kept(_) => Err(io::Error::other("a checkpoint had the chunk")),
+        })
+        .collect::<io::Result<_>>()?;
     for chunk in crate::checkpoint::cut(state) {
         chunks.push(chunk?);
     }
@@ -207,7 +196,7 @@ pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
     let _start = own.bytes()?;
-    let receipts = Receipts::decode(&mut own)?;
+    let receipts = Receipts::decode(&mut own, &mut chunks)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
     let kept = Milestone::decode(&mut own)?;

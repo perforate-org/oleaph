@@ -18,15 +18,22 @@
 //! replica, and one that starts from a checkpoint, judges an ingress
 //! alike.
 //!
-//! They encode as the clock, `u64`, the count of receipts, `u64`, then
-//! for each, in order of slot and then of id, the id, the expiry, `u64`,
-//! and the receipt: tag `0` and the [`Outcome`], tag `1` and the
+//! A slot takes receipts for half a minute or so of the two minutes and
+//! more it is kept, so most of what a checkpoint holds the one before
+//! held too. The receipts of a slot therefore encode in the order they
+//! came, as they come, in chunks that never change once they are full
+//! ([`Roll`]): a checkpoint costs what came since the last one.
+//!
+//! They encode as the clock, `u64`, the count of slots, `u32`, and for
+//! each, in order, its number, `u64`, and how many chunks hold its
+//! receipts, `u32`; then the chunks, of receipts one after another: the
+//! id, the expiry, `u64`, and the receipt: tag `0` and the [`Outcome`], tag `1` and the
 //! [`Shard`], tag `2`, tag `3`, tag `4`, tag `5` and why the import was
 //! refused, or tag `6` and the digest of the drafted part.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::ops::RangeInclusive;
+use std::ops::{RangeBounds, RangeInclusive};
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -34,8 +41,10 @@ use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Outcome, PartDigest};
 
 use super::imports::Unimported;
+use super::pieces::{Piece, Roll};
 use crate::order::IngressId;
 use crate::view::Time;
+use crate::wire::put_count;
 
 /// How long before its expiry an ingress may apply.
 pub const WINDOW: Duration = Duration::from_secs(90);
@@ -272,13 +281,91 @@ pub(crate) enum Admission {
     Seen(Receipt),
 }
 
+/// The receipts of one [`Slot`].
+#[derive(Debug, Clone, Default)]
+struct Filed {
+    /// The receipts by id, each with its expiry.
+    by_id: BTreeMap<IngressId, (Time, Receipt)>,
+    /// The same, encoded, in the order they came.
+    roll: Roll,
+    /// How many of them `roll` holds.
+    rolled: usize,
+}
+
+impl Filed {
+    /// Keeps the receipt of the ingress `id`, which expires at `expiry`.
+    fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
+        let rolled = self.roll.push(|out| {
+            id.encode(out)?;
+            out.extend_from_slice(&expiry.get().to_le_bytes());
+            receipt.encode(out)
+        });
+        // One that does not encode shows at the next checkpoint.
+        self.rolled = self.rolled.saturating_add(usize::from(rolled.is_ok()));
+        let _before = self.by_id.insert(id, (expiry, receipt));
+    }
+
+    /// The receipt of the ingress `id`, if it holds one.
+    fn get(&self, id: IngressId) -> Option<&Receipt> {
+        self.by_id.get(&id).map(|(_, receipt)| receipt)
+    }
+
+    /// Its receipts whose ids are in `ids`, with their ingresses and
+    /// expiries, in order of id.
+    fn within(
+        &self,
+        ids: impl RangeBounds<IngressId>,
+    ) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
+        self.by_id
+            .range(ids)
+            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+    }
+
+    /// Its chunks, for a checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// When a receipt did not encode.
+    fn cut(&mut self) -> io::Result<Vec<Piece>> {
+        if self.rolled != self.by_id.len() {
+            return Err(io::Error::other("a receipt does not encode"));
+        }
+        Ok(self.roll.cut())
+    }
+
+    /// Takes the receipts of `slot` that `chunk` lists.
+    fn read(&mut self, slot: Slot, chunk: &[u8]) -> Result<(), DecodeError> {
+        let mut reader = Reader::new(chunk);
+        while reader.remaining() > 0 {
+            let id = IngressId::decode(&mut reader)?;
+            let expiry = Time::new(reader.read()?);
+            let receipt = Receipt::decode(&mut reader)?;
+            if Slot::of(expiry) != slot || self.by_id.contains_key(&id) {
+                return Err(DecodeError::Invalid);
+            }
+            self.keep(id, expiry, receipt);
+        }
+        Ok(())
+    }
+}
+
+/// Two hold the same receipts, whatever their order: that shows in the
+/// chunks, whose hashes name the state.
+impl PartialEq for Filed {
+    fn eq(&self, other: &Self) -> bool {
+        self.by_id == other.by_id
+    }
+}
+
+impl Eq for Filed {}
+
 /// The ledger's clock, and the receipts of the ingress it applied lately.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Receipts {
     /// The latest time of a decided block.
     now: Time,
-    /// The receipts of each slot kept, by id, with the expiry of each.
-    slots: BTreeMap<Slot, BTreeMap<IngressId, (Time, Receipt)>>,
+    /// The receipts of each slot kept.
+    slots: BTreeMap<Slot, Filed>,
 }
 
 impl Receipts {
@@ -300,10 +387,10 @@ impl Receipts {
             if slot.kept_at(self.now) {
                 break;
             }
-            let mut pages: Vec<Page> = entry
-                .remove()
-                .into_keys()
-                .map(|id| Page::of_slot(slot, id))
+            let filed = entry.remove();
+            let mut pages: Vec<Page> = filed
+                .within(..)
+                .map(|(id, ..)| Page::of_slot(slot, id))
                 .collect();
             pages.dedup();
             pages.into_iter().for_each(&mut forgot);
@@ -321,26 +408,19 @@ impl Receipts {
         self.slots
             .get(&page.slot())
             .into_iter()
-            .flat_map(move |kept| kept.range(page.ids()))
-            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+            .flat_map(move |filed| filed.within(page.ids()))
     }
 
     /// Every receipt kept, with its ingress and expiry, in order of slot
     /// and then of id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
-        self.slots
-            .values()
-            .flatten()
-            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+        self.slots.values().flat_map(|filed| filed.within(..))
     }
 
     /// The receipt of ingress `id`, which expires at `expiry`, if it is
     /// kept.
     fn get(&self, id: IngressId, expiry: Time) -> Option<&Receipt> {
-        self.slots
-            .get(&Slot::of(expiry))?
-            .get(&id)
-            .map(|(_, receipt)| receipt)
+        self.slots.get(&Slot::of(expiry))?.get(id)
     }
 
     /// Whether the ingress `id`, which expires at `expiry`, applies now.
@@ -358,11 +438,8 @@ impl Receipts {
     /// Keeps the receipt of the ingress `id`, which expires at `expiry`
     /// and applied: on the page it names.
     pub(crate) fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) -> Page {
-        let _before = self
-            .slots
-            .entry(Slot::of(expiry))
-            .or_default()
-            .insert(id, (expiry, receipt));
+        let slot = self.slots.entry(Slot::of(expiry)).or_default();
+        slot.keep(id, expiry, receipt);
         Page::of(id, expiry)
     }
 
@@ -376,39 +453,46 @@ impl Receipts {
         )
     }
 
-    /// Appends the encoding in the module docs.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    /// Appends the clock and which chunks hold the receipts to `out`, as
+    /// the module docs say, and returns the chunks, for a checkpoint:
+    /// those an earlier one had are only named.
+    ///
+    /// # Errors
+    ///
+    /// When a receipt does not encode.
+    pub(crate) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         out.extend_from_slice(&self.now.get().to_le_bytes());
-        let count = self.slots.values().map(BTreeMap::len).sum::<usize>();
-        let count = u64::try_from(count).map_err(io::Error::other)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for (id, expiry, receipt) in self.iter() {
-            id.encode(out)?;
-            out.extend_from_slice(&expiry.get().to_le_bytes());
-            receipt.encode(out)?;
+        put_count(out, self.slots.len())?;
+        let mut pieces = Vec::new();
+        for (slot, kept) in &mut self.slots {
+            let chunks = kept.cut()?;
+            out.extend_from_slice(&slot.get().to_le_bytes());
+            put_count(out, chunks.len())?;
+            pieces.extend(chunks);
         }
-        Ok(())
+        Ok(pieces)
     }
 
-    /// Reads what [`Receipts::encode`] wrote, which lists receipts in
-    /// order of slot and then of id.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Receipts::cut`] wrote, the chunks from `chunks`. The
+    /// next checkpoint hands them over again: whoever reads them may have
+    /// no store with them.
+    pub(crate) fn decode<'a>(
+        reader: &mut Reader<'_>,
+        chunks: &mut impl Iterator<Item = &'a [u8]>,
+    ) -> Result<Self, DecodeError> {
         let mut receipts = Self {
             now: Time::new(reader.read()?),
             ..Self::new()
         };
-        let count: u64 = reader.read()?;
-        let mut last = None;
-        for _ in 0..count {
-            let id = IngressId::decode(reader)?;
-            let expiry = Time::new(reader.read()?);
-            let receipt = Receipt::decode(reader)?;
-            let at = (Slot::of(expiry), id);
-            if last.is_some_and(|last| last >= at) {
+        for _ in 0..reader.read::<u32>()? {
+            let slot = Slot(reader.read()?);
+            let mut kept = Filed::default();
+            for _ in 0..reader.read::<u32>()? {
+                kept.read(slot, chunks.next().ok_or(DecodeError::Truncated)?)?;
+            }
+            if receipts.slots.insert(slot, kept).is_some() {
                 return Err(DecodeError::Invalid);
             }
-            last = Some(at);
-            let _page = receipts.keep(id, expiry, receipt);
         }
         Ok(receipts)
     }
@@ -425,6 +509,7 @@ mod tests {
     use crate::fixture;
     use crate::order::Ingress;
     use crate::order::IngressId;
+    use crate::replica::pieces::{Piece, Roll};
     use crate::view::Time;
 
     /// [`WINDOW`] in nanoseconds.
@@ -483,6 +568,21 @@ mod tests {
             "seen, even past its expiry"
         );
         assert_eq!(admit(ingress(20, 1)), Admission::Fresh, "another nonce");
+    }
+
+    #[test]
+    fn receipts_are_alike_whatever_order_they_came_in() {
+        let (one, two) = (ingress(10, 0), ingress(10, 1));
+        let filed = |order: [(&Ingress, u64); 2]| {
+            let mut receipts = at(5);
+            for (ingress, version) in order {
+                keep(&mut receipts, ingress, committed(version));
+            }
+            receipts
+        };
+        let kept = filed([(&one, 1), (&two, 2)]);
+        assert_eq!(kept, filed([(&two, 2), (&one, 1)]), "another order");
+        assert_ne!(kept, filed([(&one, 1), (&two, 3)]), "another outcome");
     }
 
     #[test]
@@ -626,33 +726,87 @@ mod tests {
         );
     }
 
+    /// What `receipts` encode as: what goes with the replica's own, and
+    /// the chunks, of receipts no checkpoint had yet.
+    fn encoded(receipts: &mut Receipts) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut own = Vec::new();
+        let pieces = receipts.cut(&mut own).unwrap();
+        let chunks = pieces.into_iter().map(|piece| match piece {
+            Piece::Fresh(_, bytes) => bytes,
+            Piece::Kept(_) => panic!("a checkpoint had it"),
+        });
+        (own, chunks.collect())
+    }
+
+    fn decoded(own: &[u8], chunks: &[Vec<u8>]) -> Result<Receipts, DecodeError> {
+        let mut reader = Reader::new(own);
+        let mut chunks = chunks.iter().map(Vec::as_slice);
+        let receipts = Receipts::decode(&mut reader, &mut chunks)?;
+        reader.finish()?;
+        // All of them.
+        chunks
+            .next()
+            .map_or(Ok(receipts), |_| Err(DecodeError::Invalid))
+    }
+
     #[test]
-    fn receipts_out_of_order_are_refused() {
-        let mut receipts = Receipts::default();
+    fn a_checkpoint_hands_over_only_the_receipts_that_came_since_the_last() {
+        let mut receipts = at(0);
+        let (first, second) = (Time::new(1), Time::new(nanos(SLOT)));
+        // Each takes 41 bytes: the id, the expiry and a tag.
+        let filled = (0_u32..).take(Roll::FULL.div_ceil(41) + 1);
+        for number in filled {
+            let mut id = [0; 32];
+            // The later ones come first in order of id.
+            id[..4].copy_from_slice(&(!number).to_be_bytes());
+            let _page = receipts.keep(IngressId::new(id), first, Receipt::Unapplied);
+        }
+        let mut own = Vec::new();
+        let before = receipts.cut(&mut own).unwrap();
+        assert_eq!(before.len(), 2, "a full chunk and one of a receipt");
+        let _page = receipts.keep(IngressId::new([1; 32]), second, Receipt::Forbidden);
+        let mut later = Vec::new();
+        let after = receipts.cut(&mut later).unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0], Piece::Kept(before[0].hash()));
+        assert_eq!(after[1], before[1]);
+        // Who reads them cuts them alike.
+        let chunks: Vec<Vec<u8>> = [&before[0], &after[1], &after[2]]
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Fresh(_, bytes) => Some(bytes.clone()),
+                Piece::Kept(_) => None,
+            })
+            .collect();
+        let mut read = decoded(&later, &chunks).unwrap();
+        assert_eq!(read, receipts);
+        assert_eq!(encoded(&mut read), (later, chunks));
+    }
+
+    #[test]
+    fn receipts_listed_twice_or_out_of_their_slot_are_refused() {
+        let mut receipts = at(0);
         keep(&mut receipts, &ingress(10, 0), Receipt::Unapplied);
-        let mut one = Vec::new();
-        receipts.encode(&mut one).unwrap();
-        let entry = one[16..].to_vec();
-        let twice = [
-            0_u64.to_le_bytes().as_slice(),
-            &2_u64.to_le_bytes(),
-            &entry,
-            &entry,
-        ]
-        .concat();
-        assert_eq!(
-            Receipts::decode(&mut Reader::new(&twice)),
-            Err(DecodeError::Invalid),
-            "the same id twice"
-        );
-        let mut tagged = one.clone();
-        let last = tagged.len() - 1;
-        tagged[last] = 7;
-        assert_eq!(
-            Receipts::decode(&mut Reader::new(&tagged)),
-            Err(DecodeError::Tag(7)),
-            "an unknown receipt"
-        );
+        let (own, chunks) = encoded(&mut receipts);
+        let [chunk] = chunks.as_slice() else {
+            panic!("one chunk");
+        };
+        let refused = |with: &[u8], of: Vec<u8>| decoded(with, &[of]).unwrap_err();
+        let twice = [chunk.as_slice(), chunk].concat();
+        assert_eq!(refused(&own, twice), DecodeError::Invalid, "one id twice");
+        let mut tagged = chunk.clone();
+        *tagged.last_mut().unwrap() = 7;
+        assert_eq!(refused(&own, tagged), DecodeError::Tag(7), "unknown");
+        // The slot's number follows the clock and the count.
+        let mut other = own.clone();
+        other[12] = 1;
+        assert_eq!(refused(&other, chunk.clone()), DecodeError::Invalid);
+        assert_eq!(decoded(&own, &[]), Err(DecodeError::Truncated));
+        let mut again = own.clone();
+        again[8] = 2;
+        again.extend_from_slice(&own[12..]);
+        let both = [chunk.clone(), chunk.clone()];
+        assert_eq!(decoded(&again, &both), Err(DecodeError::Invalid));
     }
 
     fn receipt() -> impl Strategy<Value = Receipt> {
@@ -683,16 +837,17 @@ mod tests {
             for (expiry, nonce, receipt) in entries {
                 keep(&mut receipts, &ingress(expiry, nonce), receipt);
             }
-            let mut out = Vec::new();
-            receipts.encode(&mut out).unwrap();
-            let mut reader = Reader::new(&out);
-            prop_assert_eq!(Receipts::decode(&mut reader), Ok(receipts));
-            prop_assert!(reader.finish().is_ok(), "all of it");
+            let (own, chunks) = encoded(&mut receipts);
+            prop_assert_eq!(decoded(&own, &chunks), Ok(receipts));
         }
 
         #[test]
-        fn decoding_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
-            let _decoded = Receipts::decode(&mut Reader::new(&bytes));
+        fn decoding_never_panics(
+            own in proptest::collection::vec(any::<u8>(), 0..64),
+            chunk in proptest::collection::vec(any::<u8>(), 0..256),
+        ) {
+            let mut chunks = std::iter::repeat_n(chunk.as_slice(), 8);
+            let _decoded = Receipts::decode(&mut Reader::new(&own), &mut chunks);
         }
     }
 }

@@ -389,10 +389,20 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     let (from, _, block) = table.lost.iter().rev().find(alone).unwrap().clone();
     let now = table.now();
     let done = table.members[3]
-        .handle(now, Told::Heard(from, block))
+        .handle(now, Told::Heard(from, block.clone()))
         .unwrap();
     assert_eq!(asked(done.sends()), [from.get()], "the one that holds them");
     assert_eq!(done.sends().len(), 1);
+    // Before an answer could come it asks no member twice, but another
+    // that sends it the block too: the first may be faulty.
+    let other = NodeId::new(if from.get() == 1 { 2 } else { 1 });
+    let mut twice = |sender: NodeId| {
+        let told = Told::Heard(sender, block.clone());
+        asked(table.members[3].handle(now, told).unwrap().sends())
+    };
+    assert_eq!(twice(from), [0_u64; 0], "asked already");
+    assert_eq!(twice(other), [other.get()], "holds them too");
+    assert_eq!(twice(other), [0_u64; 0], "asked too");
     // No answer comes: it asks each of the others in turn, and the
     // authors of the round for their blocks, which it lacks too.
     let mut again = Vec::new();
@@ -408,6 +418,12 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     }
     assert_eq!(again, [1, 2, 3, 1]);
     assert!(late >= 2, "{late}");
+    // What was asked before the beat may be lost: the block has it ask
+    // the one that sends it anew.
+    let once_more = table.now();
+    let told = Told::Heard(from, block);
+    let anew = table.members[3].handle(once_more, told).unwrap();
+    assert_eq!(asked(anew.sends()), [from.get()], "asked anew");
     assert_eq!(table.ledger(3).0, Height::ZERO);
 }
 

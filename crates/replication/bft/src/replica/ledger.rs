@@ -22,10 +22,10 @@ use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
+use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
-use super::states::{Piece, Snapshot, decode, leading};
+use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone, cut};
 use crate::committee::Vouchers;
@@ -443,9 +443,8 @@ impl Ledger {
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
     fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
-        let own = (&self.receipts, &self.imports, &self.terms, annals);
-        let leading = leading(own, start, self.kept)?;
-        let mut pieces: Vec<Piece> = leading.into_iter().map(Piece::fresh).collect();
+        let own = (&mut self.receipts, &self.imports, &self.terms, annals);
+        let mut pieces = leading(own, start, self.kept)?;
         let state = &self.state;
         // The chunks from the first begin with the head, which goes apart:
         // it changes with every block.
@@ -1766,12 +1765,21 @@ mod tests {
         let second = decide(&mut ledger, 2, Vec::new());
         assert_eq!(second.fresh().len(), 2, "its own and the shard's head");
         let third = decide(&mut ledger, 3, vec![put("a", "1")]);
-        assert_eq!(third.fresh().len(), 3, "and the chunk written");
+        assert_eq!(
+            third.fresh().len(),
+            4,
+            "and the chunk written and the receipt"
+        );
         let mut restarted = ledger.clone();
         restarted.recut = super::Recut::default();
         let _fourth = decide(&mut ledger, 4, Vec::new());
         let again = decide(&mut restarted, 4, Vec::new());
-        assert_eq!(again.fresh().len(), first.fresh().len(), "all afresh");
+        let all = first.fresh().len().checked_add(1);
+        assert_eq!(
+            Some(again.fresh().len()),
+            all,
+            "all afresh, and the receipt"
+        );
     }
 
     /// Writes to keys, each a put or a removal.

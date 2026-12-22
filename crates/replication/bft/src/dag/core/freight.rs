@@ -114,12 +114,28 @@ impl Freight {
         waited
     }
 
-    /// Lets go of the parcel `named`, which a block named that the
-    /// member keeps no more, and of the wait of the block `id` for one.
-    pub(super) fn forget(&mut self, id: BlockId, named: Option<Carried>) {
+    /// Lets go of the wait of the block `id`, which the member keeps no
+    /// more, for a parcel.
+    pub(super) fn settled(&mut self, id: BlockId) {
         let _waited = self.awaited.remove(&id);
-        if let Some(named) = named {
-            let _parcel = self.held.remove(&named);
+    }
+
+    /// Lets go of the parcel `named`, which no block that the member
+    /// keeps names any more.
+    pub(super) fn forget(&mut self, named: Carried) {
+        let _parcel = self.held.remove(&named);
+    }
+
+    /// Takes back what one of the member's blocks carried, which never
+    /// commits: `count` commands, which go before every parcel given,
+    /// and the parcel `named`, which goes first.
+    pub(super) fn reload(&mut self, count: usize, named: Option<Carried>) {
+        for (ahead, _) in &mut self.given {
+            *ahead = ahead.saturating_add(count);
+        }
+        let parcel = named.and_then(|named| self.held.get(&named).cloned());
+        if let Some(parcel) = parcel {
+            self.given.push_front((0, parcel));
         }
     }
 
@@ -195,14 +211,31 @@ mod tests {
     fn a_parcel_and_a_wait_are_let_go_with_the_block_that_names_them() {
         let mut freight = Freight::default();
         let (held, lacked) = (parcel(1, 1), parcel(2, 1));
-        let (one, two) = (BlockId::new([1; 32]), BlockId::new([2; 32]));
+        let two = BlockId::new([2; 32]);
         freight.keep(held.clone());
         assert!(freight.awaits(two, NodeId::new(4), lacked.named()));
-        freight.forget(two, None);
+        freight.settled(two);
         assert!(!freight.waits(two), "the block waits no more");
         assert_eq!(freight.get(held.named()), Some(&held));
-        freight.forget(one, Some(held.named()));
+        freight.forget(held.named());
         assert_eq!(freight.get(held.named()), None);
+    }
+
+    #[test]
+    fn what_a_block_that_never_commits_carried_goes_before_the_rest() {
+        let mut freight = Freight::default();
+        let (first, second) = (parcel(1, 1), parcel(2, 1));
+        freight.give(first.clone(), 0);
+        assert_eq!(freight.next(u64::MAX), Some(first.named()));
+        freight.give(second.clone(), 0);
+        // The block with the parcel, and one before it with two commands.
+        freight.reload(0, Some(first.named()));
+        freight.reload(2, None);
+        assert_eq!(freight.next(u64::MAX), None, "two commands go before");
+        freight.drained(2);
+        assert_eq!(freight.next(u64::MAX), Some(first.named()));
+        assert_eq!(freight.next(u64::MAX), Some(second.named()));
+        assert!(freight.idle());
     }
 
     #[test]

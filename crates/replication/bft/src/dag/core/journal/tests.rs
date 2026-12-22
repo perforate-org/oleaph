@@ -2,7 +2,7 @@
 //! again with it.
 
 use oleaph_consensus::NodeId;
-use oleaph_wal::Options;
+use oleaph_wal::{Lsn, Options};
 
 use super::{Journal, Kept};
 use crate::checkpoint::Height;
@@ -116,18 +116,22 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
 #[test]
 fn a_record_that_is_none_is_not_read() {
     let mut kept = Kept::default();
+    let at = Lsn::new(1);
     let frame = |body: &[u8]| super::FORMAT.write(Vec::new(), |out| out.write_all(body));
-    assert!(kept.note(&frame(&[9]).unwrap()).is_err(), "no such record");
     assert!(
-        kept.note(&frame(&[2, 1, 2, 3]).unwrap()).is_err(),
+        kept.note(at, &frame(&[9]).unwrap()).is_err(),
+        "no such record"
+    );
+    assert!(
+        kept.note(at, &frame(&[2, 1, 2, 3]).unwrap()).is_err(),
         "no parcel"
     );
-    assert!(kept.note(&frame(&[1, 0]).unwrap()).is_err(), "no block");
-    assert!(kept.note(&[1, 2, 3]).is_err(), "no frame");
+    assert!(kept.note(at, &frame(&[1, 0]).unwrap()).is_err(), "no block");
+    assert!(kept.note(at, &[1, 2, 3]).is_err(), "no frame");
     assert!(
-        kept.note(&frame(&[3, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap())
+        kept.note(at, &frame(&[3, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap())
             .is_err(),
-        "a base after a block, and there is none"
+        "no base"
     );
     assert_eq!(kept, Kept::default());
 }
@@ -171,7 +175,7 @@ fn carry(journal: &mut Journal, cores: &mut [Core], events: &[Event]) -> (Vec<Ev
 }
 
 /// Runs `cores` through `turns`, a round or so each, with a command
-/// for each member every sixth, and returns the heights the first
+/// for each member every sixth and a parcel every seventh, and returns the heights the first
 /// started again from: `events` is what they are told of first, and
 /// then what the last turn left to tell them.
 fn run(
@@ -185,6 +189,12 @@ fn run(
         if turn.is_multiple_of(6) {
             let command = Command::new(vec![turn; 10]).unwrap();
             events.push(Event::Submitted(command));
+        }
+        if turn.is_multiple_of(7) {
+            let load = Parcel::new(vec![turn; Batch::LIMIT + 1]).unwrap();
+            // They all name it: each holds it before a block does.
+            events.push(Event::Delivered(NodeId::new(2), load.clone()));
+            events.push(Event::Consigned(load));
         }
         let (next, new) = carry(journal, cores, events);
         *events = next;
@@ -207,30 +217,50 @@ fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
     let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
     let files = || std::fs::read_dir(dir.path()).unwrap().count();
     let mut events = vec![Event::Start];
-    let early = run(&mut journal, &mut cores, 1..14, &mut events);
-    assert!(!early.is_empty());
-    let most = files();
-    let bases = run(&mut journal, &mut cores, 14..44, &mut events);
-    let top = *bases.last().unwrap();
-    assert!(top.get() > 6, "{bases:?}");
-    let held: Vec<Block> = cores[0].held().cloned().collect();
-    let last = cores[0].round();
-    assert!(last.get() > 30, "{last:?}");
-    drop(journal);
-    assert!(files() <= most, "{} after {most}", files());
-    // What it kept is the last base and the blocks it starts again
-    // with: none of the rounds two floors under the base's.
-    let (_journal, again) = Journal::open(dir.path(), options).unwrap();
-    let base = again.base().unwrap().clone();
-    assert_eq!(base.height(), top);
-    let from = base.slot().round().get();
-    assert!(from > 24, "{from}");
-    let mut rounds = again.blocks().iter().map(|block| block.header().round());
-    assert!(rounds.all(|round| round.get() + 6 > from));
-    assert!(held.iter().all(|block| again.blocks().contains(block)));
-    let back = again.recover(shedding(1));
-    assert_eq!(back.round(), last);
-    assert_eq!(back.held().cloned().collect::<Vec<_>>(), held);
+    // It starts again twice, and goes on from what it read back.
+    for (turns, least) in [(1..30, 15), (30..60, 45)] {
+        let bases = run(&mut journal, &mut cores, turns, &mut events);
+        let top = *bases.last().unwrap();
+        let held: Vec<Block> = cores[0].held().cloned().collect();
+        let last = cores[0].round();
+        assert!(last.get() > least, "{last:?}");
+        // The records of two floors, and of the rounds since.
+        assert!(files() < 60, "{}", files());
+        drop(journal);
+        // What it kept is the last base and the blocks it starts again
+        // with: none of the rounds two floors under the base's.
+        let again;
+        (journal, again) = Journal::open(dir.path(), options.clone()).unwrap();
+        let base = again.base().unwrap().clone();
+        assert_eq!(base.height(), top);
+        let from = base.slot().round().get();
+        assert!(from > least, "{from}");
+        assert!(held.iter().all(|block| again.blocks().contains(block)));
+        let back = again.recover(shedding(1));
+        assert_eq!(back.round(), last);
+        let taken: Vec<Block> = back.held().cloned().collect();
+        assert_eq!(taken, held);
+        assert!(taken.iter().all(|of| of.header().round().get() + 6 > from));
+        let mut named = taken.iter().filter_map(|of| of.header().payload().apart());
+        assert!(named.all(|parcel| back.parcel(parcel).is_some()));
+        cores[0] = back;
+        events.push(Event::Start);
+    }
+}
+
+#[test]
+fn a_base_costs_its_member_one_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _kept) = open(&dir);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let bases = run(&mut journal, &mut cores, 1..30, &mut vec![Event::Start]);
+    assert!(bases.len() > 2, "{bases:?}");
+    // The members' blocks of each round, each once, the parcels that
+    // four of them name of four turns, and a record for each base.
+    let blocks = cores[0].round().get() * 4 + 4;
+    let most = blocks + 16 + u64::try_from(bases.len()).unwrap();
+    let written = journal.wal.next_lsn().get();
+    assert!(written <= most, "{written} records, of {most}");
 }
 
 #[test]
@@ -305,8 +335,9 @@ fn blocks_written_down_twice_are_taken_in_once() {
     let own = core.handle(Event::Start).made()[0].clone();
     let written = super::record(super::BLOCK, |out| own.encode(out)).unwrap();
     let mut kept = Kept::default();
-    kept.note(&written).unwrap();
-    kept.note(&written).unwrap();
+    let at = Lsn::new(1);
+    kept.note(at, &written).unwrap();
+    kept.note(at, &written).unwrap();
     assert_eq!(kept.blocks(), [own.clone(), own]);
     let mut back = kept.recover(config(1));
     assert_eq!(back.round(), Round::new(1));

@@ -58,6 +58,11 @@ impl Waiting {
         authors.collect()
     }
 
+    /// Those that wait.
+    pub(super) fn blocks(&self) -> impl Iterator<Item = &Block> {
+        self.by_id.values().map(|(block, _)| block)
+    }
+
     /// The headers of those that wait.
     pub(super) fn headers(&self) -> impl Iterator<Item = &Header> {
         self.by_id.values().map(|(_, header)| header)
@@ -74,16 +79,15 @@ impl Waiting {
     }
 
     /// Lets go of those of the rounds that `kept` does not keep, which
-    /// are the earliest: their names.
-    pub(super) fn shed(&mut self, kept: impl Fn(Round) -> bool) -> Vec<BlockId> {
+    /// are the earliest, and returns them.
+    pub(super) fn shed(&mut self, kept: impl Fn(Round) -> bool) -> Vec<Block> {
         let mut shed = Vec::new();
         while let Some(&(round, id)) = self.by_round.first() {
             if kept(round) {
                 break;
             }
             let _first = self.by_round.pop_first();
-            let _block = self.by_id.remove(&id);
-            shed.push(id);
+            shed.extend(self.by_id.remove(&id).map(|(block, _)| block));
         }
         shed
     }
