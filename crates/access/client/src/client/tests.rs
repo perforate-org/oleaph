@@ -11,13 +11,15 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Abort, Outcome, Unreadable};
+use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
     AppName, Command, Deadline, Digest, End, Fuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
 use super::{Client, ROUTE_TRIES, Time};
+#[cfg(feature = "bft")]
+use crate::remote::Progress;
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::{Ended, Shards as _, Witnesses};
 
@@ -1382,6 +1384,33 @@ fn one_member_s_proof_answers_a_read() {
     assert_eq!(client.reach.calls(), [1], "by the charter's committee");
     assert_eq!(agreed(&client, get_a()), three, "again");
     assert_eq!(client.reach.calls(), [1, 1], "the same member");
+}
+
+/// The reply a client passes on is the proof itself, once it shows the
+/// transaction as far on as was asked, and nothing short of that.
+#[cfg(feature = "bft")]
+#[test]
+fn a_transaction_s_proof_is_passed_on_once_it_came_as_far_as_asked() {
+    use crate::proved::fixture::{ATTESTED, certified, encoded, ledger_after};
+    let id = TxnId::new(7);
+    let mut draft = Draft::new(Version::new(3));
+    draft.put("d", "d");
+    let namespace = ledger().namespace();
+    let (primary, part) = (Primary::new(namespace, "d"), draft.into_part(namespace));
+    let prepare = Prepare::alone(id, primary, Deadline::new(1_000), part).unwrap();
+    let kept = ledger_after(ledger(), Some(Command::Prepare(prepare)));
+    let proof = encoded(&certified(&kept, &oleaph_bft::Claim::Txn(id), ATTESTED));
+    let proves = Node::Proves(proof.clone());
+    let client = committee(&[
+        (1, proves.clone()),
+        (2, proves.clone()),
+        (3, proves.clone()),
+        (4, proves),
+    ]);
+    let prepared = agreed(&client, Call::Txn(id, Progress::Prepared));
+    assert_eq!(prepared, Some(Reply::Certified(proof.clone())), "it is");
+    let decided = agreed(&client, Call::Txn(id, Progress::Decided));
+    assert_ne!(decided, Some(Reply::Certified(proof)), "it is not yet");
 }
 
 #[cfg(feature = "bft")]
