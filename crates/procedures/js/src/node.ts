@@ -18,9 +18,9 @@
  */
 
 import http from "node:http";
-import { fire } from "@bytecodealliance/jco-std/wasi/0.2.6/http/adapters/hono/server";
+import { answer } from "./fire.ts";
 
-export { incomingHandler } from "@bytecodealliance/jco-std/wasi/0.2.6/http/adapters/hono/server";
+export { incomingHandler } from "./fire.ts";
 
 /** A Node handler: what `http.createServer` takes. */
 export type Handler = (req: http.IncomingMessage, res: http.ServerResponse) => void;
@@ -56,4 +56,4 @@ export function serve(handler: Handler, paths: string[] = []): void {
   warm(paths);
 }
 
-fire({ fetch: served } as Parameters<typeof fire>[0]);
+answer(served);

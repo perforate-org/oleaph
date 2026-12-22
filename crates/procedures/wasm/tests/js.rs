@@ -440,6 +440,7 @@ fn an_express_app_redirects_and_sets_cookies() {
     assert_eq!(status, 302);
     assert_eq!(field(&fields, "location"), Some("/"));
     assert_eq!(field(&fields, "set-cookie"), Some("seen=yes; Path=/"));
+    assert_eq!(get(&mut state, 3, "/nothing"), (204, String::new()));
 }
 
 #[test]
@@ -450,6 +451,31 @@ fn an_express_app_writes_the_apps_space_and_a_get_only_reads_it() {
     assert_eq!(post(&mut state, 2), (200, "1".to_owned()));
     assert_eq!(post(&mut state, 3), (200, "2".to_owned()));
     assert_eq!(get(&mut state, 4, "/count"), (200, "2".to_owned()));
+}
+
+#[test]
+fn an_express_app_serves_the_files_it_was_built_with() {
+    let mut state = installed_as(js_node());
+    let css = Incoming::new(Method::Get, "/static/css/site.css", Vec::new(), Vec::new());
+    let (status, fields, body) = answered(&mut state, (2, 1_000), &css);
+    assert_eq!((status, body.as_str()), (200, "body { color: teal; }\n"));
+    assert_eq!(
+        field(&fields, "content-type"),
+        Some("text/css; charset=utf-8")
+    );
+    let tag = field(&fields, "etag").unwrap().to_owned();
+    let again = vec![("if-none-match".into(), tag.into_bytes())];
+    let fresh = Incoming::new(Method::Get, "/static/css/site.css", again, Vec::new());
+    assert_eq!(answered(&mut state, (3, 1_000), &fresh).0, 304);
+    let ranged = vec![("range".into(), b"bytes=0-4".to_vec())];
+    let part = Incoming::new(Method::Get, "/static/hello.txt", ranged, Vec::new());
+    let (status, _, body) = answered(&mut state, (4, 1_000), &part);
+    assert_eq!((status, body.as_str()), (206, "hello"));
+    assert_eq!(get(&mut state, 5, "/static/missing.txt").0, 404);
+    assert_eq!(
+        get(&mut state, 6, "/files"),
+        (200, "hello from a file\n".to_owned())
+    );
 }
 
 #[test]

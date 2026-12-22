@@ -6,4 +6,4 @@ here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
 (cd ../../../js && npm ci --no-audit --no-fund)
 npm ci --no-audit --no-fund
-npx oleaph-js build app.ts ../js-node.wasm
+npx oleaph-js build app.ts ../js-node.wasm --files public
