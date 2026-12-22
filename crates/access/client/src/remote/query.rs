@@ -1,0 +1,214 @@
+//! Calls of apps that only read, as [`Call::Query`](super::Call::Query)
+//! asks for them, and how apps meet the web.
+//!
+//! ```text
+//! query = u64(at) u64(now) bytes(command)
+//! face  = 0 procedures | 1 handler
+//! ```
+
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_consensus::Replicated;
+use oleaph_storage::{
+    Abort, Access, AppName, Body, Caller, Command, Deadline, Face, KvStateOn, Language, Medium,
+    Outcome, Unreadable, Version,
+};
+
+use super::route::utf8;
+use super::{FACED, QUERY, Reply, failed, held};
+
+/// How far the moment a client names may be from a member's clock, in
+/// milliseconds: as far as the clocks of honest machines are.
+const DRIFT: u64 = 60_000;
+
+const PROCEDURES: u8 = 0;
+const HANDLER: u8 = 1;
+
+/// A call of an app that only reads, at a version and a moment its client
+/// names: so every member that has the version comes to the same reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    at: Version,
+    now: Deadline,
+    call: oleaph_storage::Call,
+}
+
+impl Query {
+    /// `call` at version `at`, told that it is `now`; `None` when a member
+    /// would not answer it. It has to be a call of an app that only reads,
+    /// made by no one: nothing here proves who asks.
+    #[must_use]
+    pub fn new(at: Version, now: Deadline, call: oleaph_storage::Call) -> Option<Self> {
+        let answers = call.access() == Access::Read
+            && call.caller() == Caller::Anonymous
+            && call.app_name().is_some()
+            && call.body().is_none()
+            && call.delivery().is_none();
+        answers.then_some(Self { at, now, call })
+    }
+
+    /// Appends the query, tagged.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(QUERY);
+        out.extend_from_slice(&self.at.get().to_le_bytes());
+        out.extend_from_slice(&self.now.millis().to_le_bytes());
+        let encoded = Command::Call(self.call.clone())
+            .encode()
+            .map_err(io::Error::other)?;
+        put_bytes(out, encoded.payload())
+    }
+
+    /// Reads what [`Query::encode`] wrote past its tag.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let at = Version::new(reader.read()?);
+        let now = Deadline::new(reader.read()?);
+        let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+            return Err(DecodeError::Invalid);
+        };
+        Self::new(at, now, call).ok_or(DecodeError::Invalid)
+    }
+
+    /// The answer of `replica`: what the call comes to on its state as of
+    /// the version, as a call it applied would have, unless the client's
+    /// moment is far from `clock`, the replica's.
+    pub(super) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+        if !is_near(self.now, clock) {
+            return Reply::Failed("the client's clock is wrong".to_owned());
+        }
+        let span = replica.shard().span().clone();
+        let read = replica
+            .read(|state| {
+                let kv = state.kv();
+                self.run(kv, &kv.opened(&self.call, &span))
+            })
+            .await;
+        held(
+            replica,
+            |held| self.call.fits(held),
+            read,
+            |outcome| {
+                outcome.map_or_else(
+                    || Reply::Failed("a call that only reads asks for nothing".to_owned()),
+                    Reply::Applied,
+                )
+            },
+        )
+    }
+
+    /// What `call` comes to on `kv` as of the version: `None` when it asks
+    /// for outcalls or publishes, which only a command does.
+    fn run<M: Medium>(
+        &self,
+        kv: &KvStateOn<M>,
+        call: &oleaph_storage::Call,
+    ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
+        let mut view = match kv.view(self.at) {
+            Ok(view) => view,
+            Err(unreadable) => return Ok(Err(unreadable)),
+        };
+        let kept = match kv.resolve(call) {
+            Ok(kept) => kept,
+            Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
+        };
+        let now = self.now.max(view.moment());
+        let ran = match call.run(now, &mut view, &kept)? {
+            Ok(ran) => ran,
+            Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
+        };
+        let (reply, _nothing, asked, strayed) = ran.into_parts();
+        Ok(Ok(match strayed {
+            Some(key) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+            None if asked.is_empty() => Some(Outcome::Called { at: self.at, reply }),
+            None => None,
+        }))
+    }
+}
+
+/// Whether `told`, the moment a client says it is, may be, by a member's
+/// `clock`.
+const fn is_near(told: Deadline, clock: Deadline) -> bool {
+    told.millis().abs_diff(clock.millis()) <= DRIFT
+}
+
+/// The answer of `replica` to how `app`, as it installed it, meets the
+/// web.
+pub(super) async fn face(replica: &impl Replicated, app: &AppName) -> Reply {
+    let installed = replica
+        .read(|state| {
+            let kv = state.kv();
+            let digest = kv.apps().find(|(name, _)| *name == app)?.1;
+            Some((digest, kv.procedure(digest), kv.fuel()))
+        })
+        .await;
+    match installed {
+        Ok(Some((digest, Some(body), fuel))) => Reply::Face(oleaph_storage::face(
+            Language::Wasm,
+            Body::new(digest, &body, fuel),
+        )),
+        Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
+        Ok(None) => Reply::Refused(Abort::Uninstalled),
+        Err(error) => failed(error),
+    }
+}
+
+/// Reads the name of an app.
+pub(super) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, DecodeError> {
+    utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
+}
+
+/// Appends `face`, tagged.
+pub(super) fn put_face(out: &mut Vec<u8>, face: Face) {
+    out.extend_from_slice(&[
+        FACED,
+        match face {
+            Face::Handler => HANDLER,
+            Face::Procedures | _ => PROCEDURES,
+        },
+    ]);
+}
+
+/// Reads what [`put_face`] wrote past its tag.
+pub(super) fn read_face(reader: &mut Reader<'_>) -> Result<Face, DecodeError> {
+    match reader.read::<u8>()? {
+        PROCEDURES => Ok(Face::Procedures),
+        HANDLER => Ok(Face::Handler),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Version};
+
+    use super::{DRIFT, Query, is_near};
+    use crate::fixture::call;
+
+    #[test]
+    fn a_member_believes_a_clock_a_minute_from_its_own() {
+        let clock = Deadline::new(1_000_000);
+        for (told, near) in [
+            (1_000_000 - DRIFT, true),
+            (1_000_000 + DRIFT, true),
+            (1_000_000 - DRIFT - 1, false),
+            (1_000_000 + DRIFT + 1, false),
+        ] {
+            assert_eq!(is_near(Deadline::new(told), clock), near, "{told}");
+        }
+    }
+
+    #[test]
+    fn a_query_is_an_app_s_call_that_reads_for_no_one() {
+        let query = |asked: Call| Query::new(Version::new(1), Deadline::new(1), asked);
+        let reads = call("get", &["a"]).with_access(Access::Read);
+        assert!(query(reads.clone()).is_some());
+        assert!(query(call("get", &["a"])).is_none(), "it may write");
+        let key = oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
+        let caller = Caller::Principal(oleaph_crypto::Principal::of(&key.verifying_key()));
+        assert!(query(reads.clone().by(caller)).is_none(), "unproved");
+        assert!(query(reads.with_body(b"x".to_vec())).is_none(), "a body");
+        let digest = Digest::component(b"x");
+        let of_none = Call::procedure(digest, b"get".to_vec(), Vec::new(), Vec::new());
+        assert!(query(of_none.with_access(Access::Read)).is_none(), "no app");
+    }
+}

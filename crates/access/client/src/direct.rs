@@ -26,8 +26,8 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
-    Parcel, Script, Searchable, Span, Version, WriteBatch,
+    Abort, Access, Answer, AppName, Caller, Command, Draft, End, Face, Finished, Interpreted,
+    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
@@ -36,7 +36,7 @@ use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1052,6 +1052,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
             ));
         }
+        // One that only reads takes no place in the shard's blocks.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft)
+            && call.access() == Access::Read
+            && call.caller() == Caller::Anonymous
+        {
+            return self.query(namespace, call).await;
+        }
         let key = call.home();
         let mut pauses = pauses();
         loop {
@@ -1071,6 +1078,56 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(error);
             };
             self.shards.pause(pause).await;
+        }
+    }
+
+    /// Runs `call` of an app, which only reads, on a Byzantine fault
+    /// tolerant shard of `namespace`: its members agree on a version, and
+    /// on what the call replies as of it.
+    async fn query(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Interpreted, Error> {
+        let key = call.home();
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, &key)?;
+            let (held, at) = self.begin(shard).await?;
+            let query = Query::new(at, self.shards.now(), call.clone())
+                .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+            let reply = self.call(held.id(), Call::Query(Box::new(query))).await?;
+            let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
+                return Ok(replied);
+            } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
+                return Err(Error::Refused(abort));
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            if spans(call, &key, &error) {
+                return Err(Error::Scattered);
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// How `app`, as the shards of `namespace` installed it, meets the
+    /// web, as they tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
+    /// and as [`Direct::get`].
+    pub async fn face(self, namespace: NamespaceId, app: &AppName) -> Result<Face, Error> {
+        let shard = self.locate(namespace, &[])?;
+        let reply = self.call(shard, Call::Face(app.clone())).await?;
+        if let Reply::Face(face) = reply {
+            Ok(face)
+        } else {
+            Err(Error::of(reply))
         }
     }
 

@@ -768,6 +768,16 @@ fn a_controller_installs_on_a_bft_namespace() {
     };
     let set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=v", "");
     assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    let echoed = http(&addr, "GET", "/ledger/shop/echo?arg=a&arg=b", "");
+    assert!(echoed.ends_with("\r\n\r\nab"), "{echoed}");
+    assert_eq!(
+        ledger("apps", ours, &["install", "web", WEB_GUEST]),
+        installed
+    );
+    let counted = http(&addr, "POST", "/ledger/web/count", "");
+    assert!(counted.ends_with("\r\n\r\n1"), "{counted}");
+    let count = http(&addr, "GET", "/ledger/web/count", "");
+    assert!(count.ends_with("\r\n\r\n1"), "its handler reads: {count}");
     refused("apps", ours, &["install", "shop", charter], "no such app");
     // Of no controller's.
     let stranger = stranger_dir.path();

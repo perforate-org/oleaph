@@ -293,6 +293,7 @@ impl Error {
             | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
+            | Reply::Face(_)
             | Reply::Held(_)
             | Reply::Chunk(_)
             | Reply::Parcel(_)

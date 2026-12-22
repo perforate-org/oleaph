@@ -22,7 +22,8 @@ use super::AsOf;
 #[cfg(feature = "bft")]
 use super::STATUSED;
 use super::{
-    Ask, Call, Indexed, Indexing, Place, Progress, Ranked, Ranking, Reply, Request, Status, answer,
+    Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, Status,
+    answer,
 };
 use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{DIGESTED, MAX_DIGESTS};
@@ -628,6 +629,14 @@ fn txn() -> impl Strategy<Value = Call> {
         .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
 }
 
+fn query() -> impl Strategy<Value = Call> {
+    (any::<(u64, u64)>(), any::<String>()).prop_map(|((at, now), arg)| {
+        let call = crate::fixture::call("get", &[&arg]).with_access(oleaph_storage::Access::Read);
+        let now = oleaph_storage::Deadline::new(now);
+        Call::Query(Box::new(Query::new(Version::new(at), now, call).unwrap()))
+    })
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -698,6 +707,8 @@ fn call() -> impl Strategy<Value = Call> {
         (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Divided),
+        query(),
+        Just(Call::Face(crate::fixture::shop())),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
             span: left().span().clone()
@@ -803,6 +814,11 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Divided),
+        prop_oneof![
+            Just(oleaph_storage::Face::Procedures),
+            Just(oleaph_storage::Face::Handler)
+        ]
+        .prop_map(Reply::Face),
         proptest::collection::vec((bytes(), bytes()), 0..3)
             .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
         proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
@@ -1350,6 +1366,115 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         ),
         "not this shard's key"
     );
+}
+
+/// `replica`, with the app installed, whose body is `body`.
+fn with_app(replica: Fake, body: &[u8]) -> Fake {
+    let install = oleaph_storage::Install::App {
+        app: crate::fixture::shop(),
+        body: body.to_vec(),
+    };
+    let _installed = replica.apply(Command::Install(install));
+    replica
+}
+
+/// The moment it is by a replica's clock as it answers a query.
+const NOW: u64 = 1_000_000;
+
+/// What a query of the app's procedure `name` with `args` comes to on
+/// `replica` as of `at`, told that it is `now`.
+fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str])) -> Reply {
+    let call = crate::fixture::call(name, args).with_access(oleaph_storage::Access::Read);
+    let query = Query::new(at, oleaph_storage::Deadline::new(now), call).unwrap();
+    query
+        .answer(replica, oleaph_storage::Deadline::new(NOW))
+        .now_or_never()
+        .unwrap()
+}
+
+#[test]
+fn a_query_runs_as_of_its_version_and_its_moment() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let before = applied(&replica);
+    replica.tick(NOW + 5);
+    let write = crate::fixture::call("put", &["app/shop/a"]);
+    let _wrote = replica.apply(Command::Call(write));
+    let after = applied(&replica);
+    let told = |at: Version, reply: String| {
+        Reply::Applied(Outcome::Called {
+            at,
+            reply: oleaph_storage::Interpreted::Replied(reply.into_bytes()),
+        })
+    };
+    let get = ("get", ["app/shop/a"].as_slice());
+    assert_eq!(
+        queried(&replica, before, NOW, get),
+        told(before, format!("@{NOW}")),
+        "before the write"
+    );
+    assert_eq!(
+        queried(&replica, after, NOW + 9, get),
+        told(after, format!("1@{}", NOW + 9))
+    );
+    assert_eq!(
+        queried(&replica, after, NOW, get),
+        told(after, format!("1@{}", NOW + 5)),
+        "no earlier than the version was made"
+    );
+    assert_eq!(applied(&replica), after, "a query writes nothing");
+    let ahead = Version::new(after.get() + 1);
+    assert!(matches!(
+        queried(&replica, ahead, NOW, get),
+        Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
+    ));
+    assert!(
+        matches!(queried(&replica, after, 0, get), Reply::Failed(why) if why.contains("clock")),
+        "a client far behind"
+    );
+}
+
+#[test]
+fn a_query_asks_for_nothing_and_strays_nowhere() {
+    let bare = Fake::whole(Route::Here);
+    let get = ("get", ["app/shop/a"].as_slice());
+    assert_eq!(
+        queried(&bare, applied(&bare), NOW, get),
+        Reply::Applied(Outcome::Aborted(Abort::Uninstalled))
+    );
+    let replica = with_app(bare, b"shop");
+    let at = applied(&replica);
+    assert!(
+        matches!(queried(&replica, at, NOW, ("say", &[])), Reply::Failed(why) if why.contains("reads")),
+        "it published"
+    );
+    assert_eq!(
+        queried(&replica, at, NOW, ("get", &["elsewhere"])),
+        Reply::Applied(Outcome::Aborted(Abort::Undeclared(b"elsewhere".to_vec())))
+    );
+    let start = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
+    let half = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), start, Epoch::new(1));
+    let half = with_app(Fake::of(half, Route::Here), b"shop");
+    assert_eq!(
+        queried(&half, applied(&half), NOW, get),
+        Reply::Misrouted(half.shard()),
+        "another shard may hold some of its keys"
+    );
+}
+
+#[test]
+fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
+    use oleaph_storage::Face;
+    // The process knows how to run the app from here on.
+    let _known = crate::fixture::call("get", &[]);
+    let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop()));
+    let bare = Fake::whole(Route::Here);
+    assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
+    assert_eq!(
+        faced(&with_app(bare, b"procedures")),
+        Reply::Face(Face::Procedures)
+    );
+    let handler = with_app(Fake::whole(Route::Here), b"handler");
+    assert_eq!(faced(&handler), Reply::Face(Face::Handler));
 }
 
 #[test]

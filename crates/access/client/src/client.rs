@@ -1016,6 +1016,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures
+            | Call::Query(_)
+            | Call::Face(_)
             | Call::Hold(_)
             | Call::Chunk(_)
             | Call::Await { .. }

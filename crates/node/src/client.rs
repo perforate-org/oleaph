@@ -508,7 +508,12 @@ impl oleaph_http::Apps for Apps {
 
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
         let Some((digest, fuel)) = self.client.installed(namespace, app) else {
-            return Face::Procedures;
+            // The registry tells of the apps of crash fault tolerant
+            // namespaces: the shards of others tell of theirs.
+            return Direct::new(&self.client)
+                .face(namespace, app)
+                .await
+                .unwrap_or(Face::Procedures);
         };
         let known = self
             .faces

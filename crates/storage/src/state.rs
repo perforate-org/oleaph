@@ -1619,6 +1619,16 @@ impl<'a, M: Keys> View<'a, M> {
             .and_then(|stored| alive(stored, self.seen.moment())))
     }
 
+    /// The value of `key` at this version and its lifetime, alive or not.
+    fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        let versions = self.state.keys.versions(key, self.state.version)?;
+        let shown = versions.and_then(|versions| self.shown(versions));
+        Ok(shown
+            .as_deref()
+            .and_then(Stored::read)
+            .map(|stored| (stored.value().to_vec(), stored.lifetime())))
+    }
+
     /// The entries with keys between `start` and `end` at this version
     /// whose values are there at its moment, in key order. An empty or
     /// reversed range yields nothing.

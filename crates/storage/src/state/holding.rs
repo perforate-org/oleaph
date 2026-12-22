@@ -6,7 +6,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::medium::is_ordered;
-use super::{Keys, KvStateOn, Medium, Noted};
+use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Kept};
@@ -61,6 +61,39 @@ impl<M: Keys> Holding for &KvStateOn<M> {
 
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.keys.holding(start, end, self.version)
+    }
+}
+
+/// The keys as of the view's version, with what each held: alive or not
+/// at its moment.
+impl<M: Keys> Holding for View<'_, M> {
+    type Error = M::Error;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        self.stored(key)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        self.stored_range(start, end)
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, M::Error> {
+        Ok(self.nth_stored(start, end, index)?.map(Cow::into_owned))
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
+        self.count_stored(start, end)
     }
 }
 
