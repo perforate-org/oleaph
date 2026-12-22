@@ -1661,18 +1661,23 @@ fn a_member_starts_again_at_a_state_its_node_took_with_its_own_last_block() {
 fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_round() {
     let mut network = Network::of(CALM, &[], shedding);
     heights(&mut network, 1..=5);
-    // Member 4 made no block after its first, as far as it wrote down.
+    // Member 4 made no block after its second, as far as it wrote down.
+    // The journal still has older ones too, and another's of that round.
     let (base, blocks) = network.seats[0].disk.clone();
     let four = NodeId::new(4);
-    let first = made(&network, 4, 1);
+    let last = made(&network, 4, 2);
+    let old = [made(&network, 4, 1), made(&network, 3, 2)];
     let others = blocks
         .into_iter()
         .filter(|block| block.header().author() != four);
-    let kept: Vec<Block> = others.chain([first.clone()]).collect();
+    let kept: Vec<Block> = others.chain(old.clone()).chain([last.clone()]).collect();
     let mut member = Core::resume(shedding(4), base.unwrap(), kept, []);
-    assert_eq!(member.round(), Round::new(1));
-    assert_eq!(member.block(first.header().id()), Some(&first));
-    assert!(member.held().any(|block| *block == first), "to keep");
+    assert_eq!(member.round(), Round::new(2));
+    assert_eq!(member.block(last.header().id()), Some(&last));
+    assert!(member.held().any(|block| *block == last), "to keep");
+    for block in &old {
+        assert_eq!(member.block(block.header().id()), None, "passed over");
+    }
     // Its next is abreast of the others' it holds, and comes after
     // that one.
     let step = member.handle(Event::Start);
@@ -1688,7 +1693,7 @@ fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_r
         .filter(|cited| cited.author() == four)
         .map(|cited| cited.id())
         .collect();
-    assert_eq!(own, [first.header().id()]);
+    assert_eq!(own, [last.header().id()]);
 }
 
 /// A member of the shard's third epoch, whose leaders the votes of the

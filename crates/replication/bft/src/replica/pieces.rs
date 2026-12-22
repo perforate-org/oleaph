@@ -66,7 +66,7 @@ pub(crate) struct Roll {
 
 impl Roll {
     /// How many bytes fill a chunk.
-    pub(crate) const FULL: usize = 1024 * 1024;
+    pub(crate) const FULL: usize = 1_048_576;
 
     /// Adds the entry `write` writes.
     ///
