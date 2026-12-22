@@ -137,6 +137,21 @@ Middleware that keeps a socket open (use `sockets` for WebSockets) or
 connects to a database over TCP does not. A `setInterval` does not
 outlive its call: declare an `every` job instead.
 
+### Native addons
+
+An app is Wasm on every replica, so no native addon (a `.node` file built
+for one machine) loads, and the engine has no `WebAssembly` either, so
+neither does a package that carries Wasm of its own. `oleaph-js build`
+puts a module that throws `ERR_OLEAPH_NATIVE_ADDON` in place of each
+addon and loader (`bindings`, `node-gyp-build`, `node-pre-gyp`), and names
+the packages that asked for one. A package that falls back to JavaScript
+when its addon fails to load works as it is;
+one that does not fails when it loads. Use a package written in
+JavaScript in its place, such as `bcryptjs` for `bcrypt` or
+`@noble/hashes` for `argon2` and `scrypt`, keep data in the app's space
+instead of a database driver, and write a part that needs native speed as
+an app in Rust.
+
 ### Files
 
 An app has no disk: the files it reads are bundled into it, and what it

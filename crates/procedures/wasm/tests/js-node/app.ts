@@ -4,6 +4,7 @@
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import express from "express";
+import native from "./native.cjs";
 import { Map, db, keys, procedures, values } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
 
@@ -42,6 +43,9 @@ app.get("/notes", (req, res) => {
 app.get("/notes/:name/again", (req, res) => {
   writeFileSync(`notes/${req.params.name}.txt`, "again");
   res.end();
+});
+app.get("/native", (req, res) => {
+  res.type("text").send(String(native));
 });
 app.get("/nothing", (req, res) => {
   res.status(204).end();
