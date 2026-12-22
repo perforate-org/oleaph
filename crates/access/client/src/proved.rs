@@ -90,6 +90,7 @@ pub(crate) fn answer(
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
         | Call::NeighborsAsOf(_)
+        | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures

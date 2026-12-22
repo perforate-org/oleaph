@@ -203,10 +203,11 @@ impl<M: Eq> Eq for ShardStateOn<M> {}
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
-/// What a read sees of a shard's state: its keys and its graph, as they
-/// are while the read runs.
+/// What a read sees of a shard's state: the shard, its keys and its graph,
+/// as they are while the read runs.
 #[derive(Debug)]
 pub struct Reading<'s, M> {
+    shard: &'s Shard,
     kv: &'s KvStateOn<M>,
     graph: &'s Partitions,
     past: &'s Past,
@@ -224,6 +225,7 @@ impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
     /// What a read sees of `state`.
     fn from(state: &'s ShardStateOn<M>) -> Self {
         Self {
+            shard: &state.shard,
             kv: &state.kv,
             graph: &state.graph,
             past: &state.past,
@@ -232,6 +234,14 @@ impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
 }
 
 impl<'s, M> Reading<'s, M> {
+    /// The shard, whose keys tell what of its state it answers for: a read
+    /// of any other may find what is left of a span the shard gave away,
+    /// or the first of one on its way in.
+    #[must_use]
+    pub const fn shard(self) -> &'s Shard {
+        self.shard
+    }
+
     /// The shard's keys.
     #[must_use]
     pub const fn kv(self) -> &'s KvStateOn<M> {
@@ -409,7 +419,7 @@ impl<M: Keys> ShardStateOn<M> {
         } else {
             command
         };
-        if let Some(abort) = self.refuses(&command) {
+        if let Some(abort) = self.refuses(&command)? {
             // Nothing changes, but the clock moves on to the command's.
             let _moved: Outcome = self
                 .kv
@@ -497,30 +507,30 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Why the shard does not take its part `handing` as things stand: it
     /// does not hold, or did not stage, what the part says.
-    fn unhanded(&self, handing: &Handing) -> Option<Unhanded> {
+    fn unhanded(&self, handing: &Handing) -> Result<Option<Unhanded>, M::Error> {
         let span = handing.span();
         let (after, lands) = match handing.way() {
             Way::Give => (self.shard.giving(span), true),
             Way::Take => (self.shard.taking(span), self.graph.can_land()),
         };
         if after.is_none() {
-            return Some(Unhanded::Unfit);
+            return Ok(Some(Unhanded::Unfit));
         }
-        let holds = Manifest::of(self.into(), span).ok()?.ok();
-        let alike = holds.is_some_and(|manifest| manifest.contents() == handing.contents());
-        (!(lands && alike)).then_some(Unhanded::Unlike)
+        let holds = Manifest::of((&self.kv, &self.graph), span)?;
+        let alike = holds.is_ok_and(|manifest| manifest.contents() == handing.contents());
+        Ok((!(lands && alike)).then_some(Unhanded::Unlike))
     }
 
     /// Why the shard's graph does not take `command` as things stand: a
     /// part prepared here has an edge it changes, or it is a part the graph
     /// could not carry out. In that order: an edge is missing only once
     /// none is on its way.
-    fn refuses(&self, command: &Command) -> Option<Abort> {
+    fn refuses(&self, command: &Command) -> Result<Option<Abort>, M::Error> {
         if let Command::Graph(change) = command {
             let mut starts = change.vgps().filter_map(|vgp| Slot::new(vgp.get()));
-            return starts
+            return Ok(starts
                 .find_map(|slot| self.kv.shuts(&slot.start()))
-                .or_else(|| self.kv.blocks_edges(&change.intent()?.into()));
+                .or_else(|| self.kv.blocks_edges(&change.intent()?.into())));
         }
         if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = command {
             let vgp = self.graph.can_stage(pages);
@@ -528,19 +538,21 @@ impl<M: Keys> ShardStateOn<M> {
             let expected = vgp
                 .zip(arrival)
                 .is_some_and(|(vgp, arrival)| holds_partition(&Spans::from(arrival.span()), vgp));
-            return (!expected).then(|| Unhanded::Unexpected.into());
+            return Ok((!expected).then(|| Unhanded::Unexpected.into()));
         }
         let Command::Prepare(prepare) = command else {
-            return None;
+            return Ok(None);
         };
         if !self.kv.is_new(prepare) {
-            return None;
+            return Ok(None);
         }
-        if let Some(why) = prepare.part().hands().and_then(|own| self.unhanded(own)) {
-            return Some(why.into());
+        if let Some(handing) = prepare.part().hands()
+            && let Some(why) = self.unhanded(handing)?
+        {
+            return Ok(Some(why.into()));
         }
         let edges = prepare.part().edges();
-        self.kv.blocks_edges(edges).or_else(|| {
+        Ok(self.kv.blocks_edges(edges).or_else(|| {
             let mut beside: Vec<&EdgeIntent> = self.promised().collect();
             let refusal = edges.iter().find_map(|edge| {
                 let checked = self.graph.check(edge);
@@ -549,7 +561,7 @@ impl<M: Keys> ShardStateOn<M> {
                 checked.err()
             })?;
             Some(Abort::Graph(refusal.into()))
-        })
+        }))
     }
 
     /// The changes to edges of the parts prepared here.

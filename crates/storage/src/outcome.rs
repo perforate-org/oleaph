@@ -35,7 +35,6 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
-use crate::command::hand::Unhanded;
 use crate::lifetime::Lifetime;
 use crate::version::{Unreadable, Version};
 
@@ -853,14 +852,55 @@ impl Interpreted {
     }
 }
 
+/// Why a shard did not take a step of a handover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unhanded {
+    /// It expects no span of that handover, or not that part of it.
+    #[error("the shard expects no such span")]
+    Unexpected,
+    /// The span does not hold what the part says.
+    #[error("the span does not hold what it was said to")]
+    Unlike,
+    /// An app has something of its own there: a message it took, or an
+    /// answer it awaits.
+    #[error("an app is at work in the span")]
+    Busy,
+    /// The shard can neither give nor take it: it would be left with no
+    /// key, or decides the handover in the span itself.
+    #[error("the span cannot change hands")]
+    Unfit,
+}
+
+impl Unhanded {
+    /// Appends 1 to 4, in the order above.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Unexpected => 1,
+            Self::Unlike => 2,
+            Self::Busy => 3,
+            Self::Unfit => 4,
+        });
+    }
+
+    /// Reads one written by [`Unhanded::encode`].
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            1 => Ok(Self::Unexpected),
+            2 => Ok(Self::Unlike),
+            3 => Ok(Self::Busy),
+            4 => Ok(Self::Unfit),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use crate::command::hand::Unhanded;
-
-    use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
+    use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;

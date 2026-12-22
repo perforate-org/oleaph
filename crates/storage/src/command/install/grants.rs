@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::command::card::Access;
+use crate::command::library::Access;
 use crate::error::{Error, Result};
 
 /// The keys that begin with a prefix, which an app may read, or read and
@@ -182,7 +182,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::{Grant, Grants};
-    use crate::command::card::Access;
+    use crate::command::library::Access;
 
     #[test]
     fn grants_read_and_write_what_they_hold_and_round_trip() {

@@ -184,6 +184,11 @@ impl ReadSet {
         Self { keys, ranges }
     }
 
+    /// Whether it read nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.ranges.is_empty()
+    }
+
     pub(crate) const fn keys(&self) -> &BTreeSet<Vec<u8>> {
         &self.keys
     }

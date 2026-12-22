@@ -4,21 +4,20 @@
 //!
 //! The change of hands is one transaction across shards: a part on the
 //! shard that gives the span away and one on the shard that takes it, each
-//! with a [`Handing`] that names the span and its [`Contents`]. Before it,
+//! with a [`Handing`](crate::Handing) that names the span and its
+//! [`Contents`](crate::Contents). Before it,
 //! whoever carries the span has the taker open a passage for it and stages
 //! there what the giver holds, a [`Piece`] at a time, and has the giver
 //! hold the span still for the last of them. Those are the steps here,
 //! [`Hand`].
 
-use std::fmt;
-use std::ops::Bound;
-
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::command::two_phase::{Decisions, Way};
 use crate::error::{Error, Result};
+use crate::lifetime::Parcel;
 use crate::span::{Span, Spans};
-use crate::state::{Decisions, Parcel};
 
 /// A handover of a span, as both its shards know it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +65,15 @@ impl Passage {
         &self.span
     }
 
+    /// Whether `other` is the same handover, its carrier at work until the
+    /// same moment or a later one.
+    pub(crate) fn is_renewed_by(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.primary == other.primary
+            && self.span == other.span
+            && self.deadline <= other.deadline
+    }
+
     /// Appends `id u128 | primary | deadline u64 | span`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.id.encode(out);
@@ -110,7 +118,9 @@ pub enum Piece {
 pub enum Hand {
     /// The taker expects the span: what is staged of it is kept, unseen,
     /// until the handover is decided. A shard expects one at a time, and
-    /// drops one whose deadline passed for another.
+    /// drops one whose deadline passed for another. Opened again with a
+    /// later deadline, its carrier is at work until then; the two phases
+    /// may have an earlier one, of their own.
     Open(Passage),
     /// The taker stages a piece of the span the handover opened.
     Stage(TxnId, Piece),
@@ -146,9 +156,7 @@ impl Hand {
     }
 
     /// Appends `step u8 | body`: open 1 and still 3 a passage, stage 2
-    /// `id u128 | piece`, sweep 4 nothing. A piece is `kind u8 | body`:
-    /// keys 1 `span | parcel`, or 2 `span` when it holds none, decisions
-    /// 3, and pages 4, length prefixed.
+    /// `id u128 | piece`, sweep 4 nothing.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.put(out).map_err(Error::too_large)
     }
@@ -162,7 +170,7 @@ impl Hand {
             Self::Stage(id, piece) => {
                 out.push(STAGE);
                 id.encode(out);
-                piece.put(out)
+                piece.encode(out)
             }
             Self::Still(passage) => {
                 out.push(STILL);
@@ -179,7 +187,7 @@ impl Hand {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             OPEN => Ok(Self::Open(Passage::decode(reader)?)),
-            STAGE => Ok(Self::Stage(TxnId::decode(reader)?, Piece::take(reader)?)),
+            STAGE => Ok(Self::Stage(TxnId::decode(reader)?, Piece::decode(reader)?)),
             STILL => Ok(Self::Still(Passage::decode(reader)?)),
             SWEEP => Ok(Self::Sweep),
             other => Err(DecodeError::Tag(other)),
@@ -188,7 +196,13 @@ impl Hand {
 }
 
 impl Piece {
-    fn put(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    /// Appends `kind u8 | body`: keys 1 `span | parcel`, or 2 `span` when
+    /// it holds none, decisions 3, and pages 4, length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large for its prefixes.
+    pub fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Keys {
                 span,
@@ -213,7 +227,12 @@ impl Piece {
         }
     }
 
-    fn take(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads a piece written by [`Piece::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             KEYS => {
                 let span = Span::decode(reader)?;
@@ -232,164 +251,6 @@ impl Piece {
             }),
             DECISIONS => Ok(Self::Decisions(Decisions::decode(reader)?)),
             PAGES => Ok(Self::Pages(reader.bytes()?.to_vec())),
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
-}
-
-/// Which way a span changes hands on a shard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a span leaves a shard or comes to it: there is no third way"
-)]
-pub enum Way {
-    /// The shard gives it away.
-    Give,
-    /// It takes it.
-    Take,
-}
-
-impl Way {
-    /// Whether `span` may change hands so on a shard of `held`: a giver
-    /// holds all of it, and a taker none of it yet.
-    fn fits(self, span: &Span, held: &Spans) -> bool {
-        match self {
-            Self::Give => held.holds(Bound::Included(span.start()), span.end().bound()),
-            Self::Take => held.within(&Spans::from(span)).is_empty(),
-        }
-    }
-}
-
-/// What a part of a transaction across shards does to the span that
-/// changes hands: a shard prepares it only if it holds, or staged, just
-/// the contents it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handing {
-    way: Way,
-    span: Span,
-    contents: Contents,
-}
-
-const GIVE: u8 = 1;
-const TAKE: u8 = 2;
-
-impl Handing {
-    /// `span`, which holds `contents`, changes hands `way`.
-    #[must_use]
-    pub const fn new(way: Way, span: Span, contents: Contents) -> Self {
-        Self {
-            way,
-            span,
-            contents,
-        }
-    }
-
-    /// Whether the shard gives or takes it.
-    #[must_use]
-    pub const fn way(&self) -> Way {
-        self.way
-    }
-
-    /// The span.
-    #[must_use]
-    pub const fn span(&self) -> &Span {
-        &self.span
-    }
-
-    /// What it holds.
-    #[must_use]
-    pub const fn contents(&self) -> Contents {
-        self.contents
-    }
-
-    /// Whether a shard of `held` may prepare it.
-    pub(crate) fn fits(&self, held: &Spans) -> bool {
-        self.way.fits(&self.span, held)
-    }
-
-    /// Appends `way u8 | span | contents [32]`: give 1, take 2.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        out.push(match self.way {
-            Way::Give => GIVE,
-            Way::Take => TAKE,
-        });
-        self.span.encode(out)?;
-        out.extend_from_slice(&self.contents.0);
-        Ok(())
-    }
-
-    /// Reads one written by [`Handing::encode`], after its first byte,
-    /// `way`.
-    pub(crate) fn decode(way: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let way = match way {
-            GIVE => Way::Give,
-            TAKE => Way::Take,
-            other => return Err(DecodeError::Tag(other)),
-        };
-        let span = Span::decode(reader)?;
-        Ok(Self::new(way, span, Contents(reader.read()?)))
-    }
-}
-
-/// The digest of all that a span holds on a shard: its values, the
-/// decisions kept there, its partitions, and the apps it is served with.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Contents([u8; 32]);
-
-impl Contents {
-    /// The digest whose bytes are `bytes`.
-    #[must_use]
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl fmt::Debug for Contents {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [first, second, ..] = self.0;
-        write!(f, "Contents({first:02x}{second:02x})")
-    }
-}
-
-/// Why a shard did not take a step of a handover.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unhanded {
-    /// It expects no span of that handover, or not that part of it.
-    #[error("the shard expects no such span")]
-    Unexpected,
-    /// The span does not hold what the part says.
-    #[error("the span does not hold what it was said to")]
-    Unlike,
-    /// An app has something of its own there: a message it took, or an
-    /// answer it awaits.
-    #[error("an app is at work in the span")]
-    Busy,
-    /// The shard can neither give nor take it: it would be left with no
-    /// key, or decides the handover in the span itself.
-    #[error("the span cannot change hands")]
-    Unfit,
-}
-
-impl Unhanded {
-    /// Appends 1 to 4, in the order above.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.push(match self {
-            Self::Unexpected => 1,
-            Self::Unlike => 2,
-            Self::Busy => 3,
-            Self::Unfit => 4,
-        });
-    }
-
-    /// Reads one written by [`Unhanded::encode`].
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            1 => Ok(Self::Unexpected),
-            2 => Ok(Self::Unlike),
-            3 => Ok(Self::Busy),
-            4 => Ok(Self::Unfit),
             other => Err(DecodeError::Tag(other)),
         }
     }

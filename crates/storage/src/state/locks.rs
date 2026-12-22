@@ -7,10 +7,11 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::EdgeIntents;
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Primary, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::hand::Passage;
-use crate::command::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
+use crate::command::two_phase::{Decided, PartDigest, Prepare};
+use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::outcome::{Abort, Outcome};
 use crate::span::{Span, Spans};
 
@@ -30,11 +31,9 @@ use crate::version::Version;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
-    /// Decisions on transactions with a deadline before this are forgotten.
-    /// Never past the fence.
-    forgotten: Deadline,
     prepared: BTreeMap<TxnId, Held>,
-    decided: BTreeMap<TxnId, Record>,
+    /// Those made here, forgotten up to the fence at most.
+    decisions: Decisions,
     /// The span held still for a handover not prepared yet, if one is.
     still: Option<Passage>,
 }
@@ -73,46 +72,6 @@ impl Held {
     }
 }
 
-/// A decision, where its transaction is decided, whose key tells which half
-/// of a split keeps it, its deadline, which tells when it may be
-/// forgotten, and the outline its part here was prepared with, if it had
-/// one, which tells which transaction it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Record {
-    primary: Primary,
-    deadline: Deadline,
-    outline: Option<OutlineDigest>,
-    decided: Decided,
-}
-
-impl Record {
-    /// The record, of a decision that applied at `version`.
-    fn made_at(&self, version: Version) -> Self {
-        let decided = match self.decided {
-            Decided::Committed(at) => Decided::Committed(Stamp::new(version, at.moment())),
-            Decided::Aborted => Decided::Aborted,
-        };
-        Self {
-            decided,
-            ..self.clone()
-        }
-    }
-
-    fn standing(&self) -> Standing {
-        let stage = Stage::Decided {
-            outline: self.outline,
-            decided: self.decided,
-        };
-        Standing::new(self.primary.clone(), self.deadline, stage)
-    }
-}
-
-const DECIDED_COMMITTED: u8 = 1;
-const DECIDED_ABORTED: u8 = 2;
-
-const UNOUTLINED: u8 = 0;
-const OUTLINED: u8 = 1;
-
 const MOVING: u8 = 0;
 const STILL: u8 = 1;
 
@@ -120,9 +79,8 @@ impl Locks {
     /// No transaction at all.
     pub(super) const EMPTY: Self = Self {
         fence: Deadline::new(0),
-        forgotten: Deadline::new(0),
         prepared: BTreeMap::new(),
-        decided: BTreeMap::new(),
+        decisions: Decisions::NONE,
         still: None,
     };
 
@@ -214,10 +172,8 @@ impl Locks {
         }
         let given = prepare.part().gives();
         let decided = |id: &TxnId| {
-            arriving.is_some_and(|decisions| {
-                let record = decisions.decided.get(id);
-                record.is_some_and(|record| record.decided != Decided::Aborted)
-            })
+            let told = arriving.and_then(|decisions| decisions.decided(*id));
+            told.is_some_and(|decided| decided != Decided::Aborted)
         };
         self.prepared
             .iter()
@@ -245,29 +201,21 @@ impl Locks {
         Ok(())
     }
 
+    /// How every transaction decided here came out, in id order.
+    pub(super) fn decisions(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
+        self.decisions.iter()
+    }
+
     /// The decisions kept on the transactions whose primary key is in
     /// `span`, as they go to another shard.
     pub(super) fn decisions_in(&self, span: &Span) -> Decisions {
-        let within = self.decided.iter();
-        Decisions {
-            forgotten: self.forgotten,
-            decided: within
-                .filter(|(_, record)| span.contains(record.primary.key()))
-                .map(|(id, record)| (*id, record.made_at(Version::ZERO)))
-                .collect(),
-        }
+        self.decisions.within(span)
     }
 
     /// Lets go of the decisions whose primary key is in `span`, which
     /// another shard holds now, telling `went` of each.
-    pub(super) fn give(&mut self, span: &Span, mut went: impl FnMut(TxnId)) {
-        self.decided.retain(|id, record| {
-            let gone = span.contains(record.primary.key());
-            if gone {
-                went(*id);
-            }
-            !gone
-        });
+    pub(super) fn give(&mut self, span: &Span, went: impl FnMut(TxnId)) {
+        self.decisions.drop_in(span, went);
     }
 
     /// Keeps `decisions`, which came with a span, made here at `version`,
@@ -279,22 +227,21 @@ impl Locks {
         version: Version,
         mut came: impl FnMut(TxnId),
     ) {
-        // What the other shard forgot, every shard was fenced for.
-        self.forgotten = self.forgotten.max(decisions.forgotten.min(self.fence));
-        for (id, record) in decisions.decided {
-            if record.decided == Decided::Aborted {
+        for (id, decided) in decisions.iter() {
+            if decided == Decided::Aborted {
                 drop(self.prepared.remove(&id));
             }
-            // One prepared here still, of a transaction that committed, is
-            // never there: [`Locks::contends`] waited for it.
-            if !self.prepared.contains_key(&id) {
-                let _kept: &mut Record = self
-                    .decided
-                    .entry(id)
-                    .or_insert_with(|| record.made_at(version));
+        }
+        // One prepared here still, of a transaction that committed, is
+        // never there: [`Locks::contends`] waited for it.
+        let prepared = &self.prepared;
+        self.decisions.join(decisions, version, self.fence, |id| {
+            let kept = !prepared.contains_key(&id);
+            if kept {
                 came(id);
             }
-        }
+            kept
+        });
     }
 
     /// The first part prepared that is in the way of changing `edges`,
@@ -308,7 +255,7 @@ impl Locks {
 
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
-        Some(match self.decided.get(&id)?.decided {
+        Some(match self.decided(id)? {
             Decided::Committed(at) => Outcome::Decided(at),
             Decided::Aborted => Outcome::Aborted(Abort::RolledBack(id)),
         })
@@ -316,14 +263,14 @@ impl Locks {
 
     /// How `id` was decided here, if it was.
     pub(super) fn decided(&self, id: TxnId) -> Option<Decided> {
-        Some(self.decided.get(&id)?.decided)
+        self.decisions.decided(id)
     }
 
     /// Where `id` stands here, if this state knows of it.
     pub(super) fn standing(&self, id: TxnId) -> Option<Standing> {
         match self.prepared.get(&id) {
             Some(held) => Some(held.standing()),
-            None => Some(self.decided.get(&id)?.standing()),
+            None => Some(standing(self.decisions.get(id)?)),
         }
     }
 
@@ -334,19 +281,12 @@ impl Locks {
             .iter()
             .map(|(id, held)| (*id, held.standing()));
         let decided = self
-            .decided
-            .iter()
-            .map(|(id, record)| (*id, record.standing()));
+            .decisions
+            .records()
+            .map(|(id, record)| (id, standing(record)));
         let mut all: Vec<(TxnId, Standing)> = prepared.chain(decided).collect();
         all.sort_unstable_by_key(|(id, _)| *id);
         all.into_iter()
-    }
-
-    /// Every decision kept, in id order.
-    pub(super) fn decisions(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
-        self.decided
-            .iter()
-            .map(|(id, record)| (*id, record.decided))
     }
 
     /// The part of `id` prepared and not decided yet, if any.
@@ -402,7 +342,7 @@ impl Locks {
     /// Whether a decision on a transaction with `deadline` may have been
     /// forgotten: one this state does not know of may have been decided.
     pub(super) fn is_forgotten(&self, deadline: Deadline) -> bool {
-        deadline < self.forgotten
+        deadline < self.decisions.forgotten()
     }
 
     /// Moves the fence up to `horizon`, unless a transaction with a
@@ -423,16 +363,8 @@ impl Locks {
 
     /// Forgets the decisions on the transactions whose deadline is before
     /// `horizon` and the fence, telling `forgot` of each.
-    pub(super) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
-        let before = horizon.min(self.fence);
-        self.forgotten = self.forgotten.max(before);
-        self.decided.retain(|id, record| {
-            let kept = record.deadline >= before;
-            if !kept {
-                forgot(*id);
-            }
-            kept
-        });
+    pub(super) fn forget(&mut self, horizon: Deadline, forgot: impl FnMut(TxnId)) {
+        self.decisions.forget(horizon.min(self.fence), forgot);
     }
 
     /// Holds `prepare`, whose part the outline names by `part`, from the
@@ -463,15 +395,15 @@ impl Locks {
     ) -> Option<Prepare> {
         self.lapse(id);
         let prepared = self.prepared.remove(&id).map(|held| held.prepare);
-        let record = Record {
-            primary: primary.clone(),
-            deadline: prepared.as_ref().map_or(deadline, Prepare::deadline),
-            outline: prepared
+        let record = Record::new(
+            primary.clone(),
+            prepared.as_ref().map_or(deadline, Prepare::deadline),
+            prepared
                 .as_ref()
                 .map(|prepared| prepared.outline().digest()),
             decided,
-        };
-        drop(self.decided.insert(id, record));
+        );
+        self.decisions.record(id, record);
         prepared
     }
 
@@ -483,23 +415,20 @@ impl Locks {
         self.still = None;
         Self {
             fence: self.fence,
-            forgotten: self.forgotten,
             prepared: split_off(&mut self.prepared, |held| held.prepare.is_decided_from(at)),
-            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
+            decisions: self.decisions.split_off(at),
             still: None,
         }
     }
 
-    /// Writes `fence u64 | forgotten u64 | prepared u32 | (prepare | moment u64)* |
-    /// decided u32 | (id u128 | primary | deadline u64 | tag u8 | stamp? |
-    /// outline)* | still`, each in id order, prepares as [`Prepare`] encodes them;
-    /// tag 1 is a commit at the [`Stamp`], tag 2 an abort; the outline is
-    /// tag 0 for none, or 1 and its 32 bytes, and still tag 0 for none, or
-    /// 1 and the [`Passage`].
+    /// Writes `fence u64 | prepared u32 | (prepare | moment u64)* |
+    /// decisions | still`, the prepares in id order as [`Prepare`] encodes
+    /// them and the decisions as [`Decisions`] does; still is tag 0 for none,
+    /// or 1 and the [`Passage`].
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
-        out.write_all(&self.forgotten.millis().to_le_bytes())?;
-        put_count(out, self.prepared.len())?;
+        let count = u32::try_from(self.prepared.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
         for held in self.prepared.values() {
             let mut encoded = Vec::new();
             held.prepare
@@ -508,7 +437,7 @@ impl Locks {
             held.at.encode(&mut encoded);
             out.write_all(&encoded)?;
         }
-        put_records(out, &self.decided)?;
+        self.decisions.encode(out)?;
         let Some(passage) = &self.still else {
             return out.write_all(&[MOVING]);
         };
@@ -521,10 +450,6 @@ impl Locks {
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let mut locks = Self::EMPTY;
         locks.fence = Deadline::new(reader.read()?);
-        locks.forgotten = Deadline::new(reader.read()?);
-        if locks.forgotten > locks.fence {
-            return Err(DecodeError::Invalid);
-        }
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;
             let after = locks
@@ -537,8 +462,9 @@ impl Locks {
             }
             locks.lock(prepared, part, Deadline::decode(reader)?);
         }
-        locks.decided = read_records(reader, newest)?;
-        if locks.decided.keys().any(|id| locks.is_prepared(*id)) {
+        locks.decisions = Decisions::read(reader, newest)?;
+        let both = |(id, _)| locks.is_prepared(id);
+        if locks.decisions.forgotten() > locks.fence || locks.decisions.iter().any(both) {
             return Err(DecodeError::Invalid);
         }
         locks.still = match reader.read::<u8>()? {
@@ -550,135 +476,20 @@ impl Locks {
     }
 }
 
-/// The decisions of a shard on the transactions whose primary key is in a
-/// span, as they go with it to another shard: how each came out, and when,
-/// but not at which version, which means nothing there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decisions {
-    /// Up to where the shard forgot decisions.
-    forgotten: Deadline,
-    decided: BTreeMap<TxnId, Record>,
-}
-
-impl Decisions {
-    /// None at all.
-    pub(super) const NONE: Self = Self {
-        forgotten: Deadline::new(0),
-        decided: BTreeMap::new(),
+/// Where the transaction `record` tells of stands.
+fn standing(record: &Record) -> Standing {
+    let stage = Stage::Decided {
+        outline: record.outline(),
+        decided: record.decided(),
     };
-
-    /// Appends `forgotten u64 | records`, as the locks of a state write
-    /// theirs.
-    ///
-    /// # Errors
-    ///
-    /// When there are too many or a key is too long for its prefix.
-    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.forgotten.millis().to_le_bytes())?;
-        put_records(out, &self.decided)
-    }
-
-    /// Reads decisions written by [`Decisions::encode`].
-    ///
-    /// # Errors
-    ///
-    /// When they do not decode, or name a version.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            forgotten: Deadline::decode(reader)?,
-            decided: read_records(reader, Version::ZERO)?,
-        })
-    }
-}
-
-/// Writes `decided u32 | (id u128 | primary | deadline u64 | tag u8 |
-/// stamp? | outline)*`, as [`Locks::encode`] says.
-fn put_records(
-    out: &mut (impl Write + ?Sized),
-    decided: &BTreeMap<TxnId, Record>,
-) -> io::Result<()> {
-    put_count(out, decided.len())?;
-    for (id, record) in decided {
-        let mut encoded = Vec::new();
-        id.encode(&mut encoded);
-        record.primary.encode(&mut encoded)?;
-        record.deadline.encode(&mut encoded);
-        match record.decided {
-            Decided::Committed(at) => {
-                encoded.push(DECIDED_COMMITTED);
-                at.encode(&mut encoded);
-            }
-            Decided::Aborted => encoded.push(DECIDED_ABORTED),
-        }
-        match record.outline {
-            Some(outline) => {
-                encoded.push(OUTLINED);
-                encoded.extend_from_slice(outline.as_bytes());
-            }
-            None => encoded.push(UNOUTLINED),
-        }
-        out.write_all(&encoded)?;
-    }
-    Ok(())
-}
-
-/// Reads what [`put_records`] wrote, in id order, none committed at a
-/// version past `newest`.
-fn read_records(
-    reader: &mut Reader<'_>,
-    newest: Version,
-) -> Result<BTreeMap<TxnId, Record>, DecodeError> {
-    let mut records: BTreeMap<TxnId, Record> = BTreeMap::new();
-    for _ in 0..reader.read::<u32>()? {
-        let id = TxnId::decode(reader)?;
-        let primary = Primary::decode(reader)?;
-        let deadline = Deadline::new(reader.read()?);
-        let decided = match reader.read::<u8>()? {
-            DECIDED_COMMITTED => Decided::Committed(Stamp::decode(reader)?),
-            DECIDED_ABORTED => Decided::Aborted,
-            other => return Err(DecodeError::Tag(other)),
-        };
-        let outline = match reader.read::<u8>()? {
-            UNOUTLINED => None,
-            OUTLINED => Some(OutlineDigest::new(reader.read()?)),
-            other => return Err(DecodeError::Tag(other)),
-        };
-        let ordered = records.last_key_value().is_none_or(|(last, _)| *last < id);
-        let past = !matches!(decided, Decided::Committed(at) if at.version() > newest);
-        if !ordered || !past {
-            return Err(DecodeError::Invalid);
-        }
-        let record = Record {
-            primary,
-            deadline,
-            outline,
-            decided,
-        };
-        drop(records.insert(id, record));
-    }
-    Ok(records)
-}
-
-/// Moves the entries of `map` that belong `right` into the map it returns.
-fn split_off<V>(map: &mut BTreeMap<TxnId, V>, right: impl Fn(&V) -> bool) -> BTreeMap<TxnId, V> {
-    let (moved, kept) = std::mem::take(map)
-        .into_iter()
-        .partition(|(_, value)| right(value));
-    *map = kept;
-    moved
-}
-
-/// Writes `len` as a `u32` count.
-fn put_count(out: &mut (impl Write + ?Sized), len: usize) -> io::Result<()> {
-    let count = u32::try_from(len).map_err(io::Error::other)?;
-    out.write_all(&count.to_le_bytes())
+    Standing::new(record.primary().clone(), record.deadline(), stage)
 }
 
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks, MOVING, UNOUTLINED};
+    use super::{Locks, MOVING};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::two_phase::Prepare;
     use crate::draft::Draft;
@@ -690,7 +501,6 @@ mod tests {
     /// is 1.
     fn encode(fence: u64, prepared: &[u128], decided: &[(u128, Option<u64>)]) -> Vec<u8> {
         let mut out = fence.to_le_bytes().to_vec();
-        out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&u32::try_from(prepared.len()).unwrap().to_le_bytes());
         for id in prepared {
             let prepare = Prepare::alone(
@@ -703,6 +513,8 @@ mod tests {
             prepare.encode(&mut out).unwrap();
             Deadline::new(1).encode(&mut out);
         }
+        // Nothing is forgotten.
+        out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&u32::try_from(decided.len()).unwrap().to_le_bytes());
         for (id, committed) in decided {
             out.extend_from_slice(&id.to_le_bytes());
@@ -712,12 +524,13 @@ mod tests {
             out.extend_from_slice(&1_u64.to_le_bytes());
             match committed {
                 Some(version) => {
-                    out.push(DECIDED_COMMITTED);
+                    out.push(1);
                     Stamp::new(Version::new(*version), Deadline::new(1)).encode(&mut out);
                 }
-                None => out.push(DECIDED_ABORTED),
+                None => out.push(2),
             }
-            out.push(UNOUTLINED);
+            // No outline.
+            out.push(0);
         }
         out.push(MOVING);
         out
@@ -736,7 +549,7 @@ mod tests {
         let forgotten = |up_to: u64| {
             let mut encoded = encode(2, &[], &[]);
             let horizon = up_to.to_le_bytes();
-            drop(encoded.splice(8..16, horizon));
+            drop(encoded.splice(12..20, horizon));
             decode(&encoded)
         };
         let locks = forgotten(2).unwrap();

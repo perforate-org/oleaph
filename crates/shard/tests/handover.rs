@@ -17,7 +17,9 @@ use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
     Neighbors, Vgp,
 };
-use oleaph_shard::{Applied, Manifest, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{
+    Applied, Cutting, Manifest, Missing, NamespaceId, Reading, Shard, ShardId, ShardState, Split,
+};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Hand,
@@ -44,9 +46,13 @@ fn span() -> Span {
     Span::new(key(2, &[]), End::Before(key(4, &[]))).unwrap()
 }
 
-/// Where the handover `id` is decided: a key the giver keeps.
+/// The first handover back, from the taker to the giver.
+const BACK: u128 = 100;
+
+/// Where the handover `id` is decided: a key its giver keeps.
 fn passage(id: u128) -> Passage {
-    let primary = Primary::new(SPACE, key(1, b"decided here"));
+    let slot = if id < BACK { 1 } else { 9000 };
+    let primary = Primary::new(SPACE, key(slot, b"decided here"));
     Passage::new(TxnId::new(id), primary, EXPIRES, span())
 }
 
@@ -111,7 +117,7 @@ impl Side {
     }
 
     fn manifest(&self) -> Manifest {
-        let manifest = Manifest::of(Reading::from(&self.state), &span());
+        let manifest = Manifest::of((self.state.kv(), self.state.graph()), &span());
         let manifest = manifest.sure().unwrap();
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
@@ -182,12 +188,26 @@ fn shards() -> (Side, Side) {
     (side(state), side(right))
 }
 
+/// The piece `missing` stands for, as `state` holds it.
+fn cut(missing: Missing, state: &ShardState) -> Piece {
+    match missing {
+        Missing::Whole(piece) => piece,
+        Missing::Cut(cutting) => {
+            let mut encoded = Vec::new();
+            cutting.encode(&mut encoded).unwrap();
+            let mut reader = Reader::new(&encoded);
+            assert_eq!(Cutting::decode(&mut reader), Ok(cutting.clone()), "sent");
+            cutting.read((state.kv(), state.graph())).sure().unwrap()
+        }
+    }
+}
+
 /// Sends `taker` what it misses of the span: how many pieces.
 fn stage(giver: &Side, taker: &mut Side, id: u128) -> usize {
     let missing = giver.manifest().missing(&taker.manifest());
     let count = missing.len();
     for one in missing {
-        let piece = one.read(Reading::from(&giver.state)).sure().unwrap();
+        let piece = cut(one, &giver.state);
         let staged = taker.apply(Command::Hand(Hand::Stage(TxnId::new(id), piece)));
         assert!(matches!(staged, Outcome::Committed(_)), "{staged:?}");
     }
@@ -372,6 +392,15 @@ fn a_handover_aborted_leaves_the_span_where_it_was() {
         BTreeMap::from([(key(2, b"a"), b"2".to_vec())])
     );
     assert_eq!(taker.follows(vertex), 0);
+    // And back, and there again: from shards that both took it before.
+    hand_over(&mut taker, &mut giver, BACK);
+    assert!(giver.holds() && !taker.holds(), "back");
+    let _once_more = giver.put(key(2, b"a"), "3").unwrap();
+    hand_over(&mut giver, &mut taker, 3);
+    assert_eq!(
+        taker.values(),
+        BTreeMap::from([(key(2, b"a"), b"3".to_vec())])
+    );
 }
 
 #[test]
@@ -383,7 +412,7 @@ fn a_shard_takes_only_steps_of_the_handover_it_expects() {
     let pieces = giver.manifest().missing(&taker.manifest());
     let pieces: Vec<Piece> = pieces
         .into_iter()
-        .map(|one| one.read(Reading::from(&giver.state)).sure().unwrap())
+        .map(|one| cut(one, &giver.state))
         .collect();
     assert_eq!(pieces.len(), 2, "keys and pages");
     for piece in &pieces {
@@ -611,7 +640,7 @@ proptest! {
                 Step::Stage if giver.holds() => {
                     let missing = giver.manifest().missing(&taker.manifest());
                     if let Some(one) = missing.into_iter().next() {
-                        let piece = one.read(Reading::from(&giver.state)).sure().unwrap();
+                        let piece = cut(one, &giver.state);
                         let _outcome = taker.apply(Command::Hand(Hand::Stage(TxnId::new(1), piece)));
                     }
                 }

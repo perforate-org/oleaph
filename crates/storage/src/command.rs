@@ -3,7 +3,6 @@
 
 pub(crate) mod batch;
 pub(crate) mod call;
-pub(crate) mod card;
 pub(crate) mod hand;
 pub(crate) mod install;
 pub(crate) mod kept;
@@ -140,6 +139,7 @@ impl Command {
             | Self::Decide(_)
             | Self::Collect(_)
             | Self::Outcalled(_)
+            | Self::Hand(_)
             | Self::Tick => true,
             Self::Kv(_)
             | Self::Txn(_)

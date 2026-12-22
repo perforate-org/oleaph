@@ -31,10 +31,10 @@ use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::call::{Call, Digest, Kept};
-use crate::command::card::Access;
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
+use crate::command::library::Access;
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::outcome::{Abort, Interpreted};

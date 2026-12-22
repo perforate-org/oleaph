@@ -16,14 +16,16 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::locks::Decisions;
-use super::{Cut, Footprint, Keys, KvStateOn, Medium, Noted, Parcel, ParcelDigest};
-use crate::across::TxnId;
+use super::locks::Locks;
+use super::{Cut, Footprint, Keys};
+use crate::across::{Deadline, TxnId};
 use crate::command::batch::WriteBatch;
-use crate::command::hand::{Hand, Handing, Passage, Piece, Unhanded, Way};
-use crate::command::two_phase::Prepare;
+use crate::command::hand::{Hand, Passage, Piece};
+use crate::command::kept::Procedures;
+use crate::command::two_phase::{Decisions, Handing, Prepare, Way};
 use crate::lifetime::Stored;
-use crate::outcome::{Abort, Outcome};
+use crate::lifetime::{Parcel, ParcelDigest};
+use crate::outcome::{Abort, Unhanded};
 use crate::span::{End, Span, Spans};
 use crate::version::Version;
 
@@ -109,6 +111,37 @@ impl Transit {
             arrival: None,
             litter,
             floor: self.floor,
+        }
+    }
+
+    /// Does what `handing`, of the handover `id` that committed at
+    /// `version`, says: a span given is litter, and one taken is no more on
+    /// its way.
+    pub(super) fn change_hands(
+        &mut self,
+        locks: &mut Locks,
+        (id, version): (TxnId, Version),
+        handing: &Handing,
+        note: impl FnMut(TxnId),
+    ) {
+        match handing.way() {
+            Way::Give => {
+                self.litter.insert(handing.span());
+                locks.give(handing.span(), note);
+            }
+            Way::Take => {
+                if let Some(arrival) = self.arrival.take_if(|kept| kept.passage.id() == id) {
+                    locks.take(arrival.decisions, version, note);
+                }
+                self.floor = version;
+            }
+        }
+    }
+
+    /// Expects the span of the handover `id` no more, which aborted.
+    pub(super) fn turn_back(&mut self, id: TxnId) {
+        if self.expects(id).is_some() {
+            self.drop_arrival();
         }
     }
 
@@ -215,61 +248,28 @@ impl Belongings {
     }
 }
 
-/// The spans a state keeps but does not hold, and what of a span it holds
-/// goes with it to another shard.
+/// The values a state keeps, at its newest version, whether or not the
+/// shard holds their keys.
 #[derive(Debug)]
-pub struct Moving<'a, M> {
-    state: &'a KvStateOn<M>,
+pub(super) struct Kept<'a, M> {
+    keys: &'a M,
+    newest: Version,
 }
 
-impl<'a, M: Keys> Moving<'a, M> {
-    /// Those of `state`.
-    pub(super) const fn of(state: &'a KvStateOn<M>) -> Self {
-        Self { state }
-    }
-
-    /// The keys kept here though the shard does not hold them: a span on
-    /// its way in, and what is left of others, as a chunk or a checkpoint
-    /// of the state may hold them.
-    #[must_use]
-    pub fn strays(&self) -> Spans {
-        self.state.transit.strays()
-    }
-
-    /// What is left of spans that are gone, for a leader to have swept with
-    /// [`Hand::Sweep`]: whether any value is.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn is_littered(&self) -> Result<bool, M::Error> {
-        for span in self.state.transit.litter.iter() {
-            if self.kept_in(&span).next().transpose()?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The span on its way in, if one is.
-    #[must_use]
-    pub fn arrival(&self) -> Option<&'a Passage> {
-        self.state
-            .transit
-            .arrival
-            .as_ref()
-            .map(|kept| &kept.passage)
+impl<'a, M: Keys> Kept<'a, M> {
+    pub(super) const fn new(keys: &'a M, newest: Version) -> Self {
+        Self { keys, newest }
     }
 
     /// The values kept in `span`, alive or not, whether or not the shard
     /// holds it.
-    fn kept_in(
+    fn values_in(
         &self,
         span: &Span,
     ) -> impl Iterator<Item = Result<(Vec<u8>, Vec<u8>), M::Error>> + use<'a, M> {
-        let newest = self.state.version;
-        self.state
-            .histories(Bound::Included(span.start()), span.end().bound())
+        let newest = self.newest;
+        self.keys
+            .range(Bound::Included(span.start()), span.end().bound(), newest)
             .filter_map(move |record| match record {
                 Ok((key, history)) => {
                     let stored = history.at(newest)?.to_vec();
@@ -279,15 +279,16 @@ impl<'a, M: Keys> Moving<'a, M> {
             })
     }
 
-    /// `span` cut into tiles, one after another from its start to its end,
-    /// as [`Export`](super::Export) cuts parcels by [`Cut::DEFAULT`]; but
-    /// of every value stored, alive or not, for a clock is a shard's own.
-    ///
-    /// # Errors
-    ///
-    /// The outer error when the medium fails, and the inner one when a key
-    /// or a value is too long for its prefix.
-    pub fn tiles(&self, span: &Span) -> Result<io::Result<Vec<Tile>>, M::Error> {
+    /// Whether nothing at all is kept in `span`: no value, nor what is left
+    /// of one until its versions are dropped.
+    fn is_clear(&self, span: &Span) -> Result<bool, M::Error> {
+        let (start, end) = (Bound::Included(span.start()), span.end().bound());
+        let mut histories = self.keys.range(start, end, self.newest);
+        Ok(histories.next().transpose()?.is_none())
+    }
+
+    /// `span` cut into tiles: see [`Moving::tiles`].
+    fn tiles(&self, span: &Span) -> Result<io::Result<Vec<Tile>>, M::Error> {
         let mut tiles = Vec::new();
         let mut rest = Some(span.clone());
         while let Some(left) = rest {
@@ -306,21 +307,11 @@ impl<'a, M: Keys> Moving<'a, M> {
         Ok(Ok(tiles))
     }
 
-    /// The values of `span`, as one of its tiles: `None` when it holds none.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn parcel_in(&self, span: &Span) -> Result<Option<Parcel>, M::Error> {
-        let kept = self.kept_in(span).collect::<Result<Vec<_>, _>>()?;
-        Ok(Parcel::of(kept))
-    }
-
     /// What the first tile of `span` holds.
     fn first_tile(&self, span: &Span) -> Result<Filled, M::Error> {
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
-        for entry in self.kept_in(span) {
+        for entry in self.values_in(span) {
             let (key, value) = entry?;
             let taken = Footprint::of_entry(&key, &value);
             held = held.saturating_add(taken);
@@ -337,58 +328,12 @@ impl<'a, M: Keys> Moving<'a, M> {
         })
     }
 
-    /// What goes with `span`, held here or on its way in.
-    ///
-    /// # Errors
-    ///
-    /// When a setting is too long for its prefix.
-    pub fn belongings(&self, span: &Span) -> io::Result<Belongings> {
-        let arriving = self.state.transit.arrival.as_ref();
-        let decisions = arriving
-            .filter(|arrival| arrival.passage.span() == span)
-            .map_or_else(
-                || self.state.locks.decisions_in(span),
-                |arrival| arrival.decisions.clone(),
-            );
-        Ok(Belongings {
-            decisions,
-            apps: self.state.procedures.fingerprint()?,
-        })
-    }
-
-    /// Whether `prepare`, looked at anew, may be prepared beside the
-    /// handovers here.
-    pub(super) fn passes(&self, prepare: &Prepare) -> Result<(), Abort> {
-        let arriving = self.state.transit.decisions(prepare.id());
-        if let Some(abort) = self.state.locks.contends(prepare, arriving) {
-            return Err(abort);
-        }
-        let Some(handing) = prepare.part().hands() else {
-            return Ok(());
-        };
-        let part = prepare.part();
-        if !part.edges().is_empty() || !part.transaction().writes().is_empty() {
-            return Err(Unhanded::Unfit.into());
-        }
-        let span = handing.span();
-        let expected = || {
-            let arrival = self.state.transit.expects(prepare.id());
-            arrival.is_some_and(|arrival| arrival.passage.span() == span)
-        };
-        match handing.way() {
-            Way::Give if span.contains(prepare.primary().key()) => Err(Unhanded::Unfit.into()),
-            Way::Give if self.state.procedures.is_at_work_in(span) => Err(Unhanded::Busy.into()),
-            Way::Take if !expected() => Err(Unhanded::Unexpected.into()),
-            Way::Give | Way::Take => Ok(()),
-        }
-    }
-
     /// The writes that leave `span` with the values of `parcel` and no
     /// others.
     fn instead(&self, span: &Span, parcel: Option<Parcel>) -> Result<WriteBatch, M::Error> {
         let mut wanted = parcel.into_iter().flat_map(Parcel::into_stored).peekable();
         let mut writes = WriteBatch::new();
-        for entry in self.kept_in(span) {
+        for entry in self.values_in(span) {
             let (key, stored) = entry?;
             while let Some((new, value)) = wanted.next_if(|(new, _)| *new < key) {
                 writes = put(writes, new, &value);
@@ -401,70 +346,199 @@ impl<'a, M: Keys> Moving<'a, M> {
         }
         Ok(wanted.fold(writes, |writes, (key, value)| put(writes, key, &value)))
     }
+}
+
+/// The spans a state keeps but does not hold, and what of a span it holds
+/// goes with it to another shard.
+#[derive(Debug)]
+pub struct Moving<'a, M> {
+    kept: Kept<'a, M>,
+    transit: &'a Transit,
+    locks: &'a Locks,
+    procedures: &'a Procedures,
+    /// The moment on the state's clock.
+    now: Deadline,
+}
+
+impl<'a, M: Keys> Moving<'a, M> {
+    /// Those of `transit`, at the moment `now` of the state's clock, beside
+    /// what else the state holds.
+    pub(super) const fn new(
+        kept: Kept<'a, M>,
+        (transit, locks): (&'a Transit, &'a Locks),
+        procedures: &'a Procedures,
+        now: Deadline,
+    ) -> Self {
+        Self {
+            kept,
+            transit,
+            locks,
+            procedures,
+            now,
+        }
+    }
+
+    /// The keys kept here though the shard does not hold them: a span on
+    /// its way in, and what is left of others, as a chunk or a checkpoint
+    /// of the state may hold them.
+    #[must_use]
+    pub fn strays(&self) -> Spans {
+        self.transit.strays()
+    }
+
+    /// What is left of spans that are gone, for a leader to have swept with
+    /// [`Hand::Sweep`]: whether any value is.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn is_littered(&self) -> Result<bool, M::Error> {
+        for span in self.transit.litter.iter() {
+            if self.kept.values_in(&span).next().transpose()?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The span on its way in, if one is.
+    #[must_use]
+    pub fn arrival(&self) -> Option<&'a Passage> {
+        self.transit.arrival.as_ref().map(|kept| &kept.passage)
+    }
+
+    /// `span` cut into tiles, one after another from its start to its end,
+    /// as [`Export`](super::Export) cuts parcels by [`Cut::DEFAULT`]; but
+    /// of every value stored, alive or not, for a clock is a shard's own.
+    ///
+    /// # Errors
+    ///
+    /// The outer error when the medium fails, and the inner one when a key
+    /// or a value is too long for its prefix.
+    pub fn tiles(&self, span: &Span) -> Result<io::Result<Vec<Tile>>, M::Error> {
+        self.kept.tiles(span)
+    }
+
+    /// The values of `span`, as one of its tiles: `None` when it holds none.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn parcel_in(&self, span: &Span) -> Result<Option<Parcel>, M::Error> {
+        let kept = self.kept.values_in(span).collect::<Result<Vec<_>, _>>()?;
+        Ok(Parcel::of(kept))
+    }
+
+    /// What goes with `span`, held here or on its way in.
+    ///
+    /// # Errors
+    ///
+    /// When a setting is too long for its prefix.
+    pub fn belongings(&self, span: &Span) -> io::Result<Belongings> {
+        let arriving = self.transit.arrival.as_ref();
+        let decisions = arriving
+            .filter(|arrival| arrival.passage.span() == span)
+            .map_or_else(
+                || self.locks.decisions_in(span),
+                |arrival| arrival.decisions.clone(),
+            );
+        Ok(Belongings {
+            decisions,
+            apps: self.procedures.fingerprint()?,
+        })
+    }
+
+    /// Whether `prepare`, looked at anew, may be prepared beside the
+    /// handovers here.
+    pub(super) fn passes(&self, prepare: &Prepare) -> Result<(), Abort> {
+        let arriving = self.transit.decisions(prepare.id());
+        if let Some(abort) = self.locks.contends(prepare, arriving) {
+            return Err(abort);
+        }
+        let Some(handing) = prepare.part().hands() else {
+            return Ok(());
+        };
+        let part = prepare.part();
+        let (reads, writes) = (part.transaction().reads(), part.transaction().writes());
+        if !(part.edges().is_empty() && reads.is_empty() && writes.is_empty()) {
+            return Err(Unhanded::Unfit.into());
+        }
+        let span = handing.span();
+        let expected = || {
+            let arrival = self.transit.expects(prepare.id());
+            arrival.is_some_and(|arrival| arrival.passage.span() == span)
+        };
+        match handing.way() {
+            Way::Give if span.contains(prepare.primary().key()) => Err(Unhanded::Unfit.into()),
+            Way::Give if self.procedures.is_at_work_in(span) => Err(Unhanded::Busy.into()),
+            Way::Take if !expected() => Err(Unhanded::Unexpected.into()),
+            Way::Give | Way::Take => Ok(()),
+        }
+    }
 
     /// Whether a span on its way in keeps the state from splitting: until
     /// it is decided, or its deadline passes with no part prepared.
     #[must_use]
     pub fn is_expecting(&self) -> bool {
-        let moment = self.state.clock.now();
         self.arrival()
-            .is_some_and(|passage| !passage.deadline().has_passed(moment))
+            .is_some_and(|passage| !passage.deadline().has_passed(self.now))
     }
 }
 
-/// A state as a handover changes it.
+/// A state's spans in transit, and its locks, as a handover changes them.
 #[derive(Debug)]
 pub(super) struct Mover<'a, M> {
-    state: &'a mut KvStateOn<M>,
+    kept: Kept<'a, M>,
+    transit: &'a mut Transit,
+    locks: &'a mut Locks,
+    /// The moment on the state's clock.
+    now: Deadline,
 }
 
 impl<'a, M: Keys> Mover<'a, M> {
-    /// The mover of `state`.
-    pub(super) const fn of(state: &'a mut KvStateOn<M>) -> Self {
-        Self { state }
+    /// The mover of `transit` and `locks`, at the moment `now` of the
+    /// state's clock.
+    pub(super) const fn new(
+        kept: Kept<'a, M>,
+        transit: &'a mut Transit,
+        locks: &'a mut Locks,
+        now: Deadline,
+    ) -> Self {
+        Self {
+            kept,
+            transit,
+            locks,
+            now,
+        }
     }
 
-    /// Takes `step` at `version`: the outcome, once it is written.
-    pub(super) fn hand(
-        &mut self,
-        version: Version,
-        step: Hand,
-        noted: &mut impl FnMut(Noted<'_>),
-    ) -> Result<Outcome, M::Error>
-    where
-        M: Medium,
-    {
-        let writes = match step {
-            Hand::Open(passage) => self.open_for(passage).map(|()| WriteBatch::new()),
-            Hand::Still(passage) => self
-                .state
-                .locks
-                .hold_still(passage)
-                .map(|()| WriteBatch::new()),
-            Hand::Stage(id, piece) => self.stage(id, piece)?,
-            Hand::Sweep => Ok(self.sweep()?),
-        };
-        match writes {
-            Ok(writes) => self.state.write(version, writes, noted),
-            Err(abort) => Ok(Outcome::Aborted(abort)),
+    /// Takes `step`: what the state is to write for it.
+    pub(super) fn hand(&mut self, step: Hand) -> Result<Result<WriteBatch, Abort>, M::Error> {
+        let nothing = |()| WriteBatch::new();
+        match step {
+            Hand::Open(passage) => Ok(self.open_for(passage).map(nothing)),
+            Hand::Still(passage) => Ok(self.locks.hold_still(passage).map(nothing)),
+            Hand::Stage(id, piece) => self.stage(id, piece),
+            Hand::Sweep => self.sweep().map(Ok),
         }
     }
 
     /// Expects the span of `passage`, instead of one whose deadline passed.
     fn open_for(&mut self, passage: Passage) -> Result<(), Abort> {
         let id = passage.id();
-        if let Some(outcome) = self.state.locks.told(id) {
+        if let Some(outcome) = self.locks.told(id) {
             return outcome.into_result().map(drop);
         }
-        if self.state.locks.is_fenced(passage.deadline()) {
+        if self.locks.is_fenced(passage.deadline()) {
             return Err(Abort::Fenced(id));
         }
-        if let Some(Arrival { passage: other, .. }) = &self.state.transit.arrival {
-            if *other == passage {
+        if let Some(Arrival { passage: other, .. }) = &mut self.transit.arrival {
+            if other.is_renewed_by(&passage) {
+                *other = passage;
                 return Ok(());
             }
-            let at_work = !other.deadline().has_passed(self.state.clock.now());
-            if at_work || self.state.locks.is_prepared(other.id()) {
+            let at_work = !other.deadline().has_passed(self.now);
+            if at_work || self.locks.is_prepared(other.id()) {
                 return Err(Abort::Held {
                     by: other.id(),
                     primary: other.primary().clone(),
@@ -472,11 +546,11 @@ impl<'a, M: Keys> Mover<'a, M> {
                 });
             }
         }
-        self.state.transit.drop_arrival();
+        self.transit.drop_arrival();
         // What is left there of before is staged over.
         let span = Spans::from(passage.span());
-        self.state.transit.litter = self.state.transit.litter.without(&span);
-        self.state.transit.arrival = Some(Arrival {
+        self.transit.litter = self.transit.litter.without(&span);
+        self.transit.arrival = Some(Arrival {
             passage,
             decisions: Decisions::NONE,
         });
@@ -485,8 +559,8 @@ impl<'a, M: Keys> Mover<'a, M> {
 
     /// Stages `piece` of the span on its way in with `id`: what it writes.
     fn stage(&mut self, id: TxnId, piece: Piece) -> Result<Result<WriteBatch, Abort>, M::Error> {
-        let expected = !self.state.locks.is_prepared(id);
-        let arrival = self.state.transit.arrival.as_mut();
+        let expected = !self.locks.is_prepared(id);
+        let arrival = self.transit.arrival.as_mut();
         let Some(arrival) = arrival.filter(|kept| expected && kept.passage.id() == id) else {
             return Ok(Err(Unhanded::Unexpected.into()));
         };
@@ -496,7 +570,7 @@ impl<'a, M: Keys> Mover<'a, M> {
                 if !whole.holds(Bound::Included(span.start()), span.end().bound()) {
                     return Ok(Err(Unhanded::Unexpected.into()));
                 }
-                self.state.moving().instead(&span, parcel).map(Ok)
+                self.kept.instead(&span, parcel).map(Ok)
             }
             Piece::Decisions(decisions) => {
                 arrival.decisions = decisions;
@@ -511,62 +585,19 @@ impl<'a, M: Keys> Mover<'a, M> {
     fn sweep(&mut self) -> Result<WriteBatch, M::Error> {
         let mut clear = Vec::new();
         let mut writes = WriteBatch::new();
-        for span in self.state.transit.litter.iter() {
+        for span in self.transit.litter.iter() {
             let room = SWEPT.saturating_sub(writes.ops().len());
-            for entry in self.state.moving().kept_in(&span).take(room) {
+            for entry in self.kept.values_in(&span).take(room) {
                 writes = writes.delete(entry?.0);
             }
-            let (start, end) = (Bound::Included(span.start()), span.end().bound());
-            if self
-                .state
-                .histories(start, end)
-                .next()
-                .transpose()?
-                .is_none()
-            {
+            if self.kept.is_clear(&span)? {
                 clear.push(span);
             }
         }
         for span in clear {
-            self.state.transit.litter = self.state.transit.litter.without(&Spans::from(span));
+            self.transit.litter = self.transit.litter.without(&Spans::from(span));
         }
         Ok(writes)
-    }
-
-    /// Does what `handing`, of the handover `id` that committed at
-    /// `version`, says: a span given is litter, and one taken is no more on
-    /// its way.
-    pub(super) fn change_hands(
-        &mut self,
-        (id, version): (TxnId, Version),
-        handing: &Handing,
-        noted: &mut impl FnMut(Noted<'_>),
-    ) {
-        let note = |moved| noted(Noted::Txn(moved));
-        match handing.way() {
-            Way::Give => {
-                self.state.transit.litter.insert(handing.span());
-                self.state.locks.give(handing.span(), note);
-            }
-            Way::Take => {
-                if let Some(arrival) = self
-                    .state
-                    .transit
-                    .arrival
-                    .take_if(|kept| kept.passage.id() == id)
-                {
-                    self.state.locks.take(arrival.decisions, version, note);
-                }
-                self.state.transit.floor = version;
-            }
-        }
-    }
-
-    /// Expects the span of the handover `id` no more, which aborted.
-    pub(super) fn turn_back(&mut self, id: TxnId) {
-        if self.state.transit.expects(id).is_some() {
-            self.state.transit.drop_arrival();
-        }
     }
 }
 

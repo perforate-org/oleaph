@@ -18,170 +18,15 @@
 //! into the same parcels. Writing one key changes the parcel that holds
 //! it and, when the write moves a cut, the one next to it, unless a run
 //! of keys the draws never cut fills parcels to [`Cut::most`]: carrying a
-//! span again carries only the parcels whose [`ParcelDigest`] changed.
+//! span again carries only the parcels whose [`ParcelDigest`](crate::ParcelDigest) changed.
 
-use std::fmt;
-use std::io::{self, Write};
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
-
 use super::{Cut, Footprint, KvStateOn, Medium};
-use crate::lifetime::{Lifetime, Stored};
+use crate::lifetime::Parcel;
+use crate::lifetime::Stored;
 use crate::span::Span;
 use crate::version::{Unreadable, Version};
-
-/// What a parcel's digest hashes its encoding under.
-const DIGEST_CONTEXT: &str = "oleaph 2026-12 parcel";
-
-/// The values of keys next to each other in a span at one version, as an
-/// [`Export`] cuts them, written as `entries u64 | (key | value)*`.
-///
-/// It holds only values, each as the state stores it, with its lifetime:
-/// no older versions, no removals and no locks, for versions number the
-/// commands of one shard and mean nothing in another. Its keys ascend
-/// strictly and it is never empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Parcel {
-    /// Never empty, keys strictly ascending, values as [`Stored`] reads
-    /// them.
-    entries: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-impl Parcel {
-    /// Its first key.
-    #[must_use]
-    pub fn first(&self) -> &[u8] {
-        self.entries.first().map_or(&[], |(key, _)| key.as_slice())
-    }
-
-    /// Its last key.
-    #[must_use]
-    pub fn last(&self) -> &[u8] {
-        self.entries.last().map_or(&[], |(key, _)| key.as_slice())
-    }
-
-    /// Its keys and values, with their lifetimes, in key order.
-    #[must_use = "iterators do nothing unless consumed"]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&[u8], Stored<'_>)> {
-        self.entries.iter().map(|(key, stored)| {
-            // Every value read as stored when it entered the parcel.
-            let stored = Stored::read(stored).unwrap_or(Stored::new(&[], Lifetime::Lasting));
-            (key.as_slice(), stored)
-        })
-    }
-
-    /// Its keys and values as the state stores them, in key order.
-    pub(super) fn into_stored(self) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
-        self.entries.into_iter()
-    }
-
-    /// The parcel of `entries`, stored values by key in key order; `None`
-    /// when there are none.
-    pub(super) fn of(entries: Vec<(Vec<u8>, Vec<u8>)>) -> Option<Self> {
-        (!entries.is_empty()).then_some(Self { entries })
-    }
-
-    /// The bytes of its keys and values.
-    #[must_use]
-    pub fn weight(&self) -> u64 {
-        self.entries
-            .iter()
-            .map(|(key, value)| {
-                let bytes = key.len().saturating_add(value.len());
-                u64::try_from(bytes).unwrap_or(u64::MAX)
-            })
-            .fold(0, u64::saturating_add)
-    }
-
-    /// Writes the parcel as `entries u64 | (key | value)*`.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails or a key or value is too long for its prefix.
-    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        let count = u64::try_from(self.entries.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        self.entries.iter().try_for_each(|(key, value)| {
-            put_bytes(out, key)?;
-            put_bytes(out, value)
-        })
-    }
-
-    /// Reads a parcel [`Parcel::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// When the input is cut short, and [`DecodeError::Invalid`] when the
-    /// parcel is empty, its keys do not ascend strictly or a value does
-    /// not read as stored.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let count = reader.read::<u64>()?;
-        if count == 0 {
-            return Err(DecodeError::Invalid);
-        }
-        // Each entry takes at least its two length prefixes, so a count
-        // past what is left is cut short before anything is allocated.
-        let fits = usize::try_from(count)
-            .ok()
-            .filter(|count| count.saturating_mul(8) <= reader.remaining())
-            .ok_or(DecodeError::Truncated)?;
-        let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(fits);
-        // The previous key, borrowed from the input rather than from the
-        // entries, which keeps the order check cheap for Kani too.
-        let mut previous: Option<&[u8]> = None;
-        for _ in 0..count {
-            let key = reader.bytes()?;
-            let value = reader.bytes()?;
-            if previous.is_some_and(|previous| previous >= key) || Stored::read(value).is_none() {
-                return Err(DecodeError::Invalid);
-            }
-            previous = Some(key);
-            entries.push((key.to_vec(), value.to_vec()));
-        }
-        Ok(Self { entries })
-    }
-
-    /// The parcel's digest: the hash of its encoding.
-    ///
-    /// # Errors
-    ///
-    /// When a key or value is too long for its prefix.
-    pub fn digest(&self) -> io::Result<ParcelDigest> {
-        let mut hasher = blake3::Hasher::new_derive_key(DIGEST_CONTEXT);
-        self.encode(&mut hasher)?;
-        Ok(ParcelDigest(*hasher.finalize().as_bytes()))
-    }
-}
-
-/// Names a [`Parcel`] by the hash of its encoding.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ParcelDigest([u8; 32]);
-
-impl ParcelDigest {
-    /// Wraps the 32 bytes of a digest.
-    #[must_use]
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The 32 bytes.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for ParcelDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ParcelDigest(")?;
-        self.0
-            .iter()
-            .take(4)
-            .try_for_each(|byte| write!(f, "{byte:02x}"))?;
-        f.write_str(")")
-    }
-}
 
 /// A span of a state being cut into parcels at one version, a parcel at
 /// a time, while writes go on.
@@ -267,7 +112,7 @@ impl Export {
             return Ok(Ok(None));
         };
         self.after = Some(Bound::Excluded(last.clone()));
-        Ok(Ok(Some(Parcel { entries })))
+        Ok(Ok(Parcel::of(entries)))
     }
 }
 
@@ -486,9 +331,7 @@ mod tests {
             Err(DecodeError::Invalid),
             "empty"
         );
-        let pair = |key: u8| Parcel {
-            entries: vec![(vec![key], vec![0])],
-        };
+        let pair = |key: u8| Parcel::of(vec![(vec![key], vec![0])]).unwrap();
         let mut two = encoded(&pair(2));
         two[0] = 2;
         two.extend_from_slice(&encoded(&pair(1))[8..]);
@@ -508,9 +351,7 @@ mod tests {
 
     #[test]
     fn digests_differ_by_content_and_never_change() {
-        let parcel = |value: u8| Parcel {
-            entries: vec![(b"key".to_vec(), vec![value])],
-        };
+        let parcel = |value: u8| Parcel::of(vec![(b"key".to_vec(), vec![value])]).unwrap();
         assert_ne!(
             parcel(1).digest().unwrap(),
             parcel(2).digest().unwrap(),
@@ -524,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             digest.as_bytes(),
-            super::ParcelDigest::new(*digest.as_bytes()).as_bytes()
+            crate::ParcelDigest::new(*digest.as_bytes()).as_bytes()
         );
     }
 }

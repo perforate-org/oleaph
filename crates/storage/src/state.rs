@@ -28,18 +28,17 @@ pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
-pub use self::locks::Decisions;
 use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Paged,
     PagedCheckpoint, PagedError, PagedRange, Record, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
-pub use self::parcel::{Export, Parcel, ParcelDigest};
+pub use self::parcel::Export;
 pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 pub use self::transit::{Belongings, Moving, Tile};
-use self::transit::{Mover, Transit};
+use self::transit::{Kept, Mover, Transit};
 use self::versions::value_at;
 pub use self::versions::{Footprint, Versions};
 
@@ -351,7 +350,13 @@ impl<M: Keys> KvStateOn<M> {
                 };
                 self.clock.commit(version, at);
                 if let Some(handing) = prepared.part().hands() {
-                    Mover::of(self).change_hands((prepared.id(), version), handing, noted);
+                    let note = |id| noted(Noted::Txn(id));
+                    self.transit.change_hands(
+                        &mut self.locks,
+                        (prepared.id(), version),
+                        handing,
+                        note,
+                    );
                 }
                 let writes = prepared.into_transaction().into_writes();
                 let _written: Outcome = self.write(version, writes, noted)?;
@@ -365,7 +370,14 @@ impl<M: Keys> KvStateOn<M> {
                 self.procedures.install(install);
                 WriteBatch::new()
             }
-            Command::Hand(step) => return Mover::of(self).hand(version, step, noted),
+            Command::Hand(step) => {
+                let kept = Kept::new(&self.keys, self.version);
+                let now = self.clock.now();
+                match Mover::new(kept, &mut self.transit, &mut self.locks, now).hand(step)? {
+                    Ok(writes) => writes,
+                    Err(abort) => return Ok(Outcome::Aborted(abort)),
+                }
+            }
             // The shard's graph applies it; the keys only move to its
             // version.
             Command::Graph(_) | Command::Tick => WriteBatch::new(),
@@ -388,7 +400,9 @@ impl<M: Keys> KvStateOn<M> {
             let Some(part) = prepare.listed() else {
                 return Ok(Outcome::Aborted(Abort::Unlisted(prepare.id())));
             };
-            if let Err(abort) = self.check(version, prepare.transaction())? {
+            // A part that hands a span over reads nothing.
+            let hands = prepare.part().hands().is_some();
+            if !hands && let Err(abort) = self.check(version, prepare.transaction())? {
                 return Ok(Outcome::Aborted(abort));
             }
             // What an app may do is told by its keys: none are of a graph.
@@ -467,7 +481,7 @@ impl<M: Keys> KvStateOn<M> {
             .locks
             .decide(id, decide.primary(), decide.deadline(), decided);
         prepared.zip(commits).ok_or_else(|| {
-            Mover::of(self).turn_back(id);
+            self.transit.turn_back(id);
             Outcome::Aborted(Abort::RolledBack(id))
         })
     }
@@ -712,7 +726,9 @@ impl<M: Keys> KvStateOn<M> {
     /// The spans of keys on their way to this state, or that left it.
     #[must_use]
     pub const fn moving(&self) -> Moving<'_, M> {
-        Moving::of(self)
+        let kept = Kept::new(&self.keys, self.version);
+        let beside = (&self.transit, &self.locks);
+        Moving::new(kept, beside, &self.procedures, self.clock.now())
     }
 
     /// What holds `key` still, for a handover, if anything does: the shard

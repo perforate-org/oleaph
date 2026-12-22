@@ -6,11 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Mark, Vgp};
+use oleaph_graph::{Mark, Partitions, Vgp};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{Belongings, Contents, Keys, ParcelDigest, Piece, Span, Tile};
-
-use crate::state::Reading;
+use oleaph_storage::{Belongings, Contents, Keys, KvStateOn, ParcelDigest, Piece, Span, Tile};
 
 /// The context of a manifest's digest.
 const CONTENTS: &str = "oleaph 2026-12 contents of a span";
@@ -26,24 +24,27 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// What `span` holds in `state`, whether it holds the span or has it on
-    /// its way in.
+    /// What `span` holds of a shard's `kv` and `graph`, whether the shard
+    /// holds the span or has it on its way in.
     ///
     /// # Errors
     ///
     /// The outer error when the medium fails, and the inner one when a key
     /// or a value is too long for its prefix.
-    pub fn of<M: Keys>(state: Reading<'_, M>, span: &Span) -> Result<io::Result<Self>, M::Error> {
-        let tiles = state.kv().moving().tiles(span)?;
+    pub fn of<M: Keys>(
+        (kv, graph): (&KvStateOn<M>, &Partitions),
+        span: &Span,
+    ) -> Result<io::Result<Self>, M::Error> {
+        let tiles = kv.moving().tiles(span)?;
         Ok(tiles.and_then(|tiles| {
             let chunks = Slots::of(span).map_or_else(Vec::new, |slots| {
                 let (first, last) = (slots.first().get(), slots.last().get());
-                state.graph().digests(Vgp::new(first), Vgp::new(last))
+                graph.digests(Vgp::new(first), Vgp::new(last))
             });
             Ok(Self {
                 tiles,
                 chunks,
-                belongings: state.kv().moving().belongings(span)?,
+                belongings: kv.moving().belongings(span)?,
             })
         }))
     }
@@ -71,14 +72,14 @@ impl Manifest {
         let decided = (decisions != staged.belongings.decisions())
             .then(|| Missing::Whole(Piece::Decisions(decisions.clone())));
         let keys = tiles.map(|tile| match tile.digest() {
-            Some(_) => Missing::Keys(tile.span().clone()),
+            Some(_) => Missing::Cut(Cutting::Keys(tile.span().clone())),
             None => Missing::Whole(Piece::Keys {
                 span: tile.span().clone(),
                 parcel: None,
             }),
         });
         let pages = self.chunks.iter().filter(|chunk| !had.contains(chunk));
-        keys.chain(pages.map(|(from, _)| Missing::Pages(*from)))
+        keys.chain(pages.map(|(from, _)| Missing::Cut(Cutting::Pages(*from))))
             .chain(decided)
             .collect()
     }
@@ -144,32 +145,81 @@ impl Manifest {
 
 /// Something of a span that its taker is still to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a carrier has to send each kind of piece, so a new one must fail to build until it does"
+)]
 pub enum Missing {
     /// A piece known whole from the manifest.
     Whole(Piece),
+    /// A piece to be cut from the giver's state.
+    Cut(Cutting),
+}
+
+/// Where a piece of a span is cut from the state that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Cutting {
     /// The values of these keys.
     Keys(Span),
-    /// The pages from this one on, as the manifest cuts them.
+    /// The pages from this one on, as a manifest cuts them.
     Pages(Mark),
 }
 
-impl Missing {
-    /// The piece, as `state`, which holds the span, has it now: `None` when
-    /// it has no such pages.
+const KEYS: u8 = 1;
+const PAGES: u8 = 2;
+
+impl Cutting {
+    /// The piece, as the shard of `kv` and `graph`, which holds the span, has
+    /// it now: `None` when it has no such pages.
     ///
     /// # Errors
     ///
     /// When the medium fails.
-    pub fn read<M: Keys>(self, state: Reading<'_, M>) -> Result<Option<Piece>, M::Error> {
+    pub fn read<M: Keys>(
+        self,
+        (kv, graph): (&KvStateOn<M>, &Partitions),
+    ) -> Result<Option<Piece>, M::Error> {
         Ok(match self {
-            Self::Whole(piece) => Some(piece),
             Self::Keys(span) => {
-                let parcel = state.kv().moving().parcel_in(&span)?;
+                let parcel = kv.moving().parcel_in(&span)?;
                 Some(Piece::Keys { span, parcel })
             }
-            Self::Pages(from) => state.graph().chunk_from(from).map(Piece::Pages),
+            Self::Pages(from) => graph.chunk_from(from).map(Piece::Pages),
         })
+    }
+
+    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u16 | page
+    /// u32`.
+    ///
+    /// # Errors
+    ///
+    /// When a key is too long for its prefix.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Keys(span) => {
+                out.push(KEYS);
+                span.encode(out)
+            }
+            Self::Pages(from) => {
+                out.push(PAGES);
+                from.encode(out);
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads what [`Cutting::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            KEYS => Ok(Self::Keys(Span::decode(reader)?)),
+            PAGES => Ok(Self::Pages(Mark::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 

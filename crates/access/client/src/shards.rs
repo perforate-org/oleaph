@@ -36,6 +36,13 @@ pub trait Shards: Sync {
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
 
+    /// The moment `length` from [`Shards::now`]: when a coordinator that
+    /// starts now means to have decided, if it takes `length`.
+    fn within(&self, length: Duration) -> Deadline {
+        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+        Deadline::new(self.now().millis().saturating_add(length))
+    }
+
     /// Waits `length`, as a coordinator does before it asks again. Not at
     /// all, unless the shards keep a clock that runs.
     fn pause(&self, _length: Duration) -> impl Future<Output = ()> + Send {
@@ -285,6 +292,7 @@ impl Error {
             | Reply::Indexed(_)
             | Reply::Neighbors(_)
             | Reply::NeighborsAsOf(_)
+            | Reply::Moved(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)
