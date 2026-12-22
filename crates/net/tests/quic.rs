@@ -17,7 +17,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
+use oleaph_meta::{Answer, Ask as _, Call, Meta, MetaError, Placement, Registry, Reported};
 use oleaph_net::{
     Endpoint, Holding as _, Leading, Quic, Replica, Server, Steer, Steered, Store, Unsearched, Wall,
 };
@@ -430,6 +430,24 @@ async fn any_node_runs_calls_on_the_meta_shards_leader() {
     within(meta_calls()).await;
 }
 
+/// What `call` answers once the meta shard has a leader that `replica`'s
+/// node knows and can reach: a term may end between any two calls, a node
+/// may hear of a leader before the membership that says where it is, and
+/// a call that no leader took changed nothing.
+async fn led<T, F>(replica: &Replica, call: impl Fn() -> F) -> T
+where
+    F: Future<Output = Result<T, MetaError>>,
+{
+    for _ in 0..ATTEMPTS {
+        let change = replica.changes();
+        match call().await {
+            Err(MetaError::NoLeader | MetaError::Unreachable { .. }) => change.await.unwrap(),
+            answered => return answered.unwrap(),
+        }
+    }
+    panic!("no leader kept its term");
+}
+
 async fn meta_calls() {
     let nodes = three_nodes().await;
     let meta_leader = || {
@@ -440,21 +458,16 @@ async fn meta_calls() {
     };
     let founders = nodes[&1].store.opened(ShardId::META).await;
     until(&founders, || meta_leader().is_some()).await;
-    let leader = meta_leader().unwrap().id();
-    // A node opens its replica of the meta shard once it hears of it.
-    for node in nodes.values() {
-        let meta = node.store.opened(ShardId::META).await;
-        until(&meta, || meta.status().leader() == Some(leader)).await;
-    }
     let mut taken = Vec::new();
     let mut reported = Vec::new();
     for node in nodes.values() {
-        let replica = node.meta().unwrap();
+        // A node opens its replica of the meta shard once it hears of it.
+        let replica = node.store.opened(ShardId::META).await;
         let meta = Meta::new(&replica, &node.quic);
-        taken.push(meta.allocate().await.unwrap().get());
+        taken.push(led(&replica, || meta.allocate()).await.get());
         let first = Placement::of(&node.replica());
-        reported.push(meta.report(&first).await.unwrap());
-        let registry = meta.registry().await.unwrap();
+        reported.push(led(&replica, || meta.report(&first)).await);
+        let registry = led(&replica, || meta.registry()).await;
         let recorded = registry.placement(ShardId::FIRST).unwrap();
         assert_eq!(
             recorded.replicas().len(),
@@ -467,21 +480,26 @@ async fn meta_calls() {
     let once = [Reported::Recorded, Reported::Stale, Reported::Stale];
     assert_eq!(reported, once, "recorded once");
 
-    let (follower, node) = nodes
-        .iter()
-        .find(|(id, _)| NodeId::new(**id) != leader)
-        .unwrap();
-    let asker = &nodes[if *follower == 1 { &2 } else { &1 }];
-    let answer = asker
-        .quic
-        .ask(NodeId::new(*follower), &node.peer, &Call::Registry)
-        .await
-        .unwrap();
-    assert_eq!(
-        answer,
-        Answer::NotLeader(Some(leader)),
-        "a follower names the leader"
-    );
+    // Another may lead by the time the follower answers: asked again.
+    for _ in 0..ATTEMPTS {
+        let change = founders.changes();
+        let leader = meta_leader().map(|replica| replica.id());
+        let (follower, node) = nodes
+            .iter()
+            .find(|(id, _)| Some(NodeId::new(**id)) != leader)
+            .unwrap();
+        let asker = &nodes[if *follower == 1 { &2 } else { &1 }];
+        let answer = asker
+            .quic
+            .ask(NodeId::new(*follower), &node.peer, &Call::Registry)
+            .await
+            .unwrap();
+        if leader.is_some() && answer == Answer::NotLeader(leader) {
+            return;
+        }
+        change.await.unwrap();
+    }
+    panic!("a follower names the leader");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
