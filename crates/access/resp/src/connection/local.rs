@@ -8,7 +8,7 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Sorted};
+use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Sorted, Watched};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Abort, Answer, Call, End, Holding, KeyValue, Script, Session, Span, Version, WriteBatch,
@@ -124,8 +124,16 @@ where
         Err(unlocal("a script within a script"))
     }
 
-    async fn watch(&self, _keys: &[Vec<u8>]) -> Result<Version, Error> {
-        Ok(Version::new(0))
+    async fn run_watching(&self, script: Script, _watched: Watched) -> Result<Vec<Answer>, Error> {
+        self.run(script).await
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
+        Ok(Watched::new(
+            ShardId::FIRST,
+            Version::new(0),
+            keys.iter().cloned(),
+        ))
     }
 
     async fn blocked(&self, _keys: &[Vec<u8>], _within: Duration) -> Result<(), Error> {

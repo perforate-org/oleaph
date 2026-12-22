@@ -23,9 +23,9 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::command::batch::WriteBatch;
+use crate::command::batch::{KvOp, WriteBatch};
 use crate::error::{Error, Result};
-use crate::span::Spans;
+use crate::span::{Span, Spans};
 use crate::version::Version;
 
 /// A transaction as it goes into the log: what it read, at which version,
@@ -75,6 +75,17 @@ impl Transaction {
 
     pub(crate) const fn reads(&self) -> &ReadSet {
         &self.reads
+    }
+
+    /// Whether it reads, scans or writes any key of `span`.
+    pub(crate) fn touches(&self, span: &Span) -> bool {
+        let mut written = self.writes.ops().iter().map(KvOp::key);
+        let mut scanned = self.reads.ranges.iter();
+        written.any(|key| span.contains(key))
+            || self.reads.keys.iter().any(|key| span.contains(key))
+            || scanned.any(|range| {
+                Span::between(range.start(), range.end()).is_some_and(|range| range.overlaps(span))
+            })
     }
 
     /// Whether it writes `key`.
@@ -171,6 +182,11 @@ pub(crate) struct ReadSet {
 impl ReadSet {
     pub(crate) const fn new(keys: BTreeSet<Vec<u8>>, ranges: Vec<KeyRange>) -> Self {
         Self { keys, ranges }
+    }
+
+    /// Whether it read nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.ranges.is_empty()
     }
 
     pub(crate) const fn keys(&self) -> &BTreeSet<Vec<u8>> {

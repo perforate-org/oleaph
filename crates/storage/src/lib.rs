@@ -53,12 +53,12 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
+pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
     Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
-pub use command::card::{Access, Card, Kind, Need, Parameter};
-pub use command::digest::Digest;
+pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
@@ -82,8 +82,8 @@ pub use command::script::{
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,
 };
 pub use command::two_phase::{
-    Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
-    Prepare,
+    Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
+    OutlineDigest, Part, PartDigest, Prepare, Way,
 };
 pub use command::txn::{ReadOnly, Transaction};
 pub use command::{Command, Encoded};
@@ -94,15 +94,15 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
+pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
 
-pub use lifetime::{Lifetime, Stored};
+pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired, Export,
-    Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
-    MemoryRange, Merged, Merging, Noted, Paged, PagedCheckpoint, PagedError, PagedRange,
-    PagedState, Parcel, ParcelDigest, Record, Restrata, Stage, Standing, Strata, StrataRange,
-    Stratified, Sure, Swept, Uncut, Versions, View, Written,
+    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
+    Export, Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
+    MemoryRange, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError, PagedRange,
+    PagedState, Record, Restrata, Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept,
+    Tile, Uncut, Versions, View, Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

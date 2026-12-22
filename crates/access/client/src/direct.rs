@@ -33,6 +33,7 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 pub use self::snapshot::{Snapshot, Step};
+pub use self::watched::Watched;
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
@@ -801,9 +802,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The version a script that watches `keys` of `namespace` watches
-    /// them at, as Redis `WATCH` does: the newest version the leader of
-    /// their shard applied, so that a write to one after this call, or
+    /// `keys` of `namespace`, watched for a script to run while they stand
+    /// ([`Direct::run_watching`]), as Redis `WATCH` does: at the newest
+    /// version the leader of their shard applied, so that a write to one after this call, or
     /// one this caller saw before it, cannot stand behind it. One round
     /// trip.
     ///
@@ -811,7 +812,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// [`Error::Scattered`] when the keys lie on several shards, and as
     /// [`Direct::get`].
-    pub async fn watch(self, namespace: NamespaceId, keys: &[Vec<u8>]) -> Result<Version, Error> {
+    pub async fn watch(self, namespace: NamespaceId, keys: &[Vec<u8>]) -> Result<Watched, Error> {
         let Some(assurance) = self.shards.assurance(namespace) else {
             return Err(Error::Unmapped(namespace));
         };
@@ -821,7 +822,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(Error::Scattered);
             };
             let error = match self.watch_on(shard, keys, assurance).await? {
-                Ok(at) => return Ok(at),
+                Ok(at) => return Ok(Watched::new(shard, at, keys.iter().cloned())),
                 Err(error) => error,
             };
             let Some(pause) = pauses.next() else {
@@ -907,22 +908,49 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Scattered`] when the keys it acts on or watches lie on
-    /// several shards, [`Error::Refused`] with [`Abort::Failed`] when an
-    /// operation could not run on what its key held or with
-    /// [`Abort::Watched`] when what it watched does not stand, and as
-    /// [`Direct::write`].
+    /// [`Error::Scattered`] when the keys it acts on lie on several shards,
+    /// [`Error::Refused`] with [`Abort::Failed`] when an operation could not
+    /// run on what its key held, and as [`Direct::write`].
     pub async fn run(self, namespace: NamespaceId, script: Script) -> Result<Vec<Answer>, Error> {
-        let keys = || script.keys();
+        self.run_on(namespace, script, None).await
+    }
+
+    /// Runs `script` as [`Direct::run`] does, but only while `watched`
+    /// stands: while none of its keys was written since, and they lie on
+    /// the shard they were watched on.
+    ///
+    /// # Errors
+    ///
+    /// One that [`Error::is_outdated`] when `watched` does not stand,
+    /// [`Error::Scattered`] also when its keys and the script's lie on
+    /// several shards, and as [`Direct::run`].
+    pub async fn run_watching(
+        self,
+        namespace: NamespaceId,
+        script: Script,
+        watched: Watched,
+    ) -> Result<Vec<Answer>, Error> {
+        self.run_on(namespace, script, Some(watched)).await
+    }
+
+    /// Runs `script` where its keys are, while `watched` stands, if any is.
+    async fn run_on(
+        self,
+        namespace: NamespaceId,
+        script: Script,
+        watched: Option<Watched>,
+    ) -> Result<Vec<Answer>, Error> {
         let mut pauses = pauses();
         loop {
-            let Some(shard) = self.one_shard(namespace, keys())? else {
+            let keys = watched.iter().flat_map(Watched::keys).chain(script.keys());
+            let Some(shard) = self.one_shard(namespace, keys)? else {
                 return Err(Error::Scattered);
             };
-            let error = match self
-                .propose(shard, Command::Script(script.clone()), ran)
-                .await
-            {
+            let script = match &watched {
+                Some(watched) => script.clone().watching(watched.on(shard)?),
+                None => script.clone(),
+            };
+            let error = match self.propose(shard, Command::Script(script), ran).await {
                 Ok(Ok(answers)) => return Ok(answers),
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
@@ -1579,3 +1607,4 @@ mod placing;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod watched;

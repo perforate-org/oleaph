@@ -294,6 +294,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::LatestNeighbors(_)
                 | Call::NeighborsAsOf(_)
+                | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

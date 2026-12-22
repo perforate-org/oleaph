@@ -118,20 +118,36 @@ impl Shard {
     /// namespace, or the meta shard, as it may not be either.
     #[must_use]
     pub fn hand_over(&self, span: &Span, to: &Self) -> Option<Handover> {
-        let meta = [self.id, to.id].contains(&ShardId::META);
-        let given = Spans::from(span);
-        if meta || to.id == self.id || to.namespace != self.namespace {
+        if to.id == self.id || to.namespace != self.namespace {
             return None;
         }
-        if !given.without(&self.keys).is_empty() {
-            return None;
-        }
-        let mut taken = to.keys.clone();
-        taken.insert(span);
         Some(Handover {
-            from: self.next(self.keys.without(&given))?,
-            to: to.next(taken)?,
+            from: self.giving(span)?,
+            to: to.taking(span)?,
         })
+    }
+
+    /// The shard once it gives the keys of `span` away, at its next epoch;
+    /// `None` when it does not hold them all, holds nothing else, or is the
+    /// meta shard.
+    pub(crate) fn giving(&self, span: &Span) -> Option<Self> {
+        let given = Spans::from(span);
+        let holds = given.without(&self.keys).is_empty();
+        if self.id == ShardId::META || !holds {
+            return None;
+        }
+        self.next(self.keys.without(&given))
+    }
+
+    /// The shard once it takes the keys of `span`, at its next epoch;
+    /// `None` when it is the meta shard.
+    pub(crate) fn taking(&self, span: &Span) -> Option<Self> {
+        if self.id == ShardId::META {
+            return None;
+        }
+        let mut taken = self.keys.clone();
+        taken.insert(span);
+        self.next(taken)
     }
 
     /// Writes the shard as `namespace u32 | id u64 | epoch u64 | keys`,

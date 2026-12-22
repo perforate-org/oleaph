@@ -134,3 +134,32 @@ fn a_reopened_space_hands_out_only_regions_no_one_holds() {
         "partition 3 beside partition 1, not over it"
     );
 }
+
+#[test]
+fn a_partition_on_its_way_in_comes_back_and_lands_after_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut giver = Partitions::default();
+    let (a, b) = (add(&mut giver, 1), add(&mut giver, 2));
+    link(&mut giver, a, b);
+    let mut taker = Partitions::default();
+    let _own = add(&mut taker, 7);
+    let (chunk, _) = giver.chunk_after(None).unwrap();
+    assert_eq!(taker.stage(&chunk), Ok(Vgp::new(1)));
+
+    let mut stored = Stored::open(dir.path()).unwrap();
+    let first = checkpoint(&mut stored, &taker);
+    stored.settle().unwrap();
+    let back = reopened(dir.path(), first);
+    assert!(back == taker, "still on its way in");
+    assert_eq!(back.held().collect::<Vec<_>>(), [Vgp::new(7)]);
+
+    taker.land();
+    let second = checkpoint(&mut stored, &taker);
+    stored.settle().unwrap();
+    let landed = reopened(dir.path(), second);
+    assert!(landed == taker, "held");
+    assert_eq!(
+        landed.held().collect::<Vec<_>>(),
+        [Vgp::new(1), Vgp::new(7)]
+    );
+}

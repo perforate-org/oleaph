@@ -15,7 +15,7 @@ use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
-use crate::partitions::chunks::Assembly;
+use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::room::Adding;
 
 /// The label of a ghost: a node that stands in its partition for a vertex
@@ -47,6 +47,8 @@ pub struct Partitions<M: Memory = SharedMemory> {
     held: BTreeMap<Vgp, Partition<M>>,
     /// The partition part way in from its chunks, if any.
     incoming: Assembly,
+    /// The partitions on their way in from another shard.
+    arriving: Arriving,
 }
 
 /// One partition: its graph and its ghosts.
@@ -112,7 +114,8 @@ impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
     fn eq(&self, other: &Self) -> bool {
         // The ghosts are read from the graph, so the bytes are all there
         // is to compare.
-        self.held.len() == other.held.len()
+        self.arriving == other.arriving
+            && self.held.len() == other.held.len()
             && self
                 .held
                 .iter()
@@ -231,6 +234,7 @@ impl<M: Memory + Default> Partitions<M> {
         Self {
             held: self.held.split_off(&at),
             incoming: Assembly::default(),
+            arriving: Arriving::default(),
         }
     }
 }
@@ -240,6 +244,7 @@ impl<M: Memory> Default for Partitions<M> {
         Self {
             held: BTreeMap::new(),
             incoming: Assembly::default(),
+            arriving: Arriving::default(),
         }
     }
 }

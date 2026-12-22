@@ -7,14 +7,15 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError,
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError, Keeping,
     Neighboring, Neighbors, Partitions, Past, StoredError, Vgp,
 };
-use oleaph_storage::group::{Slots, holds_partition};
+use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Held, Keys, KvStateOn, Layering,
-    Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _,
-    TreeError, Uncut, Unsettled, Version, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held, Keys,
+    KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError, Passage,
+    Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded,
+    Unsettled, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -36,6 +37,7 @@ pub enum Admission {
 /// sends, a chunk at a time, while the state goes on.
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
+use crate::manifest::Manifest;
 use crate::shard::{Halves, Shard, Split};
 use crate::weight::Weight;
 
@@ -67,6 +69,17 @@ enum Work {
     Change(Change),
     /// What a part of a transaction across shards, decided now, holds.
     Edges(EdgeIntents),
+    /// The span such a part gives away or takes.
+    Hands(Handing),
+    /// Pages of a partition on its way in.
+    Stage(Vec<u8>),
+}
+
+/// The partitions that go with the keys of `span`.
+fn partitions_in(span: &Span) -> impl Iterator<Item = Vgp> + use<> {
+    let slots = Slots::of(span);
+    let numbers = slots.map(|slots| slots.first().get()..=slots.last().get());
+    numbers.into_iter().flatten().map(Vgp::new)
 }
 
 /// Why a split did not apply.
@@ -190,10 +203,11 @@ impl<M: Eq> Eq for ShardStateOn<M> {}
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
-/// What a read sees of a shard's state: its keys and its graph, as they
-/// are while the read runs.
+/// What a read sees of a shard's state: the shard, its keys and its graph,
+/// as they are while the read runs.
 #[derive(Debug)]
 pub struct Reading<'s, M> {
+    shard: &'s Shard,
     kv: &'s KvStateOn<M>,
     graph: &'s Partitions,
     past: &'s Past,
@@ -211,6 +225,7 @@ impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
     /// What a read sees of `state`.
     fn from(state: &'s ShardStateOn<M>) -> Self {
         Self {
+            shard: &state.shard,
             kv: &state.kv,
             graph: &state.graph,
             past: &state.past,
@@ -219,6 +234,14 @@ impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
 }
 
 impl<'s, M> Reading<'s, M> {
+    /// The shard, whose keys tell what of its state it answers for: a read
+    /// of any other may find what is left of a span the shard gave away,
+    /// or the first of one on its way in.
+    #[must_use]
+    pub const fn shard(self) -> &'s Shard {
+        self.shard
+    }
+
     /// The shard's keys.
     #[must_use]
     pub const fn kv(self) -> &'s KvStateOn<M> {
@@ -396,25 +419,38 @@ impl<M: Keys> ShardStateOn<M> {
         } else {
             command
         };
-        if let Some(abort) = self.refuses(&command) {
+        if let Some(abort) = self.refuses(&command)? {
             // Nothing changes, but the clock moves on to the command's.
             let _moved: Outcome = self
                 .kv
                 .apply_noting(version, moment, Command::Tick, noted)?;
             return Ok(Applied::Data(Outcome::Aborted(abort)));
         }
+        let expected = self.expected();
         // What the command changes in the graph, if it applies.
         let work = if let Command::Graph(change) = &command {
             Work::Change(change.clone())
         } else if let Command::Decide(decide) = &command
             && let Some(held) = self.kv.prepared(decide.id())
         {
-            Work::Edges(held.part().edges().clone())
+            let part = held.part();
+            part.hands().map_or_else(
+                || Work::Edges(part.edges().clone()),
+                |handing| Work::Hands(handing.clone()),
+            )
+        } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = &command {
+            Work::Stage(pages.clone())
         } else {
             Work::Nothing
         };
         // The keys move to the version, then the graph changes at it.
         let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
+        if let (Work::Hands(handing), Outcome::Decided(at)) = (&work, &outcome) {
+            self.change_hands(at.version(), handing);
+        } else if self.expected() != expected {
+            // It was dropped, and what was staged with it.
+            self.graph.turn_back();
+        }
         let touched = |vgp| noted(Noted::Partition(vgp));
         Ok(Applied::Data(match (work, outcome) {
             (Work::Change(change), Outcome::Committed(at)) => {
@@ -429,26 +465,94 @@ impl<M: Keys> ShardStateOn<M> {
                 edges.iter().flat_map(EdgeIntent::vgps).for_each(touched);
                 Outcome::Decided(at)
             }
+            (Work::Stage(pages), Outcome::Committed(at)) => {
+                // Checked as the command was let through.
+                let staged = self.graph.stage(&pages);
+                staged.into_iter().for_each(touched);
+                Outcome::Committed(at)
+            }
+            (Work::Hands(handing), Outcome::Decided(at)) => {
+                partitions_in(handing.span()).for_each(touched);
+                Outcome::Decided(at)
+            }
             (_, outcome) => outcome,
         }))
+    }
+
+    /// The handover that brings the span on its way in, if one is.
+    fn expected(&self) -> Option<TxnId> {
+        self.kv.moving().arrival().map(Passage::id)
+    }
+
+    /// Gives the span of `handing` away, or takes it, at `version`: the
+    /// keys are where they go already.
+    fn change_hands(&mut self, version: Version, handing: &Handing) {
+        let span = handing.span();
+        // Checked as the part was prepared: the shard has a next epoch, and
+        // nothing changed what it holds since.
+        let after = match handing.way() {
+            Way::Give => self.shard.giving(span),
+            Way::Take => self.shard.taking(span),
+        };
+        self.shard = after.unwrap_or_else(|| self.shard.clone());
+        if handing.way() == Way::Give {
+            for vgp in partitions_in(span) {
+                drop(self.graph.release(vgp));
+            }
+        } else {
+            self.graph.land();
+            self.past = Past::since(version.get());
+        }
+    }
+
+    /// Why the shard does not take its part `handing` as things stand: it
+    /// does not hold, or did not stage, what the part says.
+    fn unhanded(&self, handing: &Handing) -> Result<Option<Unhanded>, M::Error> {
+        let span = handing.span();
+        let (after, lands) = match handing.way() {
+            Way::Give => (self.shard.giving(span), true),
+            Way::Take => (self.shard.taking(span), self.graph.can_land()),
+        };
+        if after.is_none() {
+            return Ok(Some(Unhanded::Unfit));
+        }
+        let holds = Manifest::of((&self.kv, &self.graph), span)?;
+        let alike = holds.is_ok_and(|manifest| manifest.contents() == handing.contents());
+        Ok((!(lands && alike)).then_some(Unhanded::Unlike))
     }
 
     /// Why the shard's graph does not take `command` as things stand: a
     /// part prepared here has an edge it changes, or it is a part the graph
     /// could not carry out. In that order: an edge is missing only once
     /// none is on its way.
-    fn refuses(&self, command: &Command) -> Option<Abort> {
+    fn refuses(&self, command: &Command) -> Result<Option<Abort>, M::Error> {
         if let Command::Graph(change) = command {
-            return self.kv.blocks_edges(&change.intent()?.into());
+            let mut starts = change.vgps().filter_map(|vgp| Slot::new(vgp.get()));
+            return Ok(starts
+                .find_map(|slot| self.kv.shuts(&slot.start()))
+                .or_else(|| self.kv.blocks_edges(&change.intent()?.into())));
+        }
+        if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = command {
+            let vgp = self.graph.can_stage(pages);
+            let arrival = self.kv.moving().arrival();
+            let expected = vgp
+                .zip(arrival)
+                .is_some_and(|(vgp, arrival)| holds_partition(&Spans::from(arrival.span()), vgp));
+            return Ok((!expected).then(|| Unhanded::Unexpected.into()));
         }
         let Command::Prepare(prepare) = command else {
-            return None;
+            return Ok(None);
         };
         if !self.kv.is_new(prepare) {
-            return None;
+            return Ok(None);
+        }
+        if let Some(handing) = prepare.part().hands()
+            && let Some(why) = self.unhanded(handing)?
+        {
+            return Ok(Some(why.into()));
         }
         let edges = prepare.part().edges();
-        self.kv.blocks_edges(edges).or_else(|| {
+        Ok(self.kv.blocks_edges(edges).or_else(|| {
             let mut beside: Vec<&EdgeIntent> = self.promised().collect();
             let refusal = edges.iter().find_map(|edge| {
                 let checked = self.graph.check(edge);
@@ -457,7 +561,7 @@ impl<M: Keys> ShardStateOn<M> {
                 checked.err()
             })?;
             Some(Abort::Graph(refusal.into()))
-        })
+        }))
     }
 
     /// The changes to edges of the parts prepared here.
@@ -526,9 +630,10 @@ impl<M: Keys> ShardStateOn<M> {
         let Some(halves) = self.shard.split(split) else {
             return Ok(Err(Unsplit::Misfit(self.shard.clone())));
         };
-        if self.kv.is_locked() {
+        if self.kv.is_locked() || self.kv.moving().is_expecting() {
             return Ok(Err(Unsplit::Locked));
         }
+        self.graph.turn_back();
         let kv = self.kv.split_off(split.at(), into)?;
         // A partition goes with the half its slot's keys begin in.
         let (graph, past) = halves
@@ -948,8 +1053,9 @@ impl<M: Keys> ShardStateOn<M> {
             Ok(keys) => keys,
             Err(error) => return Ok(Err(error)),
         };
-        let held = self.shard.keys();
-        if !(held.contains(keys.start()) && held.contains(keys.end())) {
+        let (held, strays) = (self.shard.keys(), self.kv.moving().strays());
+        let kept = |key| held.contains(key) || strays.contains(key);
+        if !(kept(keys.start()) && kept(keys.end())) {
             return Ok(Err(DecodeError::Invalid));
         }
         Ok(Ok(Mark::Key(keys.into_inner().1)))
@@ -958,8 +1064,13 @@ impl<M: Keys> ShardStateOn<M> {
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
     fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
         let held = self.shard.keys();
-        self.graph
-            .take_chunk(pages, |vgp| holds_partition(held, vgp))
+        self.graph.take_chunk(pages, |vgp| {
+            if holds_partition(held, vgp) {
+                return Some(Keeping::Held);
+            }
+            let arriving = Spans::from(self.kv.moving().arrival()?.span());
+            holds_partition(&arriving, vgp).then_some(Keeping::Arriving)
+        })
     }
 }
 

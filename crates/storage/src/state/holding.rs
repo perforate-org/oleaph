@@ -9,8 +9,8 @@ use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
+use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
-use crate::command::digest::Digest;
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
@@ -136,6 +136,7 @@ impl<M> KvStateOn<M> {
             | Command::Install(_)
             | Command::Outcalled(_)
             | Command::Graph(_)
+            | Command::Hand(_)
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
@@ -261,6 +262,10 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let (reply, writes, asked, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        // What it leaves for its first key, besides its writes, stays there.
+        if let Some(abort) = self.locks.shuts(&call.home()) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {

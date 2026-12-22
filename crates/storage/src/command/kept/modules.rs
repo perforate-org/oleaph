@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::command::body::Digest;
 use crate::command::call;
-use crate::command::digest::Digest;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -115,7 +115,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Modules, body, expect, fetch_modules_with, had, keep};
-    use crate::command::digest::Digest;
+    use crate::command::body::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";

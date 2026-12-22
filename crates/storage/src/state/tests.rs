@@ -486,14 +486,16 @@ fn malformed_states_are_rejected() {
             }
         }
         // No transactions across shards: no fence, none forgotten, none
-        // prepared, none decided; no procedures, no apps, anyone writes,
-        // and a call burns at most a hundred million fuel.
-        out.extend_from_slice(&[0; 33]);
+        // prepared, none decided, no span held
+        // still; no procedures, no apps, anyone writes, and a call burns at most a hundred million fuel.
+        out.extend_from_slice(&[0; 34]);
         out.extend_from_slice(&100_000_000_u64.to_le_bytes());
         // No destinations an app may call, not searchable, no outcalls
         // awaited, no grants, no messages taken, nothing spent, and no app
         // curbed.
         out.extend_from_slice(&[0; 25]);
+        // No span on its way in, nothing left of one, and none that came.
+        out.extend_from_slice(&[0; 13]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");

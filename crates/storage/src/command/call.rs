@@ -21,8 +21,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
-use super::card::{Access, Card};
-use super::digest::Digest;
+use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};

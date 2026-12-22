@@ -9,8 +9,9 @@ use oleaph_consensus::{
     Wait, Witnessed,
 };
 use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_graph::Partitions;
 use oleaph_meta::Registry;
-use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, Epoch, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Unsettled,
     Version, WriteBatch,
@@ -28,6 +29,7 @@ use super::{
 use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{DIGESTED, MAX_DIGESTS};
 use super::{Hit, Search};
+use super::{Moved, Moving};
 
 /// A replica of the keys before `m`, or of every key, led by node 1 or
 /// not.
@@ -1113,6 +1115,43 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
         ),
         "proves nothing"
     );
+}
+
+#[test]
+fn what_a_carrier_asks_and_hears_reads_back() {
+    let replica = Fake::new(Route::Here);
+    let batch = WriteBatch::new().put("a", "1").put("b", "2");
+    let _put = ask(&replica, Call::Propose(Command::Kv(batch)));
+    let span = left().keys().iter().next().unwrap();
+    let back = |call: Call| {
+        let request = Request::Shard(ShardId::new(5), call.clone());
+        assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
+        let reply = ask(&replica, call);
+        assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply.clone()));
+        let Reply::Moved(moved) = reply else {
+            panic!("{reply:?}");
+        };
+        *moved
+    };
+    let Moved::Manifest(manifest) = back(Call::Moving(Moving::Manifest(span.clone()))) else {
+        panic!("a manifest");
+    };
+    let none = Manifest::of((&KvState::default(), &Partitions::default()), &span);
+    let cuttings: Vec<_> = manifest
+        .missing(&none.sure().unwrap())
+        .into_iter()
+        .filter_map(|missing| match missing {
+            Missing::Cut(cutting) => Some(cutting),
+            Missing::Whole(_) => None,
+        })
+        .collect();
+    assert!(!cuttings.is_empty(), "the keys");
+    for cutting in &cuttings {
+        let moved = back(Call::Moving(Moving::Piece(cutting.clone())));
+        assert!(matches!(moved, Moved::Piece(Some(_))), "{moved:?}");
+    }
+    let gone = Reply::Moved(Box::new(Moved::Piece(None)));
+    assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
 }
 
 proptest! {
