@@ -1,3 +1,4 @@
+use crate::command::install::digest::Digest;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
@@ -68,6 +69,11 @@ fn installs() -> impl Strategy<Value = Install> {
                         .unwrap();
                 Install::Sizes(sizes)
             }),
+        prop::collection::vec(any::<u8>(), 0..32).prop_map(Install::Part),
+        (names(), prop::collection::vec(any::<[u8; 20]>(), 0..4)).prop_map(|(app, parts)| {
+            let parts = parts.into_iter().map(Digest::new).collect();
+            Install::Assembly { app, parts }
+        }),
     ]
 }
 
@@ -105,8 +111,8 @@ fn names_are_labels() {
 #[test]
 fn damaged_installs_do_not_decode() {
     assert_eq!(
-        Install::decode(&mut Reader::new(&[10])),
-        Err(DecodeError::Tag(10)),
+        Install::decode(&mut Reader::new(&[99])),
+        Err(DecodeError::Tag(99)),
         "an unknown change"
     );
     assert_eq!(

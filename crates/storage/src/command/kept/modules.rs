@@ -16,7 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::command::call::{self, Digest};
+use crate::command::call;
+use crate::command::install::digest::Digest;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -43,8 +44,9 @@ pub fn fetch_modules_with(source: Arc<dyn Modules>) -> Result<(), Arc<dyn Module
 }
 
 /// Keeps `body` as the body of `digest`, and has it prepared when it is
-/// new here.
-pub(crate) fn keep(digest: Digest, body: Arc<[u8]>) {
+/// new here: a replica whose state came with the bodies of its apps gives
+/// them so.
+pub fn keep(digest: Digest, body: Arc<[u8]>) {
     let mut bodies = bodies();
     if bodies.contains_key(&digest) {
         return;
@@ -113,7 +115,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Modules, body, expect, fetch_modules_with, had, keep};
-    use crate::command::call::Digest;
+    use crate::command::install::digest::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";

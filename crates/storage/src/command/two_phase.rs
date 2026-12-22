@@ -71,8 +71,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{EdgeIntent, EdgeIntents};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
-use crate::command::call::Digest;
 use crate::command::install::AppName;
+use crate::command::install::digest::Digest;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;

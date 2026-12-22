@@ -53,18 +53,20 @@ mod version;
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::call::{
-    Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, Readiness, Target,
-    Unadmitted, Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare,
-    register,
+    Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
+    Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
+pub use command::install::digest::Digest;
 pub use command::install::{
     AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
     Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
+pub use command::kept::modules::{
+    Modules, body as module, fetch_modules_with, keep as keep_module,
+};
 pub use command::kept::usage::Spent;
 pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::inbound::Incoming;

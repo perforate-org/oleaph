@@ -8,7 +8,6 @@ pub use self::receipts::{KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
-pub(crate) use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
 pub use self::grounds::{Grounds, Ungrounded};
@@ -23,7 +22,6 @@ pub(crate) use self::states::{Depot, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
-mod catchup;
 mod certified;
 mod feeds;
 mod grounds;

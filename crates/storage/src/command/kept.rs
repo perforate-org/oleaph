@@ -30,8 +30,9 @@ use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::call::{Call, Digest, Kept};
+use crate::command::call::{Call, Kept};
 use crate::command::card::Access;
+use crate::command::install::digest::Digest;
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
@@ -333,8 +334,13 @@ impl Procedures {
                 let _was = self.grants.insert(app, grants);
             }
             // The meta shard judges by an app's limits, and admits its
-            // versions by the namespace's sizes; a shard takes no notice.
-            Install::Limits { .. } | Install::Sizes(_) => {}
+            // versions by the namespace's sizes; the ledger of a Byzantine
+            // fault tolerant shard puts a body together: a shard takes no
+            // notice.
+            Install::Limits { .. }
+            | Install::Sizes(_)
+            | Install::Part(_)
+            | Install::Assembly { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Destinations(_)

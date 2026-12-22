@@ -15,11 +15,13 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::digest::Digest;
 use crate::error::{Error, Result};
 
 mod caller;
 mod curb;
 mod destinations;
+pub(crate) mod digest;
 mod grants;
 mod limits;
 mod searchable;
@@ -320,6 +322,20 @@ pub enum Install {
     /// The meta shard records it, and admits by it each app's version it
     /// is asked to install: a shard takes no notice.
     Sizes(Sizes),
+    /// A part of the body of an app to come, which a Byzantine fault
+    /// tolerant shard holds until an [`Install::Assembly`] names it. Any
+    /// other shard takes a body whole, and no notice of this.
+    Part(Vec<u8>),
+    /// The app is, from now on, the Wasm component that the parts of these
+    /// digests make in this order: what a Byzantine fault tolerant shard
+    /// that holds them reads as [`Install::App`]. Any other shard takes no
+    /// notice.
+    Assembly {
+        /// Its name.
+        app: AppName,
+        /// The digest of each part of the body, in order.
+        parts: Vec<Digest>,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -342,6 +358,10 @@ const CURB: u8 = 7;
 const LIMITS: u8 = 8;
 /// The tag of [`Install::Sizes`].
 const SIZES: u8 = 9;
+/// The tag of [`Install::Part`].
+const PART: u8 = 10;
+/// The tag of [`Install::Assembly`].
+const ASSEMBLY: u8 = 11;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -350,8 +370,9 @@ impl Install {
     /// `5 | searchable` for whether replicas index values, or
     /// `6 | name | grants` for what an app may reach outside its space,
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
-    /// burned u64` for what it may spend, or `9 | sizes` for how large
-    /// a body may be,
+    /// burned u64` for what it may spend, `9 | sizes` for how large
+    /// a body may be, `10 | part` for a part of a body, or
+    /// `11 | name | count u32 | digest [20]*` for a body put together,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -403,6 +424,19 @@ impl Install {
                 out.push(SIZES);
                 sizes.encode(out);
             }
+            Self::Part(part) => {
+                out.push(PART);
+                put_bytes(out, part).map_err(Error::too_large)?;
+            }
+            Self::Assembly { app, parts } => {
+                out.push(ASSEMBLY);
+                app.encode(out)?;
+                let count = u32::try_from(parts.len()).map_err(|_| Error::BatchTooLarge)?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for part in parts {
+                    out.extend_from_slice(part.bytes());
+                }
+            }
         }
         Ok(())
     }
@@ -436,6 +470,18 @@ impl Install {
                 limits: Limits::decode(reader)?,
             }),
             SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
+            PART => Ok(Self::Part(reader.bytes()?.to_vec())),
+            ASSEMBLY => {
+                let app = AppName::decode(reader)?;
+                let count = reader.read::<u32>()?;
+                // Nothing is set aside for the count: one past the bytes
+                // left ends at the first digest that is not there.
+                let mut parts = Vec::new();
+                for _ in 0..count {
+                    parts.push(Digest::new(reader.read()?));
+                }
+                Ok(Self::Assembly { app, parts })
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }

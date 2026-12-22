@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
-use crate::command::call::Digest;
+use crate::command::install::digest::Digest;
 use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::Abort;

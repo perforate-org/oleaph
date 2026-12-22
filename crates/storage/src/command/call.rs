@@ -22,6 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
+use super::install::digest::Digest;
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::library::Library;
 use super::outcall::inbound::Incoming;
@@ -36,43 +37,6 @@ use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Span};
-
-/// A script's digest: SHA-1 of its body, as Redis names scripts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Digest([u8; 20]);
-
-impl Digest {
-    /// The digest of these bytes.
-    #[must_use]
-    pub const fn new(bytes: [u8; 20]) -> Self {
-        Self(bytes)
-    }
-
-    /// The digest of `body`.
-    #[must_use]
-    pub fn of(body: &[u8]) -> Self {
-        Self(sha1_smol::Sha1::from(body).digest().bytes())
-    }
-
-    /// Its bytes.
-    #[must_use]
-    pub const fn bytes(&self) -> &[u8; 20] {
-        &self.0
-    }
-
-    /// Its bytes in lower case hexadecimal, as Redis writes it.
-    #[must_use]
-    pub fn hex(&self) -> String {
-        self.0
-            .iter()
-            .fold(String::with_capacity(40), |mut out, byte| {
-                for nibble in [byte >> 4, byte & 0x0F] {
-                    out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-                }
-                out
-            })
-    }
-}
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -746,7 +710,7 @@ impl Call {
     /// Reads what [`Call::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let target = match reader.read::<u8>()? {
-            BY_DIGEST => Target::Digest(Digest(reader.read()?)),
+            BY_DIGEST => Target::Digest(Digest::new(reader.read()?)),
             BY_APP => Target::App(AppName::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };

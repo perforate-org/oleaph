@@ -16,6 +16,8 @@ use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
 
 use super::terms::Terms;
 
+pub(crate) mod bodies;
+
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a
 /// lock of the transaction can still ask how it was decided. An honest

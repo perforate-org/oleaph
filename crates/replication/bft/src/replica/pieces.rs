@@ -43,6 +43,14 @@ impl Piece {
         Self::Fresh(ChunkHash::of(&bytes), bytes)
     }
 
+    /// Its bytes, if it was cut afresh.
+    pub(crate) fn into_fresh(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Fresh(_, bytes) => Some(bytes),
+            Self::Kept(_) => None,
+        }
+    }
+
     /// The hash of the chunk.
     pub(crate) const fn hash(&self) -> ChunkHash {
         match self {

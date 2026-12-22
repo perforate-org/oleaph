@@ -24,6 +24,7 @@ use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
+use super::rules::bodies::Bodies;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -169,6 +170,9 @@ pub struct Ledger {
     receipts: Receipts,
     /// The imports open into the shard, and what they staged.
     imports: Imports,
+    /// The bodies of the apps the shard has installed, and the parts of
+    /// those to come.
+    bodies: Bodies,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -233,6 +237,7 @@ impl Ledger {
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
+            bodies: Bodies::default(),
             height: Height::ZERO,
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
@@ -255,6 +260,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Self {
         Self {
             origin: Origin::Parted,
+            bodies: parted.bodies,
             ..Self::new(parted.state).on(parted.terms)
         }
     }
@@ -348,7 +354,7 @@ impl Ledger {
     ///
     /// When the kept state does not decode.
     pub(crate) fn resume(self, height: Height, encoded: &[u8]) -> io::Result<Self> {
-        let ((state, receipts, imports, terms, _annals), kept) =
+        let ((state, receipts, imports, bodies, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
@@ -356,6 +362,7 @@ impl Ledger {
             state,
             receipts,
             imports,
+            bodies,
             terms,
             height,
             origin: self.origin.taken(),
@@ -390,6 +397,7 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
+        self.bodies.advance(self.receipts.now());
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
         let aborts = self
@@ -443,7 +451,13 @@ impl Ledger {
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
     fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
-        let own = (&mut self.receipts, &self.imports, &self.terms, annals);
+        let own = (
+            &mut self.receipts,
+            &self.imports,
+            &mut self.bodies,
+            &self.terms,
+            annals,
+        );
         let mut pieces = leading(own, start, self.kept)?;
         let state = &self.state;
         // The chunks from the first begin with the head, which goes apart:
@@ -503,7 +517,7 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let ((shard, receipts, imports, terms, _annals), kept) =
+        let ((shard, receipts, imports, bodies, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
@@ -511,6 +525,7 @@ impl Ledger {
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
+        self.bodies = bodies;
         self.terms = terms;
         self.height = height;
         self.origin = self.origin.taken();
@@ -531,6 +546,12 @@ impl Ledger {
     #[must_use]
     pub fn outline(&self) -> Outline {
         self.tree.outline(self.summary())
+    }
+
+    /// The bodies of its apps.
+    #[cfg(test)]
+    pub(super) const fn bodies(&self) -> &Bodies {
+        &self.bodies
     }
 
     /// The state it holds, its keys and its graph.
@@ -573,6 +594,7 @@ impl Ledger {
             &self.state,
             &self.receipts,
             &self.imports,
+            &self.bodies,
             &self.terms,
             &annals,
         );
@@ -723,6 +745,7 @@ impl Ledger {
             touched,
             terms,
             imports,
+            bodies,
             recut,
             ..
         } = self;
@@ -735,8 +758,9 @@ impl Ledger {
             if !imports.is_empty() {
                 return Err(Unlisted::Importing);
             }
-            part(state, (touched, recut), split)
-                .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
+            part(state, (touched, recut), split).map(|made| {
+                parted.extend(made.map(|right| Parted::new(right, born).with(bodies.split_off())));
+            })
         })?;
         Ok((version, parted))
     }
@@ -900,9 +924,21 @@ impl Ledger {
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Settled::Ungrounded(ungrounded);
         }
-        let Some(applied) = self.write(command) else {
+        let installs = matches!(command, Command::Install(_));
+        let shelved = match self.bodies.read(command, self.receipts.now()) {
+            Ok(command) => command,
+            Err(disallowed) => {
+                self.keep(id, expiry, Receipt::Unapplied);
+                return Settled::Disallowed(disallowed);
+            }
+        };
+        let Some(applied) = self.write(shelved) else {
             return Settled::Exhausted;
         };
+        if installs {
+            let apps: Vec<_> = self.kv().apps().map(|(_, version)| version).collect();
+            self.bodies.clear_but(&apps);
+        }
         self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)
     }
@@ -1045,8 +1081,8 @@ impl Ledger {
 /// The start of a shard a split made.
 ///
 /// The ledger of the shard it split from hands it on: the keys from the
-/// split on, and the terms the shard it split from held once it followed
-/// the listing that recorded the split.
+/// split on, the bodies of its apps, and the terms the shard it split
+/// from held once it followed the listing that recorded the split.
 ///
 /// Every member of the committee makes the same split at the same block,
 /// so every member hands on the same: the new shard's replicas start
@@ -1054,14 +1090,25 @@ impl Ledger {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parted {
     state: ShardState,
+    bodies: Bodies,
     terms: Terms,
 }
 
 impl Parted {
-    /// The new shard holding `state`, on `terms`, as a split hands it on.
+    /// The new shard holding `state`, on `terms`, as a split hands it on,
+    /// with no app installed.
     #[must_use]
     pub const fn new(state: ShardState, terms: Terms) -> Self {
-        Self { state, terms }
+        Self {
+            state,
+            bodies: Bodies::new(),
+            terms,
+        }
+    }
+
+    /// The same, with the bodies of its apps on `bodies`.
+    pub(super) fn with(self, bodies: Bodies) -> Self {
+        Self { bodies, ..self }
     }
 
     /// The new shard's id.
@@ -1077,16 +1124,18 @@ impl Parted {
         self.terms.believes(self.shard())
     }
 
-    /// Writes it framed: its terms as the first chunk, then the state in
-    /// its chunks, as [`ShardState::chunks_after`] cuts it.
+    /// Writes it framed: its terms and what bodies its apps have as the first
+    /// chunk, then their chunks, then the state in its chunks, as [`ShardState::chunks_after`] cuts it.
     ///
     /// # Errors
     ///
     /// When `out` fails or a key or value is too long for its prefix.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut terms = Vec::new();
-        self.terms.encode(&mut terms)?;
-        let mut chunks = vec![terms];
+        let mut own = Vec::new();
+        self.terms.encode(&mut own)?;
+        let bodies = self.bodies.split_off().cut(&mut own)?;
+        let mut chunks = vec![own];
+        chunks.extend(bodies.into_iter().filter_map(Piece::into_fresh));
         for chunk in cut(&self.state) {
             chunks.push(chunk?);
         }
@@ -1102,9 +1151,10 @@ impl Parted {
         let mut chunks = Framed::read(bytes)?.chunks();
         let mut reader = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
         let terms = Terms::decode(&mut reader)?;
+        let bodies = Bodies::decode(&mut reader, &mut chunks)?;
         reader.finish()?;
         let state = ShardState::assemble(chunks)?;
-        Ok(Self::new(state, terms))
+        Ok(Self::new(state, terms).with(bodies))
     }
 }
 

@@ -18,11 +18,14 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
+use self::catchup::Catchup;
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::dag::Certificate;
-use crate::replica::{Catchup, Outline, Summary};
+use crate::replica::{Outline, Summary};
+
+mod catchup;
 
 /// The committee's word for a ledger, with what that ledger says of the
 /// shard: together they show which state the shard kept last before it.
