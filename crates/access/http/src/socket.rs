@@ -22,6 +22,10 @@
 //! the node which channels of its app the connection listens on, and
 //! publishes messages on them ([`channels`]), which the node sends to
 //! each connection that listens.
+//!
+//! Only the node tells a handler of events: a client's request that
+//! claims to is refused ([`claims_events`]), so a handler may trust
+//! [`ID`].
 
 mod channels;
 mod events;
@@ -71,6 +75,24 @@ const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// Connections opened in this process, which each connection's name
 /// counts.
 static OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a client's request with `headers` claims to tell of a
+/// WebSocket's events, which only the node does: it names a connection,
+/// or says its body is of events.
+pub(crate) fn claims_events(headers: &HeaderMap) -> bool {
+    headers.contains_key(ID)
+        || headers
+            .get_all(CONTENT_TYPE)
+            .iter()
+            .any(|kind| of_events(kind.as_bytes()))
+}
+
+/// Whether `kind`, a `Content-Type`, is of a body of events.
+fn of_events(kind: &[u8]) -> bool {
+    kind.split(|&byte| byte == b';')
+        .next()
+        .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(EVENTS.as_bytes()))
+}
 
 /// A request to open a WebSocket to an app's handler.
 #[derive(Debug)]
@@ -217,14 +239,10 @@ impl Asking {
         else {
             return refused(called);
         };
-        let of_events = headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case(CONTENT_TYPE.as_str())
-                && value
-                    .split(|&byte| byte == b';')
-                    .next()
-                    .is_some_and(|kind| kind.trim_ascii() == EVENTS.as_bytes())
+        let answers_events = headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case(CONTENT_TYPE.as_str()) && of_events(value)
         });
-        if !of_events {
+        if !answers_events {
             return refused(called);
         }
         let answered = events::decode(&body).map_err(|_| Answer::malformed_events())?;

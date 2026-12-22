@@ -61,6 +61,9 @@
 //! with one (`403` otherwise), and closes it with a `CLOSE`. A handler
 //! that fails to answer an event closes the connection with `1011`; a
 //! client that leaves sends it `DISCONNECT`, or the `CLOSE` it sent.
+//! Only the node tells a handler of events: a client's request to one
+//! with a [`CONNECTION_ID`], or whose body claims to be of events, is
+//! refused with `403`, so a handler may trust both.
 //!
 //! A handler that accepts with `Sec-WebSocket-Extensions: grip` speaks
 //! GRIP, as Pushpin's backends do: a text it sends that begins `c:` tells
@@ -360,6 +363,9 @@ async fn answer<A: Apps>(
         None => None,
     };
     if let (Some(visit), Some(namespace)) = (visit, handled) {
+        if socket::claims_events(&parts.headers) {
+            return Ok(Answer::claimed_events().into_response());
+        }
         if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
             return Ok(Answer::moved(&moved).into_response());
         }

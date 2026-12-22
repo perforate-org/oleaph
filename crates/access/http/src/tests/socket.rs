@@ -259,6 +259,33 @@ async fn a_request_that_does_not_ask_for_all_of_an_upgrade_is_asked_as_it_is() {
 }
 
 #[tokio::test]
+async fn a_client_may_not_claim_to_tell_of_events() {
+    let apps = Arc::new(Echo::default());
+    let addr = served(&apps).await;
+    let post = |headers: &str| {
+        format!(
+            "POST /games/chat/room HTTP/1.1\r\nhost: x\r\ncontent-length: 12\r\n{headers}\r\n\
+             TEXT 2\r\nhi\r\n"
+        )
+    };
+    for claiming in [
+        "connection-id: 1\r\n",
+        "Connection-Id: 1\r\ncontent-type: application/websocket-events\r\n",
+        "content-type: application/websocket-events\r\n",
+        "content-type: text/plain\r\ncontent-type: Application/WebSocket-Events ; a=b\r\n",
+    ] {
+        let (head, _stream) = asked_at(addr, &post(claiming)).await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{claiming}: {head}");
+    }
+    assert!(
+        apps.calls.lock().unwrap().is_empty(),
+        "the handler is asked of none"
+    );
+    let (head, _stream) = asked_at(addr, &post("content-type: text/plain\r\n")).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+#[tokio::test]
 async fn a_websocket_the_handler_refuses_is_answered_as_it_responds() {
     let apps = Arc::new(Echo::default());
     let (head, _stream) = opened(&apps, "x-refuse: yes\r\n").await;
