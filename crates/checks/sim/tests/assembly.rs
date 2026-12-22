@@ -190,6 +190,8 @@ mod dag {
             }
             run_all(&mut assembly, given.len());
             assert_eq!(assembly.commands(), given, "seed {seed}");
+            // No member has two faces here: each was told its own once.
+            assert_eq!(assembly.commands_told_once(), given, "seed {seed}");
         })
         .unwrap();
     }
