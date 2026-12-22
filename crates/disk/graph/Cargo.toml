@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 lara-graph.workspace = true
 oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
 oleaph-pages.workspace = true
 thiserror.workspace = true
 vstd = { workspace = true, optional = true }
@@ -22,6 +23,8 @@ proptest.workspace = true
 tempfile.workspace = true
 
 [features]
+# What other crates' tests use to change a proof of a read.
+testing = []
 # Verification builds only (verus/check.sh): lara-graph compiles under
 # Verus with its specifications, which need its vstd.
 verify = ["lara-graph/verus", "dep:vstd"]

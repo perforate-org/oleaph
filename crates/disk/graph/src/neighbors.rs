@@ -93,7 +93,7 @@ impl Neighbors {
     /// the pages of the vertex's partition it reads; `None` when the
     /// partition is not held, which no page shows.
     #[must_use]
-    pub fn trace(&self, partitions: &Partitions) -> Option<Traced> {
+    pub(crate) fn trace(&self, partitions: &Partitions) -> Option<Traced> {
         shown::trace(self, partitions)
     }
 
@@ -104,7 +104,7 @@ impl Neighbors {
     /// # Errors
     ///
     /// [`Unshown`] when the read reaches for a page it was not shown.
-    pub fn read_shown(
+    pub(crate) fn read_shown(
         &self,
         count: u32,
         pages: impl IntoIterator<Item = (u32, [u8; PAGE])>,

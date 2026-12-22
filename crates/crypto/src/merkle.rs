@@ -33,12 +33,14 @@
 //! ```
 
 mod bits;
+mod dense;
 mod tree;
 mod witness;
 
 use std::fmt;
 use std::sync::LazyLock;
 
+pub use dense::{Branches, Dense};
 pub use tree::{Batch, Sealed, Tree};
 pub use witness::{Invalid, Witness};
 

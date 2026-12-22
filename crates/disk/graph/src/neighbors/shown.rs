@@ -28,7 +28,7 @@ use crate::partitions::{Partitions, neighbors_in};
 /// A read as a replica ran it: what it found, how many pages its
 /// partition holds, and the pages it read to find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Traced {
+pub(crate) struct Traced {
     found: Neighboring,
     count: u32,
     pages: BTreeMap<u32, [u8; PAGE]>,
@@ -36,18 +36,19 @@ pub struct Traced {
 
 impl Traced {
     /// What the read found.
-    pub const fn found(&self) -> &Neighboring {
+    #[cfg(test)]
+    pub(crate) const fn found(&self) -> &Neighboring {
         &self.found
     }
 
     /// How many pages the partition holds.
-    #[must_use]
-    pub const fn count(&self) -> u32 {
+    #[cfg(test)]
+    pub(crate) const fn count(&self) -> u32 {
         self.count
     }
 
     /// The pages it read, by number, ascending.
-    pub fn pages(&self) -> impl Iterator<Item = (u32, &[u8; PAGE])> + '_ {
+    pub(crate) fn pages(&self) -> impl Iterator<Item = (u32, &[u8; PAGE])> + '_ {
         self.pages.iter().map(|(&page, bytes)| (page, bytes))
     }
 }
@@ -56,7 +57,7 @@ impl Traced {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the read reached for page {0}, which it was not shown")]
 #[non_exhaustive]
-pub struct Unshown(pub u32);
+pub(crate) struct Unshown(u32);
 
 /// Reads `neighbors` in `partitions` as [`Neighbors::read`] does, noting
 /// the pages of the vertex's partition it reads; `None` when the
@@ -270,7 +271,7 @@ mod tests {
     use crate::change::{Change, Ends};
     use crate::id::{GlobalVertexId, Vgp};
     use crate::partitions::Applied;
-    use crate::partitions::leaves::{Leaf, Seen};
+    use crate::partitions::seen::Seen;
 
     #[test]
     fn the_tracer_is_a_copy_that_notes_the_pages_it_lends() {
@@ -358,22 +359,11 @@ mod tests {
 
     /// The count and the pages of partition `vgp`.
     fn pages_of(partitions: &Partitions, vgp: Vgp) -> (u32, BTreeMap<u32, [u8; PAGE]>) {
-        let (mut count, mut pages) = (0, BTreeMap::new());
-        Seen::all(partitions, |leaf| match leaf {
-            Leaf::Pages {
-                vgp: of,
-                count: Some(held),
-            } if of == vgp => count = held,
-            Leaf::Page {
-                vgp: of,
-                page,
-                bytes: Some(bytes),
-            } if of == vgp => {
-                let _old = pages.insert(page, *bytes);
-            }
-            Leaf::Pages { .. } | Leaf::Page { .. } => {}
+        let mut pages = BTreeMap::new();
+        let count = Seen::default().changes(partitions, vgp, |page, bytes| {
+            let _old = pages.insert(page, *bytes);
         });
-        (count, pages)
+        (count.unwrap_or(0), pages)
     }
 
     #[test]

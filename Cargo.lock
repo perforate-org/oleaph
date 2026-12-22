@@ -2377,6 +2377,7 @@ version = "0.0.1"
 dependencies = [
  "lara-graph",
  "oleaph-codec",
+ "oleaph-crypto",
  "oleaph-pages",
  "proptest",
  "tempfile",

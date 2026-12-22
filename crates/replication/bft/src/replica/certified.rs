@@ -26,7 +26,15 @@
 //!   sender, its opening and the places of the parcels it staged, whose
 //!   digests the opening lists.
 //!
-//! The tree's shape follows from what it holds alone, so every honest
+//! and of the root of the graph's trees ([`GraphRoots`]): a
+//! [`Dense`](oleaph_crypto::merkle::Dense) tree over each partition's
+//! pages, each leaf a page's number and bytes, whose root names the count
+//! of pages too, and a [`Tree`] of those roots, under each partition's
+//! number, `u16` big-endian. A partition's root follows from its pages
+//! alone, wherever it is held, and a read of the graph is proved by the
+//! pages it reads and the hashes beside them ([`Paged`]).
+//!
+//! The trees' shape follows from what they hold alone, so every honest
 //! replica that applied the same blocks names the same root. A [`Proof`]
 //! is a summary and a witness of the part of the tree a read needs, with
 //! the contents of the leaves in it, and checks against an attested root
@@ -39,9 +47,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
-use oleaph_graph::{
-    Leaf as GraphLeaf, Neighboring, Neighbors, Partitions, Refusal, Seen, Traced, Vgp,
-};
+use oleaph_graph::{Neighboring, Neighbors, Paged, Partitions, Roots as GraphRoots, Unpaged, Vgp};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -67,8 +73,6 @@ const RECEIPT: u8 = b'r';
 const TXN: u8 = b't';
 /// What the label of an open import starts with.
 const IMPORT: u8 = b'i';
-/// What the label of a leaf of the graph starts with.
-const GRAPH: u8 = b'g';
 /// The context of an attested root.
 const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
@@ -113,35 +117,6 @@ fn page_label(page: Page) -> Vec<u8> {
 /// The label of the transaction across shards `id` in the tree.
 fn txn_label(id: TxnId) -> Vec<u8> {
     [&[TXN][..], &id.get().to_be_bytes()].concat()
-}
-
-/// Sets the leaf of the graph `leaf` names.
-fn set_graph(batch: &mut Batch<'_>, leaf: &GraphLeaf<'_>) {
-    set(batch, &graph_label(leaf), leaf.content());
-}
-
-/// The label of the leaf of the graph `leaf` names, whatever it holds.
-fn graph_label(leaf: &GraphLeaf<'_>) -> Vec<u8> {
-    [&[GRAPH][..], &leaf.name()].concat()
-}
-
-/// The label of partition `vgp`'s count of pages.
-fn count_label(vgp: Vgp) -> Vec<u8> {
-    graph_label(&GraphLeaf::Pages { vgp, count: None })
-}
-
-/// The label of page `page` of partition `vgp`.
-fn graph_page_label(vgp: Vgp, page: u32) -> Vec<u8> {
-    graph_label(&GraphLeaf::Page {
-        vgp,
-        page,
-        bytes: None,
-    })
-}
-
-/// The range of `label` alone.
-const fn only(label: &[u8]) -> (Bound<&[u8]>, Bound<&[u8]>) {
-    (Bound::Included(label), Bound::Included(label))
 }
 
 /// The label of import `id` in the tree.
@@ -322,15 +297,41 @@ impl Summary {
             .map(Keys::Unreadable)
     }
 
-    /// The attested root of a state with this summary and a tree with
-    /// root `tree`.
-    fn attested(&self, tree: Digest) -> Digest {
+    /// The attested root of a state with this summary, `roots` naming
+    /// its trees.
+    fn attested(&self, roots: Roots) -> Digest {
         let mut summary = Vec::new();
         // A shard that did not encode could not have been decoded.
         let _encoded = self.encode(&mut summary);
         let mut hasher = blake3::Hasher::new_derive_key(ATTESTED);
-        let _hasher = hasher.update(&summary).update(tree.as_bytes());
+        let _hasher = hasher
+            .update(&summary)
+            .update(roots.tree.as_bytes())
+            .update(roots.graph.as_bytes());
         Digest::new(*hasher.finalize().as_bytes())
+    }
+}
+
+/// The roots of a state's two trees: the tree of its keys, receipts and
+/// the rest, and the tree of its graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Roots {
+    tree: Digest,
+    graph: Digest,
+}
+
+impl Roots {
+    /// Writes the root of the tree, then of the graph's.
+    fn encode(self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(self.tree.as_bytes())?;
+        out.write_all(self.graph.as_bytes())
+    }
+
+    /// Reads what [`Roots::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tree = Digest::new(reader.read()?);
+        let graph = Digest::new(reader.read()?);
+        Ok(Self { tree, graph })
     }
 }
 
@@ -343,7 +344,7 @@ impl Summary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outline {
     summary: Summary,
-    tree: Digest,
+    roots: Roots,
 }
 
 impl Outline {
@@ -353,21 +354,21 @@ impl Outline {
     ///
     /// When the summary and the tree's root do not hash to `root`.
     pub fn state(&self, root: Digest) -> Result<&Summary, Unproved> {
-        if self.summary.attested(self.tree) == root {
+        if self.summary.attested(self.roots) == root {
             Ok(&self.summary)
         } else {
             Err(Unproved::Witness(Invalid::Root))
         }
     }
 
-    /// Writes the summary, then the root of the tree.
+    /// Writes the summary, then the roots of the trees.
     ///
     /// # Errors
     ///
     /// As [`Summary::encode`].
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         self.summary.encode(out)?;
-        out.write_all(self.tree.as_bytes())
+        self.roots.encode(out)
     }
 
     /// Reads an outline [`Outline::encode`] wrote.
@@ -377,8 +378,8 @@ impl Outline {
     /// As [`Summary::decode`], or when the bytes end early.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let summary = Summary::decode(reader)?;
-        let tree = Digest::new(reader.read()?);
-        Ok(Self { summary, tree })
+        let roots = Roots::decode(reader)?;
+        Ok(Self { summary, roots })
     }
 }
 
@@ -445,17 +446,16 @@ const RECENT: usize = 32;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateTree {
     tree: Tree,
-    /// The graph as the tree last saw it.
-    seen: Seen,
-    /// The trees of the last heights, oldest first, each with what its
-    /// attested root says besides.
-    recent: VecDeque<(Height, Sealed, Summary)>,
+    graph: GraphRoots,
+    /// The trees of the last heights, oldest first, each with the root
+    /// of the graph's then and what its attested root says besides.
+    recent: VecDeque<(Height, Sealed, Digest, Summary)>,
 }
 
 impl PartialEq for StateTree {
     /// Trees with the same root hold the same.
     fn eq(&self, other: &Self) -> bool {
-        self.tree.root() == other.tree.root()
+        self.roots() == other.roots()
     }
 }
 
@@ -467,7 +467,6 @@ impl StateTree {
         let kv = state.kv();
         let mut tree = Tree::new();
         let mut batch = tree.batch();
-        Seen::all(state.graph(), |leaf| set_graph(&mut batch, &leaf));
         for (key, versions) in kv.all_versions().map(Sure::sure) {
             let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
@@ -490,7 +489,7 @@ impl StateTree {
         drop(batch);
         Self {
             tree,
-            seen: Seen::of(state.graph()),
+            graph: GraphRoots::of(state.graph()),
             recent: VecDeque::new(),
         }
     }
@@ -498,11 +497,13 @@ impl StateTree {
     /// Keeps the tree as it is now, the tree of `height`, whose attested
     /// root says `summary` besides: for the last [`RECENT`] heights.
     pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
-        self.recent.push_back((height, self.tree.seal(), summary));
+        let graph = self.graph.root();
+        self.recent
+            .push_back((height, self.tree.seal(), graph, summary));
         if self.recent.len() > RECENT {
             let _oldest = self.recent.pop_front();
         }
-        if let Some((_, oldest, _)) = self.recent.front() {
+        if let Some((_, oldest, ..)) = self.recent.front() {
             self.tree.release(oldest);
         }
     }
@@ -519,7 +520,7 @@ impl StateTree {
         span: &Span,
         at: Option<Version>,
     ) -> Option<Proof> {
-        let (_, sealed, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
         let then = summary.version();
         let at = at.unwrap_or(then);
         if at > then {
@@ -543,10 +544,14 @@ impl StateTree {
         let clock = self.show_back(sealed, moments, |label| marked(kv, label))?;
         Some(Proof {
             summary: summary.clone(),
-            tree: sealed.root(),
-            shown,
-            clock: Some((from, clock)),
-            pages: Vec::new(),
+            roots: Roots {
+                tree: sealed.root(),
+                graph: *graph,
+            },
+            shows: Shows::Leaves {
+                shown,
+                clock: Some((from, clock)),
+            },
         })
     }
 
@@ -587,12 +592,8 @@ impl StateTree {
             partitions,
         } = touched;
         let kv = state.kv();
+        self.graph.update(state.graph(), partitions);
         let mut batch = self.tree.batch();
-        for vgp in partitions {
-            self.seen
-                .changes(state.graph(), vgp, |leaf| set_graph(&mut batch, &leaf));
-            self.seen.catch_up(state.graph(), vgp);
-        }
         for key in keys {
             let content = kv
                 .versions(&key)
@@ -621,14 +622,22 @@ impl StateTree {
 
     /// The attested root of the state with `summary`.
     pub(crate) fn attested(&self, summary: &Summary) -> Digest {
-        summary.attested(self.tree.root())
+        summary.attested(self.roots())
+    }
+
+    /// The roots of its trees as they are now.
+    fn roots(&self) -> Roots {
+        Roots {
+            tree: self.tree.root(),
+            graph: self.graph.root(),
+        }
     }
 
     /// `summary` with what makes the attested root of it.
     pub(crate) fn outline(&self, summary: Summary) -> Outline {
         Outline {
             summary,
-            tree: self.tree.root(),
+            roots: self.roots(),
         }
     }
 
@@ -661,15 +670,16 @@ impl StateTree {
     ) -> Proof {
         Proof {
             summary,
-            tree: self.tree.root(),
-            shown: self.show(range, contents),
-            clock: None,
-            pages: Vec::new(),
+            roots: self.roots(),
+            shows: Shows::Leaves {
+                shown: self.show(range, contents),
+                clock: None,
+            },
         }
     }
 
-    /// A proof of what a read of `neighbors` finds in `graph`: the count
-    /// of pages of the vertex's partition, or its absence, and each page
+    /// A proof of what a read of `neighbors` finds in `graph`: the root
+    /// of the vertex's partition's tree, or its absence, and each page
     /// the read reads.
     pub(crate) fn prove_neighbors(
         &self,
@@ -677,19 +687,11 @@ impl StateTree {
         graph: &Partitions,
         neighbors: &Neighbors,
     ) -> Proof {
-        let traced = neighbors.trace(graph);
-        let counted = count_label(neighbors.vgp());
-        let count = |_: &[u8]| Some(traced.as_ref()?.count().to_le_bytes().to_vec());
-        let mut proof = self.prove(summary, only(&counted), count);
-        proof.pages = traced
-            .iter()
-            .flat_map(Traced::pages)
-            .map(|(page, bytes)| {
-                let label = graph_page_label(neighbors.vgp(), page);
-                (page, self.show(only(&label), |_| Some(bytes.to_vec())))
-            })
-            .collect();
-        proof
+        Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Graph(self.graph.prove(graph, neighbors)),
+        }
     }
 
     /// A proof of what `kv` holds in `span`, or of `key` alone, at
@@ -703,21 +705,23 @@ impl StateTree {
     ) -> Proof {
         let (start, end) = span_labels(span);
         let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?).sure()?));
-        let mut proof = self.prove(
-            summary,
-            (
-                start.as_ref().map(Vec::as_slice),
-                end.as_ref().map(Vec::as_slice),
-            ),
-            content,
+        let range = (
+            start.as_ref().map(Vec::as_slice),
+            end.as_ref().map(Vec::as_slice),
         );
         let (from, first, last) = clock_span(kv, at);
-        let range = (
+        let moments = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        proof.clock = Some((from, self.show(range, |label| marked(kv, label))));
-        proof
+        Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Leaves {
+                shown: self.show(range, content),
+                clock: Some((from, self.show(moments, |label| marked(kv, label)))),
+            },
+        }
     }
 
     /// A proof of where the transaction across shards `id` stands.
@@ -774,15 +778,38 @@ pub enum Unproved {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
     summary: Summary,
-    /// The root of the tree the witnesses are of.
-    tree: Digest,
-    /// What it shows.
-    shown: Shown,
-    /// For a proof of keys, the moment of the version read: the leaves
-    /// of moments from this version on to the one read.
-    clock: Option<(Version, Shown)>,
-    /// For a proof of a read of the graph, each page it reads, by number.
-    pages: Vec<(u32, Shown)>,
+    /// The roots of the trees the witnesses are of.
+    roots: Roots,
+    shows: Shows,
+}
+
+/// The moment of the version a proof of keys reads: the version the
+/// leaves of moments start from, and those leaves.
+type Clock = (Version, Shown);
+
+/// What a proof shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shows {
+    /// Leaves of the tree of keys, receipts and the rest.
+    Leaves {
+        shown: Shown,
+        /// For a proof of keys, the moment of the version read: the
+        /// leaves of moments from this version on to the one read.
+        clock: Option<Clock>,
+    },
+    /// Pages of the graph a read reads.
+    Graph(Paged),
+}
+
+impl Shows {
+    /// What it shows of the tree of keys and the rest: none for a read
+    /// of the graph.
+    const fn leaves(&self) -> Result<(&Shown, Option<&Clock>), Unproved> {
+        match self {
+            Self::Leaves { shown, clock } => Ok((shown, clock.as_ref())),
+            Self::Graph(_) => Err(Unproved::Content),
+        }
+    }
 }
 
 /// A witness of a range of labels, and the contents of the leaves it
@@ -873,7 +900,7 @@ impl Proof {
     ///
     /// When the summary and the tree's root do not hash to `root`.
     pub fn state(&self, root: Digest) -> Result<&Summary, Unproved> {
-        if self.summary.attested(self.tree) == root {
+        if self.summary.attested(self.roots) == root {
             Ok(&self.summary)
         } else {
             Err(Unproved::Witness(Invalid::Root))
@@ -888,7 +915,7 @@ impl Proof {
         range: (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<Vec<Leaf<'_>>, Unproved> {
         let _summary = self.state(root)?;
-        self.shown.leaves(self.tree, range)
+        self.shows.leaves()?.0.leaves(self.roots.tree, range)
     }
 
     /// The moment a read at `at` judges deadlines at, after checking it
@@ -899,13 +926,13 @@ impl Proof {
     /// newest version holds until the next command.
     fn moment(&self, root: Digest, at: Version) -> Result<Deadline, Unproved> {
         let summary = self.state(root)?;
-        let (from, shown) = self.clock.as_ref().ok_or(Unproved::Content)?;
+        let (from, shown) = self.shows.leaves()?.1.ok_or(Unproved::Content)?;
         let (first, last) = (moment_label(*from), moment_label(at));
         let range = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        let leaves = shown.leaves(self.tree, range)?;
+        let leaves = shown.leaves(self.roots.tree, range)?;
         // The range starts at the version whose moment holds at `at`, so
         // it shows that one alone.
         let marked = match leaves.as_slice() {
@@ -968,30 +995,19 @@ impl Proof {
     /// # Errors
     ///
     /// [`Unproved`] when the proof is not of that state, or does not show
-    /// the partition's count of pages or its absence, or every page the
+    /// the root of the partition's tree or its absence, or every page the
     /// read reads.
     pub fn neighbors(&self, root: Digest, neighbors: &Neighbors) -> Result<Neighboring, Unproved> {
-        let vgp = neighbors.vgp();
-        let counted = count_label(vgp);
-        let count = match self.leaves(root, only(&counted))?.as_slice() {
-            [] if self.pages.is_empty() => return Ok(Err(Refusal::Unheld(vgp))),
-            [(_, content)] => {
-                u32::from_le_bytes((*content).try_into().map_err(|_| Unproved::Content)?)
-            }
-            [] | [_, _, ..] => return Err(Unproved::Content),
+        let _summary = self.state(root)?;
+        let Shows::Graph(paged) = &self.shows else {
+            return Err(Unproved::Content);
         };
-        let mut pages = Vec::new();
-        for (page, shown) in &self.pages {
-            let label = graph_page_label(vgp, *page);
-            let leaves = shown.leaves(self.tree, only(&label))?;
-            let [(_, content)] = leaves.as_slice() else {
-                return Err(Unproved::Content);
-            };
-            pages.push((*page, (*content).try_into().map_err(|_| Unproved::Content)?));
-        }
-        neighbors
-            .read_shown(count, pages)
-            .map_err(|_| Unproved::Content)
+        paged
+            .neighbors(self.roots.graph, neighbors)
+            .map_err(|unpaged| match unpaged {
+                Unpaged::Witness(invalid) => Unproved::Witness(invalid),
+                Unpaged::Pages | _ => Unproved::Content,
+            })
     }
 
     /// What became of ingress `id`, which expires at `expiry`, as the
@@ -1034,34 +1050,37 @@ impl Proof {
         Ok(Some(standing))
     }
 
-    /// Writes the proof: the summary, the tree's root, the witness, then
-    /// the count of contents, `u32`, and each length prefixed; then `0`,
-    /// or `1` for a proof of keys with the version the moments start
-    /// from, `u64`, and their witness and contents as before; then the
-    /// count of pages of the graph, `u32`, and each page's number, `u32`,
-    /// with its witness and contents as before.
+    /// Writes the proof: the summary, the roots of the trees, then `0`
+    /// for leaves of the tree of keys and the rest: the witness, the count
+    /// of contents, `u32`, and each length prefixed, then `0`, or `1` for
+    /// a proof of keys with the version the moments start from, `u64`,
+    /// and their witness and contents as before; or `1` for pages of the
+    /// graph, as their own encoding writes them.
     ///
     /// # Errors
     ///
     /// When `out` fails or a part is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         self.summary.encode(out)?;
-        out.write_all(self.tree.as_bytes())?;
-        self.shown.encode(out)?;
-        match &self.clock {
-            None => out.write_all(&[0])?,
-            Some((from, shown)) => {
-                out.write_all(&[1])?;
-                out.write_all(&from.get().to_le_bytes())?;
+        self.roots.encode(out)?;
+        match &self.shows {
+            Shows::Leaves { shown, clock } => {
+                out.write_all(&[0])?;
                 shown.encode(out)?;
+                match clock {
+                    None => out.write_all(&[0]),
+                    Some((from, moments)) => {
+                        out.write_all(&[1])?;
+                        out.write_all(&from.get().to_le_bytes())?;
+                        moments.encode(out)
+                    }
+                }
+            }
+            Shows::Graph(paged) => {
+                out.write_all(&[1])?;
+                paged.encode(out)
             }
         }
-        let count = u32::try_from(self.pages.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        self.pages.iter().try_for_each(|(page, shown)| {
-            out.write_all(&page.to_le_bytes())?;
-            shown.encode(out)
-        })
     }
 
     /// Reads a proof [`Proof::encode`] wrote.
@@ -1071,24 +1090,52 @@ impl Proof {
     /// When the bytes end early or a part does not decode.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let summary = Summary::decode(reader)?;
-        let tree = Digest::new(reader.read()?);
-        let shown = Shown::decode(reader)?;
-        let clock = match reader.read::<u8>()? {
-            0 => None,
-            1 => Some((Version::new(reader.read()?), Shown::decode(reader)?)),
+        let roots = Roots::decode(reader)?;
+        let shows = match reader.read::<u8>()? {
+            0 => {
+                let shown = Shown::decode(reader)?;
+                let clock = match reader.read::<u8>()? {
+                    0 => None,
+                    1 => Some((Version::new(reader.read()?), Shown::decode(reader)?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Shows::Leaves { shown, clock }
+            }
+            1 => Shows::Graph(Paged::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
-        let mut pages = Vec::new();
-        for _ in 0..reader.read::<u32>()? {
-            pages.push((reader.read::<u32>()?, Shown::decode(reader)?));
-        }
         Ok(Self {
             summary,
-            tree,
-            shown,
-            clock,
-            pages,
+            roots,
+            shows,
         })
+    }
+}
+
+#[cfg(test)]
+impl Proof {
+    /// The pages it shows of the graph.
+    fn paged(&self) -> &Paged {
+        match &self.shows {
+            Shows::Graph(paged) => paged,
+            Shows::Leaves { .. } => panic!("no pages"),
+        }
+    }
+
+    /// What it shows of the tree of keys and the rest, to change.
+    fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Clock>) {
+        match &mut self.shows {
+            Shows::Leaves { shown, clock } => (shown, clock),
+            Shows::Graph(_) => panic!("no leaves"),
+        }
+    }
+
+    /// It, showing `paged` instead.
+    fn showing(&self, paged: Paged) -> Self {
+        Self {
+            shows: Shows::Graph(paged),
+            ..self.clone()
+        }
     }
 }
 
@@ -1385,7 +1432,7 @@ mod tests {
             Bound::Included(label.as_slice()),
             Bound::Included(label.as_slice()),
         );
-        forged.clock = Some((second, tree.show(range, |_| None)));
+        *forged.leaves_mut().1 = Some((second, tree.show(range, |_| None)));
         let rebuilt = tree.attested(older.summary());
         assert_eq!(
             forged.keys(rebuilt, second, &Span::FULL),
@@ -1490,14 +1537,14 @@ mod tests {
             "another root"
         );
         let mut forged = proof.clone();
-        forged.shown.contents[0] = b"forged".to_vec();
+        forged.leaves_mut().0.contents[0] = b"forged".to_vec();
         assert_eq!(
             forged.keys(ledger.attested(), Version::new(4), &Span::FULL),
             Err(Unproved::Content),
             "forged content"
         );
         let mut short = proof.clone();
-        let _dropped = short.shown.contents.pop();
+        let _dropped = short.leaves_mut().0.contents.pop();
         assert_eq!(
             short.keys(ledger.attested(), Version::new(4), &Span::FULL),
             Err(Unproved::Content),
@@ -1640,30 +1687,14 @@ mod tests {
             Ok(10),
             "through the ghosts of partition 4"
         );
-        assert!(!proof.pages.is_empty(), "the pages read");
+        let paged = proof.paged();
+        assert!(paged.shown() > 0, "the pages read");
         // A page taken away, or changed, no longer reads.
-        for at in 0..proof.pages.len() {
-            let mut fewer = proof.clone();
-            let _gone = fewer.pages.remove(at);
-            assert_eq!(
-                fewer.neighbors(root, &read),
-                Err(Unproved::Content),
-                "without {at}"
-            );
-            let mut changed = proof.clone();
-            if let Some(byte) = changed
-                .pages
-                .get_mut(at)
-                .and_then(|(_, shown)| shown.contents.first_mut())
-                .and_then(|content| content.first_mut())
-            {
-                *byte ^= 1;
-            }
-            assert_eq!(
-                changed.neighbors(root, &read),
-                Err(Unproved::Content),
-                "changed {at}"
-            );
+        for at in 0..paged.shown() {
+            let fewer = proof.showing(paged.without(at));
+            assert!(fewer.neighbors(root, &read).is_err(), "without {at}");
+            let changed = proof.showing(paged.changed(at));
+            assert!(changed.neighbors(root, &read).is_err(), "changed {at}");
         }
         // Another state's root.
         let mut other = Ledger::new(ShardState::default());
@@ -1693,16 +1724,16 @@ mod tests {
             )))),
             "not held"
         );
-        assert!(absent.pages.is_empty(), "no page to show");
+        assert_eq!(absent.paged().shown(), 0, "no page to show");
         // Nor does that proof say a held partition is absent.
         assert!(
             absent.neighbors(root, &out_of(hub)).is_err(),
             "the hub's partition is held"
         );
         // A proof of absence that shows pages too proves nothing.
-        let mut padded = absent;
-        padded.pages = ledger.prove(&Claim::Neighbors(out_of(hub))).pages;
-        assert!(!padded.pages.is_empty(), "pages to pad it with");
+        let held = ledger.prove(&Claim::Neighbors(out_of(hub)));
+        let padded = absent.showing(absent.paged().with_pages_of(held.paged()));
+        assert!(padded.paged().shown() > 0, "pages to pad it with");
         assert_eq!(
             padded.neighbors(root, &out_of(elsewhere)),
             Err(Unproved::Content),
