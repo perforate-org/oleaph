@@ -1,6 +1,6 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use oleaph_infer::{Digest, LoadError, ModelFile};
 
@@ -38,10 +38,16 @@ http.server.HTTPServer(("127.0.0.1", port), Judging).serve_forever()
 const STOPPING: &str = "#!/bin/sh\necho started >> \"$0.options\"\nexit 1\n";
 
 /// `script` as a program in `dir`, and a model file beside it.
+///
+/// Another process copies it there: a program someone has open to write
+/// does not run, and a server another test starts meanwhile holds every
+/// file this process has open until it runs its own program.
 fn program(dir: &Path, script: &str) -> (PathBuf, ModelFile) {
-    let path = dir.join("server");
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let (text, path) = (dir.join("script"), dir.join("server"));
+    fs::write(&text, script).unwrap();
+    let mut install = Command::new("install");
+    let installed = install.args(["-m", "755"]).args([&text, &path]).status();
+    assert!(installed.unwrap().success(), "installed");
     let model = dir.join("model.gguf");
     fs::write(&model, b"weights").unwrap();
     (path, ModelFile::new(model, Digest::of(b"weights")))
