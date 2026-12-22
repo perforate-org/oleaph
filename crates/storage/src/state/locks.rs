@@ -23,11 +23,15 @@ use crate::version::Version;
 /// key it read or writes, and a read of a key it writes, conflict with it
 /// until it is decided. Decisions are kept, so a transaction is decided
 /// once whatever is told twice, until a [`Collect`](crate::Collect)
-/// forgets them: behind the fence, nothing is prepared or decided any
-/// more, and forgotten decisions are not missed.
+/// forgets them: behind the fence nothing is prepared any more, and behind
+/// the horizon forgotten up to nothing is decided any more, so forgotten
+/// decisions are not missed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
+    /// Decisions on transactions with a deadline before this are forgotten.
+    /// Never past the fence.
+    forgotten: Deadline,
     prepared: BTreeMap<TxnId, Held>,
     decided: BTreeMap<TxnId, Record>,
 }
@@ -98,6 +102,7 @@ impl Locks {
     /// No transaction at all.
     pub(super) const EMPTY: Self = Self {
         fence: Deadline::new(0),
+        forgotten: Deadline::new(0),
         prepared: BTreeMap::new(),
         decided: BTreeMap::new(),
     };
@@ -229,9 +234,15 @@ impl Locks {
     }
 
     /// Whether a transaction with `deadline` is behind the fence: one
-    /// this state takes no part in any more.
+    /// this state prepares no part of any more.
     pub(super) fn is_fenced(&self, deadline: Deadline) -> bool {
         deadline < self.fence
+    }
+
+    /// Whether a decision on a transaction with `deadline` may have been
+    /// forgotten: one this state does not know of may have been decided.
+    pub(super) fn is_forgotten(&self, deadline: Deadline) -> bool {
+        deadline < self.forgotten
     }
 
     /// Moves the fence up to `horizon`, unless a transaction with a
@@ -252,6 +263,7 @@ impl Locks {
     /// `horizon` and the fence, telling `forgot` of each.
     pub(super) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
         let before = horizon.min(self.fence);
+        self.forgotten = self.forgotten.max(before);
         self.decided.retain(|id, record| {
             let kept = record.deadline >= before;
             if !kept {
@@ -296,22 +308,24 @@ impl Locks {
 
     /// Moves what belongs to the keys at or after `at` into the locks this
     /// returns: the transactions whose primary key is there. Both halves
-    /// keep the fence.
+    /// keep the fence and the horizon forgotten up to.
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             fence: self.fence,
+            forgotten: self.forgotten,
             prepared: split_off(&mut self.prepared, |held| held.prepare.is_decided_from(at)),
             decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
         }
     }
 
-    /// Writes `fence u64 | prepared u32 | (prepare | moment u64)* |
+    /// Writes `fence u64 | forgotten u64 | prepared u32 | (prepare | moment u64)* |
     /// decided u32 | (id u128 | primary | deadline u64 | tag u8 | stamp? |
     /// outline)*`, each in id order, prepares as [`Prepare`] encodes them;
     /// tag 1 is a commit at the [`Stamp`], tag 2 an abort; the outline is
     /// tag 0 for none, or 1 and its 32 bytes.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
+        out.write_all(&self.forgotten.millis().to_le_bytes())?;
         put_count(out, self.prepared.len())?;
         for held in self.prepared.values() {
             let mut encoded = Vec::new();
@@ -351,6 +365,10 @@ impl Locks {
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let mut locks = Self::EMPTY;
         locks.fence = Deadline::new(reader.read()?);
+        locks.forgotten = Deadline::new(reader.read()?);
+        if locks.forgotten > locks.fence {
+            return Err(DecodeError::Invalid);
+        }
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;
             let after = locks
@@ -428,6 +446,7 @@ mod tests {
     /// is 1.
     fn encode(fence: u64, prepared: &[u128], decided: &[(u128, Option<u64>)]) -> Vec<u8> {
         let mut out = fence.to_le_bytes().to_vec();
+        out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&u32::try_from(prepared.len()).unwrap().to_le_bytes());
         for id in prepared {
             let prepare = Prepare::alone(
@@ -465,6 +484,20 @@ mod tests {
         let locks = Locks::decode(&mut reader, Version::new(3))?;
         reader.finish()?;
         Ok(locks)
+    }
+
+    #[test]
+    fn nothing_is_forgotten_past_the_fence() {
+        let forgotten = |up_to: u64| {
+            let mut encoded = encode(2, &[], &[]);
+            let horizon = up_to.to_le_bytes();
+            drop(encoded.splice(8..16, horizon));
+            decode(&encoded)
+        };
+        let locks = forgotten(2).unwrap();
+        assert!(locks.is_forgotten(Deadline::new(1)), "before the horizon");
+        assert!(!locks.is_forgotten(Deadline::new(2)), "at it");
+        assert_eq!(forgotten(3), Err(DecodeError::Invalid), "past it");
     }
 
     #[test]

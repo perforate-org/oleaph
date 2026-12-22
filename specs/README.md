@@ -10,6 +10,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
 | `edges/edges.qnt` | シャードをまたぐ辺の追加と削除(`crates/disk/graph` の `EdgeIntent`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
+| `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
@@ -244,6 +245,33 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   もうある)。逆向きと同じ規則で済むよう、対称にしてある。
 - 落とした情報: 頂点の有無、代理頂点。空きは端ごとの本数だけで、実装ではラベルの数にも限りがある。
   区画の頂点番号と頁の上限(どちらも `u32`)は、メモリに載る大きさより大きいので数えない。
+
+## `collect/collect.qnt`
+
+`txn` は決定を忘れないものとして扱う。忘れる手順だけを、期限が柵より前のトランザクション 1 つで調べる。
+
+### collect: モデル
+
+- 部分はどの順に準備されてもよく、プライマリの準備が最後になっても、届かなくてもよい。どの
+  メッセージも遅れ、消え、二度届く。
+- 柵を立てたシャードは、もう準備しない。準備済みの部分を持つシャードには柵を立てられない。
+- 全シャードに柵が立ってから、各シャードが決定を忘れる。知らないトランザクションの決定を
+  求められたシャードは、忘れる前ならアボートに決め、忘れた後は断る。
+- 他のシャードの準備済みの部分に行き当たった人は、いつでも(ずっと後でも)プライマリにアボートを求め、
+  その答えを伝える。
+
+### collect: 保証すること(`safety`、不変条件)
+
+- `resolvable`: 準備済みの部分がどこかにある間、プライマリは必ずどう決まったかを答える。
+- `steady`・`once`: プライマリも他のシャードも、忘れる前と後で違う決定をしない。
+- `alike`: どのシャードの決定もプライマリの答えと同じ。
+
+### collect: 保証しないこと
+
+- **有限の範囲だけ**: シャード 3 つ。`quint verify` は 3 ステップまで。
+- 落とした情報: シャードの分割(両側が柵と、忘れた範囲を引き継ぐ)、BFT シャードが求める根拠、
+  柵を何度も進めること。実装は `crates/storage/tests/two_phase.rs` の試験と
+  `crates/checks/sim/tests/isolation` の故障込みのシミュレーションで確かめる。
 
 ## `attest/attest.qnt`
 

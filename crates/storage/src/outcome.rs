@@ -318,9 +318,9 @@ pub enum Abort {
     /// whoever found it undecided.
     #[error("{0} was aborted")]
     RolledBack(TxnId),
-    /// The transaction's deadline is before the shard's fence: its
-    /// decision may be forgotten, so the shard takes no part in it any
-    /// more.
+    /// The transaction's deadline is before the shard's fence, so the
+    /// shard prepares no part of it any more; or its decision may have been
+    /// forgotten, so the shard does not decide it either.
     #[error("{0} is past the fence")]
     Fenced(TxnId),
     /// The transaction `by`, decided at `primary`, is prepared and not
