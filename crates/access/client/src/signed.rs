@@ -276,6 +276,8 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
+        // A client moves the shard's clock on itself, with a write it signs.
+        Call::NeighborsAsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
         | Call::Get { .. }
         | Call::Latest(_)

@@ -81,6 +81,8 @@ impl Tally {
             | Reply::Ranked(_)
             | Reply::Indexed(_)
             | Reply::Neighbors(_)
+            | Reply::NeighborsAsOf(_)
+            | Reply::Unsettled(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

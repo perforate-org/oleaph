@@ -12,12 +12,13 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Version,
-    WriteBatch,
+    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Unsettled,
+    Version, WriteBatch,
 };
 use proptest::prelude::*;
 use std::sync::Mutex;
 
+use super::AsOf;
 #[cfg(feature = "bft")]
 use super::STATUSED;
 use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
@@ -32,6 +33,8 @@ struct Fake {
     state: Mutex<ShardState>,
     route: Route,
     shard: Shard,
+    /// The moment its next command applies at.
+    clock: Mutex<oleaph_storage::Deadline>,
 }
 
 /// No transactions: a client builds its own.
@@ -80,14 +83,21 @@ impl Fake {
             state: Mutex::new(ShardState::new(shard.clone(), KvState::default())),
             route,
             shard,
+            clock: Mutex::new(oleaph_storage::Deadline::new(0)),
         }
+    }
+
+    /// Has the commands from now on apply at `millis`.
+    fn tick(&self, millis: u64) {
+        *self.clock.lock().unwrap() = oleaph_storage::Deadline::new(millis);
     }
 
     /// Applies `command` as the next version.
     fn apply(&self, command: Command) -> Outcome {
         let mut state = self.state.lock().unwrap();
         let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let applied = state.apply(next, command).sure();
+        let now = *self.clock.lock().unwrap();
+        let applied = state.apply_noting(next, now, command, |_| {}).sure();
         drop(state);
         let Applied::Data(outcome) = applied else {
             panic!("not applied: {applied:?}")
@@ -396,6 +406,96 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
     );
 }
 
+/// The neighbors of vertex 0 of `vgp` as of `millis`.
+fn as_of(millis: u64, vgp: u16) -> Call {
+    let read = oleaph_graph::Neighbors::new(
+        vertex(vgp, 0),
+        lara_graph::EdgeLabel::new(2),
+        lara_graph::Direction::Outgoing,
+    );
+    Call::NeighborsAsOf(AsOf::new(oleaph_storage::Deadline::new(millis), vec![read]))
+}
+
+/// Adds a vertex to partition 7 of `replica`.
+fn add_vertex(replica: &Fake) {
+    let added = replica.apply(Command::Graph(oleaph_graph::Change::AddNode {
+        vgp: oleaph_graph::Vgp::new(7),
+        labels: Vec::new(),
+    }));
+    assert!(matches!(added, Outcome::Graphed { .. }), "{added:?}");
+}
+
+#[test]
+fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    add_vertex(&replica);
+    let at = applied(&replica);
+    assert_eq!(
+        ask(&replica, as_of(9, 7)),
+        Reply::NeighborsAsOf(vec![Err(oleaph_graph::Refusal::Failed {
+            vgp: oleaph_graph::Vgp::new(7),
+            failure: oleaph_graph::Failure::Missing,
+        })]),
+        "before it was added"
+    );
+    assert_eq!(applied(&replica), at, "nothing written for it");
+    replica.tick(11);
+    assert_eq!(
+        ask(&replica, as_of(10, 7)),
+        Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+        "once the clock moved past it"
+    );
+    assert!(applied(&replica) > at, "by a write of nothing");
+    let closed = oleaph_storage::Deadline::new(10);
+    assert_eq!(
+        ask(&replica, as_of(11, 7)),
+        Reply::Unsettled(Unsettled::Open { closed }),
+        "the moment has not passed yet"
+    );
+    let half = Fake::new(Route::Here);
+    half.tick(20);
+    assert_eq!(ask(&half, as_of(10, 7)), Reply::Misrouted(left()));
+    let follower = Fake::whole(Route::Leader(NodeId::new(2)));
+    assert_eq!(
+        ask(&follower, as_of(10, 7)),
+        Reply::NotLeader(Some(NodeId::new(2)))
+    );
+}
+
+#[test]
+fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    let (id, primary) = (
+        oleaph_storage::TxnId::new(3),
+        oleaph_storage::Primary::new(NamespaceId::DEFAULT, "z"),
+    );
+    let deadline = oleaph_storage::Deadline::new(50);
+    let mut draft = oleaph_storage::Draft::new(Version::ZERO);
+    draft.put("z", "1");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let prepare = oleaph_storage::Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+    let _prepared = replica.apply(Command::Prepare(prepare));
+    replica.tick(20);
+    let _later = replica.apply(Command::Kv(WriteBatch::new().put("k", "v")));
+    let at = applied(&replica);
+    assert_eq!(
+        ask(&replica, as_of(11, 7)),
+        Reply::Refused(Abort::Held {
+            by: id,
+            primary,
+            deadline
+        }),
+        "it may commit at 11"
+    );
+    assert_eq!(applied(&replica), at, "no write would help");
+    assert!(
+        matches!(ask(&replica, as_of(10, 7)), Reply::NeighborsAsOf(_)),
+        "it commits past 10"
+    );
+}
+
 /// A write of `value` to the member of `list` at `place`.
 fn put_member(list: &oleaph_storage::Members, place: u8, value: &str) -> Call {
     let key = list.member(&[place]).key().to_vec();
@@ -567,6 +667,7 @@ fn call() -> impl Strategy<Value = Call> {
                 lara_graph::Direction::Incoming,
             ))
         }),
+        (any::<u64>(), any::<u16>()).prop_map(|(moment, vgp)| as_of(moment, vgp)),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
@@ -659,6 +760,14 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u16>().prop_map(|vgp| Reply::Neighbors(Err(oleaph_graph::Refusal::Unheld(
             oleaph_graph::Vgp::new(vgp)
         )))),
+        proptest::collection::vec(any::<(u16, u32)>(), 0..3).prop_map(|found| {
+            let one = |(vgp, number)| Ok(vec![vertex(vgp, number)]);
+            Reply::NeighborsAsOf(found.into_iter().map(one).collect())
+        }),
+        Just(Reply::Unsettled(Unsettled::Forgotten)),
+        any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
+            closed: oleaph_storage::Deadline::new(closed)
+        })),
         proptest::collection::vec((bytes(), any::<u16>(), ".{0,8}", any::<u64>()), 0..3).prop_map(
             |hits| Reply::Found(
                 left(),
@@ -860,6 +969,21 @@ fn a_call_reads_at_most_so_many_latest_keys() {
     let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), latest(count)),
+        super::MOST_LATEST,
+    );
+}
+
+#[test]
+fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
+    let read = oleaph_graph::Neighbors::new(
+        vertex(1, 1),
+        lara_graph::EdgeLabel::new(2),
+        lara_graph::Direction::Outgoing,
+    );
+    let moment = oleaph_storage::Deadline::new(4);
+    let reads = |count| Call::NeighborsAsOf(AsOf::new(moment, vec![read; count]));
+    holds_at_most(
+        |count| Request::Shard(ShardId::new(1), reads(count)),
         super::MOST_LATEST,
     );
 }

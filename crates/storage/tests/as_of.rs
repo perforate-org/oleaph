@@ -187,11 +187,19 @@ fn a_moment_is_open_while_something_may_commit_by_it() {
     shard.now = 9;
     let _rewritten = shard.put("a", "2");
     assert_eq!(shard.state.closed(), moment(5), "it commits past 5");
+    let held = Abort::Held {
+        by: TxnId::new(1),
+        primary: primary(),
+        deadline: DEADLINE,
+    };
+    assert_eq!(shard.state.held_before(moment(6)), Some(held));
+    assert_eq!(shard.state.held_before(moment(5)), None);
     assert_eq!(shard.state.as_of(moment(6)).unwrap_err(), open(5));
     let again = across.prepare(&mut shard, 0);
     assert_eq!(stamped(&again), 5, "the moment it was first prepared at");
     let _aborted = across.decide(&mut shard, Decision::Abort);
     assert_eq!(shard.state.closed(), moment(8), "nothing is held any more");
+    assert_eq!(shard.state.held_before(moment(9)), None);
 }
 
 #[test]

@@ -28,6 +28,7 @@ use oleaph_storage::{
 };
 
 use self::fast::Sent;
+pub use self::snapshot::{Snapshot, Step};
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{
@@ -644,9 +645,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         neighbors: Neighbors,
     ) -> Result<Neighboring, Error> {
-        let start = KeySlot::new(neighbors.vgp().get())
-            .map(KeySlot::start)
-            .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))?;
+        let start = snapshot::start(neighbors.vgp())?;
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &start)?;
@@ -1133,16 +1132,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
-            Abort::Locked { .. } => {
+            Abort::Locked { .. } | Abort::Held { .. } => {
                 let (held, _) = self.begin(shard).await?;
                 let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
                 Ok(Error::Refused(abort))
             }
-            Abort::RolledBack(_)
-            | Abort::Fenced(_)
-            | Abort::Held { .. }
-            | Abort::Unlisted(_)
-            | _ => Err(Error::Refused(abort)),
+            Abort::RolledBack(_) | Abort::Fenced(_) | Abort::Unlisted(_) | _ => {
+                Err(Error::Refused(abort))
+            }
         }
     }
 
@@ -1419,5 +1416,6 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
 
 mod fast;
 mod held;
+mod snapshot;
 #[cfg(test)]
 mod tests;

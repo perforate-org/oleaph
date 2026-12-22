@@ -20,7 +20,8 @@ use lara_graph::Direction;
 use crate::answer::{Failure, Refusal};
 use crate::change::{Change, Ends};
 use crate::id::{GlobalVertexId, Vgp};
-use crate::neighbors::{Neighboring, Neighbors};
+use crate::neighbors::Neighbors;
+use crate::neighbors::found::Neighboring;
 use crate::partitions::{Applied, Partitions, Removed};
 
 /// The changes a graph went through since a version, to read it as it

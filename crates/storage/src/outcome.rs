@@ -319,10 +319,11 @@ pub enum Abort {
     /// more.
     #[error("{0} is past the fence")]
     Fenced(TxnId),
-    /// A fence found the transaction `by`, decided at `primary`, prepared
-    /// with a deadline before the fence. Fencing again once it
-    /// is decided may succeed.
-    #[error("{by} is prepared from before the fence")]
+    /// The transaction `by`, decided at `primary`, is prepared and not
+    /// decided yet: a fence found its deadline before the fence, or a read
+    /// as of a moment found it may still commit by then. Trying again once
+    /// it is decided may succeed.
+    #[error("{by} is prepared and not decided yet")]
     Held {
         /// The transaction.
         by: TxnId,

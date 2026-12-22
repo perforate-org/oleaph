@@ -47,12 +47,17 @@ impl Lock {
     /// deadline at `now`.
     #[must_use]
     pub fn expired(abort: &Abort, now: Deadline) -> Option<Self> {
-        let Abort::Locked {
+        let (Abort::Locked {
             by,
             primary,
             deadline,
             ..
-        } = abort
+        }
+        | Abort::Held {
+            by,
+            primary,
+            deadline,
+        }) = abort
         else {
             return None;
         };

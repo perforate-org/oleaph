@@ -9,7 +9,7 @@ use std::time::Duration;
 use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId};
+use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
 
 use crate::remote::{Call, Judging, Placed, Reply};
 
@@ -240,6 +240,9 @@ pub enum Error {
     /// it, or a lock is in the way.
     #[error("refused: {0}")]
     Refused(Abort),
+    /// The shard could not read as of a moment: not yet, or not any more.
+    #[error(transparent)]
+    Unsettled(Unsettled),
     /// A write may or may not have applied: no leader answered once it
     /// was sent, or a new leader dropped it from the log.
     #[error("the write may or may not have applied")]
@@ -271,6 +274,7 @@ impl Error {
         match reply {
             Reply::Misrouted(shard) => Self::Misrouted(Box::new(shard)),
             Reply::Refused(abort) => Self::Refused(abort),
+            Reply::Unsettled(unsettled) => Self::Unsettled(unsettled),
             Reply::Failed(failed) => Self::Failed(failed),
             other @ (Reply::Map { .. }
             | Reply::Begun { .. }
@@ -280,6 +284,7 @@ impl Error {
             | Reply::Ranked(_)
             | Reply::Indexed(_)
             | Reply::Neighbors(_)
+            | Reply::NeighborsAsOf(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)

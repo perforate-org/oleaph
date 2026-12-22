@@ -910,6 +910,15 @@ impl<M: Keys> KvStateOn<M> {
             .map_or(before, |prepared| prepared.min(before))
     }
 
+    /// The transaction across shards prepared here first, if it may still
+    /// commit at or before `moment`: until it is decided,
+    /// [`KvState::as_of`] cannot read that moment, however far the
+    /// clock moves on. [`Abort::Held`] says where it is decided.
+    #[must_use]
+    pub fn held_before(&self, moment: Deadline) -> Option<Abort> {
+        self.locks.held_before(moment)
+    }
+
     /// The state as of `moment`: what had committed by then, whenever the
     /// shard was told, and nothing after. Reads of several shards as of
     /// one moment see each transaction across them whole or not at all,

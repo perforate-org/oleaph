@@ -41,6 +41,15 @@ struct Held {
 }
 
 impl Held {
+    /// It is in the way until it is decided.
+    fn in_the_way(&self) -> Abort {
+        Abort::Held {
+            by: self.prepare.id(),
+            primary: self.prepare.primary().clone(),
+            deadline: self.prepare.deadline(),
+        }
+    }
+
     /// Where it stands.
     fn standing(&self) -> Standing {
         let stage = Stage::Prepared {
@@ -198,6 +207,13 @@ impl Locks {
         self.prepared.values().map(|held| held.at).min()
     }
 
+    /// The part held here that was prepared first, as what is in the way
+    /// of `moment`, if it was prepared before it.
+    pub(super) fn held_before(&self, moment: Deadline) -> Option<Abort> {
+        let first = self.prepared.values().min_by_key(|held| held.at)?;
+        (first.at < moment).then(|| first.in_the_way())
+    }
+
     /// The transactions prepared and not decided yet.
     pub(super) fn pending(&self) -> impl Iterator<Item = &Prepare> {
         self.prepared.values().map(|held| &held.prepare)
@@ -213,14 +229,11 @@ impl Locks {
     /// deadline before it is prepared: then that transaction.
     pub(super) fn fence(&mut self, horizon: Deadline) -> Result<(), Abort> {
         let held = self
-            .pending()
-            .find(|prepared| prepared.deadline() < horizon);
+            .prepared
+            .values()
+            .find(|held| held.prepare.deadline() < horizon);
         if let Some(held) = held {
-            return Err(Abort::Held {
-                by: held.id(),
-                primary: held.primary().clone(),
-                deadline: held.deadline(),
-            });
+            return Err(held.in_the_way());
         }
         self.fence = self.fence.max(horizon);
         Ok(())
