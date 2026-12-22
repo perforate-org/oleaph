@@ -40,7 +40,8 @@
 ///   (`proved`): a proof stays true once made, however old.
 /// - A transaction's writes live until a deadline, a moment on its
 ///   shard's clock, or for ever. The clock moves on only with a command
-///   its leader stamps later (`tick`), which makes a version; each version
+///   its leader stamps later (`tick`), or with a commit across shards at
+///   a later moment, which makes a version; each version
 ///   reads at the moment it was made at, and a value past its deadline
 ///   then reads as nothing (`View::get`). The leader reaps a value past
 ///   its deadline (`Op::Reap`). The ghost's serial order sees a value
@@ -117,6 +118,9 @@ module txn {
     outline: str -> Set[str],
     // How it decided each transaction it was told about.
     decided: str -> Decision,
+    // The moment it prepared its part of each transaction at, then the one
+    // the transaction committed at (`Stamp`).
+    at: str -> int,
     // Its clock's moment, and each version it moved on at, with the
     // moment (`Clock`): a version reads at the moment of the last mark
     // at or before it.
@@ -240,8 +244,9 @@ module txn {
   /// `KvState::decide` on shard `s`, which holds `held`, with keys `store`:
   /// what it holds after being told `d` for `t`, and how `t` came out
   /// there. A decision is made once; a commit of a part it does not hold
-  /// aborts.
-  pure def decideIn(held: ShardState, store: str -> List[Write], s: str, t: str, d: Decision): Decided = {
+  /// aborts. A commit moves its clock up to `m`, the moment it is at
+  /// (`Clock::commit`).
+  pure def decideIn(held: ShardState, store: str -> List[Write], s: str, t: str, d: Decision, m: int): Decided = {
     val known = held.decided.get(t)
     if (known != Undecided) { shard: held, store: store, result: known }
     else {
@@ -249,16 +254,37 @@ module txn {
       val commits = d == Commit and held.locks.contains(t)
       val result = if (commits) Commit else Abort
       val written = on(Writes.get(t), s)
+      val moves = commits and m > held.moment
       {
-        shard: { ...held, version: v, locks: held.locks.exclude(Set(t)), decided: held.decided.set(t, result) },
+        shard: {
+          ...held,
+          version: v,
+          locks: held.locks.exclude(Set(t)),
+          decided: held.decided.set(t, result),
+          at: if (commits) held.at.set(t, m) else held.at,
+          moment: if (moves) m else held.moment,
+          marks: if (moves) held.marks.append({ at: v, moment: m }) else held.marks,
+        },
         store: if (commits) store.keys().mapBy(k => if (written.contains(k)) store.get(k).append({ at: v, by: t, until: Lasts.get(t) }) else store.get(k)) else store,
         result: result,
       }
     }
   }
 
-  /// `decideIn` on shard `s` as it is now.
-  def decideOn(s: str, t: str, d: Decision): Decided = decideIn(shards.get(s), kv, s, t, d)
+  /// The moment `t` commits at on its primary, once every part is
+  /// prepared: its clock's, or that of the latest part. The code commits
+  /// just past that part; a moment here is long enough for any number of
+  /// commits, each past the one before. `specs/snapshot` checks what the
+  /// exact moments are for.
+  def commitMoment(t: str): int =
+    shardsOf(t).fold(shards.get(Primary.get(t)).moment, (m, s) =>
+      if (shards.get(s).at.get(t) > m) shards.get(s).at.get(t) else m)
+
+  /// `decideIn` on shard `s` as it is now: the primary picks the moment,
+  /// another shard is told the primary's.
+  def decideOn(s: str, t: str, d: Decision): Decided =
+    decideIn(shards.get(s), kv, s, t, d,
+      if (s == Primary.get(t)) commitMoment(t) else shards.get(Primary.get(t)).at.get(t))
 
   /// The ghost after the parts of `t` on the shards of `o` commit: its
   /// reads there checked against the serial order, its writes there
@@ -318,7 +344,7 @@ module txn {
   // ------------------------------------------------------------------
 
   action init = all {
-    shards' = Shards.mapBy(_ => { version: 0, locks: Set(), outline: Txns.mapBy(_ => Set()), decided: Txns.mapBy(_ => Undecided), moment: 0, marks: List() }),
+    shards' = Shards.mapBy(_ => { version: 0, locks: Set(), outline: Txns.mapBy(_ => Set()), decided: Txns.mapBy(_ => Undecided), at: Txns.mapBy(_ => 0), moment: 0, marks: List() }),
     kv' = Keys.mapBy(_ => List()),
     coords' = Txns.mapBy(_ => {
       readAt: Shards.mapBy(_ => NotBegun),
@@ -364,7 +390,7 @@ module txn {
     else if (held.locks.contains(t)) { shard: held, refused: false }
     else if (not(o.contains(s)) or conflict(s, t) or expiringOn(s, t)) { shard: held, refused: true }
     else {
-      shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)), outline: held.outline.set(t, o) },
+      shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)), outline: held.outline.set(t, o), at: held.at.set(t, held.moment) },
       refused: false,
     }
   }
@@ -488,7 +514,7 @@ module txn {
     val p = Primary.get(t)
     val atPrimary = decideOn(p, t, Abort)
     val verdict = decides(shownOf(atPrimary.shard, p, t), shards.get(s).outline.get(t))
-    val here = decideIn(shards.get(s), atPrimary.store, s, t, verdict)
+    val here = decideIn(shards.get(s), atPrimary.store, s, t, verdict, atPrimary.shard.at.get(t))
     val after = if (s == p) shards.set(p, atPrimary.shard) else shards.set(p, atPrimary.shard).set(s, here.shard)
     all {
       Across.contains(t),

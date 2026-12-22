@@ -7,6 +7,7 @@ use std::{fmt, io};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::span::NamespaceId;
+use crate::version::Version;
 
 /// A transaction across shards, named by its coordinator. Ids must not
 /// repeat: a shard that decided a transaction treats any later command
@@ -77,6 +78,18 @@ impl Deadline {
         Self(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
     }
 
+    /// The first moment after this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    /// The last moment before this one, or the clock's start.
+    #[must_use]
+    pub const fn before(self) -> Self {
+        Self(self.0.saturating_sub(1))
+    }
+
     /// Whether the deadline has passed at `now`.
     #[must_use]
     pub fn has_passed(self, now: Self) -> bool {
@@ -97,6 +110,51 @@ impl fmt::Display for Deadline {
         write!(f, "{}ms", self.0)
     }
 }
+
+/// When a shard did its part of a transaction across shards: the version
+/// it made, and the moment, on the clock shards share.
+///
+/// A part prepared at a moment commits past it, and a commit's moment is
+/// the same on every shard, whenever each is told
+/// (`specs/snapshot/snapshot.qnt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    version: Version,
+    moment: Deadline,
+}
+
+impl Stamp {
+    /// `version`, at `moment`.
+    #[must_use]
+    pub const fn new(version: Version, moment: Deadline) -> Self {
+        Self { version, moment }
+    }
+
+    /// The version, of the shard it was done on.
+    #[must_use]
+    pub const fn version(self) -> Version {
+        self.version
+    }
+
+    /// The moment.
+    #[must_use]
+    pub const fn moment(self) -> Deadline {
+        self.moment
+    }
+
+    /// Appends `version u64 | moment u64`.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.version.get().to_le_bytes());
+        self.moment.encode(out);
+    }
+
+    /// Reads a stamp written by [`Stamp::encode`].
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let version = Version::new(reader.read()?);
+        Ok(Self::new(version, Deadline::decode(reader)?))
+    }
+}
+
 /// Where a transaction across shards is decided: its primary key, and the
 /// namespace that key is a key of. A transaction may span namespaces, so
 /// the key alone does not say which shard holds it.

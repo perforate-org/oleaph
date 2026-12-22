@@ -502,10 +502,15 @@ async fn across<'p, L: Lands>(
     let outline = Outline::of(drafted.iter().map(Drafted::part)).ok_or(Uncarried::Full)?;
     let joining = frozen.joining(outline);
     let mut readied = Vec::new();
+    // Past every part: see `specs/snapshot/snapshot.qnt`.
+    let mut past = frozen.at().next();
     let mut refused = None;
     for (importer, draft) in importers.iter().zip(&drafted) {
         match importer.ready(draft.import(), &joining).await {
-            Ok(_) => readied.push((importer, draft)),
+            Ok(at) => {
+                past = past.max(at.moment().next());
+                readied.push((importer, draft));
+            }
             Err(uncarried) => {
                 refused = Some(uncarried);
                 break;
@@ -531,7 +536,7 @@ async fn across<'p, L: Lands>(
                 .map(|(importer, _)| importer.shard())
                 .collect();
             (
-                Decision::Commit,
+                Decision::Commit(past),
                 land::grounds(client, &shards, frozen.id()).await,
             )
         }
@@ -560,14 +565,9 @@ async fn across<'p, L: Lands>(
         (None, Err(uncarried)) => return Err(uncarried),
         (None, Ok(None)) => return Err(Uncarried::Unanswered),
     };
-    let cleared = frozen.decide(client, Decision::Commit).await;
-    follow(
-        client,
-        (at_primary.shard(), others),
-        &frozen,
-        Decision::Commit,
-    )
-    .await;
+    let committed = Decision::Committed(at.moment());
+    let cleared = frozen.decide(client, committed).await;
+    follow(client, (at_primary.shard(), others), &frozen, committed).await;
     let cleared = match carriage.leaving {
         Leaving::Cleared => Some(cleared.ok_or(Uncarried::Unanswered)?),
         Leaving::Kept => None,
@@ -578,7 +578,7 @@ async fn across<'p, L: Lands>(
         .fold(0, u32::saturating_add);
     Ok(Landed {
         import: first_draft.import(),
-        at,
+        at: at.version(),
         cleared,
         staged,
     })

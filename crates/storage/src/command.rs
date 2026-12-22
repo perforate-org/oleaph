@@ -328,6 +328,15 @@ mod tests {
         ]
     }
 
+    fn decision() -> impl Strategy<Value = Decision> {
+        let moment = || any::<u64>().prop_map(Deadline::new);
+        prop_oneof![
+            moment().prop_map(Decision::Commit),
+            moment().prop_map(Decision::Committed),
+            Just(Decision::Abort),
+        ]
+    }
+
     fn transaction() -> impl Strategy<Value = Transaction> {
         let range = (bound(), bound()).prop_map(|(start, end)| {
             KeyRange::new(
@@ -545,9 +554,8 @@ mod tests {
             key in bytes(),
             transaction in transaction(),
             deadline in any::<u64>(),
-            commits in any::<bool>(),
+            decision in decision(),
         ) {
-            let decision = if commits { Decision::Commit } else { Decision::Abort };
             let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
                 Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap()),

@@ -9,6 +9,7 @@ use oleaph_codec::{Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
     Script, Stored, TxnId, Version, WriteBatch,
@@ -339,8 +340,18 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         Err(Error::Refused(Abort::Uninstalled)),
         "no app"
     );
-    let prepared = || Reply::Applied(Outcome::Prepared(Version::new(5)));
-    let committed = || Reply::Applied(Outcome::Committed(Version::new(6)));
+    let prepared = || {
+        Reply::Applied(Outcome::Prepared(Stamp::new(
+            Version::new(5),
+            Deadline::new(0),
+        )))
+    };
+    let committed = || {
+        Reply::Applied(Outcome::Decided(Stamp::new(
+            Version::new(6),
+            Deadline::new(1),
+        )))
+    };
     let shards = Scripted {
         second: Some(b"m"),
         installed: Some((
@@ -953,7 +964,10 @@ fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
 
 #[test]
 fn a_write_that_fails_otherwise_says_so() {
-    let ran = Reply::Applied(Outcome::Prepared(Version::new(5)));
+    let ran = Reply::Applied(Outcome::Prepared(Stamp::new(
+        Version::new(5),
+        Deadline::new(0),
+    )));
     let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::of(ran)));

@@ -1009,7 +1009,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
             }
         };
         let outcome = self.replica.propose(Command::Txn(transaction)).await?;
-        if let Outcome::Committed(version) | Outcome::Prepared(version) = outcome {
+        if let Outcome::Committed(version) = outcome {
             return Ok(version);
         }
         if let Outcome::Aborted(abort) = outcome {

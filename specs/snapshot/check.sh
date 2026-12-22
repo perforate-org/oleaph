@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The checks of snapshot.qnt, reads of a past moment across shards. Run
+# through specs/check.sh, which runs every spec's checks.
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=../common.sh
+. ../common.sh
+spec=snapshot.qnt
+
+if runs mutants; then
+  step "typecheck"
+  quint typecheck "$spec"
+
+  step "scenarios of two"
+  quint test "${backend[@]}" --main two "$spec"
+
+  mutants=(
+    "a closed clock past a prepared part|s/closed\(s: str\): int = \{\n    val held = shards.get\(s\)\n/closed(s: str): int = {\n    val held = { ...shards.get(s), prepared: Map() }\n/"
+    "a closed clock at the clock's moment|s/fold\(held.clock - 1,/fold(held.clock,/"
+    "a commit at a part's moment|s/heard.get\(\(t, s\)\) \+ 1\)/heard.get((t, s)))/"
+    "a commit at the primary's clock alone|s/val at = later\(shards.get\(p\).clock, past\)/val at = shards.get(p).clock/"
+    "a late commit recorded as of when the shard is told|s/applying\(held, t, momentOf\(t\)\)/applying(held, t, held.clock)/"
+    "a shard that stays behind a commit it is told of|s/clock: later\(held.clock, at\)/clock: held.clock/"
+  )
+  check_mutants "$spec" two
+fi
+
+if runs simulate; then
+  simulate "$spec" two
+
+  # Witnesses: each state worth checking is reached at random.
+  for witness in sawALateCommit sawThePast; do
+    step "simulation of two reaches: not $witness"
+    if quint run "${backend[@]}" --main two --invariant "$witness" \
+      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      echo "no run reached it"
+      exit 1
+    fi
+  done
+fi
+
+if runs verify; then
+  step "model checking of two: safety in every run of $depth steps"
+  quint verify --main two --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+fi

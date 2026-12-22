@@ -32,6 +32,13 @@
 //! not: the primary's log orders that abort and the coordinator's commit,
 //! so they agree.
 //!
+//! A commit has a moment, the same on every shard, so that a read as of a
+//! moment sees all of a transaction or none of it
+//! ([`KvState::as_of`](crate::KvState::as_of),
+//! `specs/snapshot/snapshot.qnt`). A shard answers a prepare with the
+//! moment it prepared at; the primary commits past every one of them, and
+//! the others are told the moment it did.
+//!
 //! Decisions are kept until a [`Collect`] forgets them, in two steps over
 //! every shard: first a fence, after which a shard holds no lock and
 //! takes no part in any transaction whose deadline is before the fence,
@@ -51,13 +58,12 @@ use std::fmt;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::call::Digest;
 use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::span::{NamespaceId, Span};
-use crate::version::Version;
 
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
@@ -467,8 +473,13 @@ impl fmt::Display for Short<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Decision {
-    /// Apply the writes held back.
-    Commit,
+    /// Commit it, for the primary alone: at its clock's moment, or at this
+    /// one if that is later. It is the moment just past every part's, so
+    /// that no shard answered a read as of the commit's moment before.
+    Commit(Deadline),
+    /// Apply the writes held back, as of this moment, the one the primary
+    /// committed it at: for every other shard.
+    Committed(Deadline),
     /// Drop them.
     Abort,
 }
@@ -484,6 +495,38 @@ pub struct Decide {
 
 const DECISION_COMMIT: u8 = 1;
 const DECISION_ABORT: u8 = 2;
+const DECISION_COMMITTED: u8 = 3;
+
+impl Decision {
+    /// Appends commit 1 or committed 3 and its moment `u64`, or abort 2.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Commit(past) => {
+                out.push(DECISION_COMMIT);
+                past.encode(out);
+            }
+            Self::Committed(at) => {
+                out.push(DECISION_COMMITTED);
+                at.encode(out);
+            }
+            Self::Abort => out.push(DECISION_ABORT),
+        }
+    }
+
+    /// Reads a decision written by [`Decision::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            DECISION_COMMIT => Ok(Self::Commit(Deadline::decode(reader)?)),
+            DECISION_COMMITTED => Ok(Self::Committed(Deadline::decode(reader)?)),
+            DECISION_ABORT => Ok(Self::Abort),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
 
 impl Decide {
     /// Tells a shard that the transaction `id`, decided at `primary`,
@@ -524,17 +567,13 @@ impl Decide {
         self.decision
     }
 
-    /// Appends `id u128 | primary | deadline u64 | decision u8`, the
-    /// primary as [`Primary`]: commit 1,
-    /// abort 2.
+    /// Appends `id u128 | primary | deadline u64 | decision`, the primary
+    /// as [`Primary`] and the decision as [`Decision::encode`].
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.id.encode(out);
         self.primary.encode(out).map_err(Error::too_large)?;
         self.deadline.encode(out);
-        out.push(match self.decision {
-            Decision::Commit => DECISION_COMMIT,
-            Decision::Abort => DECISION_ABORT,
-        });
+        self.decision.encode(out);
         Ok(())
     }
 
@@ -543,11 +582,7 @@ impl Decide {
         let id = TxnId::decode(reader)?;
         let primary = Primary::decode(reader)?;
         let deadline = Deadline::decode(reader)?;
-        let decision = match reader.read::<u8>()? {
-            DECISION_COMMIT => Decision::Commit,
-            DECISION_ABORT => Decision::Abort,
-            other => return Err(DecodeError::Tag(other)),
-        };
+        let decision = Decision::decode(reader)?;
         Ok(Self::new(id, primary, deadline, decision))
     }
 }
@@ -606,8 +641,9 @@ impl Collect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Decided {
-    /// Its writes on the shard applied at this version.
-    Committed(Version),
+    /// Its writes on the shard applied at this version, as of this
+    /// moment.
+    Committed(Stamp),
     /// It wrote nothing on the shard.
     Aborted,
 }

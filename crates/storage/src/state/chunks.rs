@@ -337,7 +337,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Chunk, Chunks, Cut, draw};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::Command;
     use crate::command::batch::WriteBatch;
     use crate::command::two_phase::Prepare;
@@ -445,7 +445,11 @@ mod tests {
         let outcome = state
             .apply(Version::new(2), Command::Prepare(prepare.unwrap()))
             .sure();
-        assert_eq!(outcome, Outcome::Prepared(Version::new(2)), "prepared");
+        assert_eq!(
+            outcome,
+            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::new(0))),
+            "prepared"
+        );
         let (head, chunks) = parts(&state, Cut::DEFAULT);
         assert_eq!(assembled(&head, &chunks), Ok(state), "with its lock");
     }

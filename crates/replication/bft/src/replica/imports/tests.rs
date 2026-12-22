@@ -6,7 +6,8 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
-    Command, Cut, End, Export, KvState, NamespaceId, Outcome, Parcel, Span, Version, WriteBatch,
+    Command, Cut, Deadline, Decision, End, Export, KvState, NamespaceId, Outcome, Parcel, Span,
+    Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -433,7 +434,7 @@ fn a_ruled_shard_takes_no_import() {
 
 #[test]
 fn a_seal_waits_for_a_prepared_transaction() {
-    use oleaph_storage::{Deadline, Draft, NamespaceId, Prepare, Primary, TxnId};
+    use oleaph_storage::{Draft, Prepare, Primary, TxnId};
 
     let mut state = ShardState::default();
     let mut draft = Draft::new(state.kv().version());
@@ -483,7 +484,7 @@ const LATE: u64 = 3_000_000;
 /// Joining transaction `txn` of the part `part` alone, decided in
 /// namespace `namespace` at `a`, by [`DECIDED_BY`].
 fn joining(txn: u128, namespace: NamespaceId, part: PartDigest) -> Joining {
-    use oleaph_storage::{Deadline, Primary, TxnId};
+    use oleaph_storage::{Primary, TxnId};
     Joining::new(
         TxnId::new(txn),
         Primary::new(namespace, "a"),
@@ -526,13 +527,13 @@ fn readied(
 }
 
 /// The decision `decision` on the import `id` joined, on no grounds.
-fn settle(id: ImportId, decision: oleaph_storage::Decision) -> ImportStep {
+fn settle(id: ImportId, decision: Decision) -> ImportStep {
     ImportStep::Settle(id, decision)
 }
 
 #[test]
 fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
-    use oleaph_storage::{Decision, TxnId};
+    use oleaph_storage::TxnId;
 
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old"), ("x", "kept")]));
@@ -585,7 +586,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     // Its own deadline passed, the other one is dropped; this one is
     // not, before the transaction's.
     let _dropped = steps(&mut ledger, 5, DEADLINE.get() + 1, &[]);
-    let commit = settle(id, Decision::Commit);
+    let commit = settle(id, Decision::Commit(Deadline::new(0)));
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
     let block = Tick::at(Time::new(DEADLINE.get() + 1), vec![foreign]);
@@ -603,7 +604,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     assert!(
         matches!(
             settled[..],
-            [Settled::Applied(Applied::Data(Outcome::Committed(_)))]
+            [Settled::Applied(Applied::Data(Outcome::Decided(_)))]
         ),
         "{settled:?}"
     );
@@ -627,14 +628,12 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
 
 #[test]
 fn a_ready_import_settled_as_aborted_lands_nothing() {
-    use oleaph_storage::Decision;
-
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
     let id = ImportId::new(1);
     let unjoined = [
         ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
-        settle(id, Decision::Commit),
+        settle(id, Decision::Commit(Deadline::new(0))),
         ImportStep::Ready(
             id,
             joining(5, NamespaceId::DEFAULT, PartDigest::new([0; 32])),
@@ -673,7 +672,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
 
 #[test]
 fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
-    use oleaph_storage::{Decided, Decision, TxnId};
+    use oleaph_storage::{Decided, TxnId};
 
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
@@ -684,7 +683,12 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
         ledger.kv().prepared(TxnId::new(5)).is_some(),
         "at the deadline, still ready"
     );
-    let settled = steps(&mut ledger, 4, LATE, &[settle(id, Decision::Commit)]);
+    let settled = steps(
+        &mut ledger,
+        4,
+        LATE,
+        &[settle(id, Decision::Commit(Deadline::new(0)))],
+    );
     assert_eq!(
         settled,
         [Settled::Unimported(Unimported::Unknown)],
@@ -701,7 +705,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
 
 #[test]
 fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
-    use oleaph_storage::{Decision, TxnId};
+    use oleaph_storage::TxnId;
 
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
@@ -713,11 +717,16 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
         ledger.kv().prepared(TxnId::new(5)).is_some(),
         "only the primary aborts it"
     );
-    let settled = steps(&mut ledger, 4, LATE, &[settle(id, Decision::Commit)]);
+    let settled = steps(
+        &mut ledger,
+        4,
+        LATE,
+        &[settle(id, Decision::Committed(Deadline::new(1)))],
+    );
     assert!(
         matches!(
             settled[..],
-            [Settled::Applied(Applied::Data(Outcome::Committed(_)))]
+            [Settled::Applied(Applied::Data(Outcome::Decided(_)))]
         ),
         "as the primary decided: {settled:?}"
     );
@@ -740,8 +749,8 @@ fn command_by(shard: &Shard, signer: u64, nonce: u8, command: &Command) -> Vec<u
 
 /// The decision `decision` on the tests' transaction `txn`, decided in
 /// the default namespace at `a`.
-fn decision(txn: u128, decision: oleaph_storage::Decision) -> Command {
-    use oleaph_storage::{Deadline, Decide, Primary, TxnId};
+fn decision(txn: u128, decision: Decision) -> Command {
+    use oleaph_storage::{Decide, Primary, TxnId};
     let primary = Primary::new(NamespaceId::DEFAULT, "a");
     let decide = Decide::new(
         TxnId::new(txn),
@@ -759,7 +768,7 @@ fn block(time: u64, orders: Vec<Vec<u8>>) -> Tick {
 
 #[test]
 fn a_ready_import_decided_another_way_closes() {
-    use oleaph_storage::{Deadline, Decide, Decision, Primary, TxnId};
+    use oleaph_storage::{Decide, Primary, TxnId};
 
     let parcels = parcels(&PAIRS[..2], 64);
     let mut ledger = fed(put(&[("c", "old")]));
@@ -785,7 +794,12 @@ fn a_ready_import_decided_another_way_closes() {
         "{decided:?}"
     );
     assert_eq!(
-        steps(&mut ledger, 4, 0, &[settle(id, Decision::Commit)]),
+        steps(
+            &mut ledger,
+            4,
+            0,
+            &[settle(id, Decision::Commit(Deadline::new(0)))]
+        ),
         [Settled::Unimported(Unimported::Unknown)],
         "closed as the next block began"
     );
@@ -796,7 +810,7 @@ fn a_ready_import_decided_another_way_closes() {
 /// The tests' client's transaction `txn`, which writes `key` and is
 /// decided at a key of `primary`, prepared.
 fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
-    use oleaph_storage::{Deadline, Draft, Prepare, Primary, TxnId};
+    use oleaph_storage::{Draft, Prepare, Primary, TxnId};
     let mut draft = Draft::new(Version::new(1));
     draft.put(key.as_bytes().to_vec(), b"new".to_vec());
     let part = draft.into_part(NamespaceId::DEFAULT);
@@ -807,7 +821,7 @@ fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
 
 #[test]
 fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
-    use oleaph_storage::{Deadline, Decide, Decided, Decision, Primary, TxnId};
+    use oleaph_storage::{Decide, Decided, Primary, TxnId};
 
     let caller = Principal::of(&caller().verifying_key());
     let mut ledger = fed(put(&[("c", "old")])).writers(Writers::Only(BTreeSet::from([caller])));
@@ -848,7 +862,12 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         ),
         "not before the deadline"
     );
-    let commit = command_by(&shard, 3, 2, &decision(7, Decision::Commit));
+    let commit = command_by(
+        &shard,
+        3,
+        2,
+        &decision(7, Decision::Commit(Deadline::new(0))),
+    );
     let late = command_by(&shard, 3, 3, &abort);
     let decide = Decide::new(
         TxnId::new(8),
@@ -1192,7 +1211,7 @@ proptest! {
         pairs in pairs(),
         target in 1_u64..64,
         id in any::<u128>(),
-        which in 0_u8..9,
+        which in 0_u8..10,
         part in any::<[u8; 32]>(),
     ) {
         let parcels = cut(&pairs, target);
@@ -1203,8 +1222,9 @@ proptest! {
             2 => ImportStep::Seal(ImportId::new(id)),
             3 => ImportStep::Abandon(ImportId::new(id)),
             4 => ImportStep::Ready(ImportId::new(id), joined),
-            5 => settle(ImportId::new(id), oleaph_storage::Decision::Commit),
-            6 => settle(ImportId::new(id), oleaph_storage::Decision::Abort),
+            5 => settle(ImportId::new(id), Decision::Commit(Deadline::new(u64::from(which)))),
+            8 => settle(ImportId::new(id), Decision::Committed(Deadline::new(u64::from(which)))),
+            6 => settle(ImportId::new(id), Decision::Abort),
             7 => ImportStep::Draft(ImportId::new(id)),
             _ => ImportStep::Divide(Asking::new(span("a", "m"), pairs[0].0.clone())),
         };
@@ -1264,7 +1284,7 @@ proptest! {
 
 #[test]
 fn a_ready_names_at_most_max_parts_parts() {
-    use oleaph_storage::{Deadline, MAX_PARTS, Primary, TxnId};
+    use oleaph_storage::{MAX_PARTS, Primary, TxnId};
 
     let digest = |n: u16| {
         let mut bytes = [0; 32];

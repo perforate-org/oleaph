@@ -13,6 +13,8 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+use crate::across::Deadline;
+
 verus! {
 
 /// A version of the state: the position of the command that made it.
@@ -175,6 +177,23 @@ pub enum Unreadable {
 }
 
 } // verus!
+
+/// Why a state cannot be read as of a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unsettled {
+    /// Something may still commit at or before the moment: the state is
+    /// settled only up to `closed`.
+    #[error("what commits by then is not settled yet: it is up to {closed}")]
+    Open {
+        /// The last moment nothing can still commit at.
+        closed: Deadline,
+    },
+    /// The versions of the moment are behind the horizon of the
+    /// retention: what they held is forgotten.
+    #[error("what the state held then is forgotten")]
+    Forgotten,
+}
 
 impl From<Lsn> for Version {
     fn from(lsn: Lsn) -> Self {

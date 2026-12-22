@@ -256,7 +256,7 @@ mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
     use super::{Draft, Finished};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::Command;
     use crate::command::batch::WriteBatch;
     use crate::command::two_phase::Prepare;
@@ -354,7 +354,7 @@ mod tests {
             state
                 .apply(Version::new(2), Command::Prepare(prepare))
                 .sure(),
-            Outcome::Prepared(Version::new(2)),
+            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::new(0))),
             "prepared"
         );
         let Outcome::Aborted(Abort::Locked { key, .. }) = state

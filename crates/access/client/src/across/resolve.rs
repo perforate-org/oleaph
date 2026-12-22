@@ -153,17 +153,15 @@ fn decided(reply: Reply) -> Option<Decided> {
     };
     match outcome {
         Outcome::Aborted(Abort::RolledBack(_)) => Some(Decided::Aborted),
-        Outcome::Committed(version) | Outcome::Prepared(version) => {
-            Some(Decided::Committed(version))
-        }
+        Outcome::Decided(at) => Some(Decided::Committed(at)),
         Outcome::Aborted(_) | _ => None,
     }
 }
 
-/// The decision a shard's answer stands for.
+/// The decision the primary's answer stands for, for the other shards.
 pub(crate) const fn decision(decided: Decided) -> Decision {
     match decided {
-        Decided::Committed(_) => Decision::Commit,
+        Decided::Committed(at) => Decision::Committed(at.moment()),
         Decided::Aborted | _ => Decision::Abort,
     }
 }
@@ -175,7 +173,9 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_meta::Assurance;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Abort, Command, Deadline, Decision, Outcome, Primary, TxnId, Version};
+    use oleaph_storage::{
+        Abort, Command, Deadline, Decision, Outcome, Primary, Stamp, TxnId, Version,
+    };
     use oleaph_storage::{End, Span};
     use parking_lot::Mutex;
 
@@ -221,7 +221,10 @@ mod tests {
                 return None;
             };
             self.told.lock().push((shard, decide.decision()));
-            Some(Reply::Applied(Outcome::Committed(Version::new(5))))
+            Some(Reply::Applied(Outcome::Decided(Stamp::new(
+                Version::new(5),
+                Deadline::new(7),
+            ))))
         }
 
         fn now(&self) -> Deadline {
@@ -272,7 +275,7 @@ mod tests {
         let told = shards.told.lock().clone();
         let expected = [
             (ShardId::FIRST, Decision::Abort),
-            (ShardId::new(2), Decision::Commit),
+            (ShardId::new(2), Decision::Committed(Deadline::new(7))),
         ];
         assert_eq!(
             told, expected,
@@ -300,7 +303,7 @@ mod tests {
         let told = shards.told.lock().clone();
         let expected = [
             (ShardId::FIRST, Decision::Abort),
-            (ShardId::new(9), Decision::Commit),
+            (ShardId::new(9), Decision::Committed(Deadline::new(7))),
         ];
         assert_eq!(told, expected, "asked in the default namespace");
     }

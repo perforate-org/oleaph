@@ -168,7 +168,7 @@ impl Instance {
     /// How long `t`'s writes live (`Lasts`).
     fn lifetime(&self, t: &str) -> Lifetime {
         self.lasts.get(t).map_or(Lifetime::Lasting, |&until| {
-            Lifetime::Until(Deadline::new(until))
+            Lifetime::Until(Deadline::new(until * MOMENT))
         })
     }
 
@@ -233,6 +233,13 @@ const INITIAL: &str = "init";
 /// `Forever`: the deadline of a value that lasts.
 const FOREVER: i64 = 1000;
 
+/// How many moments of the code one of the model's is: each commit across
+/// shards is at least one past its parts, which the model leaves out.
+const MOMENT: u64 = 1_000;
+
+/// The start of the clock.
+const START: Deadline = Deadline::new(0);
+
 /// When every coordinator means to decide: the model has no clock, and no
 /// shard is fenced.
 const DEADLINE: Deadline = Deadline::new(1_000);
@@ -265,13 +272,6 @@ impl Verdict {
             other => panic!("not a Decision: {other}"),
         }
     }
-
-    const fn decision(self) -> Decision {
-        match self {
-            Self::Commit => Decision::Commit,
-            Self::Abort | Self::Undecided => Decision::Abort,
-        }
-    }
 }
 
 /// `Phase`.
@@ -296,7 +296,10 @@ impl Phase {
 
     /// How a coordinator comes out of `outcome`.
     const fn of(outcome: &Outcome) -> Self {
-        if matches!(outcome, Outcome::Committed(_) | Outcome::Ran { .. }) {
+        if matches!(
+            outcome,
+            Outcome::Committed(_) | Outcome::Decided(_) | Outcome::Ran { .. }
+        ) {
             Self::Committed
         } else {
             Self::Aborted
@@ -340,7 +343,7 @@ enum Action {
     TellLying {
         t: String,
         s: String,
-        d: Decision,
+        d: Verdict,
     },
     Resolve {
         t: String,
@@ -402,7 +405,7 @@ impl Action {
             "tellLying" => Self::TellLying {
                 t: t(),
                 s: s(),
-                d: Verdict::read(pick("d")).decision(),
+                d: Verdict::read(pick("d")),
             },
             "resolve" => Self::Resolve { t: t(), s: s() },
             "confirm" => Self::Confirm { t: t() },
@@ -574,7 +577,7 @@ struct Shard {
 impl Shard {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
-        let (version, now) = (Version::new(self.applied), Deadline::new(self.now));
+        let (version, now) = (Version::new(self.applied), Deadline::new(self.now * MOMENT));
         self.state.apply_at(version, now, command).sure()
     }
 
@@ -597,7 +600,7 @@ fn lifetime_until(until: i64) -> Lifetime {
     if until == FOREVER {
         Lifetime::Lasting
     } else {
-        Lifetime::Until(Deadline::new(u64::try_from(until).unwrap()))
+        Lifetime::Until(Deadline::new(u64::try_from(until).unwrap() * MOMENT))
     }
 }
 
@@ -712,6 +715,26 @@ impl Replay {
         self.shard(s).apply(Command::Decide(decide))
     }
 
+    /// When `t` was prepared on `s`, or committed there, if it was.
+    fn moment(&self, t: &str, s: &str) -> Option<Deadline> {
+        match self.shards[s].standing(self.instance.id(t))?.stage() {
+            Stage::Prepared { at, .. } => Some(at),
+            Stage::Decided {
+                decided: Decided::Committed(at),
+                ..
+            } => Some(at.moment()),
+            Stage::Decided { .. } | _ => None,
+        }
+    }
+
+    /// The commit of `t` its coordinator tells its primary: past every
+    /// part.
+    fn commit(&self, t: &str) -> Decision {
+        let shards = self.instance.shards_of(t).into_iter();
+        let last = shards.filter_map(|s| self.moment(t, s)).max();
+        Decision::Commit(last.unwrap_or(START).next())
+    }
+
     /// How the primary's standing decides `t`'s part on `s`: the decision
     /// `tell` and `resolve` carry.
     fn verdict(&self, t: &str, s: &str) -> Option<Decision> {
@@ -737,14 +760,20 @@ impl Replay {
                 let proposed = if self.phase[&t] == Phase::Refusing {
                     Decision::Abort
                 } else {
-                    Decision::Commit
+                    self.commit(&t)
                 };
                 let outcome = self.decide(&t, p, proposed);
                 let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
             }
             Action::Tell { t, s } => self.tell(&t, &s),
             Action::TellLying { t, s, d } => {
-                let _outcome = self.decide(&t, &s, d);
+                let p = self.instance.primary[t.as_str()];
+                let decision = match d {
+                    Verdict::Commit if s == p => self.commit(&t),
+                    Verdict::Commit => Decision::Committed(self.moment(&t, p).unwrap_or(START)),
+                    Verdict::Abort | Verdict::Undecided => Decision::Abort,
+                };
+                let _outcome = self.decide(&t, &s, decision);
             }
             Action::Resolve { t, s } => {
                 let p = self.instance.primary[t.as_str()];
@@ -901,7 +930,7 @@ impl Replay {
             );
         }
         for (s, moment) in &model.moments {
-            let now = self.shards[s].state.now().millis();
+            let now = self.shards[s].state.now().millis().div_euclid(MOMENT);
             assert_eq!(
                 i64::try_from(now).unwrap(),
                 *moment,
