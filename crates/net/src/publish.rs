@@ -24,9 +24,7 @@ pub enum Plane {
     /// The channels apps' `WebSockets` listen on.
     Apps,
     /// The same channels, as a member of a BFT shard's committee says the
-    /// shard's apps published on them: each after its [`Notice`].
-    ///
-    /// [`Notice`]: crate::Notice
+    /// shard's apps published on them: each after its `Notice`.
     Committee,
 }
 
