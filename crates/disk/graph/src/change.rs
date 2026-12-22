@@ -1,10 +1,11 @@
 //! The changes a replica applies to the partitions it holds, and how they
 //! are written in a log.
 
-use lara_graph::{EdgeLabel, NodeLabel};
+use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::id::{GlobalVertexId, Vgp};
+use crate::id::Vgp;
+use crate::intent::{EdgeIntent, Ends};
 
 const ADD_NODE: u8 = 1;
 const ADD_EDGE: u8 = 2;
@@ -32,71 +33,26 @@ pub enum Change {
     RemoveEdge(Ends),
 }
 
-/// The ends and label of a directed edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Ends {
-    from: GlobalVertexId,
-    label: u16,
-    to: GlobalVertexId,
-}
-
-impl Ends {
-    /// The edge from `from` to `to` by `label`.
-    #[must_use]
-    pub const fn new(from: GlobalVertexId, label: EdgeLabel, to: GlobalVertexId) -> Self {
-        Self {
-            from,
-            label: label.id(),
-            to,
-        }
-    }
-
-    /// The vertex the edge leaves.
-    #[must_use]
-    pub const fn from(self) -> GlobalVertexId {
-        self.from
-    }
-
-    /// The edge's label.
-    #[must_use]
-    pub const fn label(self) -> EdgeLabel {
-        EdgeLabel::new(self.label)
-    }
-
-    /// The vertex the edge enters.
-    #[must_use]
-    pub const fn to(self) -> GlobalVertexId {
-        self.to
-    }
-
-    /// The partitions of its ends: the lower, and the higher if it differs.
-    fn vgps(self) -> (Vgp, Option<Vgp>) {
-        let (from, to) = (self.from.vgp(), self.to.vgp());
-        (from.min(to), (from != to).then(|| from.max(to)))
-    }
-
-    fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.from.to_bits().to_le_bytes());
-        out.extend_from_slice(&self.label.to_le_bytes());
-        out.extend_from_slice(&self.to.to_bits().to_le_bytes());
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let from = vertex(reader)?;
-        let label = reader.read::<u16>()?;
-        let to = vertex(reader)?;
-        Ok(Self { from, label, to })
-    }
-}
-
 impl Change {
     /// The partitions it changes, each once, ascending.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
-        let (first, second) = match self {
-            Self::AddNode { vgp, .. } => (*vgp, None),
-            Self::AddEdge(ends) | Self::RemoveEdge(ends) => ends.vgps(),
+        let alone = match self {
+            Self::AddNode { vgp, .. } => Some(*vgp),
+            Self::AddEdge(_) | Self::RemoveEdge(_) => None,
         };
-        core::iter::once(first).chain(second)
+        let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
+        alone.into_iter().chain(ends)
+    }
+
+    /// What it means to do to an edge, on a shard that holds both ends;
+    /// `None` when it is a vertex it adds.
+    #[must_use]
+    pub const fn intent(&self) -> Option<EdgeIntent> {
+        match self {
+            Self::AddNode { .. } => None,
+            Self::AddEdge(ends) => Some(EdgeIntent::link(*ends)),
+            Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
+        }
     }
 
     /// Appends the change to `out`.
@@ -171,13 +127,11 @@ impl Change {
 #[non_exhaustive]
 pub struct TooManyLabels;
 
-fn vertex(reader: &mut Reader<'_>) -> Result<GlobalVertexId, DecodeError> {
-    GlobalVertexId::from_bits(reader.read::<u64>()?).ok_or(DecodeError::Invalid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::id::GlobalVertexId;
+    use lara_graph::EdgeLabel;
     use lara_graph::NodeId;
     use proptest::prelude::*;
 

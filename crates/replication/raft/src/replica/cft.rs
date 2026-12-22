@@ -964,7 +964,8 @@ impl Effect {
             | Command::Script(_)
             | Command::Call(_)
             | Command::Outcalled(_)
-            | Command::Graph(_) => Self::Writes,
+            | Command::Graph(_)
+            | Command::Tick => Self::Writes,
             // A command this does not know may lock keys too.
             Command::Prepare(_) | Command::Install(_) | _ => Self::Reshapes,
         }

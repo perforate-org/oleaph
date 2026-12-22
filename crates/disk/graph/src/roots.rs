@@ -15,7 +15,8 @@ use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 use crate::answer::Refusal;
 use crate::id::Vgp;
 use crate::memory::PAGE;
-use crate::neighbors::{Neighboring, Neighbors};
+use crate::neighbors::Neighbors;
+use crate::neighbors::found::Neighboring;
 use crate::partitions::Partitions;
 use crate::partitions::seen::Seen;
 

@@ -9,6 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
+| `edges/edges.qnt` | シャードをまたぐ辺の追加と削除(`crates/disk/graph` の `EdgeIntent`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
@@ -178,7 +179,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 1 つ目の変種は、このモデルのランダムシミュレーションでも数十本で反例が出る。調整役が
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、
 `crates/checks/sim` の決定論的シミュレーションでは、その筋を障害として明示的に入れるまで
-500 シードでも見つからなかった(`crates/checks/sim/tests/isolation.rs` の `Stranded`)。
+500 シードでも見つからなかった(`crates/checks/sim/tests/isolation/main.rs` の `Stranded`)。
 
 ## `snapshot/snapshot.qnt`
 
@@ -211,6 +212,34 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   (コミットの時刻の順に書き込みを当てたモデルと比べる)で、トレースの再生はしない。
 - 落とした情報: 時計から離れすぎたコミットの拒否(`Abort::Skewed`)、保持する版の下限
   (`Unsettled::Forgotten`)。
+
+## `edges/edges.qnt`
+
+`txn` のロックより弱い約束で足りることを確かめる。端と label が同じ辺だけを、本数で数える。
+
+### edges: モデル
+
+- 各シャードは自分の持つ端の本数だけを持つ。部分の準備では調べるだけで、グラフは決定を
+  伝えられたときに変える。
+- 辺を足す部分どうしは待たない。消す部分は、同じ辺の準備済みの部分があれば待ち、相手も待つ。
+- 消す部分は、準備のときに辺がなければ「ない」と答え、トランザクションはそこで終わる。
+- コミットの時刻・`closed`・読み手は `snapshot` と同じ。
+
+### edges: 保証すること(`safety`、不変条件)
+
+- `neverShort`・`neverShortAsOf`: 消すときには必ず辺がある。適用した順でも、どの時刻でも。
+- `truthful`: 「ない」と答えたとき、コミット済みで消されていない辺は 1 本もない。
+- `bothEnds`: 読み手が見る本数は、出る側と入る側で等しい。
+
+### edges: 保証しないこと
+
+- **有限の範囲だけ**: 足す 2 つ、消す 2 つ、読み手 1 人、時刻 5 まで。`quint verify` は 3 ステップまで。
+  実装との照合は `crates/shard/tests/edges.rs` の乱択試験と `crates/checks/sim/tests/isolation/graph.rs`
+  の故障込みのシミュレーションで行う。
+- 必要より強い規則: 消す部分を足す部分が待つことは、このプロパティには要らない(消す辺は準備のときに
+  もうある)。逆向きと同じ規則で済むよう、対称にしてある。
+- 落とした情報: 頂点の有無、代理頂点、区画の空き。準備の後に区画の記憶域が尽きると、その端だけ
+  変わらない。
 
 ## `attest/attest.qnt`
 

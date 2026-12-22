@@ -4,13 +4,14 @@
 //! answer  = 1 added u64(vertex) | 2 linked | 3 unlinked (1 gone | 2 absent)
 //!         | 4 refused refusal
 //! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
-//!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure
+//!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused
 //! ```
 
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::{Act, EdgeIntent};
 use crate::partitions::{Applied, Error, Removed};
 
 const ADDED: u8 = 1;
@@ -26,6 +27,7 @@ const HELD: u8 = 2;
 const RESERVED_LABEL: u8 = 3;
 const GHOST: u8 = 4;
 const FAILED: u8 = 5;
+const NO_EDGE: u8 = 6;
 
 const FULL: u8 = 1;
 const MISSING: u8 = 2;
@@ -67,6 +69,9 @@ pub enum Refusal {
         /// What kind of refusal its graph gave.
         failure: Failure,
     },
+    /// See [`Error::Absent`].
+    #[error("there is no such edge")]
+    Absent,
 }
 
 /// What kind of refusal a partition's graph gave.
@@ -96,6 +101,19 @@ impl From<Result<Applied, Error>> for Answer {
     }
 }
 
+/// What a transaction across shards that changed an edge comes to: a change
+/// that finds no edge to remove applied, as on one shard.
+impl From<Result<EdgeIntent, Refusal>> for Answer {
+    fn from(result: Result<EdgeIntent, Refusal>) -> Self {
+        match result.map(|intent| intent.act()) {
+            Ok(Act::Link) => Self::Applied(Applied::Linked),
+            Ok(Act::Unlink) => Self::Applied(Applied::Unlinked(Removed::Gone)),
+            Err(Refusal::Absent) => Self::Applied(Applied::Unlinked(Removed::Absent)),
+            Err(refusal) => Self::Refused(refusal),
+        }
+    }
+}
+
 impl From<Error> for Refusal {
     fn from(error: Error) -> Self {
         match error {
@@ -103,6 +121,7 @@ impl From<Error> for Refusal {
             Error::Held(vgp) => Self::Held(vgp),
             Error::ReservedLabel => Self::ReservedLabel,
             Error::Ghost(vertex) => Self::Ghost(vertex),
+            Error::Absent => Self::Absent,
             Error::Graph { vgp, source } => Self::Failed {
                 vgp,
                 failure: source.into(),
@@ -168,7 +187,7 @@ impl Answer {
     /// [`DecodeError::Truncated`] when the input ends inside the answer.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
-            ADDED => Self::Applied(Applied::Added(vertex(reader)?)),
+            ADDED => Self::Applied(Applied::Added(GlobalVertexId::decode(reader)?)),
             LINKED => Self::Applied(Applied::Linked),
             UNLINKED => Self::Applied(Applied::Unlinked(match reader.read::<u8>()? {
                 GONE => Removed::Gone,
@@ -183,11 +202,12 @@ impl Answer {
 
 impl Refusal {
     /// Appends the refusal as the module docs write it.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    pub fn encode(self, out: &mut Vec<u8>) {
         match self {
             Self::Unheld(vgp) => put_vgp(out, UNHELD, vgp),
             Self::Held(vgp) => put_vgp(out, HELD, vgp),
             Self::ReservedLabel => out.push(RESERVED_LABEL),
+            Self::Absent => out.push(NO_EDGE),
             Self::Ghost(vertex) => {
                 out.push(GHOST);
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
@@ -205,12 +225,17 @@ impl Refusal {
     }
 
     /// Takes one refusal off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Answer::decode`].
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             UNHELD => Self::Unheld(Vgp::new(reader.read::<u16>()?)),
             HELD => Self::Held(Vgp::new(reader.read::<u16>()?)),
             RESERVED_LABEL => Self::ReservedLabel,
-            GHOST => Self::Ghost(vertex(reader)?),
+            NO_EDGE => Self::Absent,
+            GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
             FAILED => Self::Failed {
                 vgp: Vgp::new(reader.read::<u16>()?),
                 failure: match reader.read::<u8>()? {
@@ -229,11 +254,6 @@ impl Refusal {
 fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {
     out.push(tag);
     out.extend_from_slice(&vgp.get().to_le_bytes());
-}
-
-/// Takes one vertex off the front of `reader`.
-pub(crate) fn vertex(reader: &mut Reader<'_>) -> Result<GlobalVertexId, DecodeError> {
-    GlobalVertexId::from_bits(reader.read::<u64>()?).ok_or(DecodeError::Invalid)
 }
 
 #[cfg(test)]

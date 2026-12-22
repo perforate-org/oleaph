@@ -1,6 +1,8 @@
 //! What `Direct` sends for each command, against shards that answer from
 //! a script, and how it gives up.
 
+mod graph;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -12,7 +14,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
-    Script, Stored, TxnId, Version, WriteBatch,
+    Script, Stored, TxnId, Unsettled, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -1720,130 +1722,4 @@ fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
         .expect("ready");
     assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
     assert_eq!(shards.calls.lock().len(), 1, "no transaction begun");
-}
-
-/// A vertex added to partition `vgp`.
-fn add_node(vgp: u16) -> oleaph_graph::Change {
-    oleaph_graph::Change::AddNode {
-        vgp: oleaph_graph::Vgp::new(vgp),
-        labels: Vec::new(),
-    }
-}
-
-fn graphed(answer: oleaph_graph::Answer) -> Reply {
-    Reply::Applied(Outcome::Graphed {
-        at: Version::new(5),
-        answer,
-    })
-}
-
-fn change_graph(
-    shards: &Scripted,
-    change: oleaph_graph::Change,
-) -> Result<oleaph_graph::Answer, Error> {
-    Direct::new(shards)
-        .change_graph(NamespaceId::DEFAULT, change)
-        .now_or_never()
-        .expect("ready")
-}
-
-#[test]
-fn a_change_to_the_graph_is_one_command_on_its_partitions_shard() {
-    let refused = oleaph_graph::Answer::Refused(oleaph_graph::Refusal::ReservedLabel);
-    let shards = Scripted::new([misrouted(), graphed(refused)]);
-    assert_eq!(change_graph(&shards, add_node(7)), Ok(refused), "answered");
-    assert_eq!(
-        *shards.calls.lock(),
-        [
-            Call::Propose(Command::Graph(add_node(7))),
-            Call::Propose(Command::Graph(add_node(7)))
-        ],
-        "tried again past a split"
-    );
-    let committed = Scripted::new([Reply::Applied(Outcome::Committed(Version::new(5)))]);
-    assert!(
-        matches!(change_graph(&committed, add_node(7)), Err(Error::Failed(_))),
-        "a change to the graph is answered by the graph"
-    );
-}
-
-#[test]
-fn a_change_to_partitions_on_two_shards_or_none_is_refused_unsent() {
-    // The second shard holds the slots from 8 on.
-    let start = oleaph_storage::group::Slot::new(8).unwrap().start();
-    let shards = Scripted {
-        second: Some(Vec::leak(start.to_vec())),
-        ..Scripted::default()
-    };
-    let from = oleaph_graph::GlobalVertexId::new(
-        oleaph_graph::Vgp::new(1),
-        lara_graph::NodeId::from(0_u32),
-    );
-    let to = oleaph_graph::GlobalVertexId::new(
-        oleaph_graph::Vgp::new(9),
-        lara_graph::NodeId::from(0_u32),
-    );
-    let across = oleaph_graph::Change::AddEdge(oleaph_graph::Ends::new(
-        from,
-        lara_graph::EdgeLabel::new(0),
-        to,
-    ));
-    assert_eq!(change_graph(&shards, across), Err(Error::Scattered));
-    assert!(
-        matches!(
-            change_graph(&shards, add_node(u16::MAX)),
-            Err(Error::Failed(_))
-        ),
-        "no slot"
-    );
-    assert!(shards.calls.lock().is_empty(), "nothing sent");
-}
-
-#[test]
-fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
-    let vertex = oleaph_graph::GlobalVertexId::new(
-        oleaph_graph::Vgp::new(3),
-        lara_graph::NodeId::from(1_u32),
-    );
-    let read = oleaph_graph::Neighbors::new(
-        vertex,
-        lara_graph::EdgeLabel::new(0),
-        lara_graph::Direction::Outgoing,
-    );
-    let shards = Scripted::new([misrouted(), Reply::Neighbors(Ok(vec![vertex]))]);
-    let found = Direct::new(&shards)
-        .neighbors(NamespaceId::DEFAULT, read)
-        .now_or_never()
-        .expect("ready");
-    assert_eq!(found, Ok(Ok(vec![vertex])), "found");
-    assert_eq!(
-        *shards.calls.lock(),
-        [Call::LatestNeighbors(read), Call::LatestNeighbors(read)],
-        "tried again past a split"
-    );
-    let beyond = oleaph_graph::Neighbors::new(
-        oleaph_graph::GlobalVertexId::new(
-            oleaph_graph::Vgp::new(u16::MAX),
-            lara_graph::NodeId::from(1_u32),
-        ),
-        lara_graph::EdgeLabel::new(0),
-        lara_graph::Direction::Outgoing,
-    );
-    let unsent = Scripted::new([]);
-    let refused = Direct::new(&unsent)
-        .neighbors(NamespaceId::DEFAULT, beyond)
-        .now_or_never()
-        .expect("ready");
-    assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
-    assert!(unsent.calls.lock().is_empty(), "nothing sent");
-    let failed = Scripted::new([Reply::Failed("down".to_owned())]);
-    let answered = Direct::new(&failed)
-        .neighbors(NamespaceId::DEFAULT, read)
-        .now_or_never()
-        .expect("ready");
-    assert_eq!(
-        answered,
-        Err(Error::Failed("down".to_owned())),
-        "not tried again"
-    );
 }

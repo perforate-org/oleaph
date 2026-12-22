@@ -1,0 +1,248 @@
+//! A graph over two shards, under faults: clients add and remove edges at
+//! once, most of them between the shards, while others follow edges three
+//! hops as of one moment, and replicas crash, restart and get cut off.
+//! As of the moment a traversal reads at, both ends of every edge agree
+//! on it, and the traversal reaches what the edges at that moment lead
+//! to. In the end every edge is there as often as its clients were told.
+//!
+//! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
+//! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use futures_util::future::{join, join_all};
+use lara_graph::{Direction, EdgeLabel};
+use oleaph_client::{Direct, Error, Snapshot, Step};
+use oleaph_graph::{Answer, Applied, Change, Ends, GlobalVertexId, Neighbors, Removed, Vgp};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::NamespaceId;
+use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
+use oleaph_storage::group::Slot;
+use openraft_rt_sim::SimRuntime;
+
+const DEFAULT_SEEDS: u64 = 8;
+const STEPS: u64 = 50;
+const FOLLOWS: EdgeLabel = EdgeLabel::new(1);
+/// The slot the second shard starts at.
+const MIDDLE: u16 = 8;
+/// The partition of each vertex: half on each shard.
+const PARTITIONS: [u16; 6] = [1, 2, 2, 9, 10, 10];
+/// The longest gap between two steps, in milliseconds of simulated time.
+const MAX_GAP_MS: u64 = 200;
+
+/// The ends of an edge.
+type Edge = (GlobalVertexId, GlobalVertexId);
+
+/// How often an edge may be there, as its clients were told.
+#[derive(Debug, Default, Clone, Copy)]
+struct Told {
+    least: i64,
+    most: i64,
+}
+
+impl Told {
+    /// A change to it that came out as `answer`; `by` is how many edges it
+    /// makes when it applies.
+    fn hear(&mut self, by: i64, answer: &Result<Answer, Error>) {
+        match answer {
+            Ok(Answer::Applied(Applied::Unlinked(Removed::Absent))) => {}
+            Ok(Answer::Applied(_)) => {
+                self.least += by;
+                self.most += by;
+            }
+            Ok(refused) => panic!("the vertices are there: {refused:?}"),
+            Err(Error::Uncertain) => {
+                self.least += by.min(0);
+                self.most += by.max(0);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// The run of one seed.
+struct Run {
+    cluster: Cluster,
+    vertices: Vec<GlobalVertexId>,
+    told: BTreeMap<Edge, Told>,
+    /// How many traversals of some edges were checked.
+    checked: u64,
+}
+
+impl Run {
+    async fn start(seed: u64) -> Self {
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let middle = Slot::new(MIDDLE).unwrap().start();
+        assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let mut vertices = Vec::new();
+        for vgp in PARTITIONS {
+            let change = Change::AddNode {
+                vgp: Vgp::new(vgp),
+                labels: Vec::new(),
+            };
+            let added = Direct::new(&cluster).change_graph(NamespaceId::DEFAULT, change);
+            let Ok(Answer::Applied(Applied::Added(vertex))) = added.await else {
+                panic!("a vertex");
+            };
+            vertices.push(vertex);
+        }
+        Self {
+            cluster,
+            vertices,
+            told: BTreeMap::new(),
+            checked: 0,
+        }
+    }
+
+    /// Two changes to edges and two traversals, all at once.
+    async fn work(&mut self, rng: &mut Rng) {
+        let changes: Vec<(Edge, i64)> = (0..2)
+            .map(|_| {
+                let from = *rng.pick(&self.vertices[..3]).unwrap();
+                let to = *rng.pick(&self.vertices).unwrap();
+                ((from, to), if rng.chance(500) { 1 } else { -1 })
+            })
+            .collect();
+        let changing = join_all(changes.iter().map(|&((from, to), by)| {
+            let ends = Ends::new(from, FOLLOWS, to);
+            let change = if by > 0 {
+                Change::AddEdge(ends)
+            } else {
+                Change::RemoveEdge(ends)
+            };
+            Direct::new(&self.cluster).change_graph(NamespaceId::DEFAULT, change)
+        }));
+        let reading = join_all([self.traverse(), self.traverse()]);
+        let (answers, read) = join(changing, reading).await;
+        for ((edge, by), answer) in changes.into_iter().zip(&answers) {
+            self.told.entry(edge).or_default().hear(by, answer);
+        }
+        self.checked += read.into_iter().sum::<u64>();
+    }
+
+    /// Every edge as of the moment of `snapshot`, with how often it is
+    /// there, once both its ends agree on that; or why it cannot be read.
+    async fn edges(&self, snapshot: &Snapshot<'_, Cluster>) -> Result<BTreeMap<Edge, i64>, Error> {
+        let read = |way| {
+            let reads = self
+                .vertices
+                .iter()
+                .map(move |vertex| Neighbors::new(*vertex, FOLLOWS, way));
+            reads.collect::<Vec<_>>()
+        };
+        let (out, into) = (read(Direction::Outgoing), read(Direction::Incoming));
+        let (out, into) = join(snapshot.neighbors(&out), snapshot.neighbors(&into)).await;
+        let mut leaving = BTreeMap::new();
+        let mut entering = BTreeMap::new();
+        for (at, found) in self.vertices.iter().zip(out?.into_iter().zip(into?)) {
+            for to in found.0.unwrap() {
+                *leaving.entry((*at, to)).or_default() += 1;
+            }
+            for from in found.1.unwrap() {
+                *entering.entry((from, *at)).or_default() += 1;
+            }
+        }
+        assert_eq!(leaving, entering, "both ends as of {:?}", snapshot.moment());
+        Ok(leaving)
+    }
+
+    /// Follows edges three hops from every vertex as of now, and checks
+    /// where that leads: 1 when there were edges to follow.
+    async fn traverse(&self) -> u64 {
+        let snapshot = Snapshot::now(&self.cluster, NamespaceId::DEFAULT);
+        let start = self.vertices.first().copied();
+        let steps = [
+            Step::new(FOLLOWS, Direction::Outgoing),
+            Step::new(FOLLOWS, Direction::Incoming),
+            Step::new(FOLLOWS, Direction::Outgoing),
+        ];
+        // One after the other: other work commits in between.
+        let Ok(reached) = snapshot.follow(start, &steps).await else {
+            return 0;
+        };
+        let Ok(edges) = self.edges(&snapshot).await else {
+            return 0;
+        };
+        let hop = |at: &BTreeSet<GlobalVertexId>, way: Direction| -> BTreeSet<GlobalVertexId> {
+            let pairs = edges.keys().map(|(from, to)| match way {
+                Direction::Incoming => (*to, *from),
+                Direction::Outgoing | Direction::Undirected => (*from, *to),
+            });
+            pairs
+                .filter(|(from, _)| at.contains(from))
+                .map(|(_, to)| to)
+                .collect()
+        };
+        let first = hop(&start.into_iter().collect(), Direction::Outgoing);
+        let expected = hop(&hop(&first, Direction::Incoming), Direction::Outgoing);
+        assert_eq!(reached, Ok(expected), "as of {:?}", snapshot.moment());
+        u64::from(!edges.is_empty())
+    }
+}
+
+fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
+    if let Some(id) = rng.pick(&cluster.up()).copied() {
+        cluster.crash(id).unwrap();
+    }
+}
+
+fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
+    if let Some(id) = rng.pick(&cluster.down()).copied() {
+        cluster.restart(id).unwrap();
+    }
+}
+
+fn run(seed: u64) -> u64 {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut rng = Rng::new(seed);
+        let mut run = Run::start(seed).await;
+        for _ in 0..STEPS {
+            let cluster = &mut run.cluster;
+            match rng.below(100) {
+                0..70 => run.work(&mut rng).await,
+                70..78 => crash_one(cluster, &mut rng),
+                78..90 => restart_one(cluster, &mut rng),
+                90..95 => cluster
+                    .leader()
+                    .into_iter()
+                    .for_each(|id| cluster.isolate(id)),
+                _ => cluster.heal(),
+            }
+            SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
+        }
+        let settled = run.cluster.settle().await;
+        settled.unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        // Past the deadline of every part left behind.
+        SimRuntime::sleep(Duration::from_secs(10)).await;
+        let snapshot = Snapshot::now(&run.cluster, NamespaceId::DEFAULT);
+        let edges = run.edges(&snapshot).await.expect("the last read");
+        for (edge, told) in &run.told {
+            let held = edges.get(edge).copied().unwrap_or_default();
+            assert!(
+                (told.least..=told.most).contains(&held),
+                "seed {seed}: {edge:?} is there {held} times, told {told:?}"
+            );
+        }
+        run.cluster.shutdown().unwrap();
+        run.checked
+    })
+}
+
+#[test]
+fn a_traversal_sees_every_edge_across_shards_whole() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let checked = each_seed(&seeds, run).expect("every seed's run");
+    let total: u64 = checked.iter().sum();
+    assert!(total > 0, "traversals were read: {checked:?}");
+}

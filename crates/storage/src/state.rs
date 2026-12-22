@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::EdgeIntents;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -347,7 +348,7 @@ impl<M: Keys> KvStateOn<M> {
             }
             // The shard's graph applies it; the keys only move to its
             // version.
-            Command::Graph(_) => WriteBatch::new(),
+            Command::Graph(_) | Command::Tick => WriteBatch::new(),
         };
         self.write(version, writes, noted)
     }
@@ -369,6 +370,10 @@ impl<M: Keys> KvStateOn<M> {
             };
             if let Err(abort) = self.check(version, prepare.transaction())? {
                 return Ok(Outcome::Aborted(abort));
+            }
+            // What an app may do is told by its keys: none are of a graph.
+            if prepare.part().writer().is_some() && !prepare.part().edges().is_empty() {
+                return Ok(Outcome::Aborted(Abort::Guarded));
             }
             if let Some((app, digest)) = prepare.part().writer()
                 && let Err(abort) =
@@ -678,6 +683,21 @@ impl<M: Keys> KvStateOn<M> {
         self.locks.conflict(&ReadSet::default(), batch)
     }
 
+    /// The abort of a change to `edges` of the shard's graph that would
+    /// run into a part prepared here: two changes to one edge, one of them
+    /// its removal ([`oleaph_graph::EdgeIntent::contends`]).
+    #[must_use]
+    pub fn blocks_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
+        self.locks.holds_edges(edges)
+    }
+
+    /// Whether `prepare` is one the state would look at anew: it neither
+    /// holds it nor knows how it was decided, nor may have forgotten that.
+    #[must_use]
+    pub fn is_new(&self, prepare: &Prepare) -> bool {
+        self.standing(prepare.id()).is_none() && !self.locks.is_fenced(prepare.deadline())
+    }
+
     /// The transactions across shards prepared here and not decided yet:
     /// their primary keys say where to ask how they were decided, and
     /// their deadlines when that may be done.
@@ -908,6 +928,15 @@ impl<M: Keys> KvStateOn<M> {
         self.locks
             .earliest()
             .map_or(before, |prepared| prepared.min(before))
+    }
+
+    /// The transaction across shards prepared here first, if it may still
+    /// commit at or before `moment`: until it is decided,
+    /// [`KvState::as_of`] cannot read that moment, however far the
+    /// clock moves on. [`Abort::Held`] says where it is decided.
+    #[must_use]
+    pub fn held_before(&self, moment: Deadline) -> Option<Abort> {
+        self.locks.held_before(moment)
     }
 
     /// The state as of `moment`: what had committed by then, whenever the
@@ -1510,6 +1539,14 @@ impl<'a, M: Keys> View<'a, M> {
     #[must_use]
     pub const fn at(self) -> Version {
         self.seen.at()
+    }
+
+    /// Whether it shows what `version` wrote: every version up to the one
+    /// it shows, and, as of a moment, the later ones that had committed
+    /// by then.
+    #[must_use]
+    pub fn sees(self, version: Version) -> bool {
+        self.seen.sees(version)
     }
 
     /// The moment it judges deadlines at.

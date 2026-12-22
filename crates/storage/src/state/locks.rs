@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
@@ -41,6 +42,15 @@ struct Held {
 }
 
 impl Held {
+    /// It is in the way until it is decided.
+    fn in_the_way(&self) -> Abort {
+        Abort::Held {
+            by: self.prepare.id(),
+            primary: self.prepare.primary().clone(),
+            deadline: self.prepare.deadline(),
+        }
+    }
+
     /// Where it stands.
     fn standing(&self) -> Standing {
         let stage = Stage::Prepared {
@@ -122,6 +132,15 @@ impl Locks {
         })
     }
 
+    /// The first part prepared that is in the way of changing `edges`,
+    /// or that they are in the way of.
+    pub(super) fn holds_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
+        self.prepared
+            .values()
+            .find(|held| held.prepare.part().edges().contends(edges))
+            .map(Held::in_the_way)
+    }
+
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
         Some(match self.decided.get(&id)?.decided {
@@ -177,8 +196,7 @@ impl Locks {
 
     /// Whether every prepared part is in `span`.
     pub(super) fn fits(&self, span: &Span) -> bool {
-        self.pending()
-            .all(|prepared| prepared.transaction().fits(span))
+        self.pending().all(|prepared| prepared.part().fits(span))
     }
 
     /// Whether any transaction is prepared and not decided yet.
@@ -198,6 +216,13 @@ impl Locks {
         self.prepared.values().map(|held| held.at).min()
     }
 
+    /// The part held here that was prepared first, as what is in the way
+    /// of `moment`, if it was prepared before it.
+    pub(super) fn held_before(&self, moment: Deadline) -> Option<Abort> {
+        let first = self.prepared.values().min_by_key(|held| held.at)?;
+        (first.at < moment).then(|| first.in_the_way())
+    }
+
     /// The transactions prepared and not decided yet.
     pub(super) fn pending(&self) -> impl Iterator<Item = &Prepare> {
         self.prepared.values().map(|held| &held.prepare)
@@ -213,14 +238,11 @@ impl Locks {
     /// deadline before it is prepared: then that transaction.
     pub(super) fn fence(&mut self, horizon: Deadline) -> Result<(), Abort> {
         let held = self
-            .pending()
-            .find(|prepared| prepared.deadline() < horizon);
+            .prepared
+            .values()
+            .find(|held| held.prepare.deadline() < horizon);
         if let Some(held) = held {
-            return Err(Abort::Held {
-                by: held.id(),
-                primary: held.primary().clone(),
-                deadline: held.deadline(),
-            });
+            return Err(held.in_the_way());
         }
         self.fence = self.fence.max(horizon);
         Ok(())

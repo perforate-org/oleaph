@@ -4,6 +4,7 @@
 use std::fmt;
 
 use lara_graph::NodeId;
+use oleaph_codec::{DecodeError, Reader};
 
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
 ///
@@ -23,6 +24,11 @@ impl Vgp {
     #[must_use]
     pub const fn get(self) -> u16 {
         self.0
+    }
+
+    /// The first vertex it may hold.
+    pub(crate) const fn first(self) -> GlobalVertexId {
+        GlobalVertexId { vgp: self, node: 0 }
     }
 }
 
@@ -95,6 +101,12 @@ impl GlobalVertexId {
             vgp: Vgp(vgp),
             node,
         })
+    }
+
+    /// Takes one id, as [`Self::to_bits`] packs it, off the front of
+    /// `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_bits(reader.read::<u64>()?).ok_or(DecodeError::Invalid)
     }
 }
 

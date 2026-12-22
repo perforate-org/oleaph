@@ -28,6 +28,7 @@ json = ["dep:serde_json"]
 blake3.workspace = true
 futures-channel = { workspace = true, optional = true }
 futures-util.workspace = true
+lara-graph.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
@@ -41,7 +42,6 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
-lara-graph.workspace = true
 oleaph-crypto.workspace = true
 proptest.workspace = true
 

@@ -9,6 +9,7 @@
 //!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
 //!         | 14 parcel version span | 15 digests span
+//!         | 30 neighbors as-of (as `remote/as_of.rs` writes them)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -19,6 +20,7 @@
 //!         | 16 listed bytes | 17 successions bytes
 //!         | 18 divided bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
+//!         | 34 neighbors found | 35 unsettled
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -50,9 +52,10 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
-    Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Version, WriteBatch,
+    Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Unsettled, Version, WriteBatch,
 };
 
+mod as_of;
 mod chunk;
 mod indexing;
 #[cfg(feature = "json")]
@@ -68,6 +71,7 @@ mod writers;
 static WRITERS: std::sync::LazyLock<writers::Writers> =
     std::sync::LazyLock::new(writers::Writers::default);
 
+pub use self::as_of::AsOf;
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
@@ -110,6 +114,7 @@ const CARDS: u8 = 26;
 const HOLD: u8 = 27;
 const CHUNK: u8 = 28;
 const LATEST_NEIGHBORS: u8 = 29;
+const NEIGHBORS_AS_OF: u8 = 30;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -143,6 +148,8 @@ const JUDGED: u8 = 30;
 const HELD: u8 = 31;
 const CHUNKED: u8 = 32;
 const NEIGHBORS: u8 = 33;
+const NEIGHBORS_THEN: u8 = 34;
+const UNSETTLED: u8 = 35;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -247,6 +254,10 @@ pub enum Call {
     /// newest command the replica applied. A [`Reply::Neighbors`]. A crash
     /// fault tolerant shard's leader answers it.
     LatestNeighbors(Neighbors),
+    /// Reads of vertices' neighbors in the shard's graph, all as of one
+    /// moment: a [`Reply::NeighborsAsOf`]. Reads of several shards as of
+    /// one moment see one state of the whole graph.
+    NeighborsAsOf(AsOf),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -450,6 +461,13 @@ pub enum Reply {
     Indexed(Indexed),
     /// What a read of [`Neighbors`] found.
     Neighbors(Neighboring),
+    /// The answer to [`Call::NeighborsAsOf`]: what each read found, in
+    /// their order.
+    NeighborsAsOf(Vec<Neighboring>),
+    /// The replica cannot read as of the moment asked for: not yet, or
+    /// not any more. A transaction in the way is a [`Reply::Refused`]
+    /// for [`Abort::Held`] instead.
+    Unsettled(Unsettled),
     /// What [`Call::Propose`] did, an abort among them.
     Applied(Outcome),
     /// This replica does not lead; this one may.
@@ -589,6 +607,7 @@ impl Call {
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
             Self::LatestNeighbors(_)
+            | Self::NeighborsAsOf(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -638,6 +657,7 @@ impl Call {
                 indexing.encode(out)?;
             }
             Self::LatestNeighbors(neighbors) => put_neighbors(out, neighbors),
+            Self::NeighborsAsOf(asked) => asked.encode(out)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -727,6 +747,7 @@ impl Call {
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
             | Self::LatestNeighbors(_)
+            | Self::NeighborsAsOf(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -764,6 +785,7 @@ impl Call {
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             LATEST_NEIGHBORS => Ok(Self::LatestNeighbors(Neighbors::decode(reader)?)),
+            NEIGHBORS_AS_OF => Ok(Self::NeighborsAsOf(AsOf::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
@@ -869,6 +891,8 @@ impl Reply {
             | Self::Ranked(_)
             | Self::Indexed(_)
             | Self::Neighbors(_)
+            | Self::NeighborsAsOf(_)
+            | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
             | Self::Applied(_)
@@ -943,8 +967,10 @@ impl Reply {
             Self::Indexed(indexed) => put_indexed(&mut out, indexed)?,
             Self::Neighbors(found) => {
                 out.push(NEIGHBORS);
-                Neighbors::encode_found(found, &mut out).map_err(io::Error::other)?;
+                oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
             }
+            Self::NeighborsAsOf(found) => as_of::put_found(&mut out, found)?,
+            Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
             Self::Misrouted(shard) => {
@@ -1030,7 +1056,9 @@ impl Reply {
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
-            NEIGHBORS => Self::Neighbors(Neighbors::decode_found(&mut reader)?),
+            NEIGHBORS => Self::Neighbors(oleaph_graph::found::decode(&mut reader)?),
+            NEIGHBORS_THEN => Self::NeighborsAsOf(as_of::read_found(&mut reader)?),
+            UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
             MISROUTED => Self::Misrouted(Shard::decode(&mut reader)?),
@@ -1422,6 +1450,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestNeighbors(neighbors) => latest_neighbors(replica, &neighbors).await,
+        // Boxed as a proposal is: it may move the shard's clock on.
+        Call::NeighborsAsOf(asked) => Box::pin(asked.lead(replica)).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
         Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,

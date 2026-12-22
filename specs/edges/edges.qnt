@@ -1,0 +1,367 @@
+// -*- mode: Bluespec; -*-
+
+/// An edge between two shards, added and removed in two phases, as each
+/// shard keeps its own end of it.
+///
+/// `specs/txn` checks two-phase commit over keys, whose locks keep one
+/// transaction out of another's way, and `specs/snapshot` the moments
+/// transactions commit at. An edge takes less than a lock: this spec
+/// checks that what it takes is enough. It is about one pair of ends and
+/// one label, with any number of edges alike between them.
+///
+/// - A part of a transaction says what it does at the end its shard holds
+///   (`EdgeIntent` in `crates/disk/graph/src/intent.rs`). The shard checks
+///   it as it prepares it, and changes its graph only once told of the
+///   commit (`ShardStateOn::refuses` and `ShardStateOn::carry_out` in
+///   `crates/shard/src/state.rs`).
+/// - Parts that add an edge never wait for each other. One that removes
+///   an edge waits for every other part of an edge alike, and they for it
+///   (`EdgeIntent::contends`).
+/// - A removal finds the edge there as it prepares, or answers that there
+///   is none, which ends its transaction.
+/// - Readers count the edges at each end as of a moment, on the closed
+///   clock of `specs/snapshot`.
+///
+/// The properties are that a removal always has an edge to take, at both
+/// ends and at every moment, that one told there is no edge was told the
+/// truth, and that a reader sees as many edges leave as arrive.
+module edges {
+  // ------------------------------------------------------------------
+  // Parameters
+  // ------------------------------------------------------------------
+
+  /// What each transaction does.
+  const Acts: str -> str
+  /// The shard each transaction is decided on.
+  const Primary: str -> str
+  /// The readers of past moments.
+  const Readers: Set[str]
+  /// The last moment a clock ticks to.
+  const Latest: int
+
+  /// The shard the edge leaves from and the one it enters.
+  pure val Shards: Set[str] = Set("A", "B")
+  pure val Txns: Set[str] = Primary.keys()
+  /// No moment, and nothing read.
+  pure val Never: int = -1
+
+  pure def later(a: int, b: int): int = if (a > b) a else b
+  pure def removes(t: str): bool = Acts.get(t) == "unlink"
+  pure def by(t: str): int = if (removes(t)) -1 else 1
+
+  /// Whether a part of `t` and one of `u` are in each other's way.
+  pure def contends(t: str, u: str): bool = removes(t) or removes(u)
+
+  // ------------------------------------------------------------------
+  // Types
+  // ------------------------------------------------------------------
+
+  /// What a transaction did to a shard's end, as of moment `at`.
+  type Applied = { by: str, at: int }
+
+  type Shard = {
+    clock: int,
+    // The parts it holds prepared, each with the moment it prepared at.
+    prepared: str -> int,
+    // What it applied, in the order it did.
+    applied: List[Applied],
+  }
+
+  // ------------------------------------------------------------------
+  // State
+  // ------------------------------------------------------------------
+
+  var shards: str -> Shard
+  /// The moment each part prepared at, as its coordinator heard, by
+  /// transaction and shard.
+  var heard: (str, str) -> int
+  /// How each transaction was decided: "open", "committed", "aborted" or,
+  /// once a shard told a removal there is no edge, "absent".
+  var fate: str -> str
+  /// The commits, in the order they were decided, each with its moment.
+  var commits: List[Applied]
+  /// Whether every removal told there is no edge was told so while none
+  /// had committed that was not removed (a ghost).
+  var truthful: bool
+  /// The moment each reader reads at, and how many edges it saw.
+  var readsAt: str -> int
+  var saw: (str, str) -> int
+
+  // ------------------------------------------------------------------
+  // A shard, read
+  // ------------------------------------------------------------------
+
+  /// How many edges `done` leaves as of moment `at`.
+  pure def countAt(done: List[Applied], at: int): int =
+    done.foldl(0, (sum, a) => if (a.at <= at) sum + by(a.by) else sum)
+
+  /// How many edges `done` leaves.
+  pure def count(done: List[Applied]): int = done.foldl(0, (sum, a) => sum + by(a.by))
+
+  /// The last moment nothing can still commit at on `s`.
+  def closed(s: str): int = {
+    val held = shards.get(s)
+    held.prepared.keys().fold(held.clock - 1, (least, t) =>
+      if (held.prepared.get(t) < least) held.prepared.get(t) else least)
+  }
+
+  /// Whether a part prepared on `s` is in the way of `t`.
+  def blocked(s: str, t: str): bool =
+    shards.get(s).prepared.keys().exists(u => contends(t, u))
+
+  def momentOf(t: str): int =
+    commits.foldl(Never, (at, c) => if (c.by == t) c.at else at)
+
+  // ------------------------------------------------------------------
+  // Actions
+  // ------------------------------------------------------------------
+
+  action init = all {
+    shards' = Shards.mapBy(_ => { clock: 1, prepared: Map(), applied: List() }),
+    heard' = tuples(Txns, Shards).mapBy(_ => Never),
+    fate' = Txns.mapBy(_ => "open"),
+    commits' = List(),
+    truthful' = true,
+    readsAt' = Readers.mapBy(_ => Never),
+    saw' = tuples(Readers, Shards).mapBy(_ => Never),
+  }
+
+  /// Time passes on `s`: a command moves its clock on.
+  action tick(s: str): bool = all {
+    shards.get(s).clock < Latest,
+    shards' = shards.setBy(s, held => { ...held, clock: held.clock + 1 }),
+    heard' = heard, fate' = fate, commits' = commits, truthful' = truthful,
+    readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `s` prepares its part of `t`: nothing is in its way, and there is an
+  /// edge to remove. A part in the way of another is refused, and the
+  /// coordinator starts over with another transaction, so nothing changes.
+  action prepare(t: str, s: str): bool = all {
+    fate.get(t) == "open",
+    heard.get((t, s)) == Never,
+    not(blocked(s, t)),
+    removes(t) implies count(shards.get(s).applied) > 0,
+    val at = shards.get(s).clock
+    all {
+      shards' = shards.setBy(s, held => { ...held, prepared: held.prepared.put(t, at) }),
+      heard' = heard.set((t, s), at),
+    },
+    fate' = fate, commits' = commits, truthful' = truthful,
+    readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `s` answers the removal `t` that there is no edge.
+  action answerAbsent(t: str, s: str): bool = all {
+    fate.get(t) == "open",
+    heard.get((t, s)) == Never,
+    removes(t),
+    not(blocked(s, t)),
+    count(shards.get(s).applied) == 0,
+    fate' = fate.set(t, "absent"),
+    truthful' = (truthful and count(commits) == 0),
+    shards' = shards, heard' = heard, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `held` without the part of `t`.
+  pure def without(held: Shard, t: str): str -> int =
+    held.prepared.keys().exclude(Set(t)).mapBy(u => held.prepared.get(u))
+
+  /// `held` once it carries out `t`, committed at `at`.
+  pure def carrying(held: Shard, t: str, at: int): Shard = {
+    clock: later(held.clock, at),
+    prepared: without(held, t),
+    applied: held.applied.append({ by: t, at: at }),
+  }
+
+  /// The primary commits `t`, both its parts prepared.
+  action commit(t: str): bool = {
+    val p = Primary.get(t)
+    val past = Shards.fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
+    val at = later(shards.get(p).clock, past)
+    all {
+      fate.get(t) == "open",
+      Shards.forall(s => heard.get((t, s)) != Never),
+      shards' = shards.setBy(p, held => carrying(held, t, at)),
+      fate' = fate.set(t, "committed"),
+      commits' = commits.append({ by: t, at: at }),
+      heard' = heard, truthful' = truthful, readsAt' = readsAt, saw' = saw,
+    }
+  }
+
+  /// The primary aborts `t`, which has a part refused, or whose
+  /// coordinator took too long.
+  action abort(t: str): bool = all {
+    fate.get(t) == "open",
+    fate' = fate.set(t, "aborted"),
+    shards' = shards, heard' = heard, commits' = commits, truthful' = truthful,
+    readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `s` is told how `t`, whose part it holds, was decided.
+  action tell(t: str, s: str): bool = all {
+    fate.get(t) != "open",
+    shards.get(s).prepared.keys().contains(t),
+    shards' = shards.setBy(s, held =>
+      if (fate.get(t) == "committed") carrying(held, t, momentOf(t))
+      else { ...held, prepared: without(held, t) }),
+    heard' = heard, fate' = fate, commits' = commits, truthful' = truthful,
+    readsAt' = readsAt, saw' = saw,
+  }
+
+  /// Reader `r` picks the moment it reads at.
+  action pick(r: str, at: int): bool = all {
+    readsAt.get(r) == Never,
+    readsAt' = readsAt.set(r, at),
+    shards' = shards, heard' = heard, fate' = fate, commits' = commits,
+    truthful' = truthful, saw' = saw,
+  }
+
+  /// `r` counts the edges at the end `s` holds as of its moment.
+  action look(r: str, s: str): bool = all {
+    readsAt.get(r) != Never,
+    saw.get((r, s)) == Never,
+    readsAt.get(r) <= closed(s),
+    saw' = saw.set((r, s), countAt(shards.get(s).applied, readsAt.get(r))),
+    shards' = shards, heard' = heard, fate' = fate, commits' = commits,
+    truthful' = truthful, readsAt' = readsAt,
+  }
+
+  action step = {
+    nondet t = oneOf(Txns)
+    nondet s = oneOf(Shards)
+    nondet r = oneOf(Readers)
+    nondet at = 1.to(Latest).oneOf()
+    any {
+      tick(s),
+      prepare(t, s),
+      answerAbsent(t, s),
+      commit(t),
+      abort(t),
+      tell(t, s),
+      pick(r, at),
+      look(r, s),
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Properties
+  // ------------------------------------------------------------------
+
+  /// A shard always holds an edge to take when it carries out a removal.
+  val neverShort: bool = Shards.forall(s => {
+    val applied = shards.get(s).applied
+    applied.indices().forall(i => count(applied.slice(0, i + 1)) >= 0)
+  })
+
+  /// Nor do the removals committed by any moment outnumber the edges.
+  val neverShortAsOf: bool =
+    commits.indices().forall(i => countAt(commits, commits[i].at) >= 0)
+
+  /// A reader sees as many edges leave as arrive.
+  val bothEnds: bool = Readers.forall(r => or {
+    saw.get((r, "A")) == Never,
+    saw.get((r, "B")) == Never,
+    saw.get((r, "A")) == saw.get((r, "B")),
+  })
+
+  val safety: bool = and { neverShort, neverShortAsOf, truthful, bothEnds }
+
+  // Witnesses: a simulation finds a state where each is false.
+
+  /// No two edges are on their way at once.
+  val linkedTogether: bool = not(Shards.exists(s =>
+    shards.get(s).prepared.keys().filter(t => not(removes(t))).size() > 1))
+  /// No removal commits.
+  val removed: bool = not(commits.indices().exists(i => removes(commits[i].by)))
+  /// No removal is told there is no edge.
+  val toldAbsent: bool = not(Txns.exists(t => fate.get(t) == "absent"))
+  /// No reader sees an edge at both ends that was removed since.
+  val sawARemovedEdge: bool = not(Readers.exists(r => and {
+    saw.get((r, "A")) == 1,
+    saw.get((r, "B")) == 1,
+    count(commits) == 0,
+  }))
+}
+
+/// Two transactions that add an edge and two that remove one, decided on
+/// either side.
+module two {
+  import edges(
+    Acts = Map("L1" -> "link", "L2" -> "link", "U1" -> "unlink", "U2" -> "unlink"),
+    Primary = Map("L1" -> "A", "L2" -> "B", "U1" -> "B", "U2" -> "A"),
+    Readers = Set("R"),
+    Latest = 5,
+  ).*
+
+  /// `t` prepares on both shards and commits; its other shard is not told.
+  action committing(t: str): bool =
+    prepare(t, "A").then(prepare(t, "B")).then(commit(t))
+
+  /// Two edges are added side by side.
+  run edgesDoNotWaitForEachOtherTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(prepare("L2", "A"))
+      .then(prepare("L2", "B"))
+      .then(prepare("L1", "B"))
+      .then(commit("L1"))
+      .then(commit("L2"))
+      .then(tell("L1", "B"))
+      .then(tell("L2", "A"))
+      .expect(count(shards.get("A").applied) == 2 and count(shards.get("B").applied) == 2 and safety)
+
+  /// Two removals of the one edge do not both prepare.
+  run oneRemovalAtATimeTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(prepare("U1", "A"))
+      .then(prepare("U2", "A"))
+      .fail()
+
+  /// While an edge may be on its way, no shard says there is none.
+  run noAnswerWhileAnEdgeIsOnItsWayTest =
+    init
+      .then(committing("L1"))
+      .then(answerAbsent("U1", "B"))
+      .fail()
+
+  /// Once it is told of it, B removes it.
+  run anEdgeIsRemovedAtBothEndsTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(committing("U1"))
+      .then(tell("U1", "A"))
+      .expect(count(shards.get("A").applied) == 0 and count(shards.get("B").applied) == 0 and safety)
+
+  /// With no edge there, a removal does not prepare.
+  run aRemovalNeedsAnEdgeTest =
+    init.then(prepare("U1", "A")).fail()
+
+  /// A part of an aborted transaction leaves no edge, and gives way.
+  run anAbortedEdgeLeavesNothingTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(abort("L1"))
+      .then(tell("L1", "A"))
+      .then(answerAbsent("U1", "A"))
+      .expect(count(shards.get("A").applied) == 0 and safety)
+
+  /// A reader sees the edge of its moment at both ends, though it was
+  /// removed since, and B was told of it late.
+  run anEdgeRemovedSinceIsSeenTest =
+    init
+      .then(committing("L1"))
+      .then(all { assert(momentOf("L1") == 2), tick("A") })
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(tell("L1", "B"))
+      .then(committing("U1"))
+      .then(tell("U1", "A"))
+      .then(pick("R", 2))
+      .then(look("R", "A"))
+      .then(look("R", "B"))
+      .expect(saw.get(("R", "A")) == 1 and saw.get(("R", "B")) == 1 and count(commits) == 0 and safety)
+}

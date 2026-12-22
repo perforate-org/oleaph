@@ -10,8 +10,9 @@ use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Prop
 pub(crate) mod chunks;
 pub(crate) mod seen;
 
-use crate::change::{Change, Ends};
+use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::Assembly;
 
@@ -91,6 +92,10 @@ pub enum Error {
     /// The node is a ghost, not a vertex.
     #[error("{0} is a ghost, not a vertex")]
     Ghost(GlobalVertexId),
+    /// There is no edge for a part of a transaction to remove. A change
+    /// that removes one says [`Removed::Absent`] instead.
+    #[error("there is no such edge")]
+    Absent,
     /// The partition's graph refused.
     #[error("{vgp}: {source}")]
     Graph {
@@ -157,18 +162,50 @@ impl<M: Memory + Default> Partitions<M> {
     /// [`Error::Ghost`] for an edge at a ghost, and [`Error::Graph`] when a
     /// partition's graph refuses, as for an end that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
-        let fresh: Vec<Vgp> = change
-            .vgps()
-            .filter(|vgp| !self.held.contains_key(vgp))
-            .collect();
+        match change {
+            Change::AddNode { vgp, labels } => self.holding(core::iter::once(*vgp), |held| {
+                held.add_node(*vgp, labels).map(Applied::Added)
+            }),
+            Change::AddEdge(ends) => self.carry_out(&EdgeIntent::link(*ends)),
+            Change::RemoveEdge(ends) => self.carry_out(&EdgeIntent::unlink(*ends)),
+        }
+    }
+
+    /// Changes an edge as `intent` says, at the ends of it held here, as
+    /// [`Self::apply`] changes one whose ends both are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`]. None after [`Self::check`] let it pass, as long
+    /// as no intent that [contends](EdgeIntent::contends) with it was
+    /// carried out since and its vertices stay, unless a partition's
+    /// memory cannot grow.
+    pub fn carry_out(&mut self, intent: &EdgeIntent) -> Result<Applied, Error> {
+        self.holding(intent.vgps(), |held| {
+            // Every end is checked before any is changed, so that a
+            // refused edge leaves no ghost behind.
+            for vertex in intent.vertices() {
+                held.partition(vertex.vgp())?.vertex(vertex)?;
+            }
+            match intent.act() {
+                Act::Link => held.link(intent).map(|()| Applied::Linked),
+                Act::Unlink => held.unlink(intent).map(Applied::Unlinked),
+            }
+        })
+    }
+
+    /// Makes `change`, first holding, empty, each of `vgps` that is not
+    /// held yet, and no longer when it fails.
+    fn holding<T>(
+        &mut self,
+        vgps: impl Iterator<Item = Vgp>,
+        change: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let fresh: Vec<Vgp> = vgps.filter(|vgp| !self.held.contains_key(vgp)).collect();
         let applied = fresh
             .iter()
             .try_for_each(|&vgp| self.hold_new(vgp))
-            .and_then(|()| match change {
-                Change::AddNode { vgp, labels } => self.add_node(*vgp, labels).map(Applied::Added),
-                Change::AddEdge(ends) => self.add_edge(*ends).map(|()| Applied::Linked),
-                Change::RemoveEdge(ends) => self.remove_edge(*ends).map(Applied::Unlinked),
-            });
+            .and_then(|()| change(self));
         if applied.is_err() {
             for vgp in fresh {
                 drop(self.release(vgp));
@@ -274,81 +311,57 @@ impl<M: Memory> Partitions<M> {
         Ok(GlobalVertexId::new(vgp, node))
     }
 
-    fn add_edge(&mut self, ends: Ends) -> Result<(), Error> {
-        let (from, to) = (ends.from(), ends.to());
-        if from.vgp() == to.vgp() {
-            let partition = self.partition(from.vgp())?;
-            partition.vertex(from)?;
-            partition.vertex(to)?;
-            return partition
-                .graph
-                .add_edge(from.node(), to.node(), ends.label())
-                .map_err(|source| Error::Graph {
-                    vgp: from.vgp(),
-                    source,
-                });
+    /// Whether `intent` can be carried out: its vertices are there, and
+    /// the edge, if it removes one.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot: as [`Self::carry_out`] would say, or
+    /// [`Error::Absent`] when there is no edge to remove.
+    pub fn check(&self, intent: &EdgeIntent) -> Result<(), Error> {
+        for vertex in intent.vertices() {
+            let vgp = vertex.vgp();
+            // A partition not held yet is one with no vertex.
+            let partition = self.held.get(&vgp).ok_or(Error::Graph {
+                vgp,
+                source: lara_graph::Error::UnknownNode,
+            })?;
+            partition.vertex(vertex)?;
+            if intent.act() == Act::Unlink && !partition.has(vgp, intent.ends()) {
+                return Err(Error::Absent);
+            }
         }
-        // Both ends are checked before either half is made, so that a
-        // refused edge leaves no ghost behind.
-        self.partition(from.vgp())?.vertex(from)?;
-        self.partition(to.vgp())?.vertex(to)?;
-        // A half that fails takes back what came before it.
-        let leaving = self.partition(from.vgp())?;
-        let ghost_to = leaving.ghost(from.vgp(), to)?;
-        if let Err(error) = leaving.link(from.vgp(), from.node(), ghost_to, ends.label()) {
-            leaving.forget_quietly(from.vgp(), to, ghost_to);
-            return Err(error);
-        }
-        let entering = self.partition(to.vgp())?;
-        let made = entering.ghost(to.vgp(), from).and_then(|ghost_from| {
-            entering
-                .link(to.vgp(), ghost_from, to.node(), ends.label())
-                .inspect_err(|_| entering.forget_quietly(to.vgp(), from, ghost_from))
-        });
-        if made.is_err() {
-            let undone = self.partition(from.vgp())?;
-            let _: bool = undone
-                .graph
-                .remove_edge(from.node(), ghost_to, ends.label());
-            undone.forget_quietly(from.vgp(), to, ghost_to);
-        }
-        made
+        Ok(())
     }
 
-    fn remove_edge(&mut self, ends: Ends) -> Result<Removed, Error> {
-        let (from, to) = (ends.from(), ends.to());
-        if from.vgp() == to.vgp() {
-            let partition = self.partition(from.vgp())?;
-            partition.vertex(from)?;
-            partition.vertex(to)?;
-            let gone = partition
-                .graph
-                .remove_edge(from.node(), to.node(), ends.label());
-            return Ok(if gone { Removed::Gone } else { Removed::Absent });
+    /// Adds the edge of `intent` at each of its ends held here: once,
+    /// where both are in one partition.
+    fn link(&mut self, intent: &EdgeIntent) -> Result<(), Error> {
+        let mut linked = Vec::new();
+        let ends = intent.ends();
+        let failed = intent.vgps().try_for_each(|vgp| {
+            self.partition(vgp)?.link(vgp, ends)?;
+            linked.push(vgp);
+            Ok(())
+        });
+        if failed.is_err() {
+            // An end that fails takes back the one before it.
+            for vgp in linked {
+                let _: Removed = self.partition(vgp)?.unlink(vgp, ends)?;
+            }
         }
-        self.partition(from.vgp())?.vertex(from)?;
-        self.partition(to.vgp())?.vertex(to)?;
-        let leaving = self.partition(from.vgp())?;
-        let Some(&ghost_to) = leaving.ghosts.get(&to) else {
-            return Ok(Removed::Absent);
-        };
-        if !leaving
-            .graph
-            .remove_edge(from.node(), ghost_to, ends.label())
-        {
-            return Ok(Removed::Absent);
+        failed
+    }
+
+    /// Removes one edge of `intent` at each of its ends held here. Both
+    /// ends have it or neither does: one change makes them, and takes
+    /// them away.
+    fn unlink(&mut self, intent: &EdgeIntent) -> Result<Removed, Error> {
+        let mut removed = Removed::Absent;
+        for vgp in intent.vgps() {
+            removed = self.partition(vgp)?.unlink(vgp, intent.ends())?;
         }
-        leaving.forget_if_bare(from.vgp(), to, ghost_to)?;
-        // The entering half exists whenever the leaving half did: both are
-        // made, and taken away, by the same change.
-        let entering = self.partition(to.vgp())?;
-        if let Some(&ghost_from) = entering.ghosts.get(&from) {
-            let _: bool = entering
-                .graph
-                .remove_edge(ghost_from, to.node(), ends.label());
-            entering.forget_if_bare(to.vgp(), from, ghost_from)?;
-        }
-        Ok(Removed::Gone)
+        Ok(removed)
     }
 
     fn partition(&mut self, vgp: Vgp) -> Result<&mut Partition<M>, Error> {
@@ -420,10 +433,65 @@ impl<M: Memory> Partition<M> {
         Ok(node)
     }
 
-    fn link(&mut self, vgp: Vgp, from: NodeId, to: NodeId, label: EdgeLabel) -> Result<(), Error> {
-        self.graph
-            .add_edge(from, to, label)
-            .map_err(|source| Error::Graph { vgp, source })
+    /// The node that is or stands for `vertex` in this partition, `vgp`,
+    /// if one does.
+    fn node(&self, vgp: Vgp, vertex: GlobalVertexId) -> Option<NodeId> {
+        if vertex.vgp() == vgp {
+            Some(vertex.node())
+        } else {
+            self.ghosts.get(&vertex).copied()
+        }
+    }
+
+    /// Whether this partition, `vgp`, has an edge `ends`.
+    fn has(&self, vgp: Vgp, ends: Ends) -> bool {
+        self.node(vgp, ends.from())
+            .zip(self.node(vgp, ends.to()))
+            .is_some_and(|(from, to)| self.graph.contains_edge(from, to, ends.label()))
+    }
+
+    /// The end of `ends` that is a vertex of another partition than this
+    /// one, `vgp`, if one is.
+    fn far(vgp: Vgp, ends: Ends) -> Option<GlobalVertexId> {
+        [ends.from(), ends.to()]
+            .into_iter()
+            .find(|vertex| vertex.vgp() != vgp)
+    }
+
+    /// Adds an edge `ends` in this partition, `vgp`, with the ghost of an
+    /// end in another; when it fails, a ghost it made is taken back.
+    fn link(&mut self, vgp: Vgp, ends: Ends) -> Result<(), Error> {
+        let far = Self::far(vgp, ends)
+            .map(|vertex| Ok((vertex, self.ghost(vgp, vertex)?)))
+            .transpose()?;
+        let node = |vertex: GlobalVertexId| match far {
+            Some((other, ghost)) if other == vertex => ghost,
+            _ => vertex.node(),
+        };
+        let linked = self
+            .graph
+            .add_edge(node(ends.from()), node(ends.to()), ends.label())
+            .map_err(|source| Error::Graph { vgp, source });
+        if let (Err(_), Some((vertex, ghost))) = (&linked, far) {
+            self.forget_quietly(vgp, vertex, ghost);
+        }
+        linked
+    }
+
+    /// Removes one edge `ends` in this partition, `vgp`, if there is one,
+    /// and the ghost of an end in another with its last edge.
+    fn unlink(&mut self, vgp: Vgp, ends: Ends) -> Result<Removed, Error> {
+        let nodes = self.node(vgp, ends.from()).zip(self.node(vgp, ends.to()));
+        let gone = nodes.is_some_and(|(from, to)| self.graph.remove_edge(from, to, ends.label()));
+        if !gone {
+            return Ok(Removed::Absent);
+        }
+        if let Some(vertex) = Self::far(vgp, ends)
+            && let Some(ghost) = self.node(vgp, vertex)
+        {
+            self.forget_if_bare(vgp, vertex, ghost)?;
+        }
+        Ok(Removed::Gone)
     }
 
     /// Takes back `ghost`, which stands for `vertex`, if a failed change

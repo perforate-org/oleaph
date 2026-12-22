@@ -34,18 +34,23 @@
 mod answer;
 mod change;
 mod id;
+mod intent;
 mod memory;
 mod neighbors;
 mod partitions;
+mod past;
 mod roots;
 mod stored;
 
 pub use answer::{Answer, Failure, Refusal};
-pub use change::{Change, Ends, TooManyLabels};
+pub use change::{Change, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
+pub use intent::{EdgeIntent, EdgeIntents, Ends};
 pub use memory::{PAGE, SharedMemory};
-pub use neighbors::{Neighboring, Neighbors, TooManyVertices};
+pub use neighbors::Neighbors;
+pub use neighbors::found::{self, Neighboring, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use past::Past;
 pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};
