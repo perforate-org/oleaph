@@ -140,19 +140,16 @@ pub trait Keys: Sync {
 
     /// The first key with which the keys up to it take at least `bytes`,
     /// more than none, with none of their versions newer than `newest`;
-    /// `None` when all its keys take less. It walks every key unless the
-    /// medium keeps a tally of its parts.
+    /// `None` when all its keys take less.
     ///
     /// # Errors
     ///
     /// When it cannot read a key.
-    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
-        reaching_of_all(self, bytes, newest)
-    }
+    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
 }
 
 /// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
-/// by walking them.
+/// by walking them: for a medium that keeps no tally of its parts.
 ///
 /// # Errors
 ///
