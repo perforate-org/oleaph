@@ -10,9 +10,11 @@
 //! - **At the primary**, aborting needs none: the primary's decision is
 //!   the commit point, and nothing committed yet. Committing needs a
 //!   proof that every other part the outline names is prepared, on the
-//!   shard that holds it, with the same primary and outline.
+//!   shard that holds it, with the same primary and outline, before the
+//!   moment the coordinator says to commit past.
 //! - **Elsewhere**, committing needs a proof that the shard holding the
-//!   primary key committed with the same outline. Aborting needs a proof
+//!   primary key committed with the same outline, at the moment the
+//!   coordinator says. Aborting needs a proof
 //!   that it aborted, or that it holds the transaction with another
 //!   outline: a part prepared with another outline is not a part of the
 //!   transaction there, which never commits this one.
@@ -154,6 +156,10 @@ pub enum Ungrounded {
     /// No proof shows this part of the outline prepared, with the same
     /// primary and outline: the primary does not commit.
     Unprepared(PartDigest),
+    /// This part of the outline was prepared at or after the moment the
+    /// decision says to commit past: its shard may have answered a read as
+    /// of the commit's moment already.
+    Untimely(PartDigest),
     /// No proof shows the primary decided so, with the same outline.
     Undecided,
     /// The decision names another primary than the part was prepared
@@ -179,17 +185,24 @@ fn prove(
     let digest = outline.digest();
     let shown = grounds.shown(prepared.id(), peers);
     if holds(here, primary) {
-        if decision == Decision::Abort {
-            return Ok(());
-        }
+        let past = match decision {
+            Decision::Abort => return Ok(()),
+            Decision::Commit(past) => past,
+            // Only the primary itself says when it committed.
+            Decision::Committed(_) | _ => return Err(Ungrounded::Undecided),
+        };
         let own = prepared.part().digest().ok();
-        let missing = outline.parts().iter().find(|part| {
-            Some(**part) != own
-                && !shown
-                    .iter()
-                    .any(|(_, standing)| standing.shows_prepared(primary, digest, **part))
-        });
-        return missing.map_or(Ok(()), |part| Err(Ungrounded::Unprepared(*part)));
+        let others = outline.parts().iter().filter(|part| Some(**part) != own);
+        for part in others {
+            let at = shown
+                .iter()
+                .find_map(|(_, standing)| standing.prepared_at(primary, digest, *part))
+                .ok_or(Ungrounded::Unprepared(*part))?;
+            if at >= past {
+                return Err(Ungrounded::Untimely(*part));
+            }
+        }
+        return Ok(());
     }
     let grounded = shown.iter().any(|(shard, standing)| {
         holds(shard, primary) && standing.decides(primary, digest) == Some(decision)
@@ -313,6 +326,12 @@ mod tests {
         );
     }
 
+    /// What the primary is told: to commit past the parts, prepared at 0.
+    const COMMIT: Decision = Decision::Commit(Deadline::new(1));
+
+    /// How the primary then committed, as the other shard is told.
+    const COMMITTED: Decision = Decision::Committed(Deadline::new(1));
+
     fn decide(decision: Decision) -> Command {
         Command::Decide(Decide::new(ID, primary(), DEADLINE, decision))
     }
@@ -331,7 +350,7 @@ mod tests {
     fn committed(settled: &Settled) -> bool {
         matches!(
             settled,
-            Settled::Applied(Applied::Data(Outcome::Committed(_)))
+            Settled::Applied(Applied::Data(Outcome::Decided(_)))
         )
     }
 
@@ -341,34 +360,39 @@ mod tests {
         prepare(&mut here, 1, "a", outline());
         let unprepared = Ungrounded::Unprepared(part("x").digest().unwrap());
         assert_eq!(
-            apply(&mut here, ordered(1, &decide(Decision::Commit), 2, None)),
+            apply(&mut here, ordered(1, &decide(COMMIT), 2, None)),
             Settled::Ungrounded(unprepared),
             "on no grounds"
         );
         let before = grounds(vec![certified(&there, 2)]);
         assert_eq!(
-            apply(
-                &mut here,
-                ordered(1, &decide(Decision::Commit), 2, Some(&before))
-            ),
+            apply(&mut here, ordered(1, &decide(COMMIT), 2, Some(&before))),
             Settled::Ungrounded(unprepared),
             "before the other part is prepared"
         );
         prepare(&mut there, 2, "x", outline());
         let forged = grounds(vec![certified(&there, 1)]);
         assert_eq!(
-            apply(
-                &mut here,
-                ordered(1, &decide(Decision::Commit), 2, Some(&forged))
-            ),
+            apply(&mut here, ordered(1, &decide(COMMIT), 2, Some(&forged))),
             Settled::Ungrounded(unprepared),
             "certified by another shard's committee"
         );
         let shown = grounds(vec![certified(&there, 2)]);
+        let early = decide(Decision::Commit(Deadline::new(0)));
+        assert_eq!(
+            apply(&mut here, ordered(1, &early, 2, Some(&shown))),
+            Settled::Ungrounded(Ungrounded::Untimely(part("x").digest().unwrap())),
+            "not past the other part"
+        );
+        assert_eq!(
+            apply(&mut here, ordered(1, &decide(COMMITTED), 2, Some(&shown))),
+            Settled::Ungrounded(Ungrounded::Undecided),
+            "the primary is not told when it committed"
+        );
         assert!(
             committed(&apply(
                 &mut here,
-                ordered(1, &decide(Decision::Commit), 2, Some(&shown))
+                ordered(1, &decide(COMMIT), 2, Some(&shown))
             )),
             "the same ingress, once grounded"
         );
@@ -393,7 +417,7 @@ mod tests {
         let (mut primary, mut there) = (ledger(1), ledger(2));
         prepare(&mut primary, 1, "a", outline());
         prepare(&mut there, 2, "x", outline());
-        for decision in [Decision::Commit, Decision::Abort] {
+        for decision in [COMMITTED, Decision::Abort] {
             assert_eq!(
                 apply(&mut there, ordered(2, &decide(decision), 3, None)),
                 Settled::Ungrounded(Ungrounded::Undecided),
@@ -410,10 +434,7 @@ mod tests {
             "aborted while the primary holds it prepared alike"
         );
         let shown = grounds(vec![certified(&there, 2)]);
-        let made = apply(
-            &mut primary,
-            ordered(1, &decide(Decision::Commit), 2, Some(&shown)),
-        );
+        let made = apply(&mut primary, ordered(1, &decide(COMMIT), 2, Some(&shown)));
         assert!(committed(&made), "the primary commits");
         let decided = grounds(vec![certified(&primary, 1)]);
         assert_eq!(
@@ -424,10 +445,17 @@ mod tests {
             Settled::Ungrounded(Ungrounded::Undecided),
             "aborted once the primary committed"
         );
+        for other in [Decision::Committed(Deadline::new(2)), COMMIT] {
+            assert_eq!(
+                apply(&mut there, ordered(2, &decide(other), 3, Some(&decided))),
+                Settled::Ungrounded(Ungrounded::Undecided),
+                "{other:?}, not as the primary committed"
+            );
+        }
         assert!(
             committed(&apply(
                 &mut there,
-                ordered(2, &decide(Decision::Commit), 4, Some(&decided))
+                ordered(2, &decide(COMMITTED), 4, Some(&decided))
             )),
             "committed as the primary did"
         );
@@ -442,7 +470,7 @@ mod tests {
         assert_eq!(
             apply(
                 &mut there,
-                ordered(2, &decide(Decision::Commit), 3, Some(&elsewhere))
+                ordered(2, &decide(COMMITTED), 3, Some(&elsewhere))
             ),
             Settled::Ungrounded(Ungrounded::Undecided),
             "not committed"
@@ -476,7 +504,7 @@ mod tests {
     fn a_ledger_may_take_the_coordinators_word() {
         let mut there = Ledger::new(ShardState::new(shard(2), KvState::default()));
         prepare(&mut there, 2, "x", outline());
-        let settled = apply(&mut there, ordered(2, &decide(Decision::Commit), 3, None));
+        let settled = apply(&mut there, ordered(2, &decide(COMMITTED), 3, None));
         assert!(committed(&settled), "committed: {settled:?}");
     }
 
@@ -486,14 +514,14 @@ mod tests {
         let mixed = proving().with(Setting::Mix(NamespaceId::DEFAULT));
         let mut there = Ledger::new(state).on(mixed);
         prepare(&mut there, 2, "x", outline());
-        let settled = apply(&mut there, ordered(2, &decide(Decision::Commit), 3, None));
+        let settled = apply(&mut there, ordered(2, &decide(COMMITTED), 3, None));
         assert!(committed(&settled), "committed: {settled:?}");
     }
 
     #[test]
     fn a_part_not_held_needs_no_grounds() {
         let mut there = ledger(2);
-        let settled = apply(&mut there, ordered(2, &decide(Decision::Commit), 3, None));
+        let settled = apply(&mut there, ordered(2, &decide(COMMITTED), 3, None));
         assert!(
             matches!(
                 settled,

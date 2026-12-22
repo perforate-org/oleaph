@@ -1,0 +1,380 @@
+// -*- mode: Bluespec; -*-
+
+/// Reads of a past moment across shards, with no lock and no check at the
+/// end: the closed clock of the handover specification (5.4).
+///
+/// `specs/txn` checks that two-phase commit is atomic and serializable;
+/// this spec adds the moment each transaction commits at, and what a read
+/// at a moment sees. It takes the rest of the protocol as given: a part
+/// locks what it touches, a coordinator tells the truth, and a decision
+/// reaches a shard at any later time, or never.
+///
+/// - Each shard has a clock that never goes back (`Clock` in
+///   `crates/storage/src/state/clock.rs`), and applies commands one at a
+///   time at its clock's moment.
+/// - A shard notes the moment it prepared a part at. The primary commits
+///   the transaction at the later of its own clock and the moment just
+///   past every part's: the commit's moment. Every shard that is told of
+///   the commit moves its clock up to that moment, and records the writes
+///   as of it, however late it is told.
+/// - The closed clock of a shard is the last moment nothing can still
+///   commit at: before its clock's, since more commands may apply at that,
+///   and no later than the moment of any part it holds prepared, since
+///   that part commits past it.
+/// - A read at a moment is answered by a shard whose closed clock reached
+///   it, with what was committed at or before it. It never waits for a
+///   lock and never fails later.
+///
+/// The properties are that the order of the commits' moments is a serial
+/// order of the transactions, and that what a reader saw, on whichever
+/// shards and however far apart in time it asked them, is the state of
+/// that order at its moment, for ever after.
+module snapshot {
+  // ------------------------------------------------------------------
+  // Parameters
+  // ------------------------------------------------------------------
+
+  /// The shard each key lives on.
+  const ShardOf: str -> str
+  /// What each transaction reads and writes.
+  const Reads: str -> Set[str]
+  const Writes: str -> Set[str]
+  /// The shard each transaction is decided on: the only one, for a
+  /// transaction on one shard, which one command commits.
+  const Primary: str -> str
+  /// The readers of past moments.
+  const Readers: Set[str]
+  /// The last moment a clock ticks to.
+  const Latest: int
+
+  pure val Keys: Set[str] = ShardOf.keys()
+  pure val Shards: Set[str] = Keys.map(k => ShardOf.get(k))
+  pure val Txns: Set[str] = Primary.keys()
+  pure val Initial: str = "init"
+  /// A key not read yet.
+  pure val Unread: str = ""
+  /// No moment.
+  pure val Never: int = -1
+
+  pure def touches(t: str): Set[str] = Reads.get(t).union(Writes.get(t))
+  pure def shardsOf(t: str): Set[str] = touches(t).map(k => ShardOf.get(k))
+  pure def on(ks: Set[str], s: str): Set[str] = ks.filter(k => ShardOf.get(k) == s)
+  pure def later(a: int, b: int): int = if (a > b) a else b
+
+  // ------------------------------------------------------------------
+  // Types
+  // ------------------------------------------------------------------
+
+  /// A transaction's writes on a shard, as of moment `at`.
+  type Applied = { by: str, at: int }
+
+  type Shard = {
+    clock: int,
+    // The parts it holds prepared, each with the moment it prepared at.
+    prepared: str -> int,
+    // What it applied, in the order it did.
+    applied: List[Applied],
+  }
+
+  /// A commit, in the order of the commit points.
+  type Commit = { txn: str, at: int }
+
+  // ------------------------------------------------------------------
+  // State
+  // ------------------------------------------------------------------
+
+  var shards: str -> Shard
+  /// The moment each part prepared at, as its coordinator heard, by
+  /// transaction and shard.
+  var heard: (str, str) -> int
+  /// What each transaction read.
+  var seen: (str, str) -> str
+  /// The commits (a ghost, but for a transaction's own moment, which its
+  /// primary keeps and tells).
+  var commits: List[Commit]
+  /// The moment each reader reads at, and what it saw.
+  var readsAt: str -> int
+  var saw: (str, str) -> str
+
+  // ------------------------------------------------------------------
+  // A shard, read
+  // ------------------------------------------------------------------
+
+  /// What `k` holds as of moment `at`.
+  def valueAt(k: str, at: int): str =
+    shards.get(ShardOf.get(k)).applied.foldl(Initial, (held, a) =>
+      if (a.at <= at and Writes.get(a.by).contains(k)) a.by else held)
+
+  /// What `k` holds.
+  def value(k: str): str =
+    shards.get(ShardOf.get(k)).applied.foldl(Initial, (held, a) =>
+      if (Writes.get(a.by).contains(k)) a.by else held)
+
+  /// The last moment nothing can still commit at on `s`.
+  def closed(s: str): int = {
+    val held = shards.get(s)
+    held.prepared.keys().fold(held.clock - 1, (least, t) =>
+      if (held.prepared.get(t) < least) held.prepared.get(t) else least)
+  }
+
+  /// Whether a part prepared on `s` holds a key `t` touches in its way.
+  def locked(s: str, t: str): bool =
+    shards.get(s).prepared.keys().exists(u => or {
+      on(Writes.get(t), s).exists(k => touches(u).contains(k)),
+      on(Reads.get(t), s).exists(k => Writes.get(u).contains(k)),
+    })
+
+  def isCommitted(t: str): bool = commits.indices().exists(i => commits[i].txn == t)
+  def momentOf(t: str): int =
+    commits.foldl(Never, (at, c) => if (c.txn == t) c.at else at)
+
+  // ------------------------------------------------------------------
+  // Actions
+  // ------------------------------------------------------------------
+
+  action init = all {
+    shards' = Shards.mapBy(_ => { clock: 1, prepared: Map(), applied: List() }),
+    heard' = tuples(Txns, Shards).mapBy(_ => Never),
+    seen' = tuples(Txns, Keys).mapBy(_ => Unread),
+    commits' = List(),
+    readsAt' = Readers.mapBy(_ => Never),
+    saw' = tuples(Readers, Keys).mapBy(_ => Unread),
+  }
+
+  /// Time passes on `s`: a command moves its clock on.
+  action tick(s: str): bool = all {
+    shards.get(s).clock < Latest,
+    shards' = shards.setBy(s, held => { ...held, clock: held.clock + 1 }),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// What `t` has read once it reads its keys on `s` as they are.
+  def reading(t: str, s: str): (str, str) -> str =
+    seen.keys().mapBy(tk =>
+      if (tk._1 == t and on(Reads.get(t), s).contains(tk._2)) value(tk._2) else seen.get(tk))
+
+  /// `s` prepares its part of `t`, whose reads still stand.
+  action prepare(t: str, s: str): bool = all {
+    shardsOf(t).size() > 1,
+    shardsOf(t).contains(s),
+    heard.get((t, s)) == Never,
+    not(locked(s, t)),
+    val at = shards.get(s).clock
+    all {
+      shards' = shards.setBy(s, held => { ...held, prepared: held.prepared.put(t, at) }),
+      heard' = heard.set((t, s), at),
+    },
+    seen' = reading(t, s),
+    commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `held` once it applies `t`, committed at `at`.
+  pure def applying(held: Shard, t: str, at: int): Shard = {
+    clock: later(held.clock, at),
+    prepared: held.prepared.keys().exclude(Set(t)).mapBy(u => held.prepared.get(u)),
+    applied: held.applied.append({ by: t, at: at }),
+  }
+
+  /// The primary commits `t`, every part of it prepared.
+  action commit(t: str): bool = {
+    val p = Primary.get(t)
+    val past = shardsOf(t).fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
+    val at = later(shards.get(p).clock, past)
+    all {
+      shardsOf(t).size() > 1,
+      not(isCommitted(t)),
+      shardsOf(t).forall(s => heard.get((t, s)) != Never),
+      shards' = shards.setBy(p, held => applying(held, t, at)),
+      commits' = commits.append({ txn: t, at: at }),
+      heard' = heard, seen' = seen, readsAt' = readsAt, saw' = saw,
+    }
+  }
+
+  /// `s` is told that `t` committed, and when.
+  action tell(t: str, s: str): bool = all {
+    isCommitted(t),
+    shards.get(s).prepared.keys().contains(t),
+    shards' = shards.setBy(s, held => applying(held, t, momentOf(t))),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// `t`, on one shard, commits as the shard applies it.
+  action commitOne(t: str): bool = {
+    val s = Primary.get(t)
+    val at = shards.get(s).clock
+    all {
+      shardsOf(t).size() == 1,
+      not(isCommitted(t)),
+      not(locked(s, t)),
+      shards' = shards.setBy(s, held => applying(held, t, at)),
+      seen' = reading(t, s),
+      commits' = commits.append({ txn: t, at: at }),
+      heard' = heard, readsAt' = readsAt, saw' = saw,
+    }
+  }
+
+  /// Reader `r` picks the moment it reads at: any, however little the
+  /// shards closed.
+  action pick(r: str, at: int): bool = all {
+    readsAt.get(r) == Never,
+    readsAt' = readsAt.set(r, at),
+    shards' = shards, heard' = heard, seen' = seen, commits' = commits, saw' = saw,
+  }
+
+  /// `r` reads `k` at its moment, from a shard that closed it.
+  action look(r: str, k: str): bool = all {
+    readsAt.get(r) != Never,
+    saw.get((r, k)) == Unread,
+    readsAt.get(r) <= closed(ShardOf.get(k)),
+    saw' = saw.set((r, k), valueAt(k, readsAt.get(r))),
+    shards' = shards, heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt,
+  }
+
+  action step = {
+    nondet t = oneOf(Txns)
+    nondet s = oneOf(Shards)
+    nondet k = oneOf(Keys)
+    nondet r = oneOf(Readers)
+    nondet at = 1.to(Latest).oneOf()
+    any {
+      tick(s),
+      prepare(t, s),
+      commit(t),
+      tell(t, s),
+      commitOne(t),
+      pick(r, at),
+      look(r, k),
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Properties
+  // ------------------------------------------------------------------
+
+  /// What `k` holds once the commits `kept` holds of applied in the order
+  /// of their moments, those of one moment in the order they committed.
+  def ordered(k: str, kept: (int, Commit) => bool): str =
+    commits.indices().fold({ at: Never, index: Never, by: Initial }, (last, i) => {
+      val c = commits[i]
+      val after = c.at > last.at or (c.at == last.at and i > last.index)
+      if (kept(i, c) and Writes.get(c.txn).contains(k) and after) { at: c.at, index: i, by: c.txn }
+      else last
+    }).by
+
+  /// The order of the commits' moments is a serial order: each
+  /// transaction read what the ones before it in that order wrote.
+  val serialByMoment: bool = commits.indices().forall(i => {
+    val c = commits[i]
+    Reads.get(c.txn).forall(k =>
+      seen.get((c.txn, k)) == ordered(k, (j, d) => d.at < c.at or (d.at == c.at and j < i)))
+  })
+
+  /// What a reader saw is that order's state at its moment, whatever
+  /// committed since.
+  val snapshots: bool = tuples(Readers, Keys).forall(rk =>
+    saw.get(rk) != Unread implies
+      saw.get(rk) == ordered(rk._2, (_, c) => c.at <= readsAt.get(rk._1)))
+
+  val safety: bool = serialByMoment and snapshots
+
+  // Witnesses: a simulation finds a state where each is false.
+
+  /// No reader sees a commit its shard was told of later than its moment.
+  val sawALateCommit: bool = not(tuples(Readers, Keys).exists(rk => {
+    val by = saw.get(rk)
+    and {
+      by != Unread,
+      by != Initial,
+      ShardOf.get(rk._2) != Primary.get(by),
+      Keys.exists(k => ShardOf.get(k) == Primary.get(by) and saw.get((rk._1, k)) == by),
+    }
+  }))
+  /// No reader sees a past state: a key written since.
+  val sawThePast: bool = not(tuples(Readers, Keys).exists(rk =>
+    saw.get(rk) != Unread and saw.get(rk) != value(rk._2)))
+}
+
+/// Two shards: `x` on A, `y` and `z` on B.
+///
+/// - T1 writes `x` and `y`, decided on A; T2 reads `x` and writes `z`,
+///   decided on B.
+/// - W writes `x` on A alone, V reads `z` and writes `y` on B alone.
+/// - R and Q read past moments.
+module two {
+  import snapshot(
+    ShardOf = Map("x" -> "A", "y" -> "B", "z" -> "B"),
+    Reads = Map("T1" -> Set(), "T2" -> Set("x"), "W" -> Set(), "V" -> Set("z")),
+    Writes = Map("T1" -> Set("x", "y"), "T2" -> Set("z"), "W" -> Set("x"), "V" -> Set("y")),
+    Primary = Map("T1" -> "A", "T2" -> "B", "W" -> "A", "V" -> "B"),
+    Readers = Set("R", "Q"),
+    Latest = 5,
+  ).*
+
+  /// B is told of T1 long after it committed: a read of the moment it
+  /// committed at sees both its writes.
+  run aLateCommitIsReadAsOfItsMomentTest =
+    init
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(commit("T1"))
+      .then(all { assert(momentOf("T1") == 2), tick("A") })
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(tell("T1", "B"))
+      .then(pick("R", 2))
+      .then(look("R", "x"))
+      .then(look("R", "y"))
+      .expect(saw.get(("R", "x")) == "T1" and saw.get(("R", "y")) == "T1" and safety)
+
+  /// While B holds T1's part, it answers up to the moment it prepared at,
+  /// and no further.
+  run aPreparedPartHoldsTheClockTest =
+    init
+      .then(tick("B"))
+      .then(prepare("T1", "B"))
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(all { assert(closed("B") == 2), pick("R", 2) })
+      .then(look("R", "y"))
+      .then(all { assert(saw.get(("R", "y")) == "init"), pick("Q", 3) })
+      .then(look("Q", "y"))
+      .fail()
+
+  /// The part a shard far behind the primary holds still commits past
+  /// what that shard answered.
+  run aCommitIsPastEveryPartTest =
+    init
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(prepare("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(tick("B"))
+      .then(pick("R", 3))
+      .then(look("R", "y"))
+      .then(commit("T1"))
+      .then(tick("A"))
+      .then(look("R", "x"))
+      .expect(momentOf("T1") == 4 and saw.get(("R", "x")) == "init" and safety)
+
+  /// A shard told of a commit past its clock moves up to it: what applies
+  /// there later is later.
+  run aCommitMovesTheClockTest =
+    init
+      .then(tick("A"))
+      .then(tick("A"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(commit("T1"))
+      .then(tell("T1", "B"))
+      .then(commitOne("V"))
+      .expect(momentOf("T1") == 4 and momentOf("V") == 4 and safety)
+
+  /// Commands may still apply at the clock's moment, so it is not closed.
+  run theClocksMomentIsOpenTest =
+    init
+      .then(commitOne("W"))
+      .then(pick("R", 1))
+      .then(look("R", "x"))
+      .fail()
+}

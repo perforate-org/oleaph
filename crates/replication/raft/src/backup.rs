@@ -217,7 +217,9 @@ impl Backup {
             // Only a committed transaction commits anywhere, so a commit
             // anywhere decides it.
             match decided {
-                Decided::Committed(_) => drop(known.insert(id, Decision::Commit)),
+                Decided::Committed(at) => {
+                    let _known = known.insert(id, Decision::Committed(at.moment()));
+                }
                 Decided::Aborted | _ => {
                     let _seen: &mut Decision = known.entry(id).or_insert(Decision::Abort);
                 }
@@ -239,11 +241,21 @@ impl Backup {
                 })
                 .collect();
             for decide in settled {
-                let next = Version::new(state.kv().version().get().saturating_add(1));
-                let _applied = state.apply(next, Command::Decide(decide));
+                tell(state, decide);
             }
         }
     }
+}
+
+/// Applies `decide` to `state`: a commit at its own moment, which the
+/// shard's clock, as old as its last command, may be far behind.
+fn tell(state: &mut ShardState, decide: Decide) {
+    let next = Version::new(state.kv().version().get().saturating_add(1));
+    let moment = match decide.decision() {
+        Decision::Committed(at) => at,
+        Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
+    };
+    let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
 }
 
 fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
@@ -305,8 +317,7 @@ mod tests {
 
     fn decide(state: &mut ShardState, id: u128, decision: Decision) {
         let decide = Decide::new(TxnId::new(id), primary(), Deadline::new(100), decision);
-        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let _applied = state.apply(next, Command::Decide(decide));
+        super::tell(state, decide);
     }
 
     #[test]
@@ -366,7 +377,9 @@ mod tests {
         // right; 2 aborted on the right only; 3 prepared on both.
         prepare(&mut left, 1, "b");
         prepare(&mut right, 1, "y");
-        decide(&mut left, 1, Decision::Commit);
+        // Far past the right's clock.
+        let late = Deadline::new(1_000_000);
+        decide(&mut left, 1, Decision::Committed(late));
         prepare(&mut left, 2, "c");
         prepare(&mut right, 2, "x");
         decide(&mut right, 2, Decision::Abort);
@@ -385,9 +398,9 @@ mod tests {
         assert!(
             matches!(
                 settled_right.kv().decided(TxnId::new(1)),
-                Some(Decided::Committed(_))
+                Some(Decided::Committed(at)) if at.moment() == late
             ),
-            "and remembered"
+            "and remembered, at the same moment"
         );
         assert_eq!(settled_left.kv().get(b"c").sure(), None, "aborted");
         assert_eq!(

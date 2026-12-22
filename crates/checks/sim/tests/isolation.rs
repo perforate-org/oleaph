@@ -241,16 +241,18 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
             .map(|(_, part)| part.digest().expect("a small part")),
     )
     .expect("some parts");
+    let mut past = Deadline::new(0);
     for (shard, part) in parts {
         let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), part);
         let reply = cluster
             .call(shard, Call::Propose(Command::Prepare(prepare)))
             .await;
-        if !matches!(reply, Some(Reply::Applied(Applied::Prepared(_)))) {
+        let Some(Reply::Applied(Applied::Prepared(at))) = reply else {
             return (seen, Fate::Unknown);
-        }
+        };
+        past = past.max(at.moment().next());
     }
-    let decide = Decide::new(id, primary_key, deadline, Decision::Commit);
+    let decide = Decide::new(id, primary_key, deadline, Decision::Commit(past));
     let _committed: Option<Reply> = cluster
         .call(primary, Call::Propose(Command::Decide(decide)))
         .await;

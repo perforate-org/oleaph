@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
 use crate::outcome::{Abort, Outcome};
@@ -32,11 +32,12 @@ pub(super) struct Locks {
 }
 
 /// A part prepared and not decided yet, with the digest its outline names
-/// it by.
+/// it by and the moment it was prepared at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     prepare: Prepare,
     part: PartDigest,
+    at: Deadline,
 }
 
 impl Held {
@@ -45,6 +46,7 @@ impl Held {
         let stage = Stage::Prepared {
             outline: self.prepare.outline().digest(),
             part: self.part,
+            at: self.at,
         };
         Standing::new(
             self.prepare.primary().clone(),
@@ -123,7 +125,7 @@ impl Locks {
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
         Some(match self.decided.get(&id)?.decided {
-            Decided::Committed(version) => Outcome::Committed(version),
+            Decided::Committed(at) => Outcome::Decided(at),
             Decided::Aborted => Outcome::Aborted(Abort::RolledBack(id)),
         })
     }
@@ -184,6 +186,18 @@ impl Locks {
         !self.prepared.is_empty()
     }
 
+    /// The moment `id`'s part was prepared at, if it is prepared and not
+    /// decided yet.
+    pub(super) fn prepared_at(&self, id: TxnId) -> Option<Deadline> {
+        self.prepared.get(&id).map(|held| held.at)
+    }
+
+    /// The earliest moment a part held here was prepared at, if any is
+    /// held.
+    pub(super) fn earliest(&self) -> Option<Deadline> {
+        self.prepared.values().map(|held| held.at).min()
+    }
+
     /// The transactions prepared and not decided yet.
     pub(super) fn pending(&self) -> impl Iterator<Item = &Prepare> {
         self.prepared.values().map(|held| &held.prepare)
@@ -225,10 +239,13 @@ impl Locks {
         });
     }
 
-    /// Holds `prepare`, whose part the outline names by `part`, until it
-    /// is decided.
-    pub(super) fn lock(&mut self, prepare: Prepare, part: PartDigest) {
-        drop(self.prepared.insert(prepare.id(), Held { prepare, part }));
+    /// Holds `prepare`, whose part the outline names by `part`, from the
+    /// moment `at` until it is decided.
+    pub(super) fn lock(&mut self, prepare: Prepare, part: PartDigest, at: Deadline) {
+        drop(
+            self.prepared
+                .insert(prepare.id(), Held { prepare, part, at }),
+        );
     }
 
     /// Records that `id`, decided at `primary`, whose deadline is
@@ -266,17 +283,20 @@ impl Locks {
         }
     }
 
-    /// Writes `fence u64 | prepared u32 | prepare* | decided u32 | (id
-    /// u128 | primary | deadline u64 | tag u8 | version u64? | outline)*`,
-    /// each in id order, prepares as [`Prepare`] encodes them; tag 1 is a
-    /// commit at the version, tag 2 an abort; the outline is tag 0 for
-    /// none, or 1 and its 32 bytes.
+    /// Writes `fence u64 | prepared u32 | (prepare | moment u64)* |
+    /// decided u32 | (id u128 | primary | deadline u64 | tag u8 | stamp? |
+    /// outline)*`, each in id order, prepares as [`Prepare`] encodes them;
+    /// tag 1 is a commit at the [`Stamp`], tag 2 an abort; the outline is
+    /// tag 0 for none, or 1 and its 32 bytes.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
         put_count(out, self.prepared.len())?;
-        for prepared in self.pending() {
+        for held in self.prepared.values() {
             let mut encoded = Vec::new();
-            prepared.encode(&mut encoded).map_err(io::Error::other)?;
+            held.prepare
+                .encode(&mut encoded)
+                .map_err(io::Error::other)?;
+            held.at.encode(&mut encoded);
             out.write_all(&encoded)?;
         }
         put_count(out, self.decided.len())?;
@@ -287,9 +307,10 @@ impl Locks {
             out.write_all(&primary)?;
             out.write_all(&record.deadline.millis().to_le_bytes())?;
             match record.decided {
-                Decided::Committed(version) => {
-                    out.write_all(&[DECIDED_COMMITTED])?;
-                    out.write_all(&version.get().to_le_bytes())?;
+                Decided::Committed(at) => {
+                    let mut stamp = vec![DECIDED_COMMITTED];
+                    at.encode(&mut stamp);
+                    out.write_all(&stamp)?;
                 }
                 Decided::Aborted => out.write_all(&[DECIDED_ABORTED])?,
             }
@@ -318,14 +339,14 @@ impl Locks {
             if !after || locks.is_fenced(prepared.deadline()) {
                 return Err(DecodeError::Invalid);
             }
-            locks.lock(prepared, part);
+            locks.lock(prepared, part, Deadline::decode(reader)?);
         }
         for _ in 0..reader.read::<u32>()? {
             let id = TxnId::decode(reader)?;
             let primary = Primary::decode(reader)?;
             let deadline = Deadline::new(reader.read()?);
             let decided = match reader.read::<u8>()? {
-                DECIDED_COMMITTED => Decided::Committed(Version::new(reader.read()?)),
+                DECIDED_COMMITTED => Decided::Committed(Stamp::decode(reader)?),
                 DECIDED_ABORTED => Decided::Aborted,
                 other => return Err(DecodeError::Tag(other)),
             };
@@ -338,7 +359,7 @@ impl Locks {
                 .decided
                 .last_key_value()
                 .is_none_or(|(last, _)| *last < id);
-            let past = !matches!(decided, Decided::Committed(version) if version > newest);
+            let past = !matches!(decided, Decided::Committed(at) if at.version() > newest);
             if !ordered || !past || locks.prepared.contains_key(&id) {
                 return Err(DecodeError::Invalid);
             }
@@ -374,7 +395,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks, UNOUTLINED};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::two_phase::Prepare;
     use crate::draft::Draft;
     use crate::span::NamespaceId;
@@ -395,6 +416,7 @@ mod tests {
             )
             .unwrap();
             prepare.encode(&mut out).unwrap();
+            Deadline::new(1).encode(&mut out);
         }
         out.extend_from_slice(&u32::try_from(decided.len()).unwrap().to_le_bytes());
         for (id, committed) in decided {
@@ -406,7 +428,7 @@ mod tests {
             match committed {
                 Some(version) => {
                     out.push(DECIDED_COMMITTED);
-                    out.extend_from_slice(&version.to_le_bytes());
+                    Stamp::new(Version::new(*version), Deadline::new(1)).encode(&mut out);
                 }
                 None => out.push(DECIDED_ABORTED),
             }

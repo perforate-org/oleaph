@@ -14,8 +14,8 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
-    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Stage, Standing, Transaction, TxnId,
-    Version, WriteBatch,
+    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Stage, Stamp, Standing, Transaction,
+    TxnId, Version, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -35,6 +35,12 @@ fn state() -> KvState {
 
 /// When the coordinator of every transaction here means to decide it.
 const DEADLINE: Deadline = Deadline::new(1_000);
+
+/// The start of the clock, which the commands here apply at.
+const START: Deadline = Deadline::new(0);
+
+/// When a transaction prepared at the start commits at the earliest.
+const PAST: Deadline = Deadline::new(1);
 
 /// The part of the transaction `id` that reads `a` and writes `b`, with
 /// `a` as its primary key.
@@ -83,7 +89,7 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     let prepare = Command::Prepare(part(&state, 7));
     assert_eq!(
         state.apply(Version::new(2), prepare).sure(),
-        Outcome::Prepared(Version::new(2)),
+        Outcome::Prepared(Stamp::new(Version::new(2), START)),
         "prepared"
     );
     assert!(state.is_locked(), "locked");
@@ -230,9 +236,9 @@ fn a_commit_applies_the_writes_held_back_once() {
         .sure();
     assert_eq!(
         state
-            .apply(Version::new(3), decide(7, Decision::Commit))
+            .apply(Version::new(3), decide(7, Decision::Commit(START)))
             .sure(),
-        Outcome::Committed(Version::new(3)),
+        Outcome::Decided(Stamp::new(Version::new(3), PAST)),
         "committed"
     );
     assert_eq!(
@@ -243,17 +249,17 @@ fn a_commit_applies_the_writes_held_back_once() {
     assert!(!state.is_locked(), "unlocked");
     assert_eq!(
         state.decided(TxnId::new(7)),
-        Some(Decided::Committed(Version::new(3))),
+        Some(Decided::Committed(Stamp::new(Version::new(3), PAST))),
         "recorded"
     );
     for (version, command) in [
-        (4, decide(7, Decision::Commit)),
+        (4, decide(7, Decision::Commit(START))),
         (5, decide(7, Decision::Abort)),
         (6, Command::Prepare(part(&state, 7))),
     ] {
         assert_eq!(
             state.apply(Version::new(version), command).sure(),
-            Outcome::Committed(Version::new(3)),
+            Outcome::Decided(Stamp::new(Version::new(3), PAST)),
             "told again at {version}"
         );
     }
@@ -290,7 +296,7 @@ fn an_abort_drops_the_writes_and_outlasts_a_late_prepare() {
     assert!(!state.is_locked(), "still unlocked");
     assert_eq!(
         state
-            .apply(Version::new(5), decide(8, Decision::Commit))
+            .apply(Version::new(5), decide(8, Decision::Commit(START)))
             .sure(),
         Outcome::Aborted(Abort::RolledBack(TxnId::new(8))),
         "a commit of a part never prepared"
@@ -328,7 +334,7 @@ fn a_prepare_checks_its_reads_and_the_locks() {
         state
             .apply(Version::new(5), Command::Prepare(part(&state, 7)))
             .sure(),
-        Outcome::Prepared(Version::new(5)),
+        Outcome::Prepared(Stamp::new(Version::new(5), START)),
         "the same part again"
     );
     assert_eq!(
@@ -353,7 +359,7 @@ fn locks_and_decisions_survive_encoding() {
         .apply(Version::new(4), Command::Prepare(part(&state, 9)))
         .sure();
     let _committed = state
-        .apply(Version::new(5), decide(9, Decision::Commit))
+        .apply(Version::new(5), decide(9, Decision::Commit(START)))
         .sure();
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
@@ -381,7 +387,7 @@ fn commands_of_both_phases_roundtrip() {
             )
             .unwrap(),
         ),
-        decide(1, Decision::Commit),
+        decide(1, Decision::Commit(START)),
         decide(2, Decision::Abort),
     ] {
         let encoded = command.clone().encode().unwrap();
@@ -441,7 +447,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         .apply(Version::new(3), Command::Prepare(part(&state, 8)))
         .sure();
     let _committed = state
-        .apply(Version::new(4), decide(8, Decision::Commit))
+        .apply(Version::new(4), decide(8, Decision::Commit(START)))
         .sure();
     assert_eq!(
         state.apply(Version::new(5), forget(2_000)).sure(),
@@ -470,7 +476,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
     );
     assert_eq!(
         state
-            .apply(Version::new(10), decide(8, Decision::Commit))
+            .apply(Version::new(10), decide(8, Decision::Commit(START)))
             .sure(),
         fenced(8),
         "a late decision"
@@ -492,7 +498,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         state
             .apply(Version::new(11), Command::Prepare(later(9)))
             .sure(),
-        Outcome::Prepared(Version::new(11)),
+        Outcome::Prepared(Stamp::new(Version::new(11), PAST)),
         "a transaction at the fence"
     );
     let right = state
@@ -587,7 +593,7 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
         state
             .apply(Version::new(4), Command::Prepare(listed))
             .sure(),
-        Outcome::Prepared(Version::new(4)),
+        Outcome::Prepared(Stamp::new(Version::new(4), START)),
         "one part of several"
     );
 }
@@ -619,7 +625,15 @@ fn a_shard_shows_where_each_transaction_stands() {
         )
         .sure();
     assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
-    let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared { outline, part });
+    let prepared = Standing::new(
+        primary("a"),
+        DEADLINE,
+        Stage::Prepared {
+            outline,
+            part,
+            at: START,
+        },
+    );
     assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
     let _aborted = state
         .apply(Version::new(3), decide(5, Decision::Abort))
@@ -643,7 +657,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         .apply_noting(
             Version::new(4),
             Deadline::new(0),
-            decide(7, Decision::Commit),
+            decide(7, Decision::Commit(START)),
             |change| {
                 noted.push(format!("{change:?}"));
             },
@@ -651,12 +665,12 @@ fn a_shard_shows_where_each_transaction_stands() {
         .sure();
     assert_eq!(
         noted,
-        ["Txn(TxnId(7))", "Key([98])"],
+        ["Txn(TxnId(7))", "Moment(Version(4))", "Key([98])"],
         "the decision and its write"
     );
     let committed = Stage::Decided {
         outline: Some(outline),
-        decided: Decided::Committed(Version::new(4)),
+        decided: Decided::Committed(Stamp::new(Version::new(4), PAST)),
     };
     assert_eq!(
         state

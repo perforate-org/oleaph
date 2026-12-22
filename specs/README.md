@@ -8,6 +8,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | 仕様 | 対象 |
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
+| `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
@@ -32,6 +33,10 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 - 調整役はどのステップの後でも止まってよく、止まったまま戻らなくてもよい。誰でも
   いつでもプライマリの決定を他のシャードに伝えてよく、ロックを解決してよい。時計は
   ないので、期限はいつでも過ぎているものとして扱う(早すぎる解決はアボートにしかならない)。
+- シャードをまたぐコミットには時刻があり、伝えられたシャードは自分の時計をその時刻まで
+  進める(`commitMoment`)。時刻は BFT のプライマリでも正しいものとして扱う。実装では調整役が
+  「この時刻より後に」と申し出て、プライマリは他のすべての部分の準備の証明より後かを確かめる
+  (`grounds` の `Untimely`)。時刻が何のためにあるかは `snapshot/snapshot.qnt` が検査する。
 - コミット点はゴースト変数 `serial` に記録する。コミット点の順にトランザクションの
   書き込みを当てた各キーの値で、トランザクションの読みはコミット点でこれと一致しなければ
   ならない。
@@ -174,6 +179,38 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、
 `crates/checks/sim` の決定論的シミュレーションでは、その筋を障害として明示的に入れるまで
 500 シードでも見つからなかった(`crates/checks/sim/tests/isolation.rs` の `Stranded`)。
+
+## `snapshot/snapshot.qnt`
+
+`txn` が「二相コミットは全体として直列」を検査するのに対し、ここではコミットの時刻と、
+ある時刻の状態を読むことだけを足す。ロックの細部・嘘をつく調整役・中止は `txn` に任せる。
+
+### snapshot: モデル
+
+- シャードごとに戻らない時計があり、コマンドはその時刻に一つずつ適用される。シャードは部分を
+  準備した時刻を覚える。
+- プライマリは、自分の時計と「どの部分の準備よりも 1 つ後」の遅い方の時刻でコミットする。
+  伝えられたシャードは、いつ伝えられてもその時刻の書き込みとして記録し、時計が遅れていれば
+  そこまで進める。
+- `closed` は、もう何もコミットされえない最後の時刻: 時計より前で、まだ決まっていない部分の
+  準備の時刻を超えない。読み手は任意の時刻を選び、`closed` がそこに届いたシャードから、
+  その時刻までにコミットされたものを読む。ロックは待たず、後から失敗もしない。
+
+### snapshot: 保証すること(`safety`、不変条件)
+
+- `serialByMoment`: コミットの時刻の順(同じ時刻ならコミットした順)が直列の順になる。
+- `snapshots`: 読み手が見た値は、どのシャードにいつ聞いたかによらず、その順のその時刻での
+  状態と一致し、後のコミットで変わらない。
+
+### snapshot: 保証しないこと
+
+- **活性**: 決まらない部分があるシャードの `closed` は進まない。期限で解決されることは `txn` の
+  範囲で、進むこと自体は検査していない。書き込みのないシャードの時計も、コマンドが来るまで進まない。
+- **有限の範囲だけ**: シャード 2 つ、キー 3 つ、トランザクション 4 つ、読み手 2 つ、時刻 5 まで。
+  `quint verify` は 3 ステップまで。実装との照合は `crates/storage/tests/as_of.rs` の乱択試験
+  (コミットの時刻の順に書き込みを当てたモデルと比べる)で、トレースの再生はしない。
+- 落とした情報: 時計から離れすぎたコミットの拒否(`Abort::Skewed`)、保持する版の下限
+  (`Unsettled::Forgotten`)。
 
 ## `attest/attest.qnt`
 

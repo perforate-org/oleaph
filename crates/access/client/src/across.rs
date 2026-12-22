@@ -145,7 +145,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
                 let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
                 Prepared::Refused
             }
-            answer @ (Prepared::Locked | Prepared::Refused | Prepared::Unknown) => answer,
+            answer @ (Prepared::Locked(_) | Prepared::Refused | Prepared::Unknown) => answer,
         }
     }
 
@@ -186,8 +186,8 @@ struct Part {
 /// How a shard answered a prepare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prepared {
-    /// It holds the part, locked.
-    Locked,
+    /// It holds the part, locked, prepared at this moment.
+    Locked(Deadline),
     /// It refused; the part locked nothing.
     Refused,
     /// It refused for this reason: a read changed, another transaction
@@ -463,7 +463,9 @@ impl<S: Shards> Across<'_, S> {
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Transacted::Rejected;
         };
-        let mut proposed = Decision::Commit;
+        // Past every part: see `specs/snapshot/snapshot.qnt`.
+        let mut past = Deadline::new(0);
+        let mut refused = false;
         let mut told = Vec::new();
         for (shard, held, piece) in pieces {
             let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), piece);
@@ -471,11 +473,17 @@ impl<S: Shards> Across<'_, S> {
             if prepared != Prepared::Refused {
                 told.push(shard);
             }
-            if prepared != Prepared::Locked {
-                proposed = Decision::Abort;
+            let Prepared::Locked(at) = prepared else {
+                refused = true;
                 break;
-            }
+            };
+            past = past.max(at.next());
         }
+        let proposed = if refused {
+            Decision::Abort
+        } else {
+            Decision::Commit(past)
+        };
         let others: Vec<ShardId> = told
             .into_iter()
             .filter(|shard| *shard != primary_shard)
@@ -491,7 +499,7 @@ impl<S: Shards> Across<'_, S> {
                 decide(coordinator.shards, shard, outcome.clone(), &[primary_shard]).await;
         }
         match decided {
-            Decided::Committed(version) => Transacted::Committed(version),
+            Decided::Committed(at) => Transacted::Committed(at.version()),
             Decided::Aborted | _ => Transacted::Aborted,
         }
     }
@@ -570,7 +578,9 @@ fn outline(
 /// How a shard answered a prepare with `reply`.
 fn prepared(reply: Option<Reply>) -> Prepared {
     match reply {
-        Some(Reply::Applied(Outcome::Committed(_) | Outcome::Prepared(_))) => Prepared::Locked,
+        Some(Reply::Applied(Outcome::Decided(at) | Outcome::Prepared(at))) => {
+            Prepared::Locked(at.moment())
+        }
         Some(Reply::Applied(Outcome::Aborted(abort))) => Prepared::Aborted(abort),
         Some(Reply::Misrouted(_)) => Prepared::Refused,
         _ => Prepared::Unknown,
@@ -620,11 +630,19 @@ mod tests {
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
         Abort, AppName, Command, Deadline, Decision, Digest, End, KvOp, Lifetime, Outcome, Primary,
-        Span, TxnId, Version,
+        Span, Stamp, TxnId, Version,
     };
     use parking_lot::Mutex;
 
     use super::{Coordinator, Mixed, Transacted};
+
+    /// When every transaction here commits.
+    const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::new(90));
+
+    /// When shard `id` prepares its part of any transaction.
+    fn prepared_on(id: ShardId) -> Stamp {
+        Stamp::new(Version::new(2), Deadline::new(id.get().saturating_mul(10)))
+    }
     use crate::remote::{Call, Reply};
     use crate::shards::{Error, Shards};
 
@@ -706,7 +724,7 @@ mod tests {
                     let writes = prepare.transaction().writes().ops().to_vec();
                     self.prepared.lock().push((id, writes));
                     self.writers.lock().push(prepare.part().writer().cloned());
-                    Reply::Applied(Outcome::Prepared(Version::new(2)))
+                    Reply::Applied(Outcome::Prepared(prepared_on(id)))
                 }
                 Call::Get { at, .. } if at == Version::new(1) => {
                     Reply::Value(Some(b"old".to_vec()))
@@ -714,7 +732,7 @@ mod tests {
                 Call::Propose(Command::Decide(decide)) => {
                     self.decided.lock().push((id, decide.decision()));
                     Reply::Applied(match decide.decision() {
-                        Decision::Commit => Outcome::Committed(Version::new(3)),
+                        Decision::Commit(_) | Decision::Committed(_) => Outcome::Decided(COMMITTED),
                         Decision::Abort | _ => Outcome::Aborted(Abort::RolledBack(decide.id())),
                     })
                 }
@@ -884,10 +902,14 @@ mod tests {
         let shards = Two::new(None);
         assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
         let decided = shards.decided.lock().clone();
-        let commit = Decision::Commit;
+        let past = prepared_on(ShardId::new(2)).moment().next();
         assert_eq!(
             decided,
-            [(ShardId::FIRST, commit), (ShardId::new(2), commit)]
+            [
+                (ShardId::FIRST, Decision::Commit(past)),
+                (ShardId::new(2), Decision::Committed(COMMITTED.moment())),
+            ],
+            "past the last part, then as the primary committed"
         );
     }
 
@@ -1035,12 +1057,12 @@ mod tests {
                 Call::Get { .. } => Reply::Value(None),
                 Call::Latest(keys) => Reply::Values(Version::ZERO, vec![None; keys.len()]),
                 Call::Propose(Command::Prepare(_)) => {
-                    Reply::Applied(Outcome::Prepared(Version::new(2)))
+                    Reply::Applied(Outcome::Prepared(prepared_on(shard)))
                 }
                 Call::Propose(Command::Decide(decide)) => {
                     let told = (shard, decide.decision(), decide.primary().clone());
                     self.decided.lock().push(told);
-                    Reply::Applied(Outcome::Committed(Version::new(3)))
+                    Reply::Applied(Outcome::Decided(COMMITTED))
                 }
                 other @ (Call::Scan { .. }
                 | Call::LatestRange(_)

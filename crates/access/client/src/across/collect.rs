@@ -122,7 +122,7 @@ impl<'shards, S: Shards> Collector<'shards, S> {
             return None;
         };
         match outcome {
-            Outcome::Committed(_) | Outcome::Prepared(_) => Some(Ok(())),
+            Outcome::Committed(_) => Some(Ok(())),
             Outcome::Aborted(abort) => Some(Err(abort)),
             Outcome::Ran { .. } | _ => None,
         }

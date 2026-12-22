@@ -11,7 +11,8 @@ use std::mem;
 use std::num::NonZeroU64;
 
 use crate::state::medium::Swept;
-use crate::state::{Forgot, Noted, Versions};
+use crate::state::versions::Forgot;
+use crate::state::{Noted, Versions};
 use crate::version::Version;
 
 /// When the keys with versions to forget are due: the horizon at which

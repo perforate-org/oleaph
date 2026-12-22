@@ -668,7 +668,11 @@ fn reply() -> impl Strategy<Value = Reply> {
                     .collect()
             )
         ),
-        any::<u64>().prop_map(|at| Reply::Applied(Outcome::Prepared(Version::new(at)))),
+        (any::<u64>(), any::<u64>()).prop_map(|(at, moment)| {
+            let at =
+                oleaph_storage::Stamp::new(Version::new(at), oleaph_storage::Deadline::new(moment));
+            Reply::Applied(Outcome::Prepared(at))
+        }),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),
         Just(Reply::Misrouted(left())),

@@ -56,7 +56,7 @@ impl<R> Txn<'_, R> {
 /// The version a command's writes made, or why it made none.
 pub(crate) fn version(applied: Applied) -> Result<Version> {
     match applied {
-        Applied::Data(Outcome::Committed(version) | Outcome::Prepared(version)) => Ok(version),
+        Applied::Data(Outcome::Committed(version)) => Ok(version),
         Applied::Data(Outcome::Aborted(abort)) => Err(oleaph_storage::Error::from(abort).into()),
         Applied::Misrouted(shard) => Err(misrouted(shard)),
         Applied::Split(_) | Applied::Data(_) | _ => {

@@ -235,23 +235,19 @@ impl Provers {
     /// Notes that `shard` replied `reply`: a write that applied raises the
     /// floor.
     pub(crate) fn wrote(&mut self, shard: ShardId, reply: &Reply) {
-        let (Reply::Applied(
-            Outcome::Committed(at)
-            | Outcome::Prepared(at)
-            | Outcome::Ran { at, .. }
-            | Outcome::Called { at, .. },
-        )
-        | Reply::Status(Status::Applied(
-            Outcome::Committed(at)
-            | Outcome::Prepared(at)
-            | Outcome::Ran { at, .. }
-            | Outcome::Called { at, .. },
-        ))) = reply
-        else {
+        let (Reply::Applied(outcome) | Reply::Status(Status::Applied(outcome))) = reply else {
             return;
         };
-        let floor = self.floors.entry(shard).or_insert(*at);
-        *floor = (*floor).max(*at);
+        let at = match outcome {
+            Outcome::Committed(at)
+            | Outcome::Ran { at, .. }
+            | Outcome::Called { at, .. }
+            | Outcome::Graphed { at, .. } => *at,
+            Outcome::Prepared(at) | Outcome::Decided(at) => at.version(),
+            Outcome::Aborted(_) | _ => return,
+        };
+        let floor = self.floors.entry(shard).or_insert(at);
+        *floor = (*floor).max(at);
     }
 }
 
@@ -356,6 +352,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
+    use oleaph_storage::{Deadline, Stamp};
 
     use oleaph_bft::{Division, Signatures};
 
@@ -623,14 +620,23 @@ mod tests {
         assert_eq!(provers.floor(shard), Version::new(5), "committed");
         provers.wrote(shard, &committed(3));
         assert_eq!(provers.floor(shard), Version::new(5), "never lower");
-        provers.wrote(shard, &Reply::Applied(Outcome::Prepared(Version::new(6))));
+        let stamp = |at| Stamp::new(Version::new(at), Deadline::new(0));
+        provers.wrote(shard, &Reply::Applied(Outcome::Prepared(stamp(6))));
         assert_eq!(provers.floor(shard), Version::new(6), "prepared");
+        provers.wrote(shard, &Reply::Applied(Outcome::Decided(stamp(7))));
+        assert_eq!(provers.floor(shard), Version::new(7), "decided");
         let told = Reply::Status(Status::Applied(Outcome::Committed(Version::new(8))));
         provers.wrote(shard, &told);
         assert_eq!(provers.floor(shard), Version::new(8), "told");
+        let graphed = Outcome::Graphed {
+            at: Version::new(9),
+            answer: oleaph_graph::Answer::Applied(oleaph_graph::Applied::Linked),
+        };
+        provers.wrote(shard, &Reply::Applied(graphed));
+        assert_eq!(provers.floor(shard), Version::new(9), "a graph changed");
         provers.wrote(shard, &Reply::Value(None));
         provers.wrote(shard, &Reply::Status(Status::Pending));
-        assert_eq!(provers.floor(shard), Version::new(8), "not a write");
+        assert_eq!(provers.floor(shard), Version::new(9), "not a write");
         assert_eq!(provers.floor(ShardId::new(6)), Version::ZERO, "its shard's");
     }
 
