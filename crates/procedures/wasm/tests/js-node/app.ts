@@ -2,7 +2,7 @@
 // `listen` names the handler Oleaph calls. Built to tests/js-node.wasm by
 // build.sh.
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import express from "express";
 import { Map, db, keys, procedures, values } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
@@ -30,6 +30,18 @@ app.get("/count", (req, res) => {
 });
 app.post("/count", (req, res) => {
   res.type("text").send(String(db.add(counts, "count", 1n)));
+});
+app.post("/notes/:name", (req, res) => {
+  mkdirSync("notes", { recursive: true });
+  writeFileSync(`notes/${req.params.name}.txt`, req.body.text);
+  res.status(201).end();
+});
+app.get("/notes", (req, res) => {
+  res.json(readdirSync("notes").map((name) => [name, readFileSync(`notes/${name}`, "utf8")]));
+});
+app.get("/notes/:name/again", (req, res) => {
+  writeFileSync(`notes/${req.params.name}.txt`, "again");
+  res.end();
 });
 app.get("/nothing", (req, res) => {
   res.status(204).end();

@@ -479,6 +479,34 @@ fn an_express_app_serves_the_files_it_was_built_with() {
 }
 
 #[test]
+fn an_express_app_writes_files_in_its_space_and_a_get_only_reads_them() {
+    let mut state = installed_as(js_node());
+    let json = || vec![("content-type".into(), b"application/json".to_vec())];
+    let note = |name: &str, text: &str| {
+        let target = format!("/notes/{name}");
+        Incoming::new(
+            Method::Post,
+            &target,
+            json(),
+            format!(r#"{{"text":"{text}"}}"#).into_bytes(),
+        )
+    };
+    assert_eq!(answered(&mut state, (2, 1_000), &note("a", "one")).0, 201);
+    assert_eq!(answered(&mut state, (3, 1_000), &note("b", "two")).0, 201);
+    assert_eq!(
+        get(&mut state, 4, "/notes"),
+        (200, r#"[["a.txt","one"],["b.txt","two"]]"#.to_owned())
+    );
+    let (refused, said) = get(&mut state, 5, "/notes/a/again");
+    assert_eq!(refused, 500);
+    assert!(said.contains("EROFS"), "a GET may not write: {said}");
+    assert_eq!(
+        get(&mut state, 6, "/notes"),
+        (200, r#"[["a.txt","one"],["b.txt","two"]]"#.to_owned())
+    );
+}
+
+#[test]
 fn express_and_hono_apps_share_their_engines_code() {
     let dir = tempfile::tempdir().unwrap();
     let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
