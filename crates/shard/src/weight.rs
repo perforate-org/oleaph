@@ -49,11 +49,11 @@ impl<'s, M: Medium> Weight<'s, M> {
         let mut before = 0_u64;
         for (slot, bytes) in &self.partitions {
             let start = slot.start();
-            // The key before the partition with which half is reached, if
-            // `graph` bytes of partitions come before it.
+            // The key up to where the partition begins with which half is
+            // reached, if `graph` bytes of partitions come before it.
             let reached = |graph: u64| -> Result<_, M::Error> {
                 let key = self.kv.reaching(half.saturating_sub(graph))?;
-                Ok(key.filter(|key| key.as_ref() < start.as_slice()))
+                Ok(key.filter(|key| key.as_ref() <= start.as_slice()))
             };
             if let Some(key) = reached(before)? {
                 return self.past(&key);
@@ -84,7 +84,7 @@ impl<'s, M: Medium> Weight<'s, M> {
         let next = self.kv.after(key)?;
         let partition = following.map(Slot::start);
         let at = match (next.as_deref(), &partition) {
-            (Some(next), Some(start)) if next > start.as_slice() => start.as_slice(),
+            (Some(next), Some(start)) if next >= start.as_slice() => start.as_slice(),
             (Some(next), _) => whole(next).unwrap_or(next),
             (None, Some(start)) => start.as_slice(),
             (None, None) => key,
