@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn a_graph_change_roundtrips_and_fits_where_its_slots_begin() {
         use lara_graph::EdgeLabel;
-        use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
+        use oleaph_graph::{Change, Ends, GlobalVertexId, Place, Vgp};
 
         use crate::group::Slot;
         use crate::span::{End, Span};
@@ -563,6 +563,15 @@ mod tests {
             labels: Vec::new(),
         });
         assert!(!past.fits(NamespaceId::DEFAULT, &Span::FULL), "no slot");
+        let placed = |near: u16, otherwise| {
+            let place = Place::near([Vgp::new(near)], Vgp::new(otherwise));
+            let labels = Vec::new();
+            let command = Command::Graph(Change::PlaceNode { place, labels });
+            command.fits(NamespaceId::DEFAULT, &left)
+        };
+        assert!(placed(1, 2), "wherever it goes");
+        assert!(!placed(9000, 2), "beside a neighbor on the right");
+        assert!(!placed(1, 9000), "or anywhere there");
     }
 
     #[test]

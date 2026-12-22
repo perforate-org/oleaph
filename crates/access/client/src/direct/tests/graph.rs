@@ -413,3 +413,80 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let decided = shards.calls.lock().iter().filter(is_decision).count();
     assert_eq!(decided, 2, "at its primary, then where it was held");
 }
+
+type Added = Result<Result<oleaph_graph::GlobalVertexId, oleaph_graph::Refusal>, Error>;
+
+/// Adds a vertex near vertices in `partitions`.
+fn add_vertex(shards: &Scripted, partitions: &[u16]) -> Added {
+    let neighbors: Vec<_> = partitions
+        .iter()
+        .copied()
+        .map(|vgp| vertex(vgp, 0))
+        .collect();
+    Direct::new(shards)
+        .add_vertex(
+            NamespaceId::DEFAULT,
+            &[lara_graph::NodeLabel::new(4)],
+            &neighbors,
+        )
+        .now_or_never()
+        .expect("ready")
+}
+
+/// Where the vertex of the last command `shards` were sent may go.
+fn placed(shards: &Scripted) -> oleaph_graph::Place {
+    let last = shards.calls.lock().pop();
+    match last {
+        Some(Call::Propose(Command::Graph(oleaph_graph::Change::PlaceNode { place, labels }))) => {
+            assert_eq!(labels, [lara_graph::NodeLabel::new(4)], "its labels");
+            place
+        }
+        other => panic!("no vertex: {other:?}"),
+    }
+}
+
+#[test]
+fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
+    use oleaph_graph::{Applied, Place, Vgp};
+    let near = |partitions: &[u16], otherwise| {
+        Place::near(
+            partitions.iter().copied().map(Vgp::new),
+            Vgp::new(otherwise),
+        )
+    };
+    let added = || graphed(oleaph_graph::Answer::Applied(Applied::Added(vertex(3, 0))));
+    // Slots from 8 on are on the second shard.
+    let (_, middle) = edge_across();
+    let shards = Scripted {
+        second: Some(Vec::leak(middle.to_vec())),
+        ..Scripted::new([added(), added(), added(), added()])
+    };
+    // What the shards draw is the same each time.
+    let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
+    assert_eq!(add_vertex(&shards, &[]), Ok(Ok(vertex(3, 0))), "answered");
+    assert_eq!(placed(&shards), Place::from(Vgp::new(drawn)), "anywhere");
+    assert!(add_vertex(&shards, &[9, 1, 2, 9, 70, 1, 1]).is_ok());
+    assert_eq!(
+        placed(&shards),
+        near(&[1, 1, 1, 2], 1),
+        "the first of as many"
+    );
+    assert!(add_vertex(&shards, &[9, 1, 2, 9, 70]).is_ok());
+    let close = 9 ^ (drawn & 0x3f);
+    assert!(close > 9, "on the second shard: {close}");
+    assert_eq!(placed(&shards), near(&[9, 9, 70], close), "the most");
+}
+
+#[test]
+fn a_vertex_the_graph_refuses_is_told_and_another_answer_is_no_vertex() {
+    let refusal = oleaph_graph::Refusal::ReservedLabel;
+    let refused = Scripted::new([misrouted(), graphed(oleaph_graph::Answer::Refused(refusal))]);
+    assert_eq!(add_vertex(&refused, &[1]), Ok(Err(refusal)), "past a split");
+    let linked = oleaph_graph::Answer::Applied(oleaph_graph::Applied::Linked);
+    let odd = add_vertex(&Scripted::new([graphed(linked)]), &[1]);
+    assert!(matches!(odd, Err(Error::Failed(_))), "{odd:?}");
+    let shards = Scripted::default();
+    let beyond = add_vertex(&shards, &[u16::MAX]);
+    assert!(matches!(beyond, Err(Error::Failed(_))), "no slot");
+    assert!(shards.calls.lock().is_empty(), "nothing sent");
+}
