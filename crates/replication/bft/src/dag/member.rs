@@ -36,7 +36,7 @@ use oleaph_storage::Memory;
 use oleaph_storage::Sure as _;
 use oleaph_wal::Options;
 
-use super::sync::{Namer, Transfer};
+use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Command, Config, Core, Event, Handover,
     Journal, Message, Parcel, Reach, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
@@ -188,6 +188,8 @@ pub struct Member {
     beat: Duration,
     /// Which of the others it asks next for what any of them holds.
     turn: usize,
+    /// What it asked each of the others for since its last beat.
+    asked: Asked,
     /// What the consensus is to learn of before anything else: of the
     /// ledger it started again with, and of the states written since.
     due: VecDeque<Event>,
@@ -279,6 +281,7 @@ impl Member {
             pinned: Applied::NONE,
             beat,
             turn: 0,
+            asked: Asked::default(),
             due: due.into_iter().collect(),
             transfer: Transfer::default(),
             now: Time::ZERO,
@@ -518,12 +521,8 @@ impl Member {
             Told::Submitted(command) => self.tell(Event::Submitted(command), None, &mut done)?,
             Told::Consigned(parcel) => self.tell(Event::Consigned(parcel), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
-                let due = now.after(self.beat);
                 for block in blocks {
-                    let received = Event::Received(Box::new(block.clone()));
-                    self.tell(received, Some(from), &mut done)?;
-                    self.reach.heard(&self.core, from, &block);
-                    self.waits.heard(block.header().round(), due);
+                    self.hear(from, &block, &mut done)?;
                 }
             }
             Told::Heard(from, Message::Parcel(parcel)) => {
@@ -584,6 +583,20 @@ impl Member {
             }
         }
         Ok(done)
+    }
+
+    /// Learns of `block`, which `from` sent.
+    fn hear(&mut self, from: NodeId, block: &Block, done: &mut Done) -> oleaph_wal::Result<()> {
+        // One the consensus took in tells it nothing, and a member that
+        // is behind is sent many of those.
+        if self.core.block(block.header().id()).is_none() {
+            let received = Event::Received(Box::new(block.clone()));
+            self.tell(received, Some(from), done)?;
+        }
+        self.reach.heard(&self.core, from, block);
+        let due = self.now.after(self.beat);
+        self.waits.heard(block.header().round(), due);
+        Ok(())
     }
 
     /// The committees on whose word it takes a state: its own, then
@@ -728,6 +741,7 @@ impl Member {
         // Starting is looking at all that waits: it names what lacks.
         let step = self.core.handle(Event::Start);
         self.journal.keep(&self.core, &step)?;
+        self.asked.beat();
         let next = self.next();
         let again = asks(&step)
             .into_iter()
@@ -778,12 +792,12 @@ impl Member {
             self.journal.keep(&self.core, &step)?;
             // The blocks a new one refers to, the member that sent it
             // holds.
-            let wanted = Message::wants(step.wanted().iter().copied());
+            let wanted = step.wanted();
             let whom = wanted.first().and_then(|_| from.or_else(|| self.next()));
-            let asked = whom
-                .into_iter()
-                .flat_map(|whom| iter::repeat(whom).zip(wanted.iter().cloned()));
-            done.sends.extend(asked);
+            if let Some(holder) = whom {
+                let asks = self.asked.of(holder, wanted);
+                done.sends.extend(iter::repeat(holder).zip(asks));
+            }
             events.extend(self.absorb(&step, done)?);
             events.append(&mut self.due);
         }
@@ -875,6 +889,7 @@ impl Member {
         self.transfer = Transfer::default();
         self.pinned = Applied::NONE;
         self.turn = 0;
+        self.asked = Asked::default();
         done.timer = None;
         done.succeeded = Some(epoch);
         self.due.clear();
