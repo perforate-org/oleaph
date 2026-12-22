@@ -517,6 +517,44 @@ fn a_shard_takes_only_steps_of_the_handover_it_expects() {
 }
 
 #[test]
+fn a_part_that_hands_keys_over_does_nothing_else() {
+    let (mut giver, mut taker) = shards();
+    let contents = giver.manifest().contents();
+    let by = |id: u128, primary: Primary, part: Part| {
+        let outline = Outline::of([part.digest().unwrap()]).unwrap();
+        let prepare = Prepare::new(TxnId::new(id), primary, EXPIRES, outline, part);
+        Command::Prepare(prepare)
+    };
+    let kept = || passage(1).primary().clone();
+    let of = |draft: Draft| {
+        let handing = Handing::new(Way::Give, span(), contents);
+        draft.into_part(SPACE).handing(handing)
+    };
+    let version = giver.state.kv().version();
+    let mut reads = Draft::new(version);
+    let _read = reads.get(giver.state.kv(), &key(1, b"stays"));
+    let mut writes = Draft::new(version);
+    writes.put(key(1, b"new"), "1");
+    let (from, to) = (giver.vertex(1), giver.vertex(1));
+    let edges = EdgeIntents::from(EdgeIntent::link(Ends::new(from, FOLLOWS, to)));
+    let nothing = || of(Draft::new(version));
+    let there = Primary::new(SPACE, key(2, b"p"));
+    for (what, command) in [
+        ("it reads", by(1, kept(), of(reads))),
+        ("it writes", by(2, kept(), of(writes))),
+        ("it links", by(3, kept(), nothing().changing(edges))),
+        ("it is decided in what goes", by(4, there, nothing())),
+    ] {
+        let refused = giver.apply(command);
+        assert_eq!(refused, Outcome::Aborted(Unhanded::Unfit.into()), "{what}");
+    }
+    let _alone = prepared(&giver.apply(by(5, kept(), nothing())));
+    // The taker holds as little there as the giver, but expects nothing.
+    let unopened = taker.prepare(6, Way::Take, contents);
+    assert_eq!(unopened, Outcome::Aborted(Unhanded::Unexpected.into()));
+}
+
+#[test]
 fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let (mut giver, mut taker) = shards();
     let primary = Primary::new(SPACE, key(2, b"p"));

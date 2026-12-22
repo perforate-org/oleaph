@@ -255,3 +255,60 @@ impl Piece {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::{Passage, Piece};
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::lifetime::{Lifetime, Parcel, Stored};
+    use crate::span::{End, NamespaceId, Span};
+
+    fn span(start: &[u8], end: &[u8]) -> Span {
+        Span::new(start.to_vec(), End::Before(end.to_vec())).unwrap()
+    }
+
+    #[test]
+    fn a_handover_is_renewed_only_by_itself_until_later() {
+        let primary = |key: &[u8]| Primary::new(NamespaceId::new(1), key.to_vec());
+        let passage = |id, key: &[u8], until, end: &[u8]| {
+            Passage::new(
+                TxnId::new(id),
+                primary(key),
+                Deadline::new(until),
+                span(b"b", end),
+            )
+        };
+        let held = passage(1, b"a", 5, b"d");
+        for (other, renews) in [
+            (passage(1, b"a", 5, b"d"), true),
+            (passage(1, b"a", 6, b"d"), true),
+            (passage(1, b"a", 4, b"d"), false),
+            (passage(2, b"a", 5, b"d"), false),
+            (passage(1, b"z", 5, b"d"), false),
+            (passage(1, b"a", 5, b"e"), false),
+        ] {
+            assert_eq!(held.is_renewed_by(&other), renews, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_piece_holds_only_keys_of_its_span() {
+        let read = |keys: &[&[u8]]| {
+            let stored = Stored::new(b"v", Lifetime::Lasting);
+            let entries = keys.iter().map(|key| (key.to_vec(), stored.encode()));
+            let piece = Piece::Keys {
+                span: span(b"b", b"d"),
+                parcel: Parcel::of(entries.collect()),
+            };
+            let mut bytes = Vec::new();
+            piece.encode(&mut bytes).unwrap();
+            Piece::decode(&mut Reader::new(&bytes)).map(|decoded| decoded == piece)
+        };
+        assert_eq!(read(&[b"b", b"c"]), Ok(true));
+        assert_eq!(read(&[]), Ok(true));
+        assert_eq!(read(&[b"a", b"c"]), Err(DecodeError::Invalid), "below");
+        assert_eq!(read(&[b"b", b"d"]), Err(DecodeError::Invalid), "past");
+    }
+}

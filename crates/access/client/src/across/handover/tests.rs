@@ -372,6 +372,11 @@ fn the_taker_expects_it_as_long_as_its_carrier_is_at_work() {
     let quick = Two::new();
     let _at = quick.hand_over().unwrap();
     assert_eq!(quick.times(Step::Open), 1, "in time, it says so once");
+    let compared = quick.times(Step::Manifest(GIVER));
+    assert_eq!(
+        compared, 2,
+        "once before the span is held still, once after"
+    );
 }
 
 #[test]

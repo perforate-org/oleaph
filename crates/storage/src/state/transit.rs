@@ -633,3 +633,152 @@ fn put(writes: WriteBatch, key: Vec<u8>, value: &[u8]) -> WriteBatch {
         None => writes,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arrival, Decisions, Handing, Kept, Moving, Passage, Prepare, Procedures};
+    use super::{Transit, Unhanded, Way};
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::Command;
+    use crate::command::batch::WriteBatch;
+    use crate::command::call::Call;
+    use crate::command::install::{Fuel, Install};
+    use crate::command::outcall::message::{Delivery, MessageId};
+    use crate::command::script::asked::Asked;
+    use crate::command::two_phase::Contents;
+    use crate::draft::Draft;
+    use crate::lifetime::{Lifetime, Parcel, Stored};
+    use crate::outcome::Interpreted;
+    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::state::{KvState, Sure as _};
+    use crate::version::Version;
+
+    fn span(start: &str, end: &str) -> Span {
+        Span::new(start, End::Before(end.into())).unwrap()
+    }
+
+    /// A state of `entries`, written by one command.
+    fn state(entries: &[(&str, &str)]) -> KvState {
+        let mut state = KvState::default();
+        let batch = entries
+            .iter()
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                batch.put(*key, *value)
+            });
+        let _applied = state.apply(Version::new(1), Command::Kv(batch)).sure();
+        state
+    }
+
+    #[test]
+    fn a_split_shares_out_what_is_to_be_swept() {
+        let passage = Passage::new(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, "z"),
+            Deadline::new(9),
+            span("m", "p"),
+        );
+        let mut left = Transit {
+            arrival: Some(Arrival {
+                passage,
+                decisions: Decisions::NONE,
+            }),
+            litter: Spans::from(span("a", "f")),
+            floor: Version::new(4),
+        };
+        let right = left.split_off(b"c");
+        let mut rest = Spans::from(span("c", "f"));
+        rest.insert(&span("m", "p"));
+        let swept = |litter| Transit {
+            arrival: None,
+            litter,
+            floor: Version::new(4),
+        };
+        assert_eq!(left, swept(Spans::from(span("a", "c"))));
+        assert_eq!(right, swept(rest), "with the span that did not come");
+    }
+
+    #[test]
+    fn a_span_is_clear_only_with_no_key() {
+        let state = state(&[("b", "1")]);
+        let kept = Kept::new(&state.keys, Version::new(1));
+        assert!(!kept.is_clear(&span("a", "c")).sure());
+        assert!(kept.is_clear(&span("c", "e")).sure());
+    }
+
+    #[test]
+    fn staging_a_parcel_writes_only_what_differs() {
+        let state = state(&[("b", "1"), ("c", "2"), ("d", "3"), ("x", "9")]);
+        let kept = Kept::new(&state.keys, Version::new(1));
+        let parcel = |entries: &[(&str, &str)]| {
+            let stored = |value: &str| Stored::new(value.as_bytes(), Lifetime::Lasting).encode();
+            let entries = entries
+                .iter()
+                .map(|(key, value)| (key.as_bytes().to_vec(), stored(value)));
+            Parcel::of(entries.collect())
+        };
+        let writes = |entries| kept.instead(&span("a", "f"), parcel(entries)).sure();
+        assert_eq!(
+            writes(&[("a", "0"), ("b", "1"), ("c", "7"), ("e", "4")]),
+            WriteBatch::new()
+                .put("a", "0")
+                .put("c", "7")
+                .delete("d")
+                .put("e", "4"),
+            "the same value is not written again"
+        );
+        let none = WriteBatch::new().delete("b").delete("c").delete("d");
+        assert_eq!(writes(&[]), none);
+    }
+
+    #[test]
+    fn what_goes_with_a_span_tells_shards_whose_apps_differ_apart() {
+        let all = span("a", "z");
+        let (one, mut other) = (state(&[]), state(&[]));
+        assert_eq!(
+            one.moving().belongings(&all).unwrap(),
+            other.moving().belongings(&all).unwrap()
+        );
+        let install = Command::Install(Install::Fuel(Fuel::new(7)));
+        let _applied = other.apply(Version::new(2), install).sure();
+        assert_ne!(
+            one.moving().belongings(&all).unwrap(),
+            other.moving().belongings(&all).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_span_an_app_is_at_work_in_is_not_given() {
+        let state = state(&[]);
+        let shop = "shop".parse().unwrap();
+        let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
+        let home = call.home();
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
+        let mut procedures = Procedures::EMPTY;
+        let took = procedures.ran(
+            (Version::new(1), Deadline::new(1)),
+            &call.delivering(delivery),
+            (&Interpreted::Replied(Vec::new()), &WriteBatch::new()),
+            Asked::nothing(),
+        );
+        assert_eq!(took, Ok(Vec::new()));
+        let gives = |given: Span| {
+            let nothing = Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+            let handing = Handing::new(Way::Give, given, Contents::new([0; 32]));
+            let prepare = Prepare::alone(
+                TxnId::new(1),
+                Primary::new(NamespaceId::DEFAULT, "z"),
+                Deadline::new(9),
+                nothing.handing(handing),
+            );
+            let kept = Kept::new(&state.keys, Version::ZERO);
+            let beside = (&state.transit, &state.locks);
+            let moving = Moving::new(kept, beside, &procedures, Deadline::new(1));
+            moving.passes(&prepare.unwrap())
+        };
+        let next = [home.as_slice(), &[0]].concat();
+        let there = Span::new(home, End::Before(next.clone())).unwrap();
+        let beside = Span::new(next.clone(), End::Before([next, vec![0]].concat())).unwrap();
+        assert_eq!(gives(there), Err(Unhanded::Busy.into()));
+        assert_eq!(gives(beside), Ok(()));
+    }
+}

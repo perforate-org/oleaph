@@ -21,6 +21,15 @@ use crate::part;
 /// A value and how long it lives.
 type Held = (Vec<u8>, Lifetime);
 
+/// What comes between a command's watching its keys and its script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crossing {
+    /// Another client writes the keys watched, as they are.
+    Write,
+    /// The shard does not answer the script, and does not run it.
+    Silence,
+}
+
 /// Keys in memory, with their lifetimes, paged two at a time, on one
 /// shard or, split at a key, on two.
 #[derive(Default)]
@@ -39,6 +48,8 @@ pub(crate) struct Memory {
     written: Mutex<(u64, BTreeMap<Vec<u8>, u64>)>,
     /// The cluster its gateway is a node of, if any.
     cluster: Option<std::sync::Arc<Cluster>>,
+    /// What comes before the next script that watches keys, once.
+    crossing: Mutex<Option<Crossing>>,
 }
 
 impl Memory {
@@ -64,6 +75,11 @@ impl Memory {
         *now = now.saturating_add(millis);
     }
 
+    /// Has `crossing` come before the next script that watches keys.
+    pub(crate) fn cross(&self, crossing: Crossing) {
+        *self.crossing.lock() = Some(crossing);
+    }
+
     /// How many times commands reached the keys so far.
     pub(crate) fn rounds(&self) -> usize {
         *self.rounds.lock()
@@ -83,14 +99,17 @@ impl Memory {
         Deadline::new(*self.now.lock())
     }
 
-    fn apply(&self, batch: &WriteBatch) {
+    /// Notes that one command wrote `keys`.
+    fn note<'key>(&self, keys: impl Iterator<Item = &'key [u8]>) {
         let mut written = self.written.lock();
         let (version, at) = &mut *written;
         *version = version.saturating_add(1);
-        for op in batch.ops() {
-            let _before = at.insert(op.key().to_vec(), *version);
-        }
+        at.extend(keys.map(|key| (key.to_vec(), *version)));
         drop(written);
+    }
+
+    fn apply(&self, batch: &WriteBatch) {
+        self.note(batch.ops().iter().map(KvOp::key));
         let mut held = self.keys.lock();
         for op in batch.ops() {
             match op {
@@ -228,6 +247,12 @@ impl Keyspace for Memory {
         let keys = || watched.keys().chain(script.keys());
         self.one_side(keys())?;
         let side = keys().next().map_or(ShardId::FIRST, |key| self.side(key));
+        let crossing = self.crossing.lock().take();
+        match crossing {
+            Some(Crossing::Write) => self.note(watched.keys()),
+            Some(Crossing::Silence) => return Err(Error::Unanswered),
+            None => {}
+        }
         let watch = watched.on(side)?;
         self.run(script.watching(watch)).await
     }

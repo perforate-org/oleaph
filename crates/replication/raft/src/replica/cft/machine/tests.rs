@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Abort, Command, Deadline, Outcome, WriteBatch};
+use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
 
 use super::herald::testing::{Heard, install, say};
 use super::{Ground, Held, Heralds, Nursery, ShardMachine};
@@ -112,6 +112,15 @@ fn a_machine_applies_commands_and_learns_its_peers() {
         vec![NodeId::new(1), NodeId::new(2)]
     );
     assert_eq!(keys(&machine).kv().len(), Ok(3), "three keys");
+}
+
+#[test]
+fn the_keys_of_spans_handed_over_are_the_ones_held_inside() {
+    let replica = Replica::new(Keys::InMemory);
+    let machine = filled(&replica, 4);
+    let spans = Spans::from(&Span::new([1], End::Before(vec![3])).unwrap());
+    let found = machine.follow(|state, _| super::keys_in(state, &spans));
+    assert_eq!(found.unwrap(), [[1], [2]]);
 }
 
 #[test]

@@ -149,7 +149,7 @@ impl<S: Shards> Carrier<'_, S> {
     /// Has the taker go on expecting the span, which it does until
     /// `expected`: until when it does now.
     async fn kept_open(&self, expected: Deadline) -> Result<Deadline, Error> {
-        if self.shards.within(CARRY_LEFT) > expected {
+        if self.shards.within(CARRY_LEFT) >= expected {
             self.open().await
         } else {
             Ok(expected)

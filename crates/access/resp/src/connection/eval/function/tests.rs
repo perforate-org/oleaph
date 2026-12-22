@@ -1,6 +1,8 @@
+use oleaph_client::Error;
+
 use crate::connection::eval::tests::{bulk, run};
 use crate::connection::{Connection, Server};
-use crate::keyspace::memory::Memory;
+use crate::keyspace::memory::{Crossing, Memory};
 use crate::refusal::Refusal;
 use crate::reply::Reply;
 
@@ -228,4 +230,19 @@ fn the_libraries_lie_in_a_key_of_no_name() {
         Some(oleaph_storage::group::Slot::of(b"functions"))
     );
     assert_eq!(oleaph_storage::group::split(&key), None);
+}
+
+#[test]
+fn a_library_loads_though_another_is_loaded_meanwhile() {
+    let memory = Memory::default();
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 0);
+    memory.cross(Crossing::Write);
+    let loaded = run(&mut connection, "FUNCTION LOAD lib=set");
+    assert_eq!(loaded, bulk("lib"), "it read them again");
+    memory.cross(Crossing::Silence);
+    let unknown = run(&mut connection, "FUNCTION LOAD other=echo~");
+    assert_eq!(unknown, Reply::from(Refusal::from(Error::Unanswered)));
+    let missing = run(&mut connection, "FCALL echo 1 a");
+    assert_eq!(missing, Reply::from(Refusal::NoFunction), "nor tried again");
 }

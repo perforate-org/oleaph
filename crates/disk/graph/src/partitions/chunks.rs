@@ -282,7 +282,7 @@ impl Partitions<SharedMemory> {
         let mut arriving = self.arriving.iter().peekable();
         std::iter::from_fn(move || {
             let first = match (held.peek(), arriving.peek()) {
-                (Some((held, _)), Some((arriving, _))) => *held < arriving,
+                (Some((held, _)), Some((arriving, _))) => *held <= arriving,
                 (next, _) => next.is_some(),
             };
             if first {

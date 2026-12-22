@@ -207,6 +207,34 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     );
 }
 
+/// A chunk that says that it carries `count` pages from `first` on, of the
+/// `of` of partition 1: all zeros.
+fn raw(of: u32, first: u32, count: u32) -> Vec<u8> {
+    let head = [of, first, count].map(u32::to_le_bytes).concat();
+    let pages = vec![0_u8; 4096].repeat(usize::try_from(count).unwrap());
+    [1_u16.to_le_bytes().as_slice(), &head, &pages].concat()
+}
+
+#[test]
+fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
+    let take = |partial: &mut Assembly, chunk: Vec<u8>| {
+        let taken = partial.take(&chunk);
+        taken.map(|(mark, whole)| (mark.vgp(), whole.is_some()))
+    };
+    let mut partial = Assembly::default();
+    assert_eq!(
+        take(&mut partial, raw(16, 0, 17)),
+        Err(DecodeError::Invalid)
+    );
+    let first = Ok((Vgp::new(1), false));
+    assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
+    let other = take(&mut partial, raw(48, 16, 16));
+    assert_eq!(other, Err(DecodeError::Invalid), "of another size");
+    assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
+    let last = take(&mut partial, raw(32, 16, 16));
+    assert_eq!(last, Ok((Vgp::new(1), true)), "of the same");
+}
+
 /// Brings the partitions from 0 to 100 of `into` on their way in to the
 /// same as in `from`: only the chunks whose digests differ. How many that
 /// took.

@@ -364,6 +364,12 @@ mod tests {
     use crate::version::Version;
     use oleaph_codec::DecodeError;
 
+    #[test]
+    fn only_a_command_that_finds_itself_taken_is_repeated() {
+        assert!(Command::Tick.is_repeatable());
+        assert!(!Command::Kv(WriteBatch::new()).is_repeatable(), "a write");
+    }
+
     fn bytes() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..16)
     }

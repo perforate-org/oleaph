@@ -1136,10 +1136,10 @@ mod tests {
     use oleaph_graph::{EdgeIntent, EdgeIntents};
     use proptest::prelude::*;
 
-    use super::{MAX_PARTS, Outline, OutlineDigest, Part, PartDigest};
+    use super::{Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Way};
     use crate::command::batch::WriteBatch;
     use crate::command::txn::{ReadSet, Transaction};
-    use crate::span::NamespaceId;
+    use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
 
     fn part(namespace: u32, key: &str) -> Part {
@@ -1157,6 +1157,23 @@ mod tests {
         let outline = Outline::decode(&mut reader)?;
         reader.finish()?;
         Ok(outline)
+    }
+
+    #[test]
+    fn a_shard_gives_what_it_holds_and_takes_what_it_does_not() {
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let held = Spans::from(span("b", "d"));
+        let handing = |way, handed| Handing::new(way, handed, Contents::new([7; 32]));
+        assert!(handing(Way::Give, span("b", "c")).fits(&held));
+        assert!(!handing(Way::Give, span("d", "e")).fits(&held));
+        assert!(handing(Way::Take, span("d", "e")).fits(&held));
+        assert!(!handing(Way::Take, span("b", "c")).fits(&held));
+    }
+
+    #[test]
+    fn contents_show_how_their_digest_starts() {
+        let contents = Contents::new([0x0a; 32]);
+        assert_eq!(format!("{contents:?}"), "Contents(0a0a)");
     }
 
     #[test]

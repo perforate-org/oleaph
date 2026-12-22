@@ -491,9 +491,10 @@ mod tests {
 
     use super::{Locks, MOVING};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
-    use crate::command::two_phase::Prepare;
+    use crate::command::hand::Passage;
+    use crate::command::two_phase::{Decided, Prepare};
     use crate::draft::Draft;
-    use crate::span::NamespaceId;
+    use crate::span::{End, NamespaceId, Span};
     use crate::version::Version;
 
     /// Locks fenced at `fence` with the transactions `prepared`, then
@@ -542,6 +543,33 @@ mod tests {
         let locks = Locks::decode(&mut reader, Version::new(3))?;
         reader.finish()?;
         Ok(locks)
+    }
+
+    #[test]
+    fn a_span_is_held_still_until_decided_or_fenced() {
+        let id = TxnId::new(1);
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let held = || {
+            let mut locks = decode(&encode(0, &[], &[])).unwrap();
+            let passage = Passage::new(id, primary.clone(), Deadline::new(5), span.clone());
+            locks.hold_still(passage).unwrap();
+            locks
+        };
+        let mut locks = held();
+        locks.fence(Deadline::new(5)).unwrap();
+        assert_eq!(locks, {
+            let mut same = held();
+            same.fence = Deadline::new(5);
+            same
+        });
+        locks.fence(Deadline::new(6)).unwrap();
+        assert_eq!(locks.still, None, "past its deadline");
+        for (other, still) in [(id, false), (TxnId::new(2), true)] {
+            let mut decided = held();
+            let _none = decided.decide(other, &primary, Deadline::new(5), Decided::Aborted);
+            assert_eq!(decided.still.is_some(), still, "{other} decided");
+        }
     }
 
     #[test]

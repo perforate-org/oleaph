@@ -339,11 +339,26 @@ mod tests {
     use oleaph_consensus::{FastId, NodeId};
     use oleaph_meta::Assurance;
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Deadline, TxnId};
+    use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
-    use super::{Ended, Shards, Witnesses};
+    use super::{Ended, Error, Shards, Witnesses};
     use crate::remote::{Call, Reply};
+
+    #[test]
+    fn only_what_a_watch_says_changed_is_outdated() {
+        let (key, version) = (b"k".to_vec(), Version::ZERO);
+        let watched = Abort::Watched(Stale::Written { key, version });
+        for error in [Error::Outdated, Error::Refused(watched)] {
+            assert!(error.is_outdated(), "{error}");
+        }
+        for error in [
+            Error::Unanswered,
+            Error::Refused(Abort::Fenced(TxnId::new(1))),
+        ] {
+            assert!(!error.is_outdated(), "{error}");
+        }
+    }
 
     /// Shards that note each method called on them, and answer with
     /// what no default would.
