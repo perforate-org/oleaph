@@ -45,7 +45,7 @@ use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::anchors::Anchors;
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{
-    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
+    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep, wake,
 };
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
@@ -348,6 +348,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         client(&store, &quic),
     );
+    let waking = wake::Waking::default();
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -378,6 +379,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             () = sending.look(&store) => {
+                waking.look(&replicas.all());
                 awaited.ran(Chore::Send, &mut out).await?;
                 continue;
             }

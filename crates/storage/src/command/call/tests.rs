@@ -8,8 +8,10 @@ use super::{
     Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Readiness,
     Response, Unadmitted, admit, interpret_with,
 };
+use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::install::Sizes;
+use crate::command::outcall::{Outcall, Recipient};
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
@@ -30,7 +32,9 @@ fn prepared(digest: Digest) -> bool {
 }
 
 /// A script language of lines: `set NAME VALUE`, `get NAME`, `fail` and
-/// `stray`, each on a name's key `group::key(NAME, b"")`.
+/// `stray`, each on a name's key `group::key(NAME, b"")`. `later` ends a
+/// call with one argument at most, which sets a timer for the first
+/// moment: the same lines run on as its handler, given more.
 struct Lines;
 
 impl Interpret for Lines {
@@ -43,6 +47,14 @@ impl Interpret for Lines {
                     .chain(call.args())
                     .for_each(|word| reply.extend_from_slice(word));
                 continue;
+            }
+            if line == b"later" && call.args().len() > 1 {
+                continue;
+            }
+            if line == b"later" {
+                let timer = Recipient::Later(Deadline::new(0));
+                session.call_out(Outcall::to(timer, b"rang"));
+                break;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
             // A call of an app names its keys from the app's space.

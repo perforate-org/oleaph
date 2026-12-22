@@ -26,6 +26,12 @@ impl Burned {
         self.0 = self.0.saturating_add(fuel);
     }
 
+    /// Whether what apps asked for burned its share of the height, half:
+    /// the rest is for the calls clients make.
+    pub(crate) const fn is_half(self) -> bool {
+        self.0 >= HEIGHT_FUEL >> 1
+    }
+
     /// Whether `command` has to wait for another height: it is a call, and
     /// those before it burned all this one may.
     pub(crate) const fn holds_back(self, command: &Command) -> bool {

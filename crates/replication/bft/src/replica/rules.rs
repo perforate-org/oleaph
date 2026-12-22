@@ -18,6 +18,7 @@ use super::terms::Terms;
 
 pub(crate) mod bodies;
 pub(crate) mod calls;
+pub(crate) mod errands;
 
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a

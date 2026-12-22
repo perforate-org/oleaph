@@ -27,6 +27,7 @@ use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::bodies::Bodies;
 use super::rules::calls::Burned;
+use super::rules::errands;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -416,6 +417,11 @@ impl Ledger {
         for id in dropped {
             self.touched.import(id);
         }
+        let now = moment(self.receipts.now());
+        let due = errands::due(self.shard(), self.kv(), now);
+        errands::run(due, |command| {
+            (!self.burned.is_half()).then(|| self.write(command))?
+        });
         let settled = commands
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))

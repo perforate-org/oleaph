@@ -268,3 +268,17 @@ fn a_timer_reaches_its_handler_with_its_context() {
     assert_eq!(call.procedure_name(), Some(&b"rang"[..]));
     assert_eq!(call.args(), [b"ctx".to_vec(), vec![9]]);
 }
+
+#[test]
+fn a_delivery_that_can_never_succeed_says_why() {
+    use crate::outcome::Abort;
+    for (abort, why) in [
+        (Abort::Expired, Some(Unanswered::Expired)),
+        (Abort::Unrecalled, Some(Unanswered::Unknown)),
+        (Abort::Uninstalled, Some(Unanswered::Refused)),
+        (Abort::Undeclared(b"k".to_vec()), Some(Unanswered::Refused)),
+        (Abort::Crowded, None),
+    ] {
+        assert_eq!(Unanswered::of_delivery(&abort), why, "{abort:?}");
+    }
+}

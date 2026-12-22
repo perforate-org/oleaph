@@ -23,8 +23,8 @@ use oleaph_http::Sender;
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
-    Recipient, Replied, Unanswered,
+    Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled, Recipient,
+    Replied, Unanswered,
 };
 use tokio::time::Interval;
 
@@ -177,25 +177,10 @@ async fn deliver(
 fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
     match ran {
         Ok(reply) => Some(Ok(reply)),
-        Err(Error::Refused(Abort::Expired)) => Some(Err(Unanswered::Expired)),
-        Err(Error::Refused(Abort::Unrecalled)) => Some(Err(Unanswered::Unknown)),
-        Err(Error::Refused(abort)) if refuses(&abort) => Some(Err(Unanswered::Refused)),
+        Err(Error::Refused(abort)) => Unanswered::of_delivery(&abort).map(Err),
         Err(Error::Failed(_)) => Some(Err(Unanswered::Refused)),
         Err(_) => None,
     }
-}
-
-/// Whether `abort` refuses a message for good: the app is not installed,
-/// or its keys are not its to touch.
-const fn refuses(abort: &Abort) -> bool {
-    matches!(
-        abort,
-        Abort::Uninstalled
-            | Abort::Ungranted
-            | Abort::Undeclared(_)
-            | Abort::Guarded
-            | Abort::Unscripted
-    )
 }
 
 /// Whether a replica of `shard` whose duty is `duty`, `None` until the

@@ -17,7 +17,9 @@ use oleaph_consensus::{
 use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
-use oleaph_storage::{Command, Draft, Finished, KeyValue, Memory, Outcome, Span, Version};
+use oleaph_storage::{
+    Command, Deadline, Draft, Finished, KeyValue, Memory, Outcome, Span, Version,
+};
 use parking_lot::Mutex;
 
 use self::foresight::Foresight;
@@ -32,7 +34,7 @@ use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress}
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Receipt, Settled, Terms, Unlisted,
+    Receipt, Settled, Terms, Unlisted, errands,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -492,6 +494,15 @@ impl<H: Host> Replica<H> {
         let shard = member.shard();
         let ours = || Division::new(shard.id(), shard.epoch(), at);
         Some(member.consent().division(&shard).unwrap_or_else(ours))
+    }
+
+    /// The first moment a height would do something the shard's apps asked
+    /// for, whatever commands it holds: fire a timer, or deliver a
+    /// message. `None` when they wait for nothing.
+    #[must_use]
+    pub fn errand(&self) -> Option<Deadline> {
+        let inner = self.inner.lock();
+        inner.member.read(|state| errands::next(state.kv()))
     }
 
     /// Endorses `division` through the shard's blocks, and waits until

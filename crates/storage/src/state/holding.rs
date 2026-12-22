@@ -266,6 +266,7 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
+        let asks = !asked.is_empty();
         let published =
             match self
                 .procedures
@@ -277,7 +278,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = call.app_name() {
             self.procedures.burned(app, burned);
         }
-        if !writes.is_empty() {
+        // What it asked for is named by its version, which no later call's
+        // may be.
+        if asks || !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         if let Some(app) = call.app_name() {
@@ -288,17 +291,23 @@ impl<M: Medium> KvStateOn<M> {
         Ok(Outcome::Called { at: version, reply })
     }
 
-    /// Hands `outcalled` to the procedure that awaits it, at `version`.
+    /// Hands `outcalled` to the procedure that awaits it, at `version`. A
+    /// procedure that meets a prepared transaction's keys awaits it still.
     pub(super) fn answer(
         &mut self,
         version: Version,
         outcalled: &Outcalled,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match self.procedures.answered(outcalled.id(), self.clock.now()) {
-            Ok(sent) => self.call(version, &Call::answering(outcalled, sent), noted),
-            Err(abort) => Ok(Outcome::Aborted(abort)),
+        let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
+            Ok(sent) => sent,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let outcome = self.call(version, &Call::answering(outcalled, sent.clone()), noted)?;
+        if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
+            self.procedures.unanswered(outcalled.id(), sent);
         }
+        Ok(outcome)
     }
 
     /// What each app spent on the shard, in name order, for the apps that

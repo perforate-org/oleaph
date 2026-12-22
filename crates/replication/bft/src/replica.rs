@@ -16,6 +16,7 @@ pub use self::imports::{
 };
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
+pub(crate) use self::rules::errands;
 pub use self::rules::{Disallowed, Rules};
 pub(crate) use self::states::Snapshot;
 pub(crate) use self::states::{Depot, annals, start};

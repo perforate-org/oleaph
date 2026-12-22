@@ -492,6 +492,54 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
 }
 
 #[test]
+fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
+    use crate::Decision;
+    use crate::across::{Primary, TxnId};
+    use crate::command::outcall::{OutcallId, Outcalled, Response};
+    use crate::command::two_phase::Decide;
+    use crate::span::NamespaceId;
+
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("later\nset n v"));
+    assert_eq!(apply(&mut state, 2, of_shop()), called(2, ""));
+    assert_eq!(
+        state.version(),
+        Version::new(2),
+        "the timer is named by a version no later call has"
+    );
+    let digest = Digest::component(b"later\nset n v");
+    let own = WriteBatch::new().put(in_shop(b"n"), b"x".to_vec());
+    assert!(matches!(
+        prepare(&mut state, 3, own, Some(digest)),
+        Outcome::Prepared(_)
+    ));
+    let id = OutcallId::new(Version::new(2), 0);
+    let fired = Command::Outcalled(Outcalled::new(
+        id,
+        Ok(Response::new(200, Vec::new(), Vec::new())),
+    ));
+    assert!(matches!(
+        command(&mut state, 4, fired.clone()),
+        Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
+    ));
+    assert_eq!(state.outbox().count(), 1, "awaited still");
+    let decided = Decide::new(
+        TxnId::new(3),
+        Primary::new(NamespaceId::DEFAULT, in_shop(b"n")),
+        Deadline::new(100),
+        Decision::Abort,
+    );
+    let _released = command(&mut state, 5, Command::Decide(decided));
+    assert_eq!(command(&mut state, 6, fired), called(6, ""));
+    assert_eq!(state.outbox().count(), 0, "taken");
+    assert_eq!(
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
+        Some(b"v".as_slice())
+    );
+}
+
+#[test]
 fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() {
     interpreting();
     let mut state = KvState::default();

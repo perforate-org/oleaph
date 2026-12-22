@@ -778,6 +778,12 @@ fn a_controller_installs_on_a_bft_namespace() {
     assert!(counted.ends_with("\r\n\r\n1"), "{counted}");
     let count = http(&addr, "GET", "/ledger/web/count", "");
     assert!(count.ends_with("\r\n\r\n1"), "its handler reads: {count}");
+    // A timer wakes the shard: reads alone make no block.
+    drop(http(&addr, "POST", "/ledger/web/later", "1"));
+    let rang = console.rounds_within("send", 50, |_| {
+        http(&addr, "GET", "/ledger/web/count", "").ends_with("\r\n\r\n11")
+    });
+    assert!(rang, "its handler adds ten");
     refused("apps", ours, &["install", "shop", charter], "no such app");
     // Of no controller's.
     let stranger = stranger_dir.path();

@@ -380,6 +380,12 @@ impl Procedures {
         self.outbox.remove(&id).ok_or(Abort::Unawaited)
     }
 
+    /// Puts `sent`, the outcall `id` taken out, back in the outbox: its
+    /// handler could not run yet.
+    pub(crate) fn unanswered(&mut self, id: OutcallId, sent: Sent) {
+        let _none = self.outbox.insert(id, sent);
+    }
+
     /// The outcalls awaiting answers, in the order they were asked for.
     pub(crate) fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.outbox.iter().map(|(id, sent)| (*id, sent))
