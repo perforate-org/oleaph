@@ -122,7 +122,8 @@ where an app needs more or less:
   `exit` throws.
 - `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
   `@noble/hashes`, random bytes from the call's seed.
-- `fs` and `fs/promises`: the files `--files` bundled, read only (below).
+- `fs` and `fs/promises`: the files `--files` bundled, and what the app
+  writes in its space (below).
 - `zlib`: none, so a compressed request body is refused.
 - `stream` and `events`: `readable-stream` and `events`, Node's own.
 - `iconv-lite`: the encodings `TextDecoder` knows (UTF-8, UTF-16LE,
@@ -138,7 +139,8 @@ outlive its call: declare an `every` job instead.
 
 ### Files
 
-An app has no disk: the files it reads are bundled into it.
+An app has no disk: the files it reads are bundled into it, and what it
+writes lies in its space.
 
 ```sh
 oleaph-js build app.ts app.wasm --files public --files views
@@ -147,8 +149,14 @@ oleaph-js build app.ts app.wasm --files public --files views
 bundles every file under `public` and `views`, at its path under the
 directory the build runs in, which is the app's working directory `/`:
 `express.static("public")` serves `public/css/site.css` at
-`/css/site.css`, and `fs.readFileSync("views/index.html")` reads it. `fs`
-reads them (`stat`, `readFile`, `readdir`, `createReadStream` with ranges,
-their callbacks, promises and `Sync` forms) and refuses every write with
-`EROFS`: an app keeps what it writes in its space. A response is at most
-1 MiB, and so is a file served whole.
+`/css/site.css`, and `fs.readFileSync("views/index.html")` reads it.
+
+What the app writes (`writeFile`, `appendFile`, `mkdir`, `rm`, `rename`,
+`copyFile`, `createWriteStream`, ...) is kept in the map `oleaph.fs` of its
+space, a record by path, over what was bundled: a bundled file can be
+written over or removed. It is written by the call as its other writes
+are, so a call that only reads (a `GET`, a query) fails to write with
+`EROFS`. Each call reads and writes these records through `oleaph:db`;
+a file is one value, read whole. `fs` answers in callback, promise and
+`Sync` forms; there are no descriptors (`open`, `read`), links or `cp`.
+A response is at most 1 MiB, and so is a file served whole.
