@@ -101,7 +101,12 @@ jobs:
         run: rustup toolchain install
       - name: Install qlty
         run: |
-          curl -fsSL https://qlty.sh | bash
+          # The network may fail the script, or what it downloads, once.
+          for pause in 5 20 60 0; do
+            if curl -fsSL https://qlty.sh | bash; then break; fi
+            sleep "$pause"
+          done
+          "$HOME/.qlty/bin/qlty" --version
           echo "$HOME/.qlty/bin" >> "$GITHUB_PATH"
       - run: qlty check --all --no-progress --trigger build
       - run: qlty smells --all

@@ -122,6 +122,27 @@ const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
 
 impl Command {
+    /// Whether proposing the command again, when it is not known whether
+    /// it applied, changes nothing more: a step of a protocol that names
+    /// the transaction or the passage it is of finds itself taken. Any
+    /// other command may undo, or do twice, what was written since.
+    #[must_use]
+    pub const fn is_repeatable(&self) -> bool {
+        match self {
+            Self::Prepare(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Outcalled(_)
+            | Self::Tick => true,
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Graph(_) => false,
+        }
+    }
+
     /// Whether everything the command reads or writes is in `span` of
     /// `namespace`, so a state that holds only `span` can apply it. A
     /// decision touches no key: the shard that prepared the transaction
@@ -512,7 +533,7 @@ mod tests {
     #[test]
     fn a_graph_change_roundtrips_and_fits_where_its_slots_begin() {
         use lara_graph::EdgeLabel;
-        use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
+        use oleaph_graph::{Change, Ends, GlobalVertexId, Place, Vgp};
 
         use crate::group::Slot;
         use crate::span::{End, Span};
@@ -542,6 +563,15 @@ mod tests {
             labels: Vec::new(),
         });
         assert!(!past.fits(NamespaceId::DEFAULT, &Span::FULL), "no slot");
+        let placed = |near: u16, otherwise| {
+            let place = Place::near([Vgp::new(near)], Vgp::new(otherwise));
+            let labels = Vec::new();
+            let command = Command::Graph(Change::PlaceNode { place, labels });
+            command.fits(NamespaceId::DEFAULT, &left)
+        };
+        assert!(placed(1, 2), "wherever it goes");
+        assert!(!placed(9000, 2), "beside a neighbor on the right");
+        assert!(!placed(1, 9000), "or anywhere there");
     }
 
     #[test]

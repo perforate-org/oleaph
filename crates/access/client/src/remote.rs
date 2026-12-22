@@ -670,6 +670,15 @@ impl Call {
         }
     }
 
+    /// Whether asking again, when it is not known whether the first was
+    /// answered, does nothing more than asking once: see
+    /// [`Command::is_repeatable`]. A committee knows an order it is given
+    /// again, and the fast path a write.
+    #[must_use]
+    pub const fn is_repeatable(&self) -> bool {
+        !matches!(self, Self::Propose(command) if !command.is_repeatable())
+    }
+
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Begin => out.push(BEGIN),
@@ -1455,6 +1464,11 @@ fn read_node(reader: &mut Reader<'_>) -> Result<Option<NodeId>, DecodeError> {
 /// side of a client.
 pub trait Reach: Sync {
     /// Sends `request` to `node`, reached as `peer`, which answers it.
+    ///
+    /// # Errors
+    ///
+    /// Of kind [`io::ErrorKind::NotConnected`] when `node` did not get
+    /// `request`; of any other, it may have.
     fn reach(
         &self,
         node: NodeId,

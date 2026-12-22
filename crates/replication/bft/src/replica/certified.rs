@@ -1935,10 +1935,16 @@ mod tests {
         assert_eq!(ledger.afresh(), root, "the tree follows the decision");
         let fence = Command::Collect(Collect::Fence(Deadline::new(2_000)));
         let forget = Command::Collect(Collect::Forget(Deadline::new(2_000)));
-        let _collected = ledger.apply(
-            &block(5, vec![ordered(fence, 22), ordered(forget, 23)]),
-            &vouchers(),
-        );
+        // Long past the deadline: a shard forgets no decision sooner.
+        let late = 400_000_000_000_000;
+        let steps = [(fence, 22), (forget, 23)].map(|(step, nonce)| {
+            order(&ingress(
+                late,
+                nonce,
+                step.encode().unwrap().payload().to_vec(),
+            ))
+        });
+        let _collected = ledger.apply(&block(late, steps.to_vec()), &vouchers());
         let collected = ledger.attested();
         assert_eq!(
             ledger.prove_txn(id).txn(collected, id),

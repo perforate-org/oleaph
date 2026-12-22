@@ -12,8 +12,8 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium,
-    Memory, Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _,
+    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Held, Keys, KvStateOn, Layering,
+    Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _,
     TreeError, Uncut, Unsettled, Version, WriteBatch, Writers,
 };
 
@@ -37,6 +37,7 @@ pub enum Admission {
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
 use crate::shard::{Halves, Shard, Split};
+use crate::weight::Weight;
 
 /// What applying an entry to a shard did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +229,34 @@ impl<'s, M> Reading<'s, M> {
     #[must_use]
     pub const fn graph(self) -> &'s Partitions {
         self.graph
+    }
+
+    /// The bytes the shard takes, its keys and its graph.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of its keys fails.
+    pub fn footprint(self) -> Result<Footprint, M::Error>
+    where
+        M: Medium,
+    {
+        Weight::of(self.kv, self.graph).footprint()
+    }
+
+    /// The key to split the shard at so that what it holds, its keys and
+    /// its graph, is cut in two halves as nearly even as whole keys and
+    /// partitions allow, as [`KvStateOn::middle`] cuts its keys. A partition
+    /// stays with the keys of its slot. `None` when no split leaves both
+    /// sides something.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of its keys fails.
+    pub fn middle(self) -> Result<Option<Vec<u8>>, M::Error>
+    where
+        M: Medium,
+    {
+        Weight::of(self.kv, self.graph).middle()
     }
 
     /// Reads `neighbors` in the graph as of `moment`, as

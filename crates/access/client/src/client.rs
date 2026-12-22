@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -1388,7 +1389,9 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
-    /// or the leader it named instead, if any.
+    /// or the leader it named instead, if any. A request that may have
+    /// been carried out is not made again unless that does no harm: its
+    /// answer is then [`Reply::Discarded`].
     async fn ask(
         &self,
         shard: ShardId,
@@ -1396,11 +1399,17 @@ impl<R: Reach, T: Time> Client<R, T> {
         peer: &Peer,
         request: &Request,
     ) -> Result<Reply, Option<NodeId>> {
-        let reply = self
-            .reach
-            .reach(id, peer, request)
-            .await
-            .map_err(|_| None)?;
+        let once = matches!(request, Request::Shard(_, call) if !call.is_repeatable());
+        let reply = match self.reach.reach(id, peer, request).await {
+            Ok(reply) => reply,
+            Err(error) if once && error.kind() != io::ErrorKind::NotConnected => {
+                return Ok(Reply::Discarded(None));
+            }
+            Err(_) => return Err(None),
+        };
+        if once && matches!(reply, Reply::Discarded(_)) {
+            return Ok(reply);
+        }
         if let Some(leader) = reply.redirect() {
             return Err(leader);
         }

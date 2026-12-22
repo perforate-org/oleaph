@@ -439,7 +439,7 @@ impl Member {
     #[must_use]
     pub fn split_point(&self, ceiling: Ceiling) -> Option<Vec<u8>> {
         let asked = self.ledger.asked().map(<[u8]>::to_vec);
-        asked.or_else(|| ceiling.split_point(self.ledger.kv()).sure())
+        asked.or_else(|| ceiling.split_point(self.ledger.reading()).sure())
     }
 
     /// What it consents to, and what the heights it applied in its

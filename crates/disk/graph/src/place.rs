@@ -1,0 +1,209 @@
+//! Where a new vertex goes: beside its neighbors, while there is room.
+
+use std::collections::BTreeMap;
+
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::id::Vgp;
+
+/// The bytes of a partition that takes no more vertices for the sake of
+/// their neighbors: a quarter of what a shard in memory holds before it
+/// splits, as a shard splits between its partitions, never in one.
+const FULL: u32 = 32 << 20;
+
+/// How many neighbors in it a full partition would weigh as much as: one
+/// that fills up is worth less, so a community larger than a partition
+/// starts its next before the last is full.
+///
+/// On made graphs of communities of all sizes, whose vertices came at
+/// random or a community at a time, 2 to 4 cut about as few edges as any
+/// weight; 16 and more cut more, and kept no partition near full.
+const WEIGHT: i128 = 4;
+
+/// Where a new vertex may go: the partitions of its neighbors, each with
+/// how many it holds, and the one it goes to when none is worth it.
+///
+/// The replicas choose among them as they add the vertex, by how large each
+/// is then, so they choose alike, and whoever adds it
+/// need not ask first. A partition's worth is the neighbors it holds, less
+/// how full it is: the streaming partitioner Fennel (Tsourakakis et al.,
+/// 2014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    otherwise: Vgp,
+    near: BTreeMap<Vgp, u32>,
+}
+
+/// A vertex goes to that partition, whatever it holds.
+impl From<Vgp> for Place {
+    fn from(vgp: Vgp) -> Self {
+        Self::near([], vgp)
+    }
+}
+
+impl Place {
+    /// Near the neighbors in `partitions`, one for each neighbor, or in
+    /// `otherwise`.
+    pub fn near(partitions: impl IntoIterator<Item = Vgp>, otherwise: Vgp) -> Self {
+        let mut near = BTreeMap::<Vgp, u32>::new();
+        for vgp in partitions {
+            let held = near.entry(vgp).or_default();
+            *held = held.saturating_add(1);
+        }
+        Self { otherwise, near }
+    }
+
+    /// Every partition it may choose, each once, ascending.
+    pub(crate) fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
+        let mut vgps: Vec<Vgp> = self.near.keys().copied().collect();
+        if let Err(at) = vgps.binary_search(&self.otherwise) {
+            vgps.insert(at, self.otherwise);
+        }
+        vgps.into_iter()
+    }
+
+    /// The partition the vertex goes to, when each takes `bytes`: the one
+    /// worth the most, the first of those worth as much, one with a
+    /// neighbor before the one without.
+    pub(crate) fn choose(&self, bytes: impl Fn(Vgp) -> u64) -> Vgp {
+        // In neighbors times FULL, so that it is whole.
+        let worth = |neighbors: u32, taken: u64| {
+            let held = i128::from(neighbors).saturating_mul(i128::from(FULL));
+            held.saturating_sub(WEIGHT.saturating_mul(i128::from(taken)))
+        };
+        let mut best: Option<(i128, Vgp)> = None;
+        for (&vgp, &neighbors) in &self.near {
+            let taken = bytes(vgp);
+            let worth = worth(neighbors, taken);
+            if taken < u64::from(FULL) && best.is_none_or(|(most, _)| worth > most) {
+                best = Some((worth, vgp));
+            }
+        }
+        let otherwise = worth(0, bytes(self.otherwise));
+        best.filter(|(most, _)| *most >= otherwise)
+            .map_or(self.otherwise, |(_, vgp)| vgp)
+    }
+
+    /// Appends `otherwise u16 | count u16 | (vgp u16 | neighbors u32) *
+    /// count`, the partitions ascending.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.otherwise.get().to_le_bytes());
+        // One more than a `u16` counts would name every partition; the last
+        // is left out then.
+        let count = u16::try_from(self.near.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&count.to_le_bytes());
+        for (vgp, neighbors) in self.near.iter().take(usize::from(count)) {
+            out.extend_from_slice(&vgp.get().to_le_bytes());
+            out.extend_from_slice(&neighbors.to_le_bytes());
+        }
+    }
+
+    /// Takes one, as [`Place::encode`] wrote it, off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let otherwise = Vgp::new(reader.read::<u16>()?);
+        let mut near = BTreeMap::new();
+        for _ in 0..reader.read::<u16>()? {
+            let vgp = Vgp::new(reader.read::<u16>()?);
+            let neighbors = reader.read::<u32>()?;
+            let after = near.last_key_value().is_none_or(|(last, _)| *last < vgp);
+            if !after || neighbors == 0 {
+                return Err(DecodeError::Invalid);
+            }
+            let _none = near.insert(vgp, neighbors);
+        }
+        Ok(Self { otherwise, near })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_BYTES: u64 = 32 << 20;
+
+    /// Where a vertex goes with a neighbor in each of `near`, or else to
+    /// partition 9, when the partitions take `bytes` and others nothing.
+    fn chosen(near: &[u16], bytes: &[(u16, u64)]) -> u16 {
+        let place = Place::near(near.iter().copied().map(Vgp::new), Vgp::new(9));
+        let bytes: BTreeMap<u16, u64> = bytes.iter().copied().collect();
+        place
+            .choose(|vgp| bytes.get(&vgp.get()).copied().unwrap_or(0))
+            .get()
+    }
+
+    #[test]
+    fn a_vertex_goes_where_most_of_its_neighbors_are() {
+        assert_eq!(chosen(&[], &[]), 9, "it has none");
+        assert_eq!(chosen(&[3], &[]), 3, "one");
+        assert_eq!(chosen(&[3, 5, 5], &[]), 5, "more of them");
+        assert_eq!(chosen(&[5, 3], &[]), 3, "the first of as many");
+        assert_eq!(chosen(&[9, 3, 9], &[]), 9, "where it goes otherwise");
+    }
+
+    #[test]
+    fn a_partition_is_worth_less_the_fuller_it_is() {
+        let quarter = FULL_BYTES.div_euclid(4);
+        assert_eq!(chosen(&[3], &[(3, quarter)]), 3, "as much as an empty one");
+        assert_eq!(chosen(&[3], &[(3, quarter + 1)]), 9, "less");
+        assert_eq!(
+            chosen(&[3], &[(3, quarter + 1), (9, 1)]),
+            3,
+            "than one that fills up too"
+        );
+        assert_eq!(chosen(&[3, 3], &[(3, quarter + 1)]), 3, "for two neighbors");
+        assert_eq!(
+            chosen(&[3, 3, 5], &[(3, quarter + 1)]),
+            5,
+            "one neighbor in an empty one"
+        );
+    }
+
+    #[test]
+    fn a_full_partition_takes_no_vertex_for_its_neighbors() {
+        let many = [3; 100];
+        assert_eq!(chosen(&many, &[(3, FULL_BYTES - 1)]), 3, "nearly full");
+        assert_eq!(chosen(&many, &[(3, FULL_BYTES)]), 9, "full");
+        assert_eq!(
+            chosen(&many, &[(3, FULL_BYTES), (9, 2 * FULL_BYTES)]),
+            9,
+            "wherever else it goes"
+        );
+    }
+
+    #[test]
+    fn it_names_each_partition_it_may_choose_once() {
+        let vgps = |near: &[u16]| -> Vec<u16> {
+            Place::near(near.iter().copied().map(Vgp::new), Vgp::new(9))
+                .vgps()
+                .map(Vgp::get)
+                .collect()
+        };
+        assert_eq!(vgps(&[]), [9]);
+        assert_eq!(vgps(&[12, 3, 12]), [3, 9, 12], "in order");
+        assert_eq!(vgps(&[9, 3]), [3, 9], "the other among them");
+        assert_eq!(Place::from(Vgp::new(9)), Place::near([], Vgp::new(9)));
+    }
+
+    #[test]
+    fn malformed_places_are_refused() {
+        let encoded = |near: &[(u16, u32)]| {
+            let mut out = 9_u16.to_le_bytes().to_vec();
+            out.extend_from_slice(&u16::try_from(near.len()).unwrap().to_le_bytes());
+            for (vgp, neighbors) in near {
+                out.extend_from_slice(&vgp.to_le_bytes());
+                out.extend_from_slice(&neighbors.to_le_bytes());
+            }
+            out
+        };
+        let decode = |bytes: &[u8]| Place::decode(&mut Reader::new(bytes));
+        let two = Place::near([3, 5, 5].map(Vgp::new), Vgp::new(9));
+        assert_eq!(decode(&encoded(&[(3, 1), (5, 2)])), Ok(two), "valid");
+        for (near, what) in [
+            (&[(5, 1), (3, 1)][..], "out of order"),
+            (&[(3, 1), (3, 1)], "twice"),
+            (&[(3, 0)], "without a neighbor"),
+        ] {
+            assert_eq!(decode(&encoded(near)), Err(DecodeError::Invalid), "{what}");
+        }
+    }
+}

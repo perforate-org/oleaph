@@ -25,7 +25,7 @@ use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transport};
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use crate::frame::{self, MAX_MESSAGE};
 use crate::steer::{Steer, Steered};
@@ -126,7 +126,7 @@ impl Quic {
     pub async fn steer(&self, node: NodeId, peer: &Peer, steer: &Steer) -> io::Result<Steered> {
         let asked = steer.encode()?;
         let mut link = self.connect(node, peer);
-        let reply = tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &asked))
+        let reply = timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &asked))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Steered::decode(&reply).map_err(io::Error::other)
@@ -292,7 +292,7 @@ impl QuicLink {
         if self.posting.is_none() && resting(self.broke.map(|broke| broke.elapsed())) {
             return Err(io::Error::from(io::ErrorKind::NotConnected));
         }
-        let written = tokio::time::timeout(deadline, self.write_posted(channel, message)).await;
+        let written = timeout(deadline, self.write_posted(channel, message)).await;
         match written {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
@@ -333,7 +333,7 @@ impl QuicLink {
         request: &[u8],
         deadline: Duration,
     ) -> Result<Vec<u8>, Failure> {
-        match tokio::time::timeout(deadline, self.exchange(channel, request)).await {
+        match timeout(deadline, self.exchange(channel, request)).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(error)) => {
                 self.connection = None;
@@ -373,7 +373,7 @@ impl Ask for Quic {
     async fn ask(&self, node: NodeId, peer: &Peer, call: &Call) -> io::Result<Answer> {
         let request = call.encode()?;
         let mut link = self.connect(node, peer);
-        let reply = tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Meta, &request))
+        let reply = timeout(ASK_TIMEOUT, link.exchange(Channel::Meta, &request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Answer::decode(&reply).map_err(io::Error::other)
@@ -399,10 +399,14 @@ impl Reach for Quic {
         };
         let request = request.encode()?;
         let mut link = self.reaching(node, peer);
-        let reply = tokio::time::timeout(patience, link.exchange(Channel::Client, &request))
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-            .and_then(|reply| reply);
+        let reply = match timeout(patience, link.connection()).await {
+            Ok(Ok(_)) => timeout(patience, link.exchange(Channel::Client, &request))
+                .await
+                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+                .and_then(|reply| reply),
+            Ok(Err(error)) => Err(io::Error::new(io::ErrorKind::NotConnected, error)),
+            Err(late) => Err(io::Error::new(io::ErrorKind::NotConnected, late)),
+        };
         let outcome = if reply.is_ok() {
             Outcome::Answered
         } else {
