@@ -1,0 +1,116 @@
+//! Edges promised to a vertex before they are added: each has room when it
+//! is, or is refused before it is promised.
+#![expect(
+    clippy::panic,
+    reason = "test code: a failure should panic with context"
+)]
+
+use lara_graph::EdgeLabel;
+use oleaph_codec as _;
+use oleaph_crypto as _;
+use oleaph_graph::{Applied, Change, EdgeIntent, Ends, Error, GlobalVertexId, Partitions, Vgp};
+use oleaph_pages as _;
+use proptest as _;
+use tempfile as _;
+use thiserror as _;
+
+fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+    let vgp = Vgp::new(vgp);
+    let labels = Vec::new();
+    let applied = partitions.apply(&Change::AddNode { vgp, labels });
+    let Ok(Applied::Added(vertex)) = applied else {
+        panic!("{applied:?}");
+    };
+    vertex
+}
+
+/// Promises edges from `from` to `to`, one of each of `labels`, until one
+/// is refused: those promised, and why the next was not.
+fn promise(
+    partitions: &Partitions,
+    (from, to): (GlobalVertexId, GlobalVertexId),
+    labels: impl Iterator<Item = u16>,
+) -> (Vec<EdgeIntent>, Option<Error>) {
+    let mut promised = Vec::new();
+    for label in labels {
+        let [leaving, _] = EdgeIntent::link(Ends::new(from, EdgeLabel::new(label), to)).halves();
+        if let Err(error) = partitions.check_room(&leaving, &promised.iter().collect::<Vec<_>>()) {
+            return (promised, Some(error));
+        }
+        promised.push(leaving);
+    }
+    (promised, None)
+}
+
+/// A vertex filled until it takes only a few labels more is promised no
+/// more than those, and takes them all.
+#[test]
+fn a_vertex_takes_every_edge_promised_to_it() {
+    let mut partitions = Partitions::default();
+    let [from, near] = [0, 0].map(|vgp| add(&mut partitions, vgp));
+    let far = add(&mut partitions, 9);
+    let left = |held: &Partitions| {
+        let graph = held.graph(from.vgp());
+        graph.map_or(0, |graph| graph.label_room(from.node()))
+    };
+    // Labels downwards split a full leaf in half each time, so that few of
+    // them fill the vertex.
+    let mut labels = (0..=u16::MAX).rev();
+    while left(&partitions) > 3 {
+        let label = EdgeLabel::new(labels.next().unwrap());
+        for ends in [Ends::new(from, label, near), Ends::new(near, label, from)] {
+            assert_eq!(
+                partitions.apply(&Change::AddEdge(ends)),
+                Ok(Applied::Linked)
+            );
+        }
+    }
+    let (promised, refused) = promise(&partitions, (from, far), 0..10);
+    let full = Error::Graph {
+        vgp: from.vgp(),
+        source: lara_graph::Error::TooManyKeys,
+    };
+    assert_eq!((promised.len(), refused), (3, Some(full)));
+    for intent in &promised {
+        assert_eq!(partitions.carry_out(intent), Ok(Applied::Linked));
+    }
+}
+
+/// Only edges of new labels at the vertex, in its partition, count.
+#[test]
+fn edges_elsewhere_or_alike_take_no_room() {
+    let mut partitions = Partitions::default();
+    let [from, near] = [0, 0].map(|vgp| add(&mut partitions, vgp));
+    let far = add(&mut partitions, 9);
+    let (promised, refused) = promise(&partitions, (from, far), 0..600);
+    // The ghost of the far end has a little less room than the vertex.
+    assert!(refused.is_some(), "a vertex takes some 500 labels");
+    let beside: Vec<&EdgeIntent> = promised.iter().collect();
+    let room = |ends: Ends| partitions.check_room(&EdgeIntent::link(ends), &beside);
+    let new = EdgeLabel::new(600);
+    assert_eq!(room(Ends::new(near, new, near)), Ok(()), "another vertex");
+    let [_, entering] = EdgeIntent::link(Ends::new(from, new, far)).halves();
+    let other = partitions.check_room(&entering, &beside);
+    assert_eq!(other, Ok(()), "another partition");
+    assert_eq!(
+        room(Ends::new(from, EdgeLabel::new(0), near)),
+        Ok(()),
+        "a label it has"
+    );
+    let more: Vec<EdgeIntent> = (500..510)
+        .map(|label| EdgeIntent::link(Ends::new(from, EdgeLabel::new(label), near)))
+        .collect();
+    let all: Vec<&EdgeIntent> = promised.iter().chain(&more).collect();
+    let ends = Ends::new(from, new, near);
+    assert!(
+        partitions
+            .check_room(&EdgeIntent::link(ends), &all)
+            .is_err()
+    );
+    assert_eq!(
+        partitions.check_room(&EdgeIntent::unlink(ends), &all),
+        Ok(())
+    );
+    let unheld = Ends::new(GlobalVertexId::new(Vgp::new(4), far.node()), new, far);
+    assert_eq!(room(unheld), Err(Error::Unheld(Vgp::new(4))));
+}

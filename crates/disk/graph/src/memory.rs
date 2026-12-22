@@ -145,7 +145,9 @@ impl Memory for SharedMemory {
             .checked_mul(PAGES_PER_GROWTH)
             .and_then(|added| usize::try_from(added).ok())
             .ok_or(failed)?;
-        self.pages.try_reserve(added).map_err(|_| failed)?;
+        // Out of memory, this ends the process, as any allocation does: a
+        // replica that refused a change the others applied would hold
+        // another graph than they do.
         self.pages
             .extend(std::iter::repeat_with(|| Arc::clone(&self.zeros)).take(added));
         Ok(previous)

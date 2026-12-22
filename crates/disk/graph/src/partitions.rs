@@ -8,6 +8,7 @@ use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod chunks;
+mod room;
 pub(crate) mod seen;
 
 use crate::change::Change;
@@ -15,6 +16,7 @@ use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::Assembly;
+use crate::partitions::room::Adding;
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -178,8 +180,8 @@ impl<M: Memory + Default> Partitions<M> {
     ///
     /// As [`Self::apply`]. None after [`Self::check`] let it pass, as long
     /// as no intent that [contends](EdgeIntent::contends) with it was
-    /// carried out since and its vertices stay, unless a partition's
-    /// memory cannot grow.
+    /// carried out since, its vertices stay, and [`Self::check_room`]
+    /// found it room beside every other edge added since.
     pub fn carry_out(&mut self, intent: &EdgeIntent) -> Result<Applied, Error> {
         self.holding(intent.vgps(), |held| {
             // Every end is checked before any is changed, so that a
@@ -334,6 +336,39 @@ impl<M: Memory> Partitions<M> {
         Ok(())
     }
 
+    /// Checks that the edge `intent` adds has room at both its ends, in
+    /// each partition of it held here, beside every edge that `others` add
+    /// before it or after, whatever is removed in between. One that
+    /// removes an edge needs none.
+    ///
+    /// Only its ends are looked at: a node runs out of room for labels and
+    /// for edges of one label, while a partition's node ids and pages are
+    /// as many as a `u32` counts, more than its memory holds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unheld`] for a partition not held here, and
+    /// [`Error::Graph`] with what the graph might say once an end is full.
+    pub fn check_room(&self, intent: &EdgeIntent, others: &[&EdgeIntent]) -> Result<(), Error> {
+        if intent.act() == Act::Unlink {
+            return Ok(());
+        }
+        let ends = intent.ends();
+        for vgp in intent.vgps() {
+            let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let beside = others
+                .iter()
+                .filter(|other| other.act() == Act::Link && other.vgps().any(|at| at == vgp))
+                .map(|other| other.ends());
+            for vertex in [ends.from(), ends.to()] {
+                Adding::at(vertex, ends, beside.clone())
+                    .check(&partition.graph, partition.node(vgp, vertex))
+                    .map_err(|source| Error::Graph { vgp, source })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Adds the edge of `intent` at each of its ends held here: once,
     /// where both are in one partition.
     fn link(&mut self, intent: &EdgeIntent) -> Result<(), Error> {
@@ -347,7 +382,7 @@ impl<M: Memory> Partitions<M> {
         if failed.is_err() {
             // An end that fails takes back the one before it.
             for vgp in linked {
-                let _: Removed = self.partition(vgp)?.unlink(vgp, ends)?;
+                let _: Removed = self.partition(vgp)?.unlink(vgp, ends);
             }
         }
         failed
@@ -359,7 +394,7 @@ impl<M: Memory> Partitions<M> {
     fn unlink(&mut self, intent: &EdgeIntent) -> Result<Removed, Error> {
         let mut removed = Removed::Absent;
         for vgp in intent.vgps() {
-            removed = self.partition(vgp)?.unlink(vgp, intent.ends())?;
+            removed = self.partition(vgp)?.unlink(vgp, intent.ends());
         }
         Ok(removed)
     }
@@ -480,22 +515,24 @@ impl<M: Memory> Partition<M> {
 
     /// Removes one edge `ends` in this partition, `vgp`, if there is one,
     /// and the ghost of an end in another with its last edge.
-    fn unlink(&mut self, vgp: Vgp, ends: Ends) -> Result<Removed, Error> {
+    fn unlink(&mut self, vgp: Vgp, ends: Ends) -> Removed {
         let nodes = self.node(vgp, ends.from()).zip(self.node(vgp, ends.to()));
         let gone = nodes.is_some_and(|(from, to)| self.graph.remove_edge(from, to, ends.label()));
         if !gone {
-            return Ok(Removed::Absent);
+            return Removed::Absent;
         }
         if let Some(vertex) = Self::far(vgp, ends)
             && let Some(ghost) = self.node(vgp, vertex)
         {
-            self.forget_if_bare(vgp, vertex, ghost)?;
+            // The edge is gone whether or not its ghost goes too.
+            self.forget_quietly(vgp, vertex, ghost);
         }
-        Ok(Removed::Gone)
+        Removed::Gone
     }
 
-    /// Takes back `ghost`, which stands for `vertex`, if a failed change
-    /// left it with no edges; if that fails too, it stays, bare.
+    /// Takes away `ghost`, which stands for `vertex`, if a change left it
+    /// with no edges; if that fails, it stays, bare, for the next edge to
+    /// `vertex`.
     fn forget_quietly(&mut self, vgp: Vgp, vertex: GlobalVertexId, ghost: NodeId) {
         self.forget_if_bare(vgp, vertex, ghost).unwrap_or_default();
     }
