@@ -13,7 +13,9 @@ use oleaph_tree::TreeError;
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::install::AppName;
 use crate::command::kept::Procedures;
+use crate::command::script::asked::Published;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
@@ -66,6 +68,10 @@ pub enum Noted<'key> {
     /// do not hold the graph: the shard's state, which holds both, tells
     /// it.
     Partition(oleaph_graph::Vgp),
+    /// A message a call of this app publishes: it changed nothing, and
+    /// the state does not keep it. A replica that applies the call again,
+    /// as from its log, tells it again.
+    Published(&'key AppName, &'key Published),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at

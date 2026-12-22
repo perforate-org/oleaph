@@ -53,6 +53,18 @@ app.get("/now", (c) => c.text(`${Date.now()} ${db.now()}`));
 app.get("/random", (c) => c.text(String(Math.random())));
 app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q") ?? null }));
 app.post("/echo", async (c) => c.text(await c.req.text()));
+app.post("/say", async (c) => {
+  db.publish("room", await c.req.text());
+  return c.text("said");
+});
+app.get("/say", (c) => {
+  try {
+    db.publish("room", "hi");
+    return c.text("said");
+  } catch (error) {
+    return c.text(String(error), 403);
+  }
+});
 app.post("/later", async (c) => {
   db.schedule({ at: BigInt(await c.req.text()), handler: "rang", context: new TextEncoder().encode("later") });
   return c.text("set");
@@ -81,6 +93,7 @@ export const { call, catalog } = procedures(
     rang(call) {
       const { context } = fired(call.args);
       const sum = db.add(counts, "count", 10n);
+      db.publish("room", new TextEncoder().encode(`rang ${sum}`));
       return `${new TextDecoder().decode(context)} ${sum}`;
     },
     fail() {

@@ -520,6 +520,9 @@ struct Serving {
     /// Sweeps the chunks it keeps that no catalog names.
     #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
     tidying: client::Tidying,
+    /// Keeps what its shards' apps publish spreading to the other nodes.
+    #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
+    aiming: client::Aiming,
 }
 
 impl Serving {
@@ -692,7 +695,7 @@ async fn http(
     settings: &Settings,
     (me, anchors): (Peer, &Anchors),
     server: &Server,
-    (quic, hearers): (Quic, &client::Hearers),
+    broadcasting: Arc<client::Broadcasting>,
 ) -> Result<Option<client::Web>, NodeError> {
     let Some(addr) = settings.http() else {
         return Ok(None);
@@ -700,7 +703,6 @@ async fn http(
     let listener = TcpListener::bind(addr).await?;
     let client = inside(settings, me, server, anchors)?;
     let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
-    let broadcasting = client::Broadcasting::new(settings.id(), quic, hearers);
     Ok(Some(client::Web::start(
         listener,
         client,
@@ -876,13 +878,14 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
-    let http = http(
-        settings,
-        (me.clone(), &anchors),
-        &server,
-        (quic.clone(), &hearers),
-    )
-    .await?;
+    let broadcasting = Arc::new(client::Broadcasting::new(
+        settings.id(),
+        quic.clone(),
+        &hearers,
+    ));
+    store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
+    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
+    let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     match settings.start() {
         Start::Found => {
@@ -908,6 +911,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
             http,
             s3,
             tidying,
+            aiming,
         },
         replicas,
         lineage,

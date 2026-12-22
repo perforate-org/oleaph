@@ -26,7 +26,8 @@ use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::library::Library;
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
-use super::outcall::{Method, Outcall, Outcalled, Response, Sent};
+use super::outcall::{Method, Outcalled, Response, Sent};
+use super::script::asked::Asked;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -645,7 +646,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut outcalls) = session.into_parts();
+        let (batch, mut asked) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -659,7 +660,7 @@ impl Call {
         let mut writes = match interpreted {
             Interpreted::Replied(_) => batch,
             Interpreted::Failed(_) => {
-                outcalls.clear();
+                asked = Asked::default();
                 WriteBatch::new()
             }
         };
@@ -674,7 +675,7 @@ impl Call {
             writes,
             keeps,
             strayed: strayed.or(undeclared),
-            outcalls,
+            asked,
             burned,
         }))
     }
@@ -815,7 +816,7 @@ pub struct Ran {
     writes: WriteBatch,
     keeps: Option<Box<[u8]>>,
     strayed: Option<Vec<u8>>,
-    outcalls: Vec<Outcall>,
+    asked: Asked,
     burned: u64,
 }
 
@@ -826,12 +827,12 @@ impl Ran {
         self.burned
     }
 
-    /// What it replied, what it writes, the outcalls it asked for, none
+    /// What it replied, what it writes, what else it asked for, nothing
     /// when it failed, and the first key of no name it declares that it
     /// touched, if it did: then it may write, ask for and keep nothing.
     #[must_use]
-    pub fn into_parts(self) -> (Interpreted, WriteBatch, Vec<Outcall>, Option<Vec<u8>>) {
-        (self.reply, self.writes, self.outcalls, self.strayed)
+    pub fn into_parts(self) -> (Interpreted, WriteBatch, Asked, Option<Vec<u8>>) {
+        (self.reply, self.writes, self.asked, self.strayed)
     }
 
     /// The Wasm component's body it keeps beside the keys, if it carried

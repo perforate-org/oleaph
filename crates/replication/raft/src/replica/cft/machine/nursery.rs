@@ -14,6 +14,7 @@ use oleaph_storage::AnyMedium;
 use parking_lot::{Condvar, Mutex};
 
 use super::Held;
+use super::herald::Heralds;
 use crate::config::Drive;
 use crate::layout::Home;
 
@@ -274,19 +275,26 @@ impl fmt::Debug for Planting {
     }
 }
 
-/// Where a replica's state opens: its home, and the nursery where its
-/// splits keep the first states of the shards they make.
+/// Where a replica's state opens: its home, the nursery where its splits
+/// keep the first states of the shards they make, and the heralds that
+/// pass on what its apps publish.
 #[derive(Debug, Clone)]
 pub(crate) struct Ground {
     home: Home,
     nursery: Nursery,
+    heralds: Heralds,
 }
 
 impl Ground {
     /// The ground of a replica at `home`, whose splits keep their new
-    /// shards' first states in `nursery`.
-    pub(crate) const fn new(home: Home, nursery: Nursery) -> Self {
-        Self { home, nursery }
+    /// shards' first states in `nursery`, and whose apps publish through
+    /// `heralds`.
+    pub(crate) const fn new(home: Home, nursery: Nursery, heralds: Heralds) -> Self {
+        Self {
+            home,
+            nursery,
+            heralds,
+        }
     }
 
     /// Where the replica lives.
@@ -300,9 +308,9 @@ impl Ground {
         self.nursery.sprout(shard)
     }
 
-    /// Its home and nursery.
-    pub(super) fn into_parts(self) -> (Home, Nursery) {
-        (self.home, self.nursery)
+    /// Its home, nursery and heralds.
+    pub(super) fn into_parts(self) -> (Home, Nursery, Heralds) {
+        (self.home, self.nursery, self.heralds)
     }
 }
 

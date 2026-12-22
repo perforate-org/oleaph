@@ -23,6 +23,7 @@ use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::Member;
 use crate::replica::cft::machine::Held;
+use crate::replica::cft::machine::herald::testing::{Heard, install, say};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Recall};
@@ -414,5 +415,32 @@ fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
         for store in stores {
             store.shutdown().unwrap();
         }
+    });
+}
+
+#[test]
+fn what_an_app_publishes_is_passed_on_by_the_leader_once_in_order() {
+    SimRuntime::with_seed(11).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let mut stores = open(&root, &posts, &[1]);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let heard = Arc::new(Heard::default());
+        stores[0].herald_with(Arc::<Heard>::clone(&heard));
+        let first = leader(&stores, ShardId::FIRST).await;
+        let _installed = first.propose(install()).await.unwrap();
+        for said in ["a", "b", "c"] {
+            let _published = first.propose(say(said)).await.unwrap();
+        }
+        assert_eq!(heard.so_far(), ["a", "b", "c"]);
+        drop(first);
+        stores.pop().unwrap().crash().unwrap();
+        // It applies its log again as it leads, which publishes nothing.
+        let reopened = open(&root, &posts, &[1]);
+        let again = Arc::new(Heard::default());
+        reopened[0].herald_with(Arc::<Heard>::clone(&again));
+        let leading = leader(&reopened, ShardId::FIRST).await;
+        let _published = leading.propose(say("d")).await.unwrap();
+        assert_eq!(again.so_far(), ["d"], "only what is new");
     });
 }

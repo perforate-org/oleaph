@@ -16,6 +16,7 @@ wasmtime::component::bindgen!({
     exports: { default: async },
 });
 
+pub(crate) use oleaph::db::channels::{Message as Said, Refusal as Unpublished};
 pub(crate) use oleaph::db::keys::Refusal;
 use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
@@ -235,6 +236,14 @@ impl oleaph::db::outcalls::Host for Host {
     async fn schedule(&mut self, timer: Timer) -> Result<(), Unsent> {
         self.mailbox
             .ask(move |session, call| Ok(serve::schedule(session, call, timer)))
+            .await
+    }
+}
+
+impl oleaph::db::channels::Host for Host {
+    async fn publish(&mut self, channel: String, message: Said) -> Result<(), Unpublished> {
+        self.mailbox
+            .ask(move |session, call| Ok(serve::publish(session, call, &channel, message)))
             .await
     }
 }

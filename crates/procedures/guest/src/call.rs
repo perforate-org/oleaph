@@ -5,11 +5,12 @@ use std::ops::{Deref, RangeBounds};
 
 use oleaph_data::{Counter, Value};
 
-use crate::__bindings::oleaph::db::{clock, outcalls};
+use crate::__bindings::oleaph::db::{channels, clock, outcalls};
 use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
 use crate::outcall::{Message, Request, Timer};
 use crate::place::Placed;
+use crate::said::Said;
 
 /// The entries a range of a map reads: its keys and values, in key order.
 type Entries<M> = Vec<(<M as Placed>::Key, <M as Placed>::Value)>;
@@ -273,6 +274,20 @@ impl Update<'_> {
     /// When the call may not write.
     pub fn schedule(&mut self, timer: Timer) -> Result<(), Error> {
         outcalls::schedule(&timer.into_inner()).map_err(|_read_only| Refusal::ReadOnly)?;
+        Ok(())
+    }
+
+    /// Publishes `said` on the app's `channel` once the call's writes
+    /// apply: each `WebSocket` of the app that listens on it then, on
+    /// every node, gets it, at most once. What must not be lost is
+    /// written too, and read again.
+    ///
+    /// # Errors
+    ///
+    /// When the call may not write.
+    pub fn publish(&mut self, channel: &str, said: impl Into<Said>) -> Result<(), Error> {
+        channels::publish(channel, &said.into().into_inner())
+            .map_err(|_read_only| Refusal::ReadOnly)?;
         Ok(())
     }
 }

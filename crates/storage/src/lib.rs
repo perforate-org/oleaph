@@ -73,6 +73,7 @@ pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
     Sent, Unanswered, Unmethodical,
 };
+pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,

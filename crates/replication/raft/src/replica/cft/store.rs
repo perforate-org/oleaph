@@ -12,7 +12,7 @@ use oleaph_storage::KvState;
 use openraft_rt::{AsyncRuntime, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
-use super::machine::{Ground, Held, Nursery};
+use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
 use super::{Reach, Replica};
 use crate::config::{Config, Drive, Settings};
@@ -62,6 +62,8 @@ struct Shared<C: Config, T> {
     /// The first states of the shards this node's splits made, until
     /// their replicas open.
     nursery: Nursery,
+    /// Who passes on what the apps of its shards publish.
+    heralds: Heralds,
     /// Held while a replica opens or a seed is planted, so that a shard
     /// opens once.
     opening: Mutex<()>,
@@ -93,6 +95,7 @@ impl<C: Config, T: Transport> Store<C, T> {
                 reach: Reach::new(transport, directory, me),
                 replicas: Arc::default(),
                 nursery: Nursery::driven(C::DRIVE),
+                heralds: Heralds::default(),
                 opening: Mutex::new(()),
                 opened: Mutex::new(
                     <<C::Runtime as AsyncRuntime>::Watch as Watch>::channel(0_u64).0,
@@ -178,6 +181,13 @@ impl<C: Config, T: Transport> Store<C, T> {
                 .sow_founding(&ShardState::new(shard, KvState::default()), &voters)?;
         }
         self.shared.plant()
+    }
+
+    /// Has `herald` pass on what the apps of the store's shards publish
+    /// from now on, unless one does already: what the calls this node's
+    /// replicas propose publish, in the order they apply on each shard.
+    pub fn herald_with(&self, herald: Arc<dyn Herald>) {
+        self.shared.heralds.appoint(herald);
     }
 
     /// Has this node's replica of `shard` keep its keys in pages on disk
@@ -321,7 +331,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
         let replica = Arc::new(Replica::open(
             &self.member,
             shard,
-            &Ground::new(home, self.nursery.clone()),
+            &Ground::new(home, self.nursery.clone(), self.heralds.clone()),
             &self.settings,
             self.reach.clone(),
         )?);

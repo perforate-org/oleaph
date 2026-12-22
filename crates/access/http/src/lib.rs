@@ -73,7 +73,9 @@
 //! listens on one; a message for the client begins with `m:`, or the
 //! `message-prefix` the extension names. A message is published at most
 //! once, to those who listen as it is, and a connection that falls 32 MiB
-//! behind is closed.
+//! behind is closed. Any call of the app that may write, a procedure, the
+//! handler or a timer's firing, publishes on the same channels too, once
+//! its writes apply ([`Channels::announce`]).
 //!
 //! A `GET` of a namespace's `_search` searches its passages instead:
 //!

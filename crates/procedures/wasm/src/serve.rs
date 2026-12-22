@@ -13,10 +13,10 @@ use std::ops::Bound;
 
 use oleaph_storage::{
     Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
-    Op, Outcall, Recipient, Unread, When,
+    Op, Outcall, Published, Recipient, Unread, When,
 };
 
-use crate::host::{Asked, Message, Refusal, Request, Timer, Unsent, Untold};
+use crate::host::{Asked, Message, Refusal, Request, Said, Timer, Unpublished, Unsent, Untold};
 
 /// What a host call answers, once the session could read its keys.
 type Served<T> = Result<Result<T, Refusal>, Unread>;
@@ -231,6 +231,25 @@ pub(crate) fn schedule(
         .with_prefixes(timer.prefixes)
         .with_context(timer.context),
     );
+    Ok(())
+}
+
+/// Publishes `said` on `channel` of the call's app once its writes
+/// apply, unless the call may not write.
+pub(crate) fn publish(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    channel: &str,
+    said: Said,
+) -> Result<(), Unpublished> {
+    if call.access() == Access::Read {
+        return Err(Unpublished::ReadOnly);
+    }
+    let said = match said {
+        Said::Text(text) => oleaph_storage::Said::Text(text.into()),
+        Said::Binary(bytes) => oleaph_storage::Said::Bytes(bytes.into()),
+    };
+    session.publish(Published::new(channel, said));
     Ok(())
 }
 

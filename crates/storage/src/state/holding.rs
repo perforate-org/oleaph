@@ -223,26 +223,31 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let burned = ran.burned();
-        let (reply, writes, outcalls, strayed) = ran.into_parts();
+        let (reply, writes, asked, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
-        if let Err(abort) = self.procedures.ran(
-            (version, self.clock.now()),
-            call,
-            (&reply, &writes),
-            outcalls,
-        ) {
-            return Ok(Outcome::Aborted(abort));
-        }
+        let published =
+            match self
+                .procedures
+                .ran((version, self.clock.now()), call, (&reply, &writes), asked)
+            {
+                Ok(published) => published,
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            };
         if let Some(app) = call.app_name() {
             self.procedures.burned(app, burned);
         }
         if !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;
+        }
+        if let Some(app) = call.app_name() {
+            for message in &published {
+                noted(Noted::Published(app, message));
+            }
         }
         Ok(Outcome::Called { at: version, reply })
     }

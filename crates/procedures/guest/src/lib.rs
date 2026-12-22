@@ -91,6 +91,7 @@ mod every;
 mod objects;
 mod outcall;
 mod place;
+mod said;
 
 #[doc(hidden)]
 #[expect(
@@ -122,6 +123,7 @@ pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,
 };
 pub use place::{Placed, Shared};
+pub use said::Said;
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.

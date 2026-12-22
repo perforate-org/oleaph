@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use oleaph_storage::{
     AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming, Install,
-    Interpreted, KvState, Language, Method, OutcallId, Outcalled, Outcome, Response, Version,
+    Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said,
+    Version,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -333,6 +334,47 @@ fn a_js_app_answers_websocket_events_with_grip() {
     assert_eq!(said, "");
     let (_, said) = in_room(&mut state, 6, ("c", "OPEN\r\n"));
     assert!(said.ends_with("m:welcome, 2 here\r\n"), "b left: {said}");
+}
+
+/// What `command`, applied at `version`, publishes: each message with its
+/// channel.
+fn published(state: &mut KvState, version: u64, command: Command) -> Vec<(String, Said)> {
+    let mut told = Vec::new();
+    let _outcome = state
+        .apply_noting(
+            Version::new(version),
+            Deadline::new(5_000),
+            command,
+            |noted| {
+                if let Noted::Published(_, published) = noted {
+                    told.push((published.channel().to_owned(), published.said().clone()));
+                }
+            },
+        )
+        .unwrap_or_else(|never| match never {});
+    told
+}
+
+#[test]
+fn a_js_app_publishes_from_its_handler_and_its_procedures() {
+    let mut state = installed();
+    let post = |target: &str, body: &str| {
+        let incoming = Incoming::new(Method::Post, target, Vec::new(), body.into());
+        Command::Call(Call::web(js(), &incoming).unwrap())
+    };
+    assert_eq!(
+        published(&mut state, 2, post("/say", "hi")),
+        [("room".to_owned(), Said::Text("hi".into()))]
+    );
+    assert_eq!(published(&mut state, 3, post("/later", "1")), []);
+    let fired = Outcalled::fired(OutcallId::new(Version::new(3), 0));
+    assert_eq!(
+        published(&mut state, 4, Command::Outcalled(fired)),
+        [("room".to_owned(), Said::Bytes(b"rang 10".as_slice().into()))],
+        "a timer's procedure"
+    );
+    let (status, body) = get(&mut state, 5, "/say");
+    assert_eq!(status, 403, "a query may not: {body}");
 }
 
 #[test]

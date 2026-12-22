@@ -608,3 +608,80 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+/// Opens a `WebSocket` to `target` at `addr`: the connection, once the
+/// node said that it opened.
+fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+         sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.extend(byte);
+    }
+    let head = String::from_utf8(head).unwrap();
+    assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+    stream
+}
+
+/// The next message of text on `stream`, a short one.
+fn heard(stream: &mut std::net::TcpStream) -> String {
+    let mut head = [0; 2];
+    stream.read_exact(&mut head).unwrap();
+    let [kind, length] = head;
+    assert_eq!(kind, 0x81, "a whole message of text");
+    let mut text = vec![0; usize::from(length)];
+    stream.read_exact(&mut text).unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+#[test]
+fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let _hello = http_until(
+        &mut console,
+        (addr, "GET", "/default/site/"),
+        "HTTP/1.1 200 ",
+    );
+    let mut socket = websocket(addr, "/default/site/room");
+    let said = http(addr, "POST", "/default/site/say", "hi");
+    assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+    assert_eq!(heard(&mut socket), "hi", "by the handler");
+    // A timer for a moment long past fires on the leader's next look.
+    let set = http(addr, "POST", "/default/site/later", "1");
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    assert!(console.rounds_within("send", 1, |_| true), "a look");
+    assert_eq!(heard(&mut socket), "rang 10", "by a timer's procedure");
+    assert!(console.quit().is_empty(), "nothing more");
+}

@@ -6,12 +6,14 @@
  */
 
 import * as callers from "oleaph:db/caller@0.1.0";
+import * as channels from "oleaph:db/channels@0.1.0";
 import * as clock from "oleaph:db/clock@0.1.0";
 import * as outcalls from "oleaph:db/outcalls@0.1.0";
 import * as own from "oleaph:db/keys@0.1.0";
 import * as granted from "oleaph:db/shared@0.1.0";
 
 import type { Map, Bounds } from "./map.ts";
+import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
 /** Why the host refused a read or a write. */
@@ -160,4 +162,18 @@ export function sendMessage(message: Message): void {
 /** Sets `timer` once the call applies. */
 export function schedule(timer: Timer): void {
   asking(() => outcalls.schedule({ ...handled(timer), at: timer.at }));
+}
+
+/**
+ * Publishes `message` on the app's `channel` once the call applies: each
+ * WebSocket that listens on it then gets it, at most once (see `sockets`).
+ * What must not be lost is written too, and read again.
+ */
+export function publish(channel: string, message: Said): void {
+  asking(() =>
+    channels.publish(
+      channel,
+      typeof message === "string" ? { tag: "text", val: message } : { tag: "binary", val: message },
+    ),
+  );
 }

@@ -93,6 +93,25 @@ refuses a connection by returning `false`. A message is published at most
 once, to the connections that listen then; one that falls 32 MiB behind is
 closed.
 
+Any update publishes on the same channels with `db.publish(channel,
+message)`: a handler's `POST`, a procedure, a job of `every` or the
+procedure a timer calls. So a screen hears of each change to the data as
+it is made, whoever made it:
+
+```ts
+app.post("/notes/:id", async (c) => {
+  const id = c.req.param("id");
+  db.put(notes, id, await c.req.text());
+  db.publish("notes", id);
+  return c.body(null, 204);
+});
+```
+
+The messages go out once the update applies, none if it fails, in the
+order the updates of a shard apply. They are kept nowhere: one can be lost
+as a shard changes its leader, so a client that connects again reads what
+it shows afresh.
+
 ## Node handlers: Express and the like
 
 An app written for Node's `http` runs as it is: `listen` opens no socket

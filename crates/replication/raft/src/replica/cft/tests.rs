@@ -21,7 +21,7 @@ use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
-use super::machine::{Ground, Held, Nursery};
+use super::machine::{Ground, Held, Heralds, Nursery};
 use super::{Directory, Reach, Replica};
 use crate::config::Settings;
 use crate::error::Error;
@@ -160,7 +160,7 @@ impl Cluster {
             Replica::open(
                 &member(node),
                 shard,
-                &Ground::new(home, Nursery::default()),
+                &Ground::new(home, Nursery::default(), Heralds::default()),
                 &self.settings,
                 reach,
             )

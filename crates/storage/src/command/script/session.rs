@@ -4,6 +4,7 @@
 
 use std::ops::Bound;
 
+use super::asked::{Asked, Published};
 use super::holding::{Holding, Overlay};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
@@ -23,7 +24,7 @@ type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 pub struct Session<'held, H: ?Sized> {
     keys: Overlay<'held, H>,
     now: Deadline,
-    outcalls: Vec<Outcall>,
+    asked: Asked,
     burned: u64,
 }
 
@@ -42,7 +43,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         Self {
             keys: Overlay::new(holding),
             now,
-            outcalls: Vec::new(),
+            asked: Asked::nothing(),
             burned: 0,
         }
     }
@@ -211,7 +212,12 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
 
     /// Asks for `outcall` once the session's writes apply.
     pub fn call_out(&mut self, outcall: Outcall) {
-        self.outcalls.push(outcall);
+        self.asked.call_out(outcall);
+    }
+
+    /// Asks to publish `published` once the session's writes apply.
+    pub fn publish(&mut self, published: Published) {
+        self.asked.publish(published);
     }
 
     /// Counts `fuel` burned by the interpreter that runs the session.
@@ -225,9 +231,9 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.burned
     }
 
-    /// What the operations run so far wrote, and the outcalls asked for.
+    /// What the operations run so far wrote, and what else was asked for.
     #[must_use]
-    pub fn into_parts(self) -> (WriteBatch, Vec<Outcall>) {
-        (self.keys.into_batch(), self.outcalls)
+    pub fn into_parts(self) -> (WriteBatch, Asked) {
+        (self.keys.into_batch(), self.asked)
     }
 }
