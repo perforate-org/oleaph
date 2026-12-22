@@ -8,7 +8,7 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::answer::{Refusal, vertex};
+use crate::answer::Refusal;
 use crate::id::GlobalVertexId;
 
 const FOUND: u8 = 1;
@@ -67,7 +67,7 @@ pub fn decode(reader: &mut Reader<'_>) -> Result<Neighboring, DecodeError> {
                     .min(usize::try_from(count).unwrap_or(usize::MAX)),
             );
             for _ in 0..count {
-                vertices.push(vertex(reader)?);
+                vertices.push(GlobalVertexId::decode(reader)?);
             }
             Ok(vertices)
         }

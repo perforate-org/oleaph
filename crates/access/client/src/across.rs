@@ -30,8 +30,10 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use oleaph_graph::{EdgeIntent, EdgeIntents, Vgp};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, End, KeyValue,
     KvOp, Lifetime, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
@@ -84,6 +86,15 @@ pub enum Transacted {
     /// It may or may not take effect: it timed out, or its leader lost
     /// leadership after logging it.
     Unknown,
+}
+
+/// How a transaction came out, and why, when a shard refused its part.
+#[derive(Debug)]
+pub(crate) enum Ending {
+    /// It came out so.
+    Out(Transacted),
+    /// It wrote nothing, as a shard refused its part for this reason.
+    Refused(Abort),
 }
 
 /// Leave for one transaction to span two namespaces of different
@@ -143,7 +154,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         match prepared(reply) {
             Prepared::Aborted(abort) => {
                 let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
-                Prepared::Refused
+                Prepared::Aborted(abort)
             }
             answer @ (Prepared::Locked(_) | Prepared::Refused | Prepared::Unknown) => answer,
         }
@@ -181,6 +192,8 @@ struct Part {
     shard: Shard,
     assurance: Assurance,
     draft: Draft,
+    /// The edges it changes, of each the ends the shard holds.
+    edges: Vec<EdgeIntent>,
 }
 
 /// How a shard answered a prepare.
@@ -196,6 +209,16 @@ enum Prepared {
     Aborted(Abort),
     /// No answer: the part may be locked.
     Unknown,
+}
+
+impl Prepared {
+    /// Why it refused, if it said.
+    fn reason(self) -> Option<Abort> {
+        match self {
+            Self::Aborted(abort) => Some(abort),
+            Self::Locked(_) | Self::Refused | Self::Unknown => None,
+        }
+    }
 }
 
 impl<S: Shards> Across<'_, S> {
@@ -439,10 +462,59 @@ impl<S: Shards> Across<'_, S> {
         Ok(())
     }
 
+    /// Changes an edge of the graph of `namespace` as `edge` says, a
+    /// change of both its ends, with the transaction: on the shard that
+    /// holds both, or each end on its own. The transaction commits only if
+    /// the edge can be changed so: its vertices are there, and an edge to
+    /// remove is. It changes one edge in one way: a transaction that
+    /// removes an edge and changes one with the same ends and label again
+    /// is [`Transacted::Rejected`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] when a partition names no slot, and as
+    /// [`Across::get`].
+    pub async fn change_edge_in(
+        &mut self,
+        namespace: NamespaceId,
+        edge: EdgeIntent,
+    ) -> Result<(), Error> {
+        let [leaving, entering] = edge.halves();
+        let from = self.holder(namespace, edge.ends().from().vgp()).await?;
+        let to = self.holder(namespace, edge.ends().to().vgp()).await?;
+        let changes = if from == to {
+            vec![(from, edge)]
+        } else {
+            vec![(from, leaving), (to, entering)]
+        };
+        for (shard, change) in changes {
+            if let Some(part) = self.parts.get_mut(&shard) {
+                part.edges.push(change);
+            }
+        }
+        Ok(())
+    }
+
+    /// The shard that holds partition `vgp`, with a part in the
+    /// transaction.
+    async fn holder(&mut self, namespace: NamespaceId, vgp: Vgp) -> Result<ShardId, Error> {
+        let start = partition_start(vgp)?;
+        Ok(self.part(namespace, &start).await?.shard.id())
+    }
+
     /// Commits the transaction in two phases, with this client as its
     /// coordinator. `Committed` carries the version of the commit on the
     /// primary.
     pub async fn commit(self) -> Transacted {
+        match self.settle().await {
+            Ending::Out(transacted) => transacted,
+            Ending::Refused(_) => Transacted::Aborted,
+        }
+    }
+
+    /// Commits the transaction as [`Across::commit`] does, and tells why
+    /// a shard refused its part, if one did.
+    pub(crate) async fn settle(self) -> Ending {
         let Self {
             coordinator,
             parts,
@@ -451,7 +523,7 @@ impl<S: Shards> Across<'_, S> {
         } = self;
         let parts: Vec<(ShardId, Part)> = parts.into_iter().collect();
         let Some((primary_shard, primary_key)) = primary(&parts) else {
-            return Transacted::Committed(Version::ZERO);
+            return Ending::Out(Transacted::Committed(Version::ZERO));
         };
         let id = coordinator.shards.next_txn();
         let ttl = parts
@@ -461,20 +533,22 @@ impl<S: Shards> Across<'_, S> {
             .unwrap_or(LOCK_TTL);
         let deadline = coordinator.deadline(ttl);
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
-            return Transacted::Rejected;
+            return Ending::Out(Transacted::Rejected);
         };
         // Past every part: see `specs/snapshot/snapshot.qnt`.
         let mut past = Deadline::new(0);
+        let mut refusal = None;
         let mut refused = false;
         let mut told = Vec::new();
         for (shard, held, piece) in pieces {
             let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), piece);
             let prepared = coordinator.prepare(&held, prepare).await;
-            if prepared != Prepared::Refused {
+            if !matches!(prepared, Prepared::Refused | Prepared::Aborted(_)) {
                 told.push(shard);
             }
             let Prepared::Locked(at) = prepared else {
                 refused = true;
+                refusal = prepared.reason();
                 break;
             };
             past = past.max(at.next());
@@ -491,7 +565,7 @@ impl<S: Shards> Across<'_, S> {
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
         let Some(decided) = decide(coordinator.shards, primary_shard, proposal, &others).await
         else {
-            return Transacted::Unknown;
+            return Ending::Out(Transacted::Unknown);
         };
         let outcome = Decide::new(id, primary_key, deadline, decision(decided));
         for shard in others {
@@ -499,8 +573,10 @@ impl<S: Shards> Across<'_, S> {
                 decide(coordinator.shards, shard, outcome.clone(), &[primary_shard]).await;
         }
         match decided {
-            Decided::Committed(at) => Transacted::Committed(at.version()),
-            Decided::Aborted | _ => Transacted::Aborted,
+            Decided::Committed(at) => Ending::Out(Transacted::Committed(at.version())),
+            Decided::Aborted | _ => {
+                refusal.map_or(Ending::Out(Transacted::Aborted), Ending::Refused)
+            }
         }
     }
 
@@ -524,6 +600,7 @@ impl<S: Shards> Across<'_, S> {
                     shard: held,
                     assurance,
                     draft: Draft::new(read_at),
+                    edges: Vec::new(),
                 })
             }
         };
@@ -550,8 +627,16 @@ impl<S: Shards> Across<'_, S> {
 /// the transaction first touched it, and the part.
 type Outgoing = (ShardId, Shard, Piece);
 
+/// Where the keys of the slot of `vgp` begin, which tells its shard.
+pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
+    KeySlot::new(vgp.get())
+        .map(KeySlot::start)
+        .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))
+}
+
 /// The outline of a transaction with `parts`, and each part as it goes
-/// to its shard, unless a part is too large to encode.
+/// to its shard, unless a part is too large to encode, or changes an edge
+/// in two ways in each other's way.
 /// A call of an app wrote each part, if `by` names it.
 fn outline(
     parts: Vec<(ShardId, Part)>,
@@ -560,14 +645,16 @@ fn outline(
     let pieces: Vec<Outgoing> = parts
         .into_iter()
         .map(|(id, part)| {
+            let edges = EdgeIntents::of(part.edges)?;
             let piece = part.draft.into_part(part.shard.namespace());
+            let piece = piece.changing(edges);
             let piece = match by {
                 Some((app, digest)) => piece.by(app.clone(), *digest),
                 None => piece,
             };
-            (id, part.shard, piece)
+            Some((id, part.shard, piece))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let digests: Vec<PartDigest> = pieces
         .iter()
         .map(|(_, _, piece)| piece.digest().ok())

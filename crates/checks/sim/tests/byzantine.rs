@@ -2,7 +2,7 @@
 //! committee lies: concurrent transactions append to lists and read them
 //! through a client that believes only what enough members say alike, and
 //! [`oleaph_history`] looks for a history that no serial order of the
-//! committed transactions explains, as `isolation.rs` does for a crash
+//! committed transactions explains, as `isolation/main.rs` does for a crash
 //! fault tolerant cluster.
 //!
 //! Each seed picks a liar and its lie: values no one wrote, writes said

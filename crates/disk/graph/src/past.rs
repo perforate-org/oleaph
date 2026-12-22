@@ -18,8 +18,9 @@ use std::collections::{BTreeMap, VecDeque};
 use lara_graph::Direction;
 
 use crate::answer::{Failure, Refusal};
-use crate::change::{Change, Ends};
+use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::EdgeIntent;
 use crate::neighbors::Neighbors;
 use crate::neighbors::found::Neighboring;
 use crate::partitions::{Applied, Partitions, Removed};
@@ -56,27 +57,19 @@ struct Side {
 }
 
 impl Side {
-    /// `ends` as the vertex it leaves and as the one it enters see it.
-    const fn both(ends: Ends) -> [(GlobalVertexId, Self); 2] {
-        let label = ends.label().id();
-        [
-            (
-                ends.from(),
-                Self {
-                    label,
-                    direction: Direction::Outgoing,
-                    other: ends.to(),
-                },
-            ),
-            (
-                ends.to(),
-                Self {
-                    label,
-                    direction: Direction::Incoming,
-                    other: ends.from(),
-                },
-            ),
-        ]
+    /// The edge of `intent` as each of its ends held here sees it.
+    fn of(intent: &EdgeIntent) -> impl Iterator<Item = (GlobalVertexId, Self)> + use<> {
+        let ends = intent.ends();
+        let side = |direction, other| Self {
+            label: ends.label().id(),
+            direction,
+            other,
+        };
+        let from = (ends.from(), side(Direction::Outgoing, ends.to()));
+        let to = (ends.to(), side(Direction::Incoming, ends.from()));
+        let [leaves, enters] = intent.holds();
+        let from = leaves.then_some(from);
+        from.into_iter().chain(enters.then_some(to))
     }
 
     /// Whether `neighbors` follows this edge.
@@ -105,19 +98,24 @@ impl Past {
 
     /// Notes that `change` did `applied` at `version`, the newest.
     pub fn note(&mut self, version: u64, change: &Change, applied: Applied) {
-        match (change, applied) {
-            (_, Applied::Added(vertex)) => self.push(version, vertex, Done::Vertex),
-            (Change::AddEdge(ends), Applied::Linked) => {
-                for (vertex, side) in Side::both(*ends) {
-                    self.push(version, vertex, Done::Added(side));
-                }
-            }
-            (Change::RemoveEdge(ends), Applied::Unlinked(Removed::Gone)) => {
-                for (vertex, side) in Side::both(*ends) {
-                    self.push(version, vertex, Done::Removed(side));
-                }
-            }
-            _ => {}
+        if let Applied::Added(vertex) = applied {
+            self.push(version, vertex, Done::Vertex);
+        }
+        if let Some(intent) = change.intent() {
+            self.note_edge(version, &intent, applied);
+        }
+    }
+
+    /// Notes that carrying out `intent` did `applied` at `version`, the
+    /// newest.
+    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, applied: Applied) {
+        let done = match applied {
+            Applied::Linked => Done::Added,
+            Applied::Unlinked(Removed::Gone) => Done::Removed,
+            Applied::Added(_) | Applied::Unlinked(Removed::Absent) => return,
+        };
+        for (vertex, side) in Side::of(intent) {
+            self.push(version, vertex, done(side));
         }
     }
 

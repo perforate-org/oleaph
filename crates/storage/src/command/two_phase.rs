@@ -23,6 +23,14 @@
 //! the outline names is the transaction, so a coordinator that cannot be
 //! trusted cannot pass off part of it as the whole.
 //!
+//! A part may change edges of the shard's graph too
+//! ([`Part::changing`]), an edge between two shards at one end on each.
+//! What it takes at an end is only that the vertex stays, so any number of
+//! transactions add edges at one vertex at once; the shard checks that,
+//! and the edge itself when one is removed, as it prepares the part, and
+//! changes its graph as it is told to commit
+//! (`specs/edges/edges.qnt`).
+//!
 //! Every shard records each decision it applies, so a decision told twice
 //! is told once, a prepare that arrives after its transaction was decided
 //! locks nothing, and a commit can never be undone by a late abort: the
@@ -57,12 +65,14 @@
 use std::fmt;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::{EdgeIntent, EdgeIntents};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::call::Digest;
 use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
+use crate::group::holds_partition;
 use crate::span::{NamespaceId, Span};
 
 /// The first phase on one shard: its part of the transaction, to check and
@@ -167,7 +177,7 @@ impl Prepare {
     /// key may be anywhere.
     #[must_use]
     pub fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
-        self.part.namespace() == namespace && self.transaction().fits(span)
+        self.part.namespace() == namespace && self.part.fits(span)
     }
 
     /// Appends `id u128 | primary | deadline u64 | outline | part`, the
@@ -220,6 +230,8 @@ pub struct Part {
     /// write it, if one did: boxed, as parts travel inside futures that
     /// grow with them.
     by: Option<Box<(AppName, Digest)>>,
+    /// What it does to edges of the shard's graph.
+    edges: EdgeIntents,
 }
 
 impl Part {
@@ -230,7 +242,28 @@ impl Part {
             namespace,
             transaction,
             by: None,
+            edges: EdgeIntents::NONE,
         }
+    }
+
+    /// The part with `edges` to change in the shard's graph as well, when
+    /// it commits: of each, the ends the shard holds.
+    #[must_use]
+    pub fn changing(self, edges: EdgeIntents) -> Self {
+        Self { edges, ..self }
+    }
+
+    /// What it does to edges of the shard's graph.
+    #[must_use]
+    pub const fn edges(&self) -> &EdgeIntents {
+        &self.edges
+    }
+
+    /// Whether `span` holds every key it touches, and the partitions of
+    /// every end of an edge it changes.
+    pub(crate) fn fits(&self, span: &Span) -> bool {
+        let mut vgps = self.edges.iter().flat_map(EdgeIntent::vgps);
+        self.transaction.fits(span) && vgps.all(|vgp| holds_partition(span, vgp))
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -277,9 +310,10 @@ impl Part {
         Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `namespace u32 | transaction | by`, the transaction as
-    /// [`Transaction`] encodes it, and `by` a 0 for no app, or a 1, the
-    /// app's name length prefixed and the 20 bytes of its digest.
+    /// Appends `namespace u32 | transaction | by | edges`, the
+    /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
+    /// a 1, the app's name length prefixed and the 20 bytes of its digest,
+    /// and the edges as [`EdgeIntents::encode`] writes them.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.transaction.encode(out)?;
@@ -291,21 +325,23 @@ impl Part {
                 out.extend_from_slice(digest.bytes());
             }
         }
-        Ok(())
+        let edges = self.edges.encode(out).map_err(std::io::Error::other);
+        edges.map_err(Error::too_large)
     }
 
     /// Reads a part written by [`Part::encode`].
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let namespace = NamespaceId::new(reader.read()?);
         let part = Self::new(namespace, Transaction::decode(reader)?);
-        match reader.read::<u8>()? {
-            0 => Ok(part),
+        let part = match reader.read::<u8>()? {
+            0 => part,
             1 => {
                 let app = AppName::decode(reader)?;
-                Ok(part.by(app, Digest::new(reader.read()?)))
+                part.by(app, Digest::new(reader.read()?))
             }
-            _ => Err(DecodeError::Invalid),
-        }
+            _ => return Err(DecodeError::Invalid),
+        };
+        Ok(part.changing(EdgeIntents::decode(reader)?))
     }
 }
 
@@ -651,6 +687,7 @@ pub enum Decided {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_graph::{EdgeIntent, EdgeIntents};
     use proptest::prelude::*;
 
     use super::{MAX_PARTS, Outline, OutlineDigest, Part, PartDigest};
@@ -713,14 +750,30 @@ mod tests {
         }
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
-        if let Some(last) = bad.last_mut() {
-            *last = 2;
+        // Before the count of the edges it changes, none.
+        if let Some(tag) = bad.iter_mut().nth_back(4) {
+            *tag = 2;
         }
         assert_eq!(
             Part::decode(&mut Reader::new(&bad)),
             Err(DecodeError::Invalid),
             "no such tag"
         );
+    }
+
+    #[test]
+    fn the_edges_a_part_changes_are_part_of_it() {
+        let vertex = |vgp| oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), 1.into());
+        let ends = oleaph_graph::Ends::new(vertex(1), lara_graph::EdgeLabel::new(0), vertex(2));
+        let edges = EdgeIntents::from(EdgeIntent::link(ends));
+        let changing = part(1, "a").changing(edges.clone());
+        assert_eq!(changing.edges(), &edges);
+        assert_ne!(changing.digest().unwrap(), part(1, "a").digest().unwrap());
+        let mut encoded = Vec::new();
+        changing.encode(&mut encoded).unwrap();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(Part::decode(&mut reader), Ok(changing));
+        assert!(reader.finish().is_ok(), "all of it");
     }
 
     #[test]

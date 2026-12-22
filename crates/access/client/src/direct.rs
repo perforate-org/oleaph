@@ -18,10 +18,9 @@ use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
 use oleaph_consensus::GivenUp;
-use oleaph_graph::{Answer as GraphAnswer, Change, Neighboring, Neighbors};
+use oleaph_graph::{Answer as GraphAnswer, Change, EdgeIntent, Neighboring, Neighbors};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
     Parcel, Script, Searchable, Span, Version, WriteBatch,
@@ -30,7 +29,7 @@ use oleaph_storage::{
 use self::fast::Sent;
 pub use self::snapshot::{Snapshot, Step};
 use crate::across::resolve::resolve_expired;
-use crate::across::{Across, Coordinator, Transacted};
+use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
     Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
@@ -645,7 +644,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         neighbors: Neighbors,
     ) -> Result<Neighboring, Error> {
-        let start = snapshot::start(neighbors.vgp())?;
+        let start = partition_start(neighbors.vgp())?;
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &start)?;
@@ -910,14 +909,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Applies `change` to the graph of `namespace`, on the shard that
-    /// holds the partitions it changes, as one command: what the graph
-    /// answered, a refusal among them.
+    /// Applies `change` to the graph of `namespace`: as one command, on the
+    /// shard that holds the partitions it changes, or, an edge between
+    /// two, as a transaction across them. What the graph answered, a
+    /// refusal among them.
     ///
     /// # Errors
     ///
-    /// [`Error::Scattered`] when its partitions lie on several shards,
-    /// [`Error::Failed`] when one names no slot, and as [`Direct::write`].
+    /// [`Error::Failed`] when a partition names no slot, and as
+    /// [`Direct::write`].
     pub async fn change_graph(
         self,
         namespace: NamespaceId,
@@ -925,27 +925,53 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<GraphAnswer, Error> {
         let starts = change
             .vgps()
-            .map(|vgp| KeySlot::new(vgp.get()).map(KeySlot::start))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))?;
+            .map(partition_start)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut pauses = pauses();
         loop {
-            let Some(shard) = self.one_shard(namespace, starts.iter().map(<[u8; 3]>::as_slice))?
-            else {
-                return Err(Error::Scattered);
-            };
-            let error = match self
-                .propose(shard, Command::Graph(change.clone()), graphed)
-                .await
-            {
-                Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(abort)) => self.refused(shard, abort).await?,
-                Err(error) => misrouted(error)?,
+            let on = self.one_shard(namespace, starts.iter().map(<[u8; 3]>::as_slice))?;
+            let error = if let Some(shard) = on {
+                let command = Command::Graph(change.clone());
+                match self.propose(shard, command, graphed).await {
+                    Ok(Ok(answer)) => return Ok(answer),
+                    Ok(Err(abort)) => self.refused(shard, abort).await?,
+                    Err(error) => misrouted(error)?,
+                }
+            } else {
+                let edge = change.intent().ok_or(Error::Scattered)?;
+                match self.change_across(namespace, edge).await {
+                    Ok(Ok(answer)) => return Ok(answer),
+                    Ok(Err(error)) => error,
+                    Err(error) => misrouted(error)?,
+                }
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
             };
             self.shards.pause(pause).await;
+        }
+    }
+
+    /// Changes an edge of the graph of `namespace` whose ends two shards
+    /// hold, in a transaction across them: what the graph answers, or why
+    /// other work was in the way, to try again.
+    async fn change_across(
+        self,
+        namespace: NamespaceId,
+        edge: EdgeIntent,
+    ) -> Result<Result<GraphAnswer, Error>, Error> {
+        let mut across = Coordinator::new(self.shards).begin(namespace);
+        across.change_edge_in(namespace, edge).await?;
+        match across.settle().await {
+            Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(edge).into())),
+            Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
+            Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal).into())),
+            Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
+                Ok(Err(Error::Refused(abort)))
+            }
+            Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
+                Ok(Err(Error::Contended))
+            }
         }
     }
 

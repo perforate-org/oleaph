@@ -101,7 +101,8 @@ impl<M> KvStateOn<M> {
             | Command::Call(_)
             | Command::Install(_)
             | Command::Outcalled(_)
-            | Command::Graph(_) => return false,
+            | Command::Graph(_)
+            | Command::Tick => return false,
         };
         self.procedures.guards(writes)
     }

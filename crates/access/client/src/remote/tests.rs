@@ -446,7 +446,7 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
         Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
         "once the clock moved past it"
     );
-    assert!(applied(&replica) > at, "by a write of nothing");
+    assert!(applied(&replica) > at, "by a tick");
     let closed = oleaph_storage::Deadline::new(10);
     assert_eq!(
         ask(&replica, as_of(11, 7)),

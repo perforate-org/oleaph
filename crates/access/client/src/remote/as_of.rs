@@ -13,7 +13,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::Replicated;
 use oleaph_graph::{Neighboring, Neighbors};
 use oleaph_storage::group::holds_partition;
-use oleaph_storage::{Command, Deadline, Unsettled, WriteBatch};
+use oleaph_storage::{Command, Deadline, Unsettled};
 
 use super::{MOST_LATEST, NEIGHBORS_AS_OF, NEIGHBORS_THEN, Reply, UNSETTLED, failed, put_count};
 
@@ -59,14 +59,14 @@ impl AsOf {
     }
 
     /// The answer of `replica`, which leads its shard: when only the
-    /// shard's clock is short of the moment, it moves it on with a write
-    /// of nothing and reads again, so an idle shard is read in one call.
+    /// shard's clock is short of the moment, it moves it on with a
+    /// [`Command::Tick`] and reads again, so an idle shard is read in one call.
     pub(super) async fn lead(&self, replica: &impl Replicated) -> Reply {
         let reply = self.answer(replica).await;
         if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
             return reply;
         }
-        match replica.propose(Command::Kv(WriteBatch::new())).await {
+        match replica.propose(Command::Tick).await {
             Ok(_) => self.answer(replica).await,
             Err(error) => failed(error),
         }

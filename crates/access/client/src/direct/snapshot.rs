@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join_all;
 use lara_graph::{Direction, EdgeLabel};
-use oleaph_graph::{GlobalVertexId, Neighboring, Neighbors, Refusal, Vgp};
+use oleaph_graph::{GlobalVertexId, Neighboring, Neighbors, Refusal};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::group::Slot as KeySlot;
-use oleaph_storage::{Command, Deadline, Unsettled, WriteBatch};
+use oleaph_storage::{Command, Deadline, Unsettled};
 
 use super::{Direct, misrouted, pauses};
+use crate::across::partition_start;
 use crate::remote::{AsOf, Call, MOST_LATEST, Reply};
 use crate::shards::{Error, Shards};
 
@@ -52,13 +52,6 @@ pub struct Snapshot<'shards, S> {
 
 /// Reads of one call, each with its place among all.
 type Part = Vec<(usize, Neighbors)>;
-
-/// Where the keys of the slot of `vgp` begin, which tells its shard.
-pub(super) fn start(vgp: Vgp) -> Result<[u8; 3], Error> {
-    KeySlot::new(vgp.get())
-        .map(KeySlot::start)
-        .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))
-}
 
 impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// The graph of `namespace` on `shards` as it is now, on the clock
@@ -148,7 +141,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<Vec<(ShardId, Part)>, Error> {
         let mut shards: BTreeMap<ShardId, Part> = BTreeMap::new();
         for (place, read) in reads {
-            let shard = self.direct.locate(self.namespace, &start(read.vgp())?)?;
+            let shard = self
+                .direct
+                .locate(self.namespace, &partition_start(read.vgp())?)?;
             shards.entry(shard).or_default().push((place, read));
         }
         let mut calls = Vec::new();
@@ -186,14 +181,16 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         misrouted(error).map(Err)
     }
 
-    /// Moves the clock of `shard` on with a write of nothing, if no
+    /// Moves the clock of `shard` on with a [`Command::Tick`], if no
     /// leader does as it reads: a Byzantine fault tolerant shard has none.
     async fn move_on(&self, shard: ShardId) -> Result<(), Error> {
         match self.direct.shards.assurance(self.namespace) {
             Some(Assurance::Cft) => Ok(()),
             Some(Assurance::Bft | _) => {
-                let nothing = Command::Kv(WriteBatch::new());
-                let _moved = self.direct.call(shard, Call::Propose(nothing)).await?;
+                let _moved = self
+                    .direct
+                    .call(shard, Call::Propose(Command::Tick))
+                    .await?;
                 Ok(())
             }
             None => Err(Error::Unmapped(self.namespace)),

@@ -13,7 +13,7 @@ pub(crate) mod shown;
 use self::found::Neighboring;
 use self::shown::{Traced, Unshown};
 
-use crate::answer::{Refusal, vertex};
+use crate::answer::Refusal;
 use crate::id::{GlobalVertexId, Vgp};
 use crate::memory::PAGE;
 use crate::partitions::Partitions;
@@ -117,7 +117,7 @@ impl Neighbors {
     /// [`DecodeError::Invalid`] for a vertex with a reserved bit set, and
     /// [`DecodeError::Truncated`] when the input ends inside the read.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let vertex = vertex(reader)?;
+        let vertex = GlobalVertexId::decode(reader)?;
         let label = EdgeLabel::new(reader.read::<u16>()?);
         let direction = match reader.read::<u8>()? {
             OUTGOING => Direction::Outgoing,

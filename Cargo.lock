@@ -2717,11 +2717,13 @@ name = "oleaph-sim"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "lara-graph",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-graph",
  "oleaph-history",
  "oleaph-meta",
  "oleaph-raft",

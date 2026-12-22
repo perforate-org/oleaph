@@ -268,8 +268,9 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use super::*;
-    use crate::change::{Change, Ends};
+    use crate::change::Change;
     use crate::id::{GlobalVertexId, Vgp};
+    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::partitions::seen::Seen;
 

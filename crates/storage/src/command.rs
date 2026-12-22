@@ -59,6 +59,10 @@ pub enum Command {
     /// A change to the shard's graph: its keys note only the version it
     /// applies at.
     Graph(Change),
+    /// Changes nothing but the state's clock, which it moves on to the
+    /// moment it is stamped with, as every command does: so that a shard
+    /// nobody writes to closes the moment a read asks for.
+    Tick,
 }
 
 /// A [`Command`] together with its log payload, ready to be committed.
@@ -115,6 +119,7 @@ const KIND_CALL: u8 = 7;
 const KIND_INSTALL: u8 = 8;
 const KIND_OUTCALLED: u8 = 9;
 const KIND_GRAPH: u8 = 10;
+const KIND_TICK: u8 = 11;
 
 impl Command {
     /// Whether everything the command reads or writes is in `span` of
@@ -133,7 +138,11 @@ impl Command {
             // An answer runs on the shard that awaits it, which holds the
             // keys its handler declares: a split leaves the outcall with
             // the half that holds the first of them.
-            Self::Decide(_) | Self::Collect(_) | Self::Install(_) | Self::Outcalled(_) => true,
+            Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Tick => true,
             // A partition is the slot of the same number: the shard whose
             // span the slot's keys begin in holds it.
             Self::Graph(change) => change.vgps().all(|vgp| holds_partition(span, vgp)),
@@ -155,7 +164,8 @@ impl Command {
             | Self::Collect(_)
             | Self::Install(_)
             | Self::Outcalled(_)
-            | Self::Graph(_) => None,
+            | Self::Graph(_)
+            | Self::Tick => None,
         }
     }
 
@@ -164,7 +174,8 @@ impl Command {
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
-    /// [`Outcalled`] and kind 10 a graph [`Change`].
+    /// [`Outcalled`], kind 10 a graph [`Change`] and kind 11, with no body,
+    /// a [`Command::Tick`].
     ///
     /// # Errors
     ///
@@ -240,6 +251,7 @@ impl Command {
                     .encode(&mut payload)
                     .map_err(|_| Error::BatchTooLarge)?;
             }
+            Self::Tick => payload.push(KIND_TICK),
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::BatchTooLarge);
@@ -273,6 +285,7 @@ impl Command {
             KIND_INSTALL => Self::Install(Install::decode(&mut reader)?),
             KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
+            KIND_TICK => Self::Tick,
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -529,6 +542,16 @@ mod tests {
             labels: Vec::new(),
         });
         assert!(!past.fits(NamespaceId::DEFAULT, &Span::FULL), "no slot");
+    }
+
+    #[test]
+    fn a_tick_fits_anywhere_and_has_no_body() {
+        let encoded = Command::Tick.encode().unwrap();
+        assert_eq!(encoded.payload(), [super::VERSION, super::KIND_TICK]);
+        assert_eq!(Command::decode(encoded.payload()), Ok(Command::Tick));
+        let one = crate::Span::new("a", crate::End::Before(b"b".to_vec())).unwrap();
+        assert!(Command::Tick.fits(NamespaceId::DEFAULT, &one));
+        assert!(Command::Tick.reach().is_none(), "no key");
     }
 
     proptest! {

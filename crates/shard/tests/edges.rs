@@ -1,0 +1,491 @@
+//! Edges between two shards, changed in two phases, against one list of
+//! the changes in the order of the moments they committed at: whatever
+//! order the shards hear in, each end shows the edges of that list as of
+//! every moment its shard closed, and a shard that says an edge is not
+//! there is right.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test code: a failure should panic with context"
+)]
+
+use lara_graph::{Direction, EdgeLabel};
+use oleaph_codec as _;
+use oleaph_graph::{
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
+    Neighbors, Refusal, Vgp,
+};
+use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_storage::group::Slot;
+use oleaph_storage::{
+    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KvState, Memory,
+    Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
+};
+use proptest::prelude::*;
+use thiserror as _;
+
+const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
+const EXPIRES: Deadline = Deadline::new(1_000_000);
+
+/// A shard and the clock its commands are stamped with.
+struct Side {
+    state: ShardState,
+    /// The place of its last command in its log.
+    applied: u64,
+    clock: u64,
+}
+
+impl Side {
+    fn apply(&mut self, command: Command) -> Outcome {
+        self.applied += 1;
+        let version = Version::new(self.applied);
+        let moment = Deadline::new(self.clock);
+        let applied = self.state.apply_noting(version, moment, command, |_| {});
+        let Applied::Data(outcome) = applied.sure() else {
+            panic!("the shard holds what it is told of");
+        };
+        outcome
+    }
+
+    /// What `vertex` is next to as of `moment`, sorted.
+    fn read(&self, vertex: GlobalVertexId, way: Direction, moment: u64) -> Vec<GlobalVertexId> {
+        let read = Neighbors::new(vertex, FOLLOWS, way);
+        let found = Reading::from(&self.state).neighbors_as_of(Deadline::new(moment), &read);
+        let mut found = found.unwrap().unwrap();
+        found.sort_unstable();
+        found
+    }
+}
+
+/// The first two vertices on the left shard, the others on the right.
+struct Two {
+    sides: [Side; 2],
+    vertices: [GlobalVertexId; 4],
+}
+
+impl Two {
+    fn new() -> Self {
+        let mut state = ShardState::new(Shard::whole(SPACE, ShardId::new(1)), KvState::default());
+        let vertices = [(1, 1), (2, 2), (3, 9000), (4, 9001)].map(|(version, vgp)| {
+            let change = Change::AddNode {
+                vgp: Vgp::new(vgp),
+                labels: Vec::new(),
+            };
+            let applied = state
+                .apply(Version::new(version), Command::Graph(change))
+                .sure();
+            let Applied::Data(Outcome::Graphed {
+                answer: Answer::Applied(GraphApplied::Added(vertex)),
+                ..
+            }) = applied
+            else {
+                panic!("a vertex");
+            };
+            vertex
+        });
+        let at = Slot::new(8192).unwrap().start().to_vec();
+        let split = Split::new(at, ShardId::new(2), state.shard().epoch());
+        let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
+        let side = |held| Side {
+            state: held,
+            applied: 4,
+            clock: 1,
+        };
+        Self {
+            sides: [side(state), side(right)],
+            vertices,
+        }
+    }
+}
+
+/// A transaction that changes one edge, from a vertex to another, and how
+/// far it came.
+#[derive(Debug, Clone)]
+struct Txn {
+    act: Act,
+    from: usize,
+    to: usize,
+    /// What each shard's part prepared as, once it did.
+    prepared: [Option<Deadline>; 2],
+    fate: Fate,
+}
+
+/// What it does to the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Link,
+    Unlink,
+}
+
+/// What became of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Open,
+    /// A shard refused its part.
+    Refused,
+    Decided(Decided),
+}
+
+/// The id of transaction `at`.
+fn id(at: usize) -> TxnId {
+    TxnId::new(u128::try_from(at).unwrap())
+}
+
+/// The shard of vertex `at` of [`Two`].
+const fn side_of(at: usize) -> usize {
+    if at < 2 { 0 } else { 1 }
+}
+
+impl Txn {
+    fn sides(&self) -> Vec<usize> {
+        let mut sides = vec![side_of(self.from), side_of(self.to)];
+        sides.sort_unstable();
+        sides.dedup();
+        sides
+    }
+
+    fn part(&self, two: &Two, side: usize) -> Part {
+        let ends = Ends::new(two.vertices[self.from], FOLLOWS, two.vertices[self.to]);
+        let whole = match self.act {
+            Act::Link => EdgeIntent::link(ends),
+            Act::Unlink => EdgeIntent::unlink(ends),
+        };
+        let [leaving, entering] = whole.halves();
+        let edge = match self.sides().len() {
+            1 => whole,
+            _ if side_of(self.from) == side => leaving,
+            _ => entering,
+        };
+        let version = two.sides[side].state.kv().version();
+        let part = Draft::new(version).into_part(SPACE);
+        part.changing(EdgeIntents::from(edge))
+    }
+
+    fn primary(&self) -> Primary {
+        let key = if self.sides()[0] == 0 {
+            Vec::new()
+        } else {
+            Slot::new(9000).unwrap().start().to_vec()
+        };
+        Primary::new(SPACE, key)
+    }
+
+    fn decide(&self, id: TxnId, decision: Decision) -> Command {
+        Command::Decide(Decide::new(id, self.primary(), EXPIRES, decision))
+    }
+}
+
+/// What happens next.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Tick(usize),
+    Prepare(usize, usize),
+    Decide(usize),
+    Tell(usize),
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let step = prop_oneof![
+        2 => (0..2_usize).prop_map(Step::Tick),
+        6 => (0..8_usize, 0..2_usize).prop_map(|(txn, side)| Step::Prepare(txn, side)),
+        3 => (0..8_usize).prop_map(Step::Decide),
+        2 => (0..8_usize).prop_map(Step::Tell),
+    ];
+    proptest::collection::vec(step, 0..80)
+}
+
+fn txns() -> impl Strategy<Value = Vec<Txn>> {
+    let act = prop_oneof![Just(Act::Link), Just(Act::Unlink)];
+    let txn = (act, 0..2_usize, 1..4_usize).prop_map(|(act, from, to)| Txn {
+        act,
+        from,
+        to,
+        prepared: [None; 2],
+        fate: Fate::Open,
+    });
+    proptest::collection::vec(txn, 8)
+}
+
+/// How many edges `txn` changes are there once the commits by `moment` are.
+fn edges(txns: &[Txn], from: usize, to: usize, moment: u64) -> usize {
+    let by = |act: Act| {
+        let committed = |txn: &&Txn| matches!(txn.fate, Fate::Decided(Decided::Committed(at)) if at.moment().millis() <= moment);
+        let same = |txn: &&Txn| (txn.act, txn.from, txn.to) == (act, from, to);
+        txns.iter().filter(same).filter(committed).count()
+    };
+    by(Act::Link).checked_sub(by(Act::Unlink)).unwrap()
+}
+
+/// Every end as of `moment`, as far as its shard closed it.
+fn check(two: &Two, txns: &[Txn], moment: u64) {
+    for (vertex, &at) in two.vertices.iter().enumerate() {
+        let side = &two.sides[side_of(vertex)];
+        if side.state.kv().closed().millis() < moment {
+            continue;
+        }
+        let expected = |edge: &dyn Fn(usize) -> (usize, usize)| {
+            let times = |other: usize| {
+                let (from, to) = edge(other);
+                std::iter::repeat_n(two.vertices[other], edges(txns, from, to, moment))
+            };
+            (0..4).flat_map(times).collect::<Vec<_>>()
+        };
+        let leaving = expected(&|other| (vertex, other));
+        assert_eq!(
+            side.read(at, Direction::Outgoing, moment),
+            leaving,
+            "from {vertex} at {moment}"
+        );
+        let entering = expected(&|other| (other, vertex));
+        assert_eq!(
+            side.read(at, Direction::Incoming, moment),
+            entering,
+            "into {vertex} at {moment}"
+        );
+    }
+}
+
+/// `txns[at]` prepares its part on `side`.
+fn prepare(two: &mut Two, txns: &mut [Txn], at: usize, side: usize) {
+    let txn = &txns[at];
+    let begun = txn.fate != Fate::Open || txn.prepared[side].is_some();
+    if begun || !txn.sides().contains(&side) {
+        return;
+    }
+    let part = txn.part(two, side);
+    let outline = Outline::of(
+        txn.sides()
+            .iter()
+            .map(|&each| txn.part(two, each).digest().unwrap()),
+    );
+    let prepare = Prepare::new(id(at), txn.primary(), EXPIRES, outline.unwrap(), part);
+    let outcome = two.sides[side].apply(Command::Prepare(prepare));
+    let there = edges(txns, txn.from, txn.to, u64::MAX);
+    match outcome {
+        Outcome::Prepared(stamp) => {
+            assert!(
+                txn.act == Act::Link || there > 0,
+                "an edge to remove is there"
+            );
+            txns[at].prepared[side] = Some(stamp.moment());
+        }
+        Outcome::Aborted(Abort::Graph(Refusal::Absent)) => {
+            assert!(txn.act == Act::Unlink && there == 0, "it was not there");
+            txns[at].fate = Fate::Refused;
+        }
+        Outcome::Aborted(Abort::Held { by, .. }) => {
+            let holder = &txns[usize::try_from(by.get()).unwrap()];
+            assert_eq!(
+                (holder.from, holder.to),
+                (txn.from, txn.to),
+                "the same edge"
+            );
+            assert!(
+                holder.act == Act::Unlink || txn.act == Act::Unlink,
+                "one removes it"
+            );
+            txns[at].fate = Fate::Refused;
+        }
+        other @ (Outcome::Committed(_) | _) => panic!("{other:?}"),
+    }
+}
+
+/// `txns[at]` is decided on its first shard.
+fn decide(two: &mut Two, txns: &mut [Txn], at: usize) {
+    let txn = &txns[at];
+    let sides = txn.sides();
+    let parts: Option<Vec<Deadline>> = sides.iter().map(|&side| txn.prepared[side]).collect();
+    let decision = match (txn.fate, parts) {
+        (Fate::Open, Some(parts)) => Decision::Commit(parts.into_iter().max().unwrap().next()),
+        (Fate::Refused, _) => Decision::Abort,
+        (Fate::Open, None) | (Fate::Decided(_), _) => return,
+    };
+    let command = txn.decide(id(at), decision);
+    let outcome = two.sides[sides[0]].apply(command);
+    txns[at].fate = Fate::Decided(match outcome {
+        Outcome::Decided(stamp) => Decided::Committed(stamp),
+        Outcome::Aborted(Abort::RolledBack(_)) => Decided::Aborted,
+        other @ (Outcome::Committed(_) | _) => panic!("{other:?}"),
+    });
+}
+
+/// The other shard of `txns[at]` is told how it was decided, perhaps again.
+fn tell(two: &mut Two, txns: &[Txn], at: usize) {
+    let txn = &txns[at];
+    let (Fate::Decided(decided), Some(&side)) = (txn.fate, txn.sides().get(1)) else {
+        return;
+    };
+    let decision = match decided {
+        Decided::Committed(stamp) => Decision::Committed(stamp.moment()),
+        Decided::Aborted | _ => Decision::Abort,
+    };
+    let _told = two.sides[side].apply(txn.decide(id(at), decision));
+}
+
+proptest! {
+    #[test]
+    fn both_ends_show_the_edges_of_one_order(mut txns in txns(), steps in steps()) {
+        let mut two = Two::new();
+        for step in steps {
+            match step {
+                Step::Tick(side) => two.sides[side].clock += 1,
+                Step::Prepare(at, side) => prepare(&mut two, &mut txns, at, side),
+                Step::Decide(at) => decide(&mut two, &mut txns, at),
+                Step::Tell(at) => tell(&mut two, &txns, at),
+            }
+            for side in 0..2 {
+                check(&two, &txns, two.sides[side].state.kv().closed().millis());
+            }
+        }
+        // Once all is told, both ends agree to the end, and on every
+        // moment before it.
+        for at in 0..txns.len() {
+            if txns[at].fate == Fate::Open {
+                txns[at].fate = Fate::Refused;
+            }
+            decide(&mut two, &mut txns, at);
+            tell(&mut two, &txns, at);
+        }
+        for side in &mut two.sides {
+            side.clock = 100;
+            let _moved = side.apply(Command::Kv(oleaph_storage::WriteBatch::new()));
+        }
+        for moment in 1..100 {
+            check(&two, &txns, moment);
+        }
+    }
+}
+
+/// An edge from the first vertex to the third, which both shards hold.
+const fn follow(act: Act) -> Txn {
+    Txn {
+        act,
+        from: 0,
+        to: 2,
+        prepared: [None; 2],
+        fate: Fate::Open,
+    }
+}
+
+#[test]
+fn a_part_kept_in_a_snapshot_still_changes_its_edges() {
+    let mut two = Two::new();
+    let mut txns = vec![follow(Act::Link)];
+    prepare(&mut two, &mut txns, 0, 0);
+    prepare(&mut two, &mut txns, 0, 1);
+    for side in &mut two.sides {
+        let chunks = side.state.chunks_after(None);
+        let chunks: Vec<_> = chunks.map(|chunk| chunk.unwrap().0).collect();
+        side.state = ShardState::assemble(chunks.iter().map(Vec::as_slice)).unwrap();
+        side.clock = 5;
+    }
+    decide(&mut two, &mut txns, 0);
+    tell(&mut two, &txns, 0);
+    let read = |side: usize, vertex: usize, way| {
+        let graph = two.sides[side].state.graph();
+        graph.neighbors(two.vertices[vertex], FOLLOWS, way)
+    };
+    assert_eq!(read(0, 0, Direction::Outgoing), Ok(vec![two.vertices[2]]));
+    assert_eq!(read(1, 2, Direction::Incoming), Ok(vec![two.vertices[0]]));
+}
+
+#[test]
+fn a_part_of_edges_elsewhere_is_misrouted() {
+    let mut two = Two::new();
+    let txn = follow(Act::Link);
+    let part = txn.part(&two, 1);
+    let prepare = Prepare::alone(TxnId::new(1), txn.primary(), EXPIRES, part).unwrap();
+    let version = Version::new(100);
+    let left = &mut two.sides[0].state;
+    let applied = left.apply(version, Command::Prepare(prepare)).sure();
+    assert!(matches!(applied, Applied::Misrouted(_)), "{applied:?}");
+}
+
+#[test]
+fn a_change_on_one_shard_waits_for_a_part_that_removes_the_edge() {
+    let mut two = Two::new();
+    let [from, to] = [two.vertices[0], two.vertices[1]];
+    let ends = Ends::new(from, FOLLOWS, to);
+    let left = &mut two.sides[0];
+    let linked = left.apply(Command::Graph(Change::AddEdge(ends)));
+    assert!(matches!(linked, Outcome::Graphed { .. }), "{linked:?}");
+    let part = Draft::new(left.state.kv().version()).into_part(SPACE);
+    let part = part.changing(EdgeIntents::from(EdgeIntent::unlink(ends)));
+    let primary = Primary::new(SPACE, Vec::new());
+    let prepare = Prepare::alone(TxnId::new(1), primary, EXPIRES, part).unwrap();
+    let prepared = left.apply(Command::Prepare(prepare));
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    for change in [Change::AddEdge(ends), Change::RemoveEdge(ends)] {
+        let outcome = left.apply(Command::Graph(change));
+        assert!(
+            matches!(outcome, Outcome::Aborted(Abort::Held { .. })),
+            "{outcome:?}"
+        );
+    }
+    let other = Change::AddEdge(Ends::new(to, FOLLOWS, from));
+    let outcome = left.apply(Command::Graph(other));
+    assert!(matches!(outcome, Outcome::Graphed { .. }), "{outcome:?}");
+}
+
+/// `part`, prepared alone as transaction 1.
+fn alone(part: Part) -> Command {
+    let primary = Primary::new(SPACE, Vec::new());
+    Command::Prepare(Prepare::alone(TxnId::new(1), primary, EXPIRES, part).unwrap())
+}
+
+#[test]
+fn a_part_told_again_is_answered_as_it_was() {
+    let mut two = Two::new();
+    let ends = Ends::new(two.vertices[0], FOLLOWS, two.vertices[1]);
+    let left = &mut two.sides[0];
+    let linked = left.apply(Command::Graph(Change::AddEdge(ends)));
+    assert!(matches!(linked, Outcome::Graphed { .. }), "{linked:?}");
+    let part = Draft::new(left.state.kv().version()).into_part(SPACE);
+    let part = part.changing(EdgeIntents::from(EdgeIntent::unlink(ends)));
+    let prepared = left.apply(alone(part.clone()));
+    let Outcome::Prepared(at) = prepared else {
+        panic!("{prepared:?}");
+    };
+    let again = left.apply(alone(part.clone()));
+    let Outcome::Prepared(still) = again else {
+        panic!("not in its own way: {again:?}");
+    };
+    assert_eq!(still.moment(), at.moment());
+    let primary = Primary::new(SPACE, Vec::new());
+    let decision = Decision::Commit(at.moment().next());
+    let decide = Command::Decide(Decide::new(TxnId::new(1), primary, EXPIRES, decision));
+    let decided = left.apply(decide.clone());
+    assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+    assert_eq!(
+        left.apply(alone(part.clone())),
+        decided,
+        "it removed the edge"
+    );
+    assert_eq!(left.apply(decide), decided, "once");
+    // Once the decision may be forgotten, it says neither.
+    let later = EXPIRES.next();
+    for step in [Collect::Fence(later), Collect::Forget(later)] {
+        let collected = left.apply(Command::Collect(step));
+        assert!(matches!(collected, Outcome::Committed(_)), "{collected:?}");
+    }
+    let fenced = Outcome::Aborted(Abort::Fenced(TxnId::new(1)));
+    assert_eq!(left.apply(alone(part)), fenced);
+}
+
+#[test]
+fn an_app_changes_no_edge() {
+    let mut two = Two::new();
+    let ends = Ends::new(two.vertices[0], FOLLOWS, two.vertices[1]);
+    let left = &mut two.sides[0];
+    let by = |edges| {
+        let part = Draft::new(Version::new(4)).into_part(SPACE).changing(edges);
+        alone(part.by("shop".parse().unwrap(), Digest::of(b"shop")))
+    };
+    let linking = left.apply(by(EdgeIntents::from(EdgeIntent::link(ends))));
+    assert_eq!(linking, Outcome::Aborted(Abort::Guarded));
+    let nothing = left.apply(by(EdgeIntents::NONE));
+    assert_ne!(nothing, Outcome::Aborted(Abort::Guarded), "for its edges");
+}

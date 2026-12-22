@@ -18,6 +18,8 @@
     reason = "test code: a failure should panic with context"
 )]
 
+mod graph;
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::time::Duration;

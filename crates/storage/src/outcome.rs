@@ -16,6 +16,7 @@
 //!         | 9 expiring bytes(key)
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
+//!         | 28 graph graph-refusal
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -23,12 +24,13 @@
 //! version = u64, txn = u128, deadline = u64, stamp = version deadline
 //! ```
 //!
-//! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it.
+//! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
+//! and `graph-refusal` as [`oleaph_graph::Refusal::encode`] does.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::Answer as GraphAnswer;
+use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
@@ -80,6 +82,8 @@ const EXHAUSTED: u8 = 25;
 const UNRECALLED: u8 = 26;
 /// The tag of [`Abort::Skewed`].
 const SKEWED: u8 = 27;
+/// The tag of [`Abort::Graph`].
+const GRAPH: u8 = 28;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -450,6 +454,12 @@ pub enum Abort {
     /// Deciding it again once the clock is closer may succeed.
     #[error("{0} commits too far past the shard's clock")]
     Skewed(TxnId),
+    /// The shard's graph refused what a transaction across shards does to
+    /// it: a vertex is not there, or an edge to remove is not
+    /// ([`GraphRefusal::Absent`]). Running it again fails the same way
+    /// while the graph stays as it is.
+    #[error("the shard's graph refused: {0}")]
+    Graph(GraphRefusal),
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -528,6 +538,10 @@ impl Abort {
                 out.push(SKEWED);
                 id.encode(out);
             }
+            Self::Graph(refusal) => {
+                out.push(GRAPH);
+                refusal.encode(out);
+            }
             Self::Unlisted(id) => {
                 out.push(UNLISTED);
                 id.encode(out);
@@ -605,6 +619,7 @@ impl Abort {
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
+            GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
             UNSCRIPTED => Self::Unscripted,
@@ -849,6 +864,7 @@ mod tests {
             txn.clone().prop_map(Abort::Fenced),
             txn.clone().prop_map(Abort::Unlisted),
             txn.clone().prop_map(Abort::Skewed),
+            Just(Abort::Graph(oleaph_graph::Refusal::Absent)),
             (txn, primary, deadline).prop_map(|(by, primary, deadline)| Abort::Held {
                 by,
                 primary,

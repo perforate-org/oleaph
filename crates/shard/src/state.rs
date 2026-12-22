@@ -6,12 +6,15 @@ use std::io;
 use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Answer, Neighboring, Neighbors, Partitions, Past, StoredError, Vgp};
+use oleaph_graph::{
+    Answer, Change, EdgeIntent, EdgeIntents, Neighboring, Neighbors, Partitions, Past, StoredError,
+    Vgp,
+};
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
-    AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
-    Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
-    Unsettled, Version, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium,
+    Memory, Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _,
+    TreeError, Uncut, Unsettled, Version, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -53,6 +56,16 @@ pub enum Applied {
     /// yet, whose keys could straddle the halves. Nothing changed; the
     /// split may apply once the transaction is decided.
     Locked,
+}
+
+/// What a command changes in the shard's graph, once its keys applied.
+enum Work {
+    /// Nothing.
+    Nothing,
+    /// What a command of the graph alone asks.
+    Change(Change),
+    /// What a part of a transaction across shards, decided now, holds.
+    Edges(EdgeIntents),
 }
 
 /// Why a split did not apply.
@@ -354,27 +367,85 @@ impl<M: Keys> ShardStateOn<M> {
         } else {
             command
         };
-        let Command::Graph(change) = &command else {
-            return Ok(Applied::Data(
-                self.kv.apply_noting(version, moment, command, noted)?,
-            ));
+        if let Some(abort) = self.refuses(&command) {
+            // Nothing changes, but the clock moves on to the command's.
+            let _moved: Outcome = self
+                .kv
+                .apply_noting(version, moment, Command::Tick, noted)?;
+            return Ok(Applied::Data(Outcome::Aborted(abort)));
+        }
+        // What the command changes in the graph, if it applies.
+        let work = if let Command::Graph(change) = &command {
+            Work::Change(change.clone())
+        } else if let Command::Decide(decide) = &command
+            && let Some(held) = self.kv.prepared(decide.id())
+        {
+            Work::Edges(held.part().edges().clone())
+        } else {
+            Work::Nothing
         };
-        let change = change.clone();
         // The keys move to the version, then the graph changes at it.
         let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
-        Ok(Applied::Data(if let Outcome::Committed(at) = outcome {
-            let answer = Answer::from(self.graph.apply(&change));
-            if let Answer::Applied(applied) = answer {
-                self.past.note(at.get(), &change, applied);
+        let touched = |vgp| noted(Noted::Partition(vgp));
+        Ok(Applied::Data(match (work, outcome) {
+            (Work::Change(change), Outcome::Committed(at)) => {
+                let answer = self.change(at, &change);
+                // A change that failed took back what it made, but may have
+                // left a bare ghost: its partitions are noted either way.
+                change.vgps().for_each(touched);
+                Outcome::Graphed { at, answer }
             }
-            self.past.forget(self.kv.horizon().get());
-            // A change that failed took back what it made, but may have
-            // left a bare ghost: its partitions are noted either way.
-            change.vgps().for_each(|vgp| noted(Noted::Partition(vgp)));
-            Outcome::Graphed { at, answer }
-        } else {
-            outcome
+            (Work::Edges(edges), Outcome::Decided(at)) => {
+                self.carry_out(at.version(), &edges);
+                edges.iter().flat_map(EdgeIntent::vgps).for_each(touched);
+                Outcome::Decided(at)
+            }
+            (_, outcome) => outcome,
         }))
+    }
+
+    /// Why the shard's graph does not take `command` as things stand: a
+    /// part prepared here has an edge it changes, or it is a part the graph
+    /// could not carry out. In that order: an edge is missing only once
+    /// none is on its way.
+    fn refuses(&self, command: &Command) -> Option<Abort> {
+        if let Command::Graph(change) = command {
+            return self.kv.blocks_edges(&change.intent()?.into());
+        }
+        let Command::Prepare(prepare) = command else {
+            return None;
+        };
+        if !self.kv.is_new(prepare) {
+            return None;
+        }
+        let edges = prepare.part().edges();
+        self.kv.blocks_edges(edges).or_else(|| {
+            let refusal = edges.iter().find_map(|edge| self.graph.check(edge).err())?;
+            Some(Abort::Graph(refusal.into()))
+        })
+    }
+
+    /// Applies `change` to the graph at `version`: what it answers.
+    fn change(&mut self, version: Version, change: &Change) -> Answer {
+        let answer = Answer::from(self.graph.apply(change));
+        if let Answer::Applied(applied) = answer {
+            self.past.note(version.get(), change, applied);
+        }
+        self.past.forget(self.kv.horizon().get());
+        answer
+    }
+
+    /// Carries out `edges`, of a part that committed, at `version`.
+    fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+        for edge in edges.iter() {
+            // Checked as the part was prepared, and nothing in its way since:
+            // only a partition with no room left refuses it now, as every
+            // replica's does alike.
+            if let Ok(applied) = self.graph.carry_out(edge) {
+                self.past.note_edge(version.get(), edge, applied);
+            }
+        }
+        self.past.forget(self.kv.horizon().get());
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half

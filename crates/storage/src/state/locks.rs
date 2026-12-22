@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
@@ -131,6 +132,15 @@ impl Locks {
         })
     }
 
+    /// The first part prepared that is in the way of changing `edges`,
+    /// or that they are in the way of.
+    pub(super) fn holds_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
+        self.prepared
+            .values()
+            .find(|held| held.prepare.part().edges().contends(edges))
+            .map(Held::in_the_way)
+    }
+
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
         Some(match self.decided.get(&id)?.decided {
@@ -186,8 +196,7 @@ impl Locks {
 
     /// Whether every prepared part is in `span`.
     pub(super) fn fits(&self, span: &Span) -> bool {
-        self.pending()
-            .all(|prepared| prepared.transaction().fits(span))
+        self.pending().all(|prepared| prepared.part().fits(span))
     }
 
     /// Whether any transaction is prepared and not decided yet.
