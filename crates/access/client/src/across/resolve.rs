@@ -2,6 +2,7 @@
 //! runs into one of their locks past its deadline asks the primary how it
 //! came out, aborting it there when it never decided.
 
+use futures_util::future::join_all;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Outcome, Prepare, Primary, TxnId,
@@ -142,13 +143,19 @@ pub(crate) async fn decide(
 /// The proofs of where transaction `id` stands on each of `witnesses`
 /// that a member proves.
 pub(crate) async fn gather(shards: &impl Shards, witnesses: &[ShardId], id: TxnId) -> Vec<Vec<u8>> {
-    let mut proofs = Vec::new();
-    for witness in witnesses {
-        if let Some(Reply::Certified(proof)) = shards.call(*witness, Call::Txn(id)).await {
-            proofs.push(proof);
-        }
-    }
-    proofs
+    let asked = witnesses
+        .iter()
+        .map(|witness| shards.call(*witness, Call::Txn(id)));
+    let replies = join_all(asked).await.into_iter().flatten();
+    replies
+        .filter_map(|reply| {
+            if let Reply::Certified(proof) = reply {
+                Some(proof)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// How a shard decided, as `reply` says, if it says.
