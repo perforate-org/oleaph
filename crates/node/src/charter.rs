@@ -7,6 +7,7 @@
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! writer <principal>
+//! controller <principal>
 //! callers classical
 //! ic-root-key <mainnet or DER in hex>
 //! pace <milliseconds>
@@ -29,6 +30,11 @@
 //! (`oleaph key` prints the node's own); without one, whoever signs
 //! writes. Every member must read the same writers, as it reads the same
 //! committee, or the members decide the same blocks and apply them apart.
+//!
+//! A charter with `controller` lines lets those principals, and no others,
+//! control the shard's apps: change what is installed, whether or not they
+//! write its data. Its committee amends who they are. Without one, no one
+//! changes what is installed until the committee names a controller.
 //!
 //! Callers sign with keys that stand against a quantum computer, such as
 //! the composite `oleaph key` prints, and every key of a caller's chain
@@ -106,6 +112,7 @@ pub struct Charter {
     namespace: Option<(NamespaceId, NamespaceName)>,
     first: Change,
     writers: Writers,
+    controllers: BTreeSet<Principal>,
     trust: Trust,
     pace: Pace,
 }
@@ -176,6 +183,9 @@ pub enum Problem {
     /// A writer named twice.
     #[error("{0} is a writer already")]
     SameWriter(Principal),
+    /// A controller named twice.
+    #[error("{0} is a controller already")]
+    SameController(Principal),
     /// A second `ic-root-key` line.
     #[error("a charter names one Internet Computer")]
     SecondRootKey,
@@ -228,7 +238,7 @@ impl std::fmt::Display for Form {
             Self::Charter => {
                 "`shard <id>`, `registry`, `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
-                 `writer <principal>`, `callers classical`, \
+                 `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>` or `pace <milliseconds>`"
             }
             Self::Proposal => {
@@ -248,6 +258,7 @@ impl std::fmt::Display for Form {
             Self::Amendment => {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
                  `peer <shard id> <domain>`, `follow <registry id>`, \
+                 `control <principal>`, `relinquish <principal>`, \
                  `voter <id> <consensus key>` or \
                  `endorsement <id> <signature>`"
             }
@@ -352,6 +363,7 @@ struct Draft {
     namespace: Option<(NamespaceId, NamespaceName)>,
     seats: Seats,
     writers: BTreeSet<Principal>,
+    controllers: BTreeSet<Principal>,
     root_key: Option<RootKey>,
     callers: Option<Callers>,
     pace: Option<Pace>,
@@ -381,6 +393,14 @@ impl Draft {
                     Ok(())
                 } else {
                     Err(Problem::SameWriter(principal))
+                }
+            }
+            ["controller", principal] => {
+                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+                if self.controllers.insert(principal) {
+                    Ok(())
+                } else {
+                    Err(Problem::SameController(principal))
                 }
             }
             ["ic-root-key", key] => {
@@ -430,6 +450,7 @@ impl Draft {
             namespace: self.namespace,
             first,
             writers,
+            controllers: self.controllers,
             trust,
             pace: self.pace.unwrap_or_default(),
         })
@@ -516,6 +537,16 @@ impl Charter {
         &self.writers
     }
 
+    /// The terms the shard starts on: proven grounds, its apps controlled
+    /// by whom the charter names.
+    fn terms(&self) -> Terms {
+        self.controllers
+            .iter()
+            .fold(Terms::first().with(Setting::Prove), |terms, controller| {
+                terms.with(Setting::Control(*controller))
+            })
+    }
+
     /// What callers' chains are checked with.
     #[must_use]
     pub const fn trust(&self) -> &Trust {
@@ -572,6 +603,7 @@ impl Seat<'_> {
         quic: Quic,
         births: Births,
     ) -> Result<(Arc<BftReplica>, Kin), NodeError> {
+        let terms = self.charter.terms();
         let Charter {
             shard,
             keeps,
@@ -580,6 +612,7 @@ impl Seat<'_> {
             writers,
             trust,
             pace,
+            ..
         } = self.charter;
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
@@ -600,10 +633,7 @@ impl Seat<'_> {
         let config = Config::new(self.node, key, vouchers, Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
-        let ledger = Ledger::new(state)
-            .on(Terms::first().with(Setting::Prove))
-            .writers(writers)
-            .trust(trust);
+        let ledger = Ledger::new(state).on(terms).writers(writers).trust(trust);
         let ledger = match keeps {
             Keeps::Data => ledger.listed(Arc::new(Listings::new())),
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
@@ -732,7 +762,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use oleaph_bft::Writers;
+    use oleaph_bft::{Setting, Terms, Writers};
     use oleaph_crypto::ic::RootKey;
     use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust};
     use oleaph_meta::Chartered;
@@ -947,6 +977,21 @@ mod tests {
     }
 
     #[test]
+    fn a_charter_may_name_who_controls_the_shard_s_apps() {
+        let caller = |id: u8| Principal::of(&secret(id).public_key(KeyPurpose::Caller));
+        let open = format!("shard 1\n{}", member(1, "a"));
+        let proving = Terms::first().with(Setting::Prove);
+        assert_eq!(Charter::parse(&open).unwrap().terms(), proving, "no one");
+        let named = format!("{open}\ncontroller {}\ncontroller {}", caller(2), caller(1));
+        let charter = Charter::parse(&named).unwrap();
+        let expected = [1, 2].into_iter().fold(proving, |terms, id| {
+            terms.with(Setting::Control(caller(id)))
+        });
+        assert_eq!(charter.terms(), expected, "both");
+        assert_eq!(charter.writers(), &Writers::Anyone, "not writers alone");
+    }
+
+    #[test]
     fn a_charter_may_name_its_writers() {
         let caller = |id: u8| Principal::of(&secret(id).public_key(KeyPurpose::Caller));
         let open = format!("shard 1\n{}", member(1, "a"));
@@ -1002,6 +1047,14 @@ mod tests {
             (
                 "writer 2vxsx-fae\nwriter 2vxsx-fae".to_owned(),
                 line(2, Problem::SameWriter("2vxsx-fae".parse().unwrap())),
+            ),
+            (
+                "controller aaaaa-ab".to_owned(),
+                line(1, Problem::Unreadable),
+            ),
+            (
+                "controller 2vxsx-fae\ncontroller 2vxsx-fae".to_owned(),
+                line(2, Problem::SameController("2vxsx-fae".parse().unwrap())),
             ),
             (member(1, "a"), Err(CharterError::NoShard)),
             (

@@ -9,6 +9,7 @@
 //! prove | mix <namespace id> | peer <shard id> <domain> | follow <registry id>
 //!   | feed <operator> <namespace id> <start>..[<end>]
 //!   | unfeed <operator> <namespace id>
+//!   | control <principal> | relinquish <principal>
 //! voter <id> <consensus key>
 //! endorsement <id> <signature>
 //! ```
@@ -36,6 +37,10 @@
 //!   keys on the operator's word.
 //! - `unfeed <operator> <namespace id>`: take that feed away. Imports it
 //!   let open before still seal or drop.
+//! - `control <principal>`: let that principal control the shard's apps:
+//!   change what is installed, and who may write besides them.
+//! - `relinquish <principal>`: take that control away. Without a
+//!   controller, what is installed stays as it is.
 //!
 //! Each member of the committee of today checks the amendment and
 //! consents to it with `consent <file>`, which prints an `endorsement`
@@ -82,7 +87,7 @@ pub enum AmendmentError {
     #[error("no `serial <n>` line")]
     NoSerial,
     /// No line makes a setting.
-    #[error("no `prove`, `mix`, `peer`, `follow` or `feed` line")]
+    #[error("no `prove`, `mix`, `peer`, `follow`, `feed`, `control` or `relinquish` line")]
     NoSetting,
     /// `voter` lines without the `peer` line they belong to.
     #[error("`voter` lines name a peer's committee, with a `peer` line")]
@@ -100,6 +105,8 @@ enum Named {
     Peer(ShardId, Domain),
     Follow(ShardId),
     Feed(Feed),
+    Control(Principal),
+    Relinquish(Principal),
 }
 
 /// The lines of an amendment read so far.
@@ -152,6 +159,14 @@ impl Draft {
                 };
                 self.set(Named::Feed(Feed::withdrawn(operator, NamespaceId::new(id))))
             }
+            ["control", principal] => {
+                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+                self.set(Named::Control(principal))
+            }
+            ["relinquish", principal] => {
+                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+                self.set(Named::Relinquish(principal))
+            }
             ["voter", id, public] => {
                 let (Some(node), Some(public)) = (node_id(id), key(public)) else {
                     return Err(Problem::Unreadable);
@@ -184,7 +199,12 @@ impl Draft {
             Named::Peer(peer, domain) => {
                 Setting::Peer(peer, Vouchers::new(Committee::new(self.voters)?, domain))
             }
-            Named::Prove | Named::Mix(_) | Named::Follow(_) | Named::Feed(_)
+            Named::Prove
+            | Named::Mix(_)
+            | Named::Follow(_)
+            | Named::Feed(_)
+            | Named::Control(_)
+            | Named::Relinquish(_)
                 if !self.voters.is_empty() =>
             {
                 return Err(AmendmentError::Voters);
@@ -193,6 +213,8 @@ impl Draft {
             Named::Mix(namespace) => Setting::Mix(namespace),
             Named::Follow(registry) => Setting::Follow(registry),
             Named::Feed(feed) => Setting::Feed(feed),
+            Named::Control(principal) => Setting::Control(principal),
+            Named::Relinquish(principal) => Setting::Relinquish(principal),
         };
         Ok(AmendmentFile {
             shard,
@@ -334,6 +356,18 @@ mod tests {
             AmendmentCertificate::new(Amendment::new(4, Setting::Feed(withdrawn)), []),
             "unfeed"
         );
+        let controls = [
+            ("control", Setting::Control(operator)),
+            ("relinquish", Setting::Relinquish(operator)),
+        ];
+        for (word, setting) in controls {
+            let text = format!("shard 40\nserial 5\n{word} {operator}");
+            assert_eq!(
+                AmendmentFile::parse(&text).unwrap().certificate(),
+                AmendmentCertificate::new(Amendment::new(5, setting), []),
+                "{word}"
+            );
+        }
     }
 
     #[test]
@@ -400,6 +434,12 @@ mod tests {
                 line(3, Problem::Unreadable),
             ),
             ("feed x 5 a..m".to_owned(), line(1, Problem::Unreadable)),
+            ("control x".to_owned(), line(1, Problem::Unreadable)),
+            ("relinquish x".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("shard 40\nserial 1\ncontrol {operator}\n{voter}"),
+                Err(AmendmentError::Voters),
+            ),
             (
                 format!("feed {operator} x a..m"),
                 line(1, Problem::Unreadable),

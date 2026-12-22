@@ -602,8 +602,16 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
             .contains("\r\nlocation: http://site.default.apps.test/count\r\n"),
         "{moved}"
     );
-    let hello = http_to(addr, "site.default.apps.test", ("GET", "/"), "");
-    assert!(hello.ends_with("\r\n\r\nhello"), "{hello}");
+    // The node moves the caller as soon as it reads of the app in the meta
+    // shard, which may be before the shard's leader has installed it.
+    let mut hello = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            hello = http_to(addr, "site.default.apps.test", ("GET", "/"), "");
+            hello.ends_with("\r\n\r\nhello")
+        }),
+        "{hello}"
+    );
     let added = http(addr, "POST", "/default/site/count", "");
     assert!(added.ends_with("\r\n\r\n1"), "calls are not moved: {added}");
     assert!(console.quit().is_empty(), "nothing more");

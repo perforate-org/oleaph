@@ -595,7 +595,7 @@ impl Pending {
     /// `joined` a flag, then the joining when there is one; the parcels go
     /// apart.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        oleaph_codec::put_bytes(out, self.owner.as_bytes())?;
+        crate::wire::put_principal(out, self.owner)?;
         self.opening.encode(out)?;
         let count = u32::try_from(self.staged.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -622,7 +622,7 @@ impl Pending {
     /// Reads what [`Pending::encode`] wrote: the import with nothing
     /// staged, and the places of the parcels it staged.
     fn decode(reader: &mut Reader<'_>) -> Result<(Self, Vec<u32>), DecodeError> {
-        let owner = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+        let owner = crate::wire::read_principal(reader)?;
         let opening = Opening::decode(reader)?;
         let count = reader.read::<u32>()?;
         // Nothing is set aside for the count: a count past the bytes left

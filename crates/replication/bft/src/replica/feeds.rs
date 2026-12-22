@@ -17,11 +17,11 @@ use std::fmt;
 use std::io::{self, Write};
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_storage::{NamespaceId, Span};
 
-use crate::wire::{put_count, read_count};
+use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// Leave for an operator to import keys from a namespace it runs into a
 /// span of the shard, or the end of it.
@@ -93,7 +93,7 @@ impl Feed {
     ///
     /// When `out` fails, or a part is too long for its prefix.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_bytes(out, self.operator.as_bytes())?;
+        put_principal(out, self.operator)?;
         out.write_all(&self.source.get().to_le_bytes())?;
         match &self.grant {
             Grant::Into(span) => {
@@ -111,7 +111,7 @@ impl Feed {
     /// When the bytes end early, or the operator, grant or span does not
     /// parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+        let operator = read_principal(reader)?;
         let source = NamespaceId::new(reader.read()?);
         match reader.read::<u8>()? {
             INTO => Ok(Self::new(operator, source, Span::decode(reader)?)),
