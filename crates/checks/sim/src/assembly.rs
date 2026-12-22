@@ -407,10 +407,26 @@ impl Assembly {
     /// The commands of the committed sub-DAGs, in the order they run.
     #[must_use]
     pub fn commands(&self) -> Vec<Command> {
+        self.carried_by(|_| true)
+    }
+
+    /// As [`Assembly::commands`], those in the blocks of members with
+    /// one face alone. What a client gave one with two each face may put
+    /// in blocks of its own, and again when it finds the other's in its
+    /// place.
+    #[must_use]
+    pub fn commands_told_once(&self) -> Vec<Command> {
+        self.carried_by(|author| self.seated(author).len() == 1)
+    }
+
+    /// The commands of the committed blocks whose author is one of
+    /// `whose`, in the order they run.
+    fn carried_by(&self, whose: impl Fn(NodeId) -> bool) -> Vec<Command> {
         self.record
             .run()
             .flat_map(Subdag::blocks)
             .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
+            .filter(|block| whose(block.header().author()))
             .flat_map(|block| block.batch().commands().iter().cloned())
             .collect()
     }
