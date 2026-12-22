@@ -22,6 +22,12 @@
 /// may happen at any time, or never. Whoever finds the part of another
 /// shard prepared asks the primary to abort, and tells what it answered.
 ///
+/// The collector here is honest. On a Byzantine fault tolerant shard any
+/// writer may ask to fence or forget, in any order: there every replica
+/// refuses a horizon less than five minutes past (`ordinary` in
+/// `crates/replication/bft/src/replica/rules.rs`), which leaves whoever
+/// holds a part that long to ask the primary, and is not modelled here.
+///
 /// The properties are that no shard decides against another, and that a
 /// part prepared can always be decided: its primary never refuses to say.
 module collect {

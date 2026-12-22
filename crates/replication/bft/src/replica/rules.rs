@@ -12,7 +12,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Caller, Command, Encoded, KvState};
+use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
+
+/// How long past the deadline of its transaction a decision is kept, in
+/// milliseconds, whoever asks to forget it: that long, whoever runs into a
+/// lock of the transaction can still ask how it was decided. An honest
+/// collector waits longer, so that its clock may be ahead of the shard's.
+const DECISIONS_KEPT: u64 = 300_000;
 
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
@@ -45,7 +51,8 @@ impl Disallowed {
 /// What a shard reads its commands as.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum Commands {
-    /// The key-value model's own commands, as they encode.
+    /// The key-value model's own commands, as they encode, but for those
+    /// no sender may ask of the shard: see [`ordinary`].
     #[default]
     KeyValue,
     /// What these rules read them as.
@@ -61,29 +68,52 @@ pub(crate) enum Unread {
 }
 
 impl Commands {
-    /// What `command`, which `sender` signed, does to `kv`.
+    /// What `command`, which `sender` signed, does to `kv` at `now`.
     pub(crate) fn read(
         &self,
         kv: &KvState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         command: Vec<u8>,
     ) -> Result<Command, Unread> {
         match self {
             Self::KeyValue => Encoded::decode(command)
-                .map(|encoded| signed_by(encoded.into_command(), sender))
-                .map_err(|_| Unread::Garbled),
+                .map_err(|_| Unread::Garbled)
+                .and_then(|encoded| {
+                    ordinary(encoded.into_command(), now).map_err(Unread::Disallowed)
+                }),
             Self::Ruled(rules) => rules.read(kv, sender, &command).map_err(Unread::Disallowed),
         }
     }
 }
 
-/// `command` as `sender` signed it: a call of an app is made by the
-/// sender, whoever the command names, as no replica may speak for one.
-fn signed_by(command: Command, sender: Principal) -> Command {
-    let Command::Call(call) = command else {
-        return command;
+/// `command`, if any writer may ask it of the shard at `now`.
+///
+/// Every replica holds what is installed, so a change to it is not one
+/// writer's to make, nor is the answer to an outcall one writer's to give:
+/// both are refused, as is a call, which runs what is installed or a body
+/// that a replica may lack. Decisions on transactions across shards are
+/// forgotten only once they were kept [`DECISIONS_KEPT`] long.
+fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
+    let refused = match &command {
+        Command::Kv(_)
+        | Command::Txn(_)
+        | Command::Prepare(_)
+        | Command::Decide(_)
+        | Command::Script(_)
+        | Command::Graph(_)
+        | Command::Tick => return Ok(command),
+        Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
+            if horizon.millis().saturating_add(DECISIONS_KEPT) <= now.millis() {
+                return Ok(command);
+            }
+            "decisions are not forgotten so soon"
+        }
+        Command::Install(_) => "a writer may not change what the shard has installed",
+        Command::Outcalled(_) => "a writer may not answer an outcall",
+        Command::Call(_) => "procedures run on crash fault tolerant shards",
+        Command::Collect(_) | _ => "the shard takes no such command",
     };
-    Command::Call(call.by(Caller::Principal(sender)))
+    Err(Disallowed::new(refused))
 }
 
 /// Alike when both read commands as their own, or by the same rules.
@@ -104,35 +134,58 @@ impl Eq for Commands {}
 #[cfg(test)]
 mod tests {
     use oleaph_crypto::Principal;
-    use oleaph_storage::{AppName, Call, Caller, Command, KvState};
+    use oleaph_storage::{
+        Call, Collect, Command, Deadline, Digest, Install, KvState, OutcallId, Outcalled, Version,
+        WriteBatch, Writers,
+    };
 
-    use super::{Commands, Unread};
+    use super::{Commands, DECISIONS_KEPT, Unread};
+
+    /// Why the shard refuses `command` at `now`; nothing when it takes it
+    /// as it is.
+    fn refusal(command: &Command, now: u64) -> String {
+        let sender = Principal::from_bytes(b"sender").unwrap();
+        let bytes = command.clone().encode().unwrap().payload().to_vec();
+        let signed = (sender, Deadline::new(now));
+        match Commands::KeyValue.read(&KvState::default(), signed, bytes) {
+            Ok(read) => {
+                assert_eq!(&read, command, "as it is");
+                String::new()
+            }
+            Err(Unread::Disallowed(why)) => why.to_string(),
+            Err(Unread::Garbled) => panic!("garbled"),
+        }
+    }
 
     #[test]
-    fn an_app_is_called_by_the_sender_whoever_the_command_names() {
-        let shop: AppName = "shop".parse().unwrap();
-        let sender = Principal::from_bytes(b"sender").unwrap();
-        let named = Principal::from_bytes(b"someone else").unwrap();
-        let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
-        let read = |command: Command| {
-            let bytes = command.encode().unwrap().payload().to_vec();
-            match Commands::KeyValue.read(&KvState::default(), sender, bytes) {
-                Ok(read) => read,
-                Err(Unread::Garbled | Unread::Disallowed(_)) => panic!("unread"),
-            }
-        };
-        for caller in [Caller::Anonymous, Caller::Principal(named), Caller::Shard] {
-            assert_eq!(
-                read(Command::Call(call.clone().by(caller))),
-                Command::Call(call.clone().by(Caller::Principal(sender))),
-                "named {caller:?}"
-            );
+    fn a_writer_writes_but_neither_installs_nor_calls() {
+        let batch = WriteBatch::new().put("a", "1");
+        for command in [Command::Kv(batch), Command::Tick] {
+            assert_eq!(refusal(&command, 0), "");
         }
-        let script = Call::new(oleaph_storage::Digest::of(b"x"), Vec::new(), Vec::new());
-        assert_eq!(
-            read(Command::Call(script.clone())),
-            Command::Call(script),
-            "a call by digest is made by no one"
-        );
+        let call = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
+        let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
+        let cases = [
+            (Command::Install(Install::Writers(Writers::Apps)), "install"),
+            (Command::Outcalled(fired), "outcall"),
+            (Command::Call(call), "procedures"),
+        ];
+        for (command, word) in cases {
+            let refused = refusal(&command, u64::MAX);
+            assert!(refused.contains(word), "{refused}");
+        }
+    }
+
+    #[test]
+    fn decisions_are_forgotten_only_once_they_were_kept() {
+        let horizon = 1_000;
+        let kept = horizon + DECISIONS_KEPT;
+        for step in [Collect::Fence, Collect::Forget] {
+            let command = Command::Collect(step(Deadline::new(horizon)));
+            assert_eq!(refusal(&command, kept), "", "kept");
+            assert_ne!(refusal(&command, kept - 1), "", "too soon");
+            let last = Command::Collect(step(Deadline::new(u64::MAX)));
+            assert_ne!(refusal(&last, kept), "", "of all to come");
+        }
     }
 }

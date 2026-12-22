@@ -873,9 +873,10 @@ impl Ledger {
     /// What becomes of the command `ingress` carries, with `grounds`.
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
+        let signed = (sender, moment(self.receipts.now()));
         let command = match self
             .commands
-            .read(self.state.kv(), sender, ingress.into_command())
+            .read(self.state.kv(), signed, ingress.into_command())
         {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1525,6 +1526,33 @@ mod tests {
                 Rejection::Malformed
             )))],
             "checked against mainnet"
+        );
+    }
+
+    #[test]
+    fn a_stranger_does_not_change_who_may_write() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let only_apps = Command::Install(oleaph_storage::Install::Writers(
+            oleaph_storage::Writers::Apps,
+        ));
+        let bytes = only_apps.encode().unwrap().payload().to_vec();
+        let sent = ingress(2, 1, bytes);
+        let settled = ledger.apply(&Tick::at(Time::new(1), vec![order(&sent)]), &vouchers());
+        assert!(
+            matches!(settled.as_slice(), [Settled::Disallowed(_)]),
+            "{settled:?}"
+        );
+        assert_eq!(
+            ledger.lookup(&sent),
+            Lookup::Settled(Receipt::Unapplied),
+            "its receipt"
+        );
+        assert_eq!(
+            ledger.apply(&Tick::untimed(vec![put("a", "1")]), &vouchers()),
+            vec![Settled::Applied(Applied::Data(Outcome::Committed(
+                Version::new(1)
+            )))],
+            "writers write on"
         );
     }
 
