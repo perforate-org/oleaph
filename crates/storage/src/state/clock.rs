@@ -273,10 +273,10 @@ impl Seen<'_> {
         self.late
             .iter()
             .rev()
-            .filter(|&&(made, at)| made > self.at && at <= self.moment)
+            .filter(|&&(_, at)| at <= self.moment)
             .map(|&(made, _)| made)
             .find(|made| history.wrote_at(*made))
-            .unwrap_or(self.at)
+            .map_or(self.at, |made| made.max(self.at))
     }
 }
 
