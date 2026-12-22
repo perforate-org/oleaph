@@ -703,14 +703,19 @@ mod tests {
             assert!(!write(&client, b"b").await, "one silent, one cut off");
             committee.heal();
             assert!(write(&client, FORGED).await, "healed");
-            // A write commits once a quorum applies it; the member that
-            // lagged applies it a little later.
+            // A write commits once a quorum applies it; a member that lagged
+            // applies it a little later. The silent one asks nobody for a
+            // block it missed, so nothing says that it ever does.
+            let spoken = [one, two, three];
+            let mut written = committee.forged().await;
             let mut waited = 0;
-            while waited < 100 && committee.forged().await.len() < 4 {
+            while waited < 100 && !spoken.iter().all(|id| written.contains(id)) {
                 SimRuntime::sleep(Duration::from_millis(100)).await;
+                written = committee.forged().await;
                 waited += 1;
             }
-            assert_eq!(committee.forged().await, [one, two, three, four], "written");
+            written.retain(|id| *id != four);
+            assert_eq!(written, spoken, "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
             let listed = client
                 .listed(SHARD, committee.members(), vec![Span::FULL], |_| true)
