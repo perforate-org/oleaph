@@ -10,6 +10,8 @@
 //! \x03\xe8\r\n
 //! ```
 
+use oleaph_storage::Said;
+
 /// The media type of a body of events.
 pub(crate) const EVENTS: &str = "application/websocket-events";
 
@@ -37,6 +39,15 @@ pub(crate) enum Event {
 pub(crate) struct Malformed;
 
 const LINE: &[u8] = b"\r\n";
+
+impl From<&Said> for Event {
+    fn from(said: &Said) -> Self {
+        match said {
+            Said::Text(text) => Self::Text(text.as_bytes().to_vec()),
+            Said::Bytes(bytes) => Self::Binary(bytes.to_vec()),
+        }
+    }
+}
 
 impl Event {
     /// How many bytes of content it holds.

@@ -34,11 +34,15 @@ use crate::types::{NodeId, Peer};
 use self::feed::Feed;
 pub use self::feed::Followed;
 use self::gates::Gates;
+use self::herald::Announcing;
+pub use self::herald::Herald;
+pub(crate) use self::herald::Heralds;
 pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Order;
 
 mod feed;
 mod gates;
+pub(crate) mod herald;
 mod nursery;
 
 /// What a replica's state holds besides its keys: how far it holds the
@@ -147,6 +151,8 @@ struct Inner {
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
     feed: Feed,
+    /// What the last command published.
+    announcing: Announcing,
 }
 
 /// The image a replica stores, and where its state ends.
@@ -195,7 +201,7 @@ impl ShardMachine {
     ///
     /// When the image is damaged or cannot be read.
     pub(crate) fn open(ground: Ground, shard: ShardId) -> Result<Self> {
-        let (home, nursery) = ground.into_parts();
+        let (home, nursery, heralds) = ground.into_parts();
         home.settle_pages()?;
         let snapshots = SnapshotDir::open(&home.snapshot())?;
         let nursed = nursery.take(shard).filter(|_| !home.pages().is_dir());
@@ -214,6 +220,7 @@ impl ShardMachine {
             nursery,
             snapshots,
             feed: Feed::default(),
+            announcing: Announcing::through(heralds),
         }))))
     }
 
@@ -301,13 +308,16 @@ impl Inner {
         let applied = match order {
             Order::Command(proposal) => match proposal.into_body() {
                 Body::Command(moment, encoded) => {
-                    let feed = &mut self.feed;
+                    let (feed, announcing) = (&mut self.feed, &mut self.announcing);
                     self.state
                         .apply_noting(
                             Version::new(index.get()),
                             moment,
                             encoded.into_command(),
-                            |noted| feed.noted(noted),
+                            |noted| {
+                                feed.noted(noted);
+                                announcing.noted(noted);
+                            },
                         )
                         .map_err(Error::Medium)?
                 }
@@ -431,6 +441,7 @@ impl Machine for ShardMachine {
 
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
         let mut inner = self.0.write();
+        inner.announcing.begin();
         let applied = inner.apply(index, command);
         // An order that failed failed alike on every replica: it is
         // applied as far as the log goes, which a journal holds now.
@@ -448,6 +459,7 @@ impl Machine for ShardMachine {
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
         let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.write();
+        inner.announcing.begin();
         inner.held.gates.give_up(id.gate(), fast.given_up().clone());
         let applied = if inner.held.gates.withholds(id) {
             Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
@@ -465,6 +477,12 @@ impl Machine for ShardMachine {
         inner.held.applied = index;
         inner.held.founding = None;
         applied
+    }
+
+    fn proposed_here(&mut self) {
+        let mut inner = self.0.write();
+        let namespace = inner.state.shard().namespace();
+        inner.announcing.announce(namespace);
     }
 
     fn withhold(&mut self, index: Index, id: FastId) {

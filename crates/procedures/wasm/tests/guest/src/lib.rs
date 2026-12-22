@@ -302,6 +302,20 @@ impl Procedures for Guest {
                 let mut update = call.update();
                 replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
             }
+            // Publishes the second argument on the channel the first
+            // names, as text and as bytes, then fails if there is a third.
+            "publish" => {
+                let (channel, said) = (call.text(0)?, call.text(1)?);
+                let fails = call.args().len() > 2;
+                let mut update = call.update();
+                let published = update
+                    .publish(&channel, said.as_str())
+                    .and_then(|()| update.publish(&channel, said.into_bytes()));
+                if fails {
+                    return Err(Failed::with("published in vain"));
+                }
+                replied(published.map(|()| b"published".to_vec()))
+            }
             // Sets a timer for the moment the first argument gives, whose
             // firing goes to `rang` with the call's prefixes and the
             // context `ctx`.

@@ -21,10 +21,11 @@ use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Hearing, Inbox, Near, Plane, Publisher, Quic, Wall};
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
+use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Digest, Face, Language};
+use oleaph_storage::{AppName, Body, Digest, Face, Language, Published};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -220,7 +221,7 @@ impl Web {
         listener: TcpListener,
         client: Client<Near, Wall>,
         (trust, hosting): (oleaph_crypto::Trust, Option<oleaph_http::Hosting>),
-        broadcasting: Broadcasting,
+        broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let apps = Arc::new(Apps::new(client, trust, hosting));
@@ -228,7 +229,7 @@ impl Web {
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
-                () = look(&looks.client, |learned| broadcasting.aim(learned.peers())) => {}
+                () = look(&looks.client, |_| {}) => {}
             }
         });
         Ok(Self { task, addr })
@@ -786,7 +787,7 @@ const QUEUE: usize = 1 << 12;
 const DEADLINE: Duration = Duration::from_secs(2);
 
 /// A message published on a channel: the channel and the message.
-type Published = (Arc<[u8]>, Arc<[u8]>);
+type Spreading = (Arc<[u8]>, Arc<[u8]>);
 
 /// What a node hears that the others publish: what their Redis clients
 /// publish, for its own, and what their apps publish, for its apps'
@@ -886,11 +887,41 @@ impl Broadcasting {
         oleaph_http::serve_with(listener, apps, Arc::clone(&self.channels)).await;
     }
 
+    /// Spreads to the other nodes `client` learns of from now on, until
+    /// what this returns is dropped. A node that answers no HTTP requests
+    /// spreads too: its replicas propose the calls that publish.
+    pub fn aiming(self: Arc<Self>, client: Client<Near, Wall>) -> Aiming {
+        let task = tokio::spawn(async move {
+            look(&client, |learned| self.aim(learned.peers())).await;
+        });
+        Aiming { task }
+    }
+
     /// Spreads to every node of `peers` but this one: a node that serves
     /// no apps drops what it hears.
     fn aim(&self, mut peers: BTreeMap<NodeId, Peer>) {
         let _me = peers.remove(&self.me);
         self.spread.aim(peers);
+    }
+}
+
+/// What apps publish as their calls apply, on the shards this node leads.
+impl Herald for Broadcasting {
+    fn herald(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
+        self.channels.announce(namespace, app, published);
+    }
+}
+
+/// Keeps a node's [`Broadcasting`] aimed at the other nodes, until it is
+/// dropped.
+#[derive(Debug)]
+pub struct Aiming {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Aiming {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -900,7 +931,7 @@ impl Broadcasting {
 struct Spread {
     plane: Plane,
     quic: Quic,
-    queues: Mutex<BTreeMap<NodeId, (Peer, mpsc::Sender<Published>)>>,
+    queues: Mutex<BTreeMap<NodeId, (Peer, mpsc::Sender<Spreading>)>>,
 }
 
 impl Spread {
@@ -933,7 +964,7 @@ impl Spread {
     /// Hands `message`, published on `channel` here, to each node it
     /// spreads to.
     fn spread(&self, channel: &[u8], message: &[u8]) {
-        let published: Published = (Arc::from(channel), Arc::from(message));
+        let published: Spreading = (Arc::from(channel), Arc::from(message));
         let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
         for (_, sender) in queues.values() {
             // A full queue drops the message for that node alone.
@@ -962,7 +993,7 @@ impl oleaph_http::Relay for Spread {
 
 /// Publishes what comes on `receiver` on `plane` through `publisher`,
 /// until the queue is dropped.
-async fn publish(mut publisher: Publisher, plane: Plane, mut receiver: mpsc::Receiver<Published>) {
+async fn publish(mut publisher: Publisher, plane: Plane, mut receiver: mpsc::Receiver<Spreading>) {
     while let Some((channel, message)) = receiver.recv().await {
         // One the node could not take is gone; the next opens a new stream.
         let _published = publisher
@@ -983,8 +1014,8 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Broadcasting, Buckets, Duration, Hearers, Inside, Plane, Spread, Tidying, Web, local, mpsc,
-        origin, seen, stays,
+        Aiming, Broadcasting, Buckets, Duration, Hearers, Inside, Plane, Spread, Tidying, Web,
+        local, mpsc, origin, seen, stays,
     };
 
     #[test]
@@ -1180,6 +1211,22 @@ mod tests {
             std::future::pending::<()>().await;
         });
         drop(Tidying { task });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), let_go)
+                .await
+                .is_ok_and(|ended| ended.is_err()),
+            "stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn aiming_stops_once_dropped() {
+        let (held, let_go) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        drop(Aiming { task });
         assert!(
             tokio::time::timeout(Duration::from_secs(10), let_go)
                 .await

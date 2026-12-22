@@ -170,6 +170,15 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
+    /// The channel `name` of `app`, as `namespace` installed it.
+    pub(crate) fn new(namespace: NamespaceId, app: AppName, name: &str) -> Self {
+        Self {
+            namespace,
+            app,
+            name: name.into(),
+        }
+    }
+
     /// The channel as nodes name it to each other: the namespace, four
     /// bytes little-endian, the app's name, length prefixed the same way,
     /// then the channel's name.
@@ -247,11 +256,7 @@ impl Visit {
     /// The channel `name` of the app it visits on `namespace`, which its
     /// `WebSockets` listen and publish on.
     pub(crate) fn channel(&self, namespace: NamespaceId, name: &str) -> Channel {
-        Channel {
-            namespace,
-            app: self.app.clone(),
-            name: name.into(),
-        }
+        Channel::new(namespace, self.app.clone(), name)
     }
 
     /// Where the same request goes at the origin `hosting` gives its app:

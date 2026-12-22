@@ -2,12 +2,14 @@
 //! replica to another, in memory and in pages.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Abort, Command, Deadline, Outcome, WriteBatch};
 
-use super::{Ground, Held, Nursery, ShardMachine};
+use super::herald::testing::{Heard, install, say};
+use super::{Ground, Held, Heralds, Nursery, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -28,6 +30,7 @@ struct Replica {
     _root: tempfile::TempDir,
     layout: Layout,
     nursery: Nursery,
+    heralds: Heralds,
 }
 
 impl Replica {
@@ -42,6 +45,7 @@ impl Replica {
             _root: root,
             layout,
             nursery: Nursery::default(),
+            heralds: Heralds::default(),
         }
     }
 
@@ -52,7 +56,11 @@ impl Replica {
     fn open_shard(&self, shard: ShardId) -> ShardMachine {
         std::fs::create_dir_all(self.layout.home(shard).log()).unwrap();
         ShardMachine::open(
-            Ground::new(self.layout.home(shard), self.nursery.clone()),
+            Ground::new(
+                self.layout.home(shard),
+                self.nursery.clone(),
+                self.heralds.clone(),
+            ),
             shard,
         )
         .unwrap()
@@ -60,7 +68,10 @@ impl Replica {
 }
 
 fn put(key: &[u8]) -> Vec<u8> {
-    let command = Command::Kv(WriteBatch::new().put(key, key));
+    order(Command::Kv(WriteBatch::new().put(key, key)))
+}
+
+fn order(command: Command) -> Vec<u8> {
     Order::Command(Proposal::new(command, Deadline::new(1)).unwrap())
         .encode()
         .unwrap()
@@ -587,4 +598,35 @@ fn pages_open_with_the_graph_their_checkpoint_held() {
         second.held().collect::<Vec<_>>(),
         [3, 8].map(oleaph_graph::Vgp::new)
     );
+}
+
+#[test]
+fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = replica.open();
+    let publish = |on: &mut ShardMachine, index: u64, said: &str| {
+        assert!(on.apply(Index::new(index), &order(say(said))).is_ok());
+    };
+    assert!(machine.apply(Index::new(1), &order(install())).is_ok());
+    publish(&mut machine, 2, "unheard");
+    machine.proposed_here();
+    let heard = Arc::new(Heard::default());
+    replica.heralds.appoint(Arc::<Heard>::clone(&heard));
+    replica.heralds.appoint(Arc::new(Heard::default()));
+    machine.proposed_here();
+    assert_eq!(heard.so_far(), [""; 0], "no herald, and it is gone");
+    publish(&mut machine, 3, "another's");
+    publish(&mut machine, 4, "own");
+    machine.proposed_here();
+    machine.proposed_here();
+    assert_eq!(heard.so_far(), ["own"], "once, and not another's");
+    publish(&mut machine, 5, "another's");
+    let id = oleaph_cft::FastId::new(4, 1);
+    assert!(
+        machine
+            .apply_fast(Index::new(6), &fast_of(id, &put(b"a")))
+            .is_ok()
+    );
+    machine.proposed_here();
+    assert_eq!(heard.so_far(), ["own"], "nor what came before a fast write");
 }

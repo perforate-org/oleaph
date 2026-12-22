@@ -36,6 +36,7 @@ use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::{Outcall, OutcallId, Sent};
+use crate::command::script::asked::{Asked, Published};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Span};
 use crate::version::Version;
@@ -128,9 +129,10 @@ impl Procedures {
     }
 
     /// Takes in what `call`, which ran at `at` and replied `reply`, asks
-    /// of the shard besides its writes, `writes`: the outcalls it asks
-    /// for, the body it carried, which the shard keeps beside its keys
-    /// from now on, and the message it took, if it delivers one.
+    /// of the shard besides its writes, `writes`: the outcalls among
+    /// `asked`, the body it carried, which the shard keeps beside its keys
+    /// from now on, and the message it took, if it delivers one. Returns the
+    /// messages it publishes, which the shard does not keep.
     ///
     /// # Errors
     ///
@@ -138,15 +140,15 @@ impl Procedures {
     /// its space that no grant lets it write, [`Abort::Full`] when it
     /// writes while its space stores more than its namespace lets it,
     /// [`Abort::Guarded`] when another call writes an app's space, and
-    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls.
-    /// Nothing changes then.
+    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
+    /// publishes. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
         call: &Call,
         (reply, writes): (&Interpreted, &WriteBatch),
-        outcalls: Vec<Outcall>,
-    ) -> Result<(), Abort> {
+        asked: Asked,
+    ) -> Result<Vec<Published>, Abort> {
         if self.oversteps(call, writes) {
             return Err(Abort::Ungranted);
         }
@@ -159,13 +161,12 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        match (by_app, outcalls.is_empty()) {
-            (_, true) => {}
-            (Some(app), false) => {
-                let app = app.clone();
-                self.send((at, now), (&app, &call.home()), outcalls);
-            }
-            (None, false) => return Err(Abort::Unanswerable),
+        if by_app.is_none() && !asked.is_empty() {
+            return Err(Abort::Unanswerable);
+        }
+        let (outcalls, published) = asked.into_parts();
+        if let Some(app) = by_app {
+            self.send((at, now), (app, &call.home()), outcalls);
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
@@ -174,7 +175,7 @@ impl Procedures {
             self.received
                 .took(delivery, (call.home(), at), reply.clone());
         }
-        Ok(())
+        Ok(published)
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the

@@ -317,6 +317,30 @@ interface outcalls {
   schedule: func(timer: timer) -> result<_, refusal>;
 }
 
+/// The channels of the app, which the `WebSocket`s of its HTTP handler
+/// listen on.
+interface channels {
+  /// A message, as a `WebSocket` carries it.
+  variant message {
+    text(string),
+    binary(list<u8>),
+  }
+
+  /// Why the host refused to publish a message.
+  enum refusal {
+    /// The call may not write, so may not publish: it runs as a query.
+    read-only,
+  }
+
+  /// Publishes `message` on the app's `channel` once the call's writes
+  /// apply: each connection that listens on it then, on every node, gets
+  /// it, at most once. Messages of calls on one shard are published in the
+  /// order the calls apply. One published as the shard's leader fails is
+  /// lost: what must not be lost is written, and read again. Only a call
+  /// of an app may publish.
+  publish: func(channel: string, message: message) -> result<_, refusal>;
+}
+
 /// What a component says of its procedures, so that a reader who asks a
 /// question in words can be answered by calling one: the database picks
 /// a procedure by what its card says and fills its arguments from the
@@ -378,6 +402,7 @@ world procedures {
   import clock;
   import caller;
   import outcalls;
+  import channels;
   use cards.{card};
 
   /// Runs the procedure `name` with the prefixes it declares and its
@@ -408,4 +433,5 @@ world handler {
   import clock;
   import caller;
   import outcalls;
+  import channels;
 }

@@ -8,6 +8,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{AppName, Published};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
@@ -82,6 +84,14 @@ impl Channels {
         {
             self.hand(&channel, &Arc::new(message));
         }
+    }
+
+    /// Hands `published`, which `app` of `namespace` published as a call
+    /// of it applied, to each connection that listens on its channel,
+    /// here and through the relay.
+    pub fn announce(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
+        let channel = Channel::new(namespace, app.clone(), published.channel());
+        self.publish(&channel, &Arc::new(Event::from(published.said())));
     }
 
     /// Hands `message` to each connection that listens on `channel`, here
@@ -235,6 +245,7 @@ mod tests {
     use std::sync::Arc;
 
     use oleaph_shard::NamespaceId;
+    use oleaph_storage::{Published, Said};
 
     use super::{Channel, Channels, Ears, Heard, MOST_WAITING};
     use crate::asked::Visit;
@@ -299,6 +310,25 @@ mod tests {
         channels.hear(b"no channel", &[0]);
         channels.hear(&encoded, &[9]);
         assert!(channels.listening.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_an_app_announces_is_heard_on_its_channel_as_said() {
+        let channels = Arc::new(Channels::default());
+        let mut ears = channels.ears();
+        ears.listen(room("a"));
+        let app = "chat".parse().unwrap();
+        let announce = |namespace: u32, name: &str, said: Said| {
+            let namespace = NamespaceId::new(namespace);
+            channels.announce(namespace, &app, &Published::new(name, said));
+        };
+        announce(1, "b", Said::Text("elsewhere".into()));
+        announce(2, "a", Said::Text("another namespace".into()));
+        announce(1, "a", Said::Text("hi".into()));
+        announce(1, "a", Said::Bytes([0, 1].into()));
+        for said in [Event::Text(b"hi".to_vec()), Event::Binary(vec![0, 1])] {
+            assert_eq!(heard(&mut ears).await, Heard::Message(Arc::new(said)));
+        }
     }
 
     #[tokio::test]

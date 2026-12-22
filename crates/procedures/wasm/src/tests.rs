@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use oleaph_storage::{
     Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
-    Language, Need, Outcome, Parameter, Recipient, Uncatalogued, Version, catalog, interpret_with,
+    Language, Need, Noted, Outcome, Parameter, Recipient, Said, Uncatalogued, Version, catalog,
+    interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -569,6 +570,85 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         "a query may not call out"
     );
     assert_eq!(state.outbox().count(), 0);
+}
+
+/// What a call of the guest's `publish` comes to
+/// on a shard that installed it as `shop`, and what it told to publish.
+fn publishing(call: Call) -> (Outcome, Vec<(String, String, Said)>) {
+    interpreting();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: GUEST.to_vec(),
+    };
+    let mut told = Vec::new();
+    let _installed = state
+        .apply(Version::new(1), Command::Install(install))
+        .unwrap_or_else(|never| match never {});
+    let outcome = state
+        .apply_noting(
+            Version::new(2),
+            Deadline::new(0),
+            Command::Call(call),
+            |noted| {
+                if let Noted::Published(app, published) = noted {
+                    told.push((
+                        app.as_str().to_owned(),
+                        published.channel().to_owned(),
+                        published.said().clone(),
+                    ));
+                }
+            },
+        )
+        .unwrap_or_else(|never| match never {});
+    (outcome, told)
+}
+
+#[test]
+fn an_app_publishes_once_its_call_applies() {
+    use oleaph_storage::Abort;
+    let call = |args: &[&[u8]]| {
+        Call::app(
+            "shop".parse().unwrap(),
+            b"publish".to_vec(),
+            vec![b"p".to_vec()],
+            args.iter().map(|arg| arg.to_vec()).collect(),
+        )
+    };
+    let on_room = |said| ("shop".to_owned(), "room".to_owned(), said);
+    assert_eq!(
+        publishing(call(&[b"room", b"hi"])),
+        (
+            called(2, b"published"),
+            vec![
+                on_room(Said::Text("hi".into())),
+                on_room(Said::Bytes(b"hi".as_slice().into())),
+            ]
+        ),
+        "in order"
+    );
+    assert_eq!(
+        publishing(call(&[b"room", b"hi", b"fail"])),
+        (failed(2, b"published in vain"), Vec::new()),
+        "a call that fails publishes nothing"
+    );
+    assert_eq!(
+        publishing(call(&[b"room", b"hi"]).with_access(Access::Read)),
+        (called(2, b"refused: read-only"), Vec::new()),
+        "a query may not publish"
+    );
+    let by_digest = Call::procedure(
+        Digest::of(GUEST),
+        b"publish".to_vec(),
+        vec![b"p".to_vec()],
+        vec![b"room".to_vec(), b"hi".to_vec()],
+    )
+    .with_body(GUEST.to_vec());
+    assert_eq!(
+        publishing(by_digest),
+        (Outcome::Aborted(Abort::Unanswerable), Vec::new()),
+        "only an app has channels"
+    );
 }
 
 #[test]

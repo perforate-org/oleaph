@@ -151,6 +151,14 @@ pub trait Machine: Send + 'static {
     /// it applied and those given up on, by gateway, in its state.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Self::Output;
 
+    /// Learns that this replica proposed the command it applied last, and
+    /// is about to hand its proposer what it gave. It is told of each
+    /// such command in log order, before it applies another; of a command
+    /// that another replica proposed, or that this one took from its
+    /// journal as it started, it is not. A machine that does something in
+    /// the world outside does it here, so that one replica does it, once.
+    fn proposed_here(&mut self) {}
+
     /// Holds the write `id` on the fast path, which a leader dropped at
     /// `index`, without applying it: it never applies it from then on.
     fn withhold(&mut self, index: Index, id: FastId);
@@ -1821,6 +1829,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let outcome = if !committed {
                 Outcome::Lost
             } else if let Some(output) = output.take() {
+                self.machine.proposed_here();
                 Outcome::Applied(index, output)
             } else {
                 Outcome::Committed(index)

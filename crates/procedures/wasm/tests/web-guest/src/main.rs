@@ -42,6 +42,30 @@ fn later(at: &str) -> Result<&'static str, StatusCode> {
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// Answers a `WebSocket`'s events: it opens, listening on `room`, and
+/// hears nothing the client says.
+fn room(events: &[u8]) -> impl axum::response::IntoResponse + use<> {
+    let subscribe = r#"c:{"type":"subscribe","channel":"room"}"#;
+    let answer = if events.starts_with(b"OPEN") {
+        format!("OPEN\r\nTEXT {:x}\r\n{subscribe}\r\n", subscribe.len())
+    } else {
+        String::new()
+    };
+    let headers = [
+        ("content-type", "application/websocket-events"),
+        ("sec-websocket-extensions", "grip"),
+    ];
+    (headers, answer)
+}
+
+/// Publishes `said` on `room`.
+fn say(said: String) -> Result<&'static str, StatusCode> {
+    handling()
+        .publish("room", said)
+        .map(|()| "said")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 /// A job that adds a hundred to the count every second once started.
 const COUNTING: Every = Every::new(
     "count",
@@ -79,10 +103,12 @@ impl Procedures for Replies {
             return answered;
         }
         match call.name() {
-            // A timer's firing: adds ten to the count.
+            // A timer's firing: adds ten to the count, and tells `room`.
             "rang" => {
                 let context = Fired::of(call.args())?.context.to_vec();
-                let sum = call.update().add(&counts(), &Raw::new("count"), 10)?;
+                let mut update = call.update();
+                let sum = update.add(&counts(), &Raw::new("count"), 10)?;
+                update.publish("room", format!("rang {sum}"))?;
                 Ok([context, format!(" {sum}").into_bytes()].concat())
             }
             // Waits on the clock, which stands still.
@@ -190,6 +216,14 @@ fn main() -> Router {
         .route(
             "/later",
             axum::routing::post(|at: String| async move { later(&at) }),
+        )
+        .route(
+            "/room",
+            axum::routing::post(|events: axum::body::Bytes| async move { room(&events) }),
+        )
+        .route(
+            "/say",
+            axum::routing::post(|said: String| async move { say(said) }),
         )
         .route(
             "/every",

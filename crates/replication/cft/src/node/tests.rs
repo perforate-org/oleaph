@@ -105,6 +105,8 @@ struct Record {
     restores: Arc<AtomicU64>,
     /// How many images of its state it took.
     images: Arc<AtomicU64>,
+    /// The commands its replica proposed, as it is told of them.
+    proposed: Applied,
 }
 
 /// The number of the writes on the fast path a [`Record`] says its state
@@ -139,6 +141,7 @@ impl Record {
             at: Arc::new(AtomicU64::new(at)),
             restores: Arc::default(),
             images: Arc::default(),
+            proposed: Applied::default(),
         }
     }
 }
@@ -157,6 +160,11 @@ impl Machine for Record {
 
     fn apply_fast(&mut self, index: Index, fast: &Fast) {
         self.apply(index, fast.command());
+    }
+
+    fn proposed_here(&mut self) {
+        let last = self.applied.lock().unwrap().last().cloned();
+        self.proposed.lock().unwrap().extend(last);
     }
 
     fn withhold(&mut self, _index: Index, _id: FastId) {}
@@ -444,6 +452,26 @@ fn three_replicas_commit_and_apply_the_same_commands() {
             "n{id} applied every command once, in order"
         );
     }
+}
+
+#[test]
+fn each_command_is_told_as_its_own_to_the_replica_that_proposed_it_alone() {
+    let cluster = Cluster::new();
+    let commands: Vec<Vec<u8>> = (0..20_u8).map(|n| vec![n; 4]).collect();
+    for command in &commands {
+        let _index = cluster.commit(command);
+    }
+    for id in (1..=3).map(node) {
+        let _all = cluster.applied(id, commands.len());
+    }
+    let mut proposed: Vec<(Index, Vec<u8>)> = cluster
+        .machines
+        .values()
+        .flat_map(|machine| machine.proposed.lock().unwrap().clone())
+        .collect();
+    proposed.sort();
+    let told: Vec<Vec<u8>> = proposed.into_iter().map(|(_, command)| command).collect();
+    assert_eq!(told, commands, "each once, among the three");
 }
 
 #[test]
@@ -782,7 +810,9 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     );
     first.stop().unwrap();
     let applied = Applied::default();
-    let again = lone_in(dir.path(), 10, Record::new(Arc::clone(&applied)));
+    let machine = Record::new(Arc::clone(&applied));
+    let proposed = Arc::clone(&machine.proposed);
+    let again = lone_in(dir.path(), 10, machine);
     first_commit(&again.handle(), b"c");
     let commands: Vec<Vec<u8>> = applied
         .lock()
@@ -795,6 +825,13 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
         vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
         "what its journal held, then the new command"
     );
+    let proposed: Vec<Vec<u8>> = proposed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, command)| command.clone())
+        .collect();
+    assert_eq!(proposed, [b"c".to_vec()], "what it took back is not anew");
 }
 
 /// A driver of `core` with no disk and a link to nowhere.

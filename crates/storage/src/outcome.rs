@@ -406,9 +406,10 @@ pub enum Abort {
     /// fails the same way while the shard is so kept.
     #[error("only the shard's apps may write its keys")]
     Guarded,
-    /// The call asked for an outcall but is not a call of an app, which
-    /// alone can name a procedure to take the answer: it wrote nothing.
-    #[error("only a call of an app may call out")]
+    /// The call asked for an outcall, or to publish a message, but is not
+    /// a call of an app, which alone can name a procedure to take the
+    /// answer and has channels: it wrote nothing.
+    #[error("only a call of an app may call out or publish")]
     Unanswerable,
     /// The answer is to an outcall the shard does not await: it was
     /// answered before. Nothing changed.

@@ -26,6 +26,11 @@ declare module "oleaph:db/shared@0.1.0" {
   ): Array<[Uint8Array, Uint8Array]>;
 }
 
+declare module "oleaph:db/channels@0.1.0" {
+  export type Message = { tag: "text"; val: string } | { tag: "binary"; val: Uint8Array };
+  export function publish(channel: string, message: Message): void;
+}
+
 declare module "oleaph:db/clock@0.1.0" {
   export function now(): bigint;
 }

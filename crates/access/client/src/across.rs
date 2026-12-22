@@ -424,13 +424,13 @@ impl<S: Shards> Across<'_, S> {
                     continue;
                 }
             };
-            let (reply, writes, outcalls, strayed) = ran.into_parts();
+            let (reply, writes, asked, strayed) = ran.into_parts();
             if let Some(key) = strayed {
                 return Ok(Err(Abort::Undeclared(key)));
             }
-            if !outcalls.is_empty() {
+            if !asked.is_empty() {
                 return Err(Error::Failed(
-                    "a call across shards makes no outcalls".to_owned(),
+                    "a call across shards makes no outcalls and publishes nothing".to_owned(),
                 ));
             }
             self.write_in(namespace, &writes).await?;

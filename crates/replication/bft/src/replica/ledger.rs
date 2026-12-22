@@ -977,7 +977,8 @@ impl Ledger {
                 Noted::Txn(txn) => drop(txns.insert(txn)),
                 Noted::Moment(version) => drop(moments.insert(version)),
                 Noted::Partition(vgp) => drop(partitions.insert(vgp)),
-                _ => {}
+                // No app runs on this shard: none publishes.
+                Noted::Published(..) | _ => {}
             })
             .sure();
         for version in moments {

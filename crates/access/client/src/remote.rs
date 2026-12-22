@@ -1645,11 +1645,11 @@ fn unwritten_call<M: Medium>(
             let keeps = ran.keeps().is_some();
             match ran.into_parts() {
                 (_, _, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-                // A call that asks for outcalls goes through the log, which
-                // keeps them, even when it writes nothing.
-                (reply, writes, outcalls, None)
-                    if writes.is_empty() && outcalls.is_empty() && !keeps =>
-                {
+                // A call that asks for outcalls or publishes goes through
+                // the log, even when it writes nothing: the log keeps the
+                // outcalls, and the leader tells what is published as it
+                // applies the call.
+                (reply, writes, asked, None) if writes.is_empty() && asked.is_empty() && !keeps => {
                     Some(Outcome::Called {
                         at: kv.version(),
                         reply,
