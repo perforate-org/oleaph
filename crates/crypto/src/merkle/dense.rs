@@ -87,6 +87,7 @@ fn lengths(count: u32) -> impl Iterator<Item = usize> {
     std::iter::successors(Some(leaves), |&below| {
         (below > 1).then(|| below.div_ceil(2))
     })
+    .take(LEVELS)
 }
 
 /// A Merkle tree over leaves `0..count`, each level kept, so that a
