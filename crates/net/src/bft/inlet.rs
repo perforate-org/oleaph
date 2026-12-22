@@ -17,6 +17,7 @@ use oleaph_shard::ShardId;
 use tokio::sync::mpsc;
 
 use super::BftReplica;
+use super::share::Room;
 
 /// How many messages wait for the replica before a stream waits too.
 const QUEUE: usize = 4096;
@@ -29,12 +30,16 @@ const GATHER: usize = 64;
 /// A message for the replica, as the transport authenticated its sender.
 type Mail = (NodeId, Message);
 
+/// A message on its way to the replica, with the room it takes in its
+/// sender's share until the replica takes it in.
+type Waiting = (Mail, Room);
+
 /// The thread that takes in what a replica's committee sends it, and the
 /// queue that leads to it. Dropping it closes the queue, and waits for
 /// the thread to take in what is left.
 #[derive(Debug)]
 pub(super) struct Inlet {
-    queue: Option<mpsc::Sender<Mail>>,
+    queue: Option<mpsc::Sender<Waiting>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -62,11 +67,12 @@ impl Inlet {
 
     /// Queues `message` from `sender` for the replica, waiting while the
     /// queue is full: a stream that sends faster than the replica takes
-    /// in slows to its pace.
-    pub(super) async fn send(&self, sender: NodeId, message: Message) {
+    /// in slows to its pace. The message holds `room` until the replica
+    /// took it in.
+    pub(super) async fn send(&self, sender: NodeId, message: Message, room: Room) {
         if let Some(queue) = &self.queue {
             // A replica that panicked takes nothing more in.
-            let _queued = queue.send((sender, message)).await;
+            let _queued = queue.send(((sender, message), room)).await;
         }
     }
 }
@@ -85,13 +91,15 @@ impl Drop for Inlet {
 
 /// Hands `take` what `waiting` brings until the queue closes: what came
 /// while it was busy all at once.
-fn take_in(mut take: impl FnMut(Vec<Mail>), mut waiting: mpsc::Receiver<Mail>) {
+fn take_in(mut take: impl FnMut(Vec<Mail>), mut waiting: mpsc::Receiver<Waiting>) {
     loop {
         let mut gathered = Vec::with_capacity(GATHER);
         if waiting.blocking_recv_many(&mut gathered, GATHER) == 0 {
             return;
         }
-        take(gathered);
+        let (mail, rooms): (Vec<Mail>, Vec<Room>) = gathered.into_iter().unzip();
+        take(mail);
+        drop(rooms);
     }
 }
 
@@ -101,6 +109,7 @@ mod tests {
 
     use oleaph_bft::Epoch;
 
+    use super::super::share::Share;
     use super::*;
 
     #[tokio::test]
@@ -115,8 +124,11 @@ mod tests {
         let sent: Vec<Mail> = (0..200)
             .map(|node| (NodeId::new(node), Message::Sits(Epoch::FIRST)))
             .collect();
+        let share = Share::default();
         for (sender, message) in sent.clone() {
-            inlet.send(sender, message).await;
+            inlet
+                .send(sender, message, share.room(1).await.unwrap())
+                .await;
         }
         // Closing waits for the thread to take in the rest.
         drop(inlet);
@@ -124,6 +136,10 @@ mod tests {
             took.try_iter().flatten().collect::<Vec<_>>(),
             sent,
             "in order"
+        );
+        assert!(
+            share.room_now(Share::BYTES).is_some(),
+            "all room given back"
         );
     }
 }

@@ -15,7 +15,7 @@ use quinn::crypto::rustls::QuicServerConfig;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
-use crate::bft::Replicas;
+use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::hold::Holding;
@@ -401,17 +401,24 @@ async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
 
 /// Delivers the BFT frames a member posts on `recv`, one after another,
 /// for as long as it stays a node or member. Nothing answers them: a
-/// replica asks again for what it missed.
+/// replica asks again for what it missed. A frame is read once its sender
+/// has room for it: until then it waits with the sender, whose stream
+/// stops.
 #[cfg(feature = "bft")]
 async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
-    while let Ok(Some(frame)) = frame::next(&mut recv).await {
-        match posting.roster.identify(&posting.key) {
-            Some(Caller::Node(sender) | Caller::Member(sender)) => {
-                serving.committees.deliver(sender, &frame).await;
-            }
+    while let Ok(Some(length)) = frame::coming(&mut recv, Share::BYTES).await {
+        let sender = match posting.roster.identify(&posting.key) {
+            Some(Caller::Node(sender) | Caller::Member(sender)) => sender,
             Some(Caller::Client) => return,
             None => return cut_off(&posting.connection),
-        }
+        };
+        let Some(room) = serving.committees.room(sender, length).await else {
+            return;
+        };
+        let Ok(frame) = frame::bytes(&mut recv, length).await else {
+            return;
+        };
+        serving.committees.deliver(sender, &frame, room).await;
     }
 }
 

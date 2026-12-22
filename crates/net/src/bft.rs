@@ -36,10 +36,13 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use self::inlet::Inlet;
+use self::share::Room;
+pub(crate) use self::share::Share;
 use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
 
 mod inlet;
+mod share;
 
 /// A BFT replica whose host is QUIC.
 pub type BftReplica = oleaph_bft::dag::Replica<Wire>;
@@ -163,10 +166,31 @@ async fn beat(replica: Weak<BftReplica>, every: Duration) {
     }
 }
 
+/// A frame on its way to a peer, with the room it takes in what may wait
+/// for that peer until it is sent.
+type Outbound = (Vec<u8>, Room);
+
+/// Where the frames for one peer wait.
+#[derive(Debug)]
+struct Outlet {
+    queue: mpsc::Sender<Outbound>,
+    share: Share,
+}
+
+impl Outlet {
+    /// Queues `frame`, unless the peer is behind or gone and too much
+    /// waits for it already.
+    fn send(&self, frame: Vec<u8>) {
+        if let Some(room) = self.share.room_now(frame.len()) {
+            let _queued = self.queue.try_send((frame, room));
+        }
+    }
+}
+
 /// Sends what `waiting` holds to one peer, in order, until the queue
 /// closes with its replica.
-async fn carry(mut link: QuicLink, mut waiting: mpsc::Receiver<Vec<u8>>) {
-    while let Some(frame) = waiting.recv().await {
+async fn carry(mut link: QuicLink, mut waiting: mpsc::Receiver<Outbound>) {
+    while let Some((frame, _room)) = waiting.recv().await {
         // Posted, not asked: waiting for each answer would hold every
         // later message a round trip and the peer's handling behind it.
         // A message lost is asked for again.
@@ -182,7 +206,7 @@ pub struct Wire {
     shard: ShardId,
     quic: Quic,
     /// The queue to each other member of every committee it knows.
-    queues: Mutex<BTreeMap<NodeId, mpsc::Sender<Vec<u8>>>>,
+    queues: Mutex<BTreeMap<NodeId, Outlet>>,
     /// The timer armed last.
     timer: Mutex<Option<AbortHandle>>,
     /// The replica the timer expires, once it runs.
@@ -198,9 +222,8 @@ impl Host for Wire {
         let Ok(frame) = frame(self.shard, message) else {
             return;
         };
-        // A full queue drops the message: the peer is behind or gone.
-        if let Some(queue) = self.queues.lock().get(&to) {
-            let _queued = queue.try_send(frame);
+        if let Some(outlet) = self.queues.lock().get(&to) {
+            outlet.send(frame);
         }
     }
 
@@ -213,7 +236,9 @@ impl Host for Wire {
         let (queue, waiting) = mpsc::channel(QUEUE);
         let link = self.quic.connect(node, peer);
         drop(self.runtime.spawn(carry(link, waiting)));
-        drop(self.queues.lock().insert(node, queue));
+        let share = Share::default();
+        let outlet = Outlet { queue, share };
+        drop(self.queues.lock().insert(node, outlet));
     }
 
     fn wake(&self, round: Round, after: Duration) {
@@ -261,6 +286,8 @@ fn unframe(frame: &[u8]) -> Option<(ShardId, Message)> {
 #[derive(Debug, Clone, Default)]
 pub struct Replicas {
     replicas: Arc<RwLock<BTreeMap<ShardId, Served>>>,
+    /// What each member may have waiting for them, whichever it is for.
+    shares: Arc<Mutex<BTreeMap<NodeId, Share>>>,
 }
 
 /// A replica a node serves, and the inlet that takes in what its
@@ -308,10 +335,19 @@ impl Replicas {
             .collect()
     }
 
+    /// Room for a frame of `bytes` from `sender`, a member of a committee,
+    /// once the replicas took in enough of what it sent before; none for
+    /// one longer than any member sends.
+    pub(crate) async fn room(&self, sender: NodeId, bytes: usize) -> Option<Room> {
+        let share = self.shares.lock().entry(sender).or_default().clone();
+        share.room(bytes).await
+    }
+
     /// Hands the message `frame` holds to its shard's replica, when
     /// `sender` is a member of that shard's committee. Frames that are not
-    /// are dropped, as a lost message would be.
-    pub(crate) async fn deliver(&self, sender: NodeId, frame: &[u8]) {
+    /// are dropped, as a lost message would be. The message holds `room`
+    /// until the replica took it in.
+    pub(crate) async fn deliver(&self, sender: NodeId, frame: &[u8], room: Room) {
         let Some((shard, message)) = unframe(frame) else {
             return;
         };
@@ -326,7 +362,7 @@ impl Replicas {
         else {
             return;
         };
-        inlet.send(sender, message).await;
+        inlet.send(sender, message, room).await;
     }
 
     /// Answers `call` from the replica of `shard`, if this node holds one.
@@ -389,7 +425,34 @@ mod tests {
     use oleaph_bft::dag::Message;
     use oleaph_shard::ShardId;
 
-    use super::{frame, unframe};
+    use super::{NodeId, Outlet, QUEUE, Replicas, Share, frame, mpsc, unframe};
+
+    #[tokio::test]
+    async fn a_member_that_fills_its_share_leaves_the_others_theirs() {
+        let replicas = Replicas::default();
+        let whole = replicas.room(NodeId::new(1), Share::BYTES).await;
+        assert!(whole.is_some(), "its whole share");
+        // Every shard's replica shares what a member may have waiting.
+        let share = replicas.shares.lock().get(&NodeId::new(1)).cloned();
+        assert!(share.unwrap().room_now(1).is_none(), "nothing left");
+        let other = replicas.room(NodeId::new(2), Share::BYTES).await;
+        assert!(other.is_some(), "another's own share");
+        drop((whole, other));
+    }
+
+    #[tokio::test]
+    async fn frames_past_a_peers_share_are_dropped_until_some_are_sent() {
+        let (queue, mut waiting) = mpsc::channel(QUEUE);
+        let share = Share::default();
+        let outlet = Outlet { queue, share };
+        outlet.send(vec![1; Share::BYTES - 1]);
+        outlet.send(vec![2; 2]);
+        outlet.send(vec![3; 1]);
+        let mut sent = || waiting.try_recv().ok().map(|(frame, _)| frame[0]);
+        assert_eq!([sent(), sent(), sent()], [Some(1), Some(3), None]);
+        outlet.send(vec![4; Share::BYTES]);
+        assert_eq!(sent(), Some(4), "room again");
+    }
 
     #[test]
     fn a_frame_names_its_shard() {
