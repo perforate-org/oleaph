@@ -1609,21 +1609,23 @@ impl Core {
         self.ledger.forget(&old);
         self.drain.settled(&old);
         self.witnesses.forget(&old.iter().copied().collect());
-        let named: BTreeSet<Carried> = old
-            .iter()
-            .filter_map(|id| self.blocks.remove(id))
-            .filter_map(|block| block.header().payload().apart())
-            .collect();
-        for id in &old {
-            self.freight.settled(*id);
+        let mut gone: Vec<Block> = old.iter().filter_map(|id| self.blocks.remove(id)).collect();
+        let dag = &self.dag;
+        gone.extend(self.waiting.shed(|round| dag.keeps(round)));
+        for id in gone.iter().map(|block| block.header().id()) {
+            let _claim = self.claims.remove(&id);
+            self.freight.settled(id);
         }
+        let named = gone.iter();
+        let named = named.filter_map(|block| block.header().payload().apart());
+        let named: BTreeSet<Carried> = named.collect();
         if !named.is_empty() {
             // A later block may name the same parcel.
             let kept = self.blocks.values().chain(self.waiting.blocks());
             let still = kept.filter_map(|block| block.header().payload().apart());
             let still: BTreeSet<Carried> = still.collect();
-            for gone in named.difference(&still) {
-                self.freight.forget(*gone);
+            for unnamed in named.difference(&still) {
+                self.freight.forget(*unnamed);
             }
         }
         // The rounds it keeps are those from the first it keeps on: the
@@ -1633,13 +1635,7 @@ impl Core {
             if entry.key().0 >= floor {
                 break;
             }
-            let _gone = entry.remove();
-        }
-        let dag = &self.dag;
-        let late = self.waiting.shed(|round| dag.keeps(round));
-        for id in late {
-            let _claim = self.claims.remove(&id);
-            self.freight.settled(id);
+            let _first = entry.remove();
         }
     }
 }

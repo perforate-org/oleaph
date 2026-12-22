@@ -418,6 +418,12 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     }
     assert_eq!(again, [1, 2, 3, 1]);
     assert!(late >= 2, "{late}");
+    // What was asked before the beat may be lost: the block has it ask
+    // the one that sends it anew.
+    let once_more = table.now();
+    let told = Told::Heard(from, block);
+    let anew = table.members[3].handle(once_more, told).unwrap();
+    assert_eq!(asked(anew.sends()), [from.get()], "asked anew");
     assert_eq!(table.ledger(3).0, Height::ZERO);
 }
 
