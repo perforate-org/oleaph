@@ -459,7 +459,7 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     let (_, middle) = edge_across();
     let shards = Scripted {
         second: Some(Vec::leak(middle.to_vec())),
-        ..Scripted::new([added(), added(), added(), added()])
+        ..Scripted::new([added(), added(), added(), added(), added()])
     };
     // What the shards draw is the same each time.
     let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
@@ -475,6 +475,10 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     let close = 9 ^ (drawn & 0x3f);
     assert!(close > 9, "on the second shard: {close}");
     assert_eq!(placed(&shards), near(&[9, 9, 70], close), "the most");
+    assert!(add_vertex(&shards, &[63]).is_ok());
+    let closer = 63 ^ (drawn & 0x3f);
+    assert!((9..63).contains(&closer), "on the second shard: {closer}");
+    assert_eq!(placed(&shards), near(&[63], closer), "another close by");
 }
 
 #[test]

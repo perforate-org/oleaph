@@ -74,12 +74,15 @@ impl<'s, M: Medium> Weight<'s, M> {
         if let Some(slot) = slot(key) {
             return self.around(slot);
         }
+        let mut slots = self.partitions.iter().map(|(slot, _)| *slot);
+        let following = slots.find(|slot| slot.start().as_slice() >= key);
+        // The key where a slot starts is of no slot, but no split takes it
+        // from the slot's partition.
+        if let Some(slot) = following.filter(|slot| slot.start().as_slice() == key) {
+            return self.around(slot);
+        }
         let next = self.kv.after(key)?;
-        let partition = self
-            .partitions
-            .iter()
-            .map(|(slot, _)| slot.start())
-            .find(|start| start.as_slice() > key);
+        let partition = following.map(Slot::start);
         let at = match (next.as_deref(), &partition) {
             (Some(next), Some(start)) if next > start.as_slice() => start.as_slice(),
             (Some(next), _) => whole(next).unwrap_or(next),
@@ -226,6 +229,18 @@ mod tests {
             let before = cut.map(|at| units.iter().filter(|(begins, _)| *begins < at).count());
             prop_assert_eq!(before, left);
         }
+    }
+
+    #[test]
+    fn a_key_where_a_slot_starts_stays_with_its_partition() {
+        let start = |number| Slot::new(number).unwrap().start().to_vec();
+        let contents = Contents {
+            keys: [(start(3), 100_000), (b"a".to_vec(), 1)].into(),
+            partitions: [(3, 1), (9, 1)].into(),
+        };
+        let state = state(&contents);
+        let cut = Reading::from(&state).middle().sure();
+        assert_eq!(cut, Some(start(4)), "past the partition");
     }
 
     #[test]
