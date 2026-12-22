@@ -37,8 +37,8 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, End, KeyValue,
-    KvOp, Lifetime, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
+    Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
+    Lifetime, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
     WriteBatch,
 };
 
@@ -56,9 +56,6 @@ pub const LOCK_TTL: Duration = Duration::from_secs(5);
 /// shard: a committee may need several views, each up to eight seconds
 /// long while a member is faulty, to decide each step.
 pub const BFT_LOCK_TTL: Duration = Duration::from_secs(60);
-
-/// The most shards [`Across::scan_in`] reads for one span.
-const MOST_SHARDS: usize = 1 << 16;
 
 /// The most times [`Across::run_in`] runs a call ahead: each run past
 /// the first reads one key or span more than the one before.
@@ -361,24 +358,11 @@ impl<S: Shards> Across<'_, S> {
     ) -> Result<Vec<KeyValue>, Error> {
         let shards = self.coordinator.shards;
         let mut entries = Vec::new();
-        let mut start = span.start().to_vec();
-        for _ in 0..MOST_SHARDS {
-            // Nothing of the span is left past its end.
-            let Some(rest) = Span::new(start, span.end().clone()) else {
-                break;
-            };
-            start = rest.start().to_vec();
-            let part = self.part(namespace, &start).await?;
-            let held = part.shard.span().end().clone();
-            let end = match (&held, span.end()) {
-                (End::Before(held), End::Before(asked)) => End::Before(held.min(asked).clone()),
-                (End::Before(end), End::Unbounded | _) | (End::Unbounded | _, End::Before(end)) => {
-                    End::Before(end.clone())
-                }
-                (End::Unbounded | _, End::Unbounded | _) => End::Unbounded,
-            };
-            let Some(piece) = Span::new(start, end) else {
-                break;
+        let mut rest = Some(span.clone());
+        while let Some(left) = rest.take() {
+            let part = self.part(namespace, left.start()).await?;
+            let Some((piece, after)) = part.shard.keys().head(&left) else {
+                return Err(Error::Misrouted(Box::new(part.shard.clone())));
             };
             let call = Call::Scan {
                 at: part.draft.read_at(),
@@ -391,10 +375,7 @@ impl<S: Shards> Across<'_, S> {
             };
             let (from, to) = bounds(&piece);
             entries.extend(part.draft.scan(from, to, found));
-            match held {
-                End::Before(next) => start = next,
-                End::Unbounded | _ => break,
-            }
+            rest = after;
         }
         Ok(entries)
     }
@@ -610,7 +591,7 @@ impl<S: Shards> Across<'_, S> {
                 })
             }
         };
-        if part.shard.namespace() != namespace || !part.shard.span().contains(key) {
+        if part.shard.namespace() != namespace || !part.shard.keys().contains(key) {
             return Err(Error::Misrouted(Box::new(part.shard.clone())));
         }
         Ok(part)
@@ -725,7 +706,7 @@ fn first(parts: &[&(ShardId, Part)]) -> Option<(ShardId, Primary)> {
     });
     written.or_else(|| {
         let entry = parts.first()?;
-        Some(at(entry, entry.1.shard.span().start()))
+        Some(at(entry, entry.1.shard.start()))
     })
 }
 

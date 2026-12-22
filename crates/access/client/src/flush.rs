@@ -255,7 +255,13 @@ impl<'a> Source<'a> {
             .locate(namespace, key)
             .ok_or(Unflushed::Unmapped(namespace))?;
         let reading = match shards.call(shard, Call::Begin).await {
-            Some(Reply::Begun { shard, at }) => (shard.id(), at, shard.span().end().clone()),
+            Some(Reply::Begun { shard, at }) => match shard
+                .keys()
+                .head(&Span::new(key, End::Unbounded).unwrap_or(Span::FULL))
+            {
+                Some((held, _)) => (shard.id(), at, held.end().clone()),
+                None => return Err(Error::Misrouted(Box::new(shard)).into()),
+            },
             Some(other) => return Err(Error::of(other).into()),
             None => return Err(Unflushed::Unanswered),
         };

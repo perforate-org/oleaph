@@ -130,8 +130,8 @@ fn paged(step: u64) -> Spans {
     };
     match step.div_euclid(20) % 3 {
         0 => Spans::default(),
-        1 => Spans::of(&span("key-2", Some("key-6"))),
-        _ => Spans::of(&span("key-4", None)),
+        1 => Spans::from(&span("key-2", Some("key-6"))),
+        _ => Spans::from(&span("key-4", None)),
     }
 }
 
@@ -312,7 +312,7 @@ fn check(seed: u64, run: &Run, flush: Flush) {
     let holder = |key: &[u8]| {
         shards
             .values()
-            .find(|state| state.shard().span().contains(key))
+            .find(|state| state.shard().keys().contains(key))
             .expect("a shard holds every key")
     };
     for key in &run.acked {

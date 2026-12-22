@@ -89,7 +89,7 @@ impl AsOf {
                 if self
                     .reads
                     .iter()
-                    .all(|read| holds_partition(shard.span(), read.vgp()))
+                    .all(|read| holds_partition(shard.keys(), read.vgp()))
                 {
                     Reply::NeighborsAsOf(found)
                 } else {

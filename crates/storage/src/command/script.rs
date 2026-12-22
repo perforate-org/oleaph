@@ -47,7 +47,7 @@ use crate::command::txn::ReadSet;
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
-use crate::span::Span;
+use crate::span::Spans;
 use crate::version::Version;
 
 const OP_GET: u8 = 1;
@@ -627,14 +627,14 @@ impl Script {
         self.ops.is_empty()
     }
 
-    /// Whether every key it acts on or watches is in `span`, and every
+    /// Whether every key it acts on or watches is in `held`, and every
     /// member of members it may clear.
     #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        self.keys().all(|key| span.contains(key))
+    pub fn fits(&self, held: &Spans) -> bool {
+        self.keys().all(|key| held.contains(key))
             && self.ops.iter().flat_map(Op::clears).all(|members| {
                 let range = members.range();
-                span.holds(range.start(), range.end())
+                held.holds(range.start(), range.end())
             })
     }
 

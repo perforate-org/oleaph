@@ -1,6 +1,8 @@
 //! Where a key is: the namespace it is a key of, and the spans, the
-//! half-open ranges of keys, that shards hold.
+//! half-open ranges of keys, that shards hold, and sets of keys made of
+//! them.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -290,6 +292,23 @@ impl Span {
         (start, end)
     }
 
+    /// The keys between `start` and `end`, if there may be any.
+    #[must_use]
+    #[verifier::external]
+    pub fn between(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Option<Self> {
+        let start = match start {
+            Bound::Unbounded => Vec::new(),
+            Bound::Included(key) => key.to_vec(),
+            Bound::Excluded(key) => [key, &[0]].concat(),
+        };
+        let end = match end {
+            Bound::Unbounded => End::Unbounded,
+            Bound::Included(key) => End::Before([key, &[0]].concat()),
+            Bound::Excluded(key) => End::Before(key.to_vec()),
+        };
+        Self::new(start, end)
+    }
+
     /// The two spans either side of `at`, which must be in the span and
     /// after its start, so that neither is empty. Every key of the span is
     /// in exactly one of them, the left one before `at`.
@@ -519,6 +538,241 @@ impl fmt::Display for Span {
             End::Before(end) => write!(f, "{})", end.escape_ascii()),
             End::Unbounded => f.write_str("..)"),
         }
+    }
+}
+
+/// A set of keys: the keys of some spans, none of which overlap or touch.
+///
+/// ```
+/// use oleaph_storage::{End, Span, Spans};
+///
+/// let mut spans = Spans::default();
+/// spans.insert(&Span::new("b", End::Before(b"d".to_vec())).expect("not empty"));
+/// spans.insert(&Span::new("d", End::Before(b"f".to_vec())).expect("not empty"));
+/// assert_eq!(spans.iter().count(), 1, "spans that touch are one");
+/// let gone = Span::new("c", End::Before(b"e".to_vec())).expect("not empty");
+/// let spans = spans.without(&Spans::from(gone));
+/// assert!(spans.contains(b"b") && !spans.contains(b"c") && spans.contains(b"e"));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Spans {
+    /// Each span's end, by its start.
+    ends: BTreeMap<Vec<u8>, End>,
+}
+
+/// Whether `end` comes after `other`: [`End::Unbounded`] after every key.
+fn ends_after(end: &End, other: &End) -> bool {
+    match (end, other) {
+        (End::Unbounded, End::Before(_)) => true,
+        (End::Before(end), End::Before(other)) => end > other,
+        (End::Before(_) | End::Unbounded, End::Unbounded) => false,
+    }
+}
+
+/// Whether a span that ends at `end` reaches `key`: it holds it, or ends
+/// just before it.
+fn reaches(end: &End, key: &[u8]) -> bool {
+    match end {
+        End::Unbounded => true,
+        End::Before(end) => end.as_slice() >= key,
+    }
+}
+
+impl Spans {
+    /// Whether it holds no key.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// Whether `key` is in one of its spans.
+    #[must_use]
+    pub fn contains(&self, key: &[u8]) -> bool {
+        self.last_from(key)
+            .is_some_and(|(_, end)| end.is_after(key))
+    }
+
+    /// Its spans, in key order.
+    pub fn iter(&self) -> impl Iterator<Item = Span> + '_ {
+        self.ends
+            .iter()
+            .filter_map(|(start, end)| Span::new(start.clone(), end.clone()))
+    }
+
+    /// The span that holds `key`, if one does.
+    fn around(&self, key: &[u8]) -> Option<Span> {
+        let (start, end) = self.last_from(key)?;
+        Span::new(start, end.clone()).filter(|span| span.contains(key))
+    }
+
+    /// How much of `span`, from its start on, one of its spans holds, and
+    /// what comes after, if anything; `None` when it does not hold the
+    /// start.
+    #[must_use]
+    pub fn head(&self, span: &Span) -> Option<(Span, Option<Span>)> {
+        let around = self.around(span.start())?;
+        let cut = match around.end() {
+            End::Before(end) => span.split_at(end),
+            End::Unbounded => None,
+        };
+        Some(cut.map_or_else(|| (span.clone(), None), |(head, rest)| (head, Some(rest))))
+    }
+
+    /// The last span that starts at or before `key`.
+    fn last_from(&self, key: &[u8]) -> Option<(&[u8], &End)> {
+        let upto = (Bound::Unbounded, Bound::Included(key));
+        let (start, end) = self.ends.range::<[u8], _>(upto).next_back()?;
+        Some((start, end))
+    }
+
+    /// Whether every key between `start` and `end` is in one of its spans.
+    #[must_use]
+    pub fn holds(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+        let Some(asked) = Span::between(start, end) else {
+            // There is no key between.
+            return true;
+        };
+        self.around(asked.start())
+            .is_some_and(|span| span.holds(start, end))
+    }
+
+    /// Its keys before `at`, and the rest, where it holds `at` and a key
+    /// before it.
+    #[must_use]
+    pub fn split_at(&self, at: &[u8]) -> Option<(Self, Self)> {
+        let left = Span::new("", End::Before(at.to_vec()))?;
+        let left = self.within(&Self::from(left));
+        (self.contains(at) && !left.is_empty()).then(|| (left.clone(), self.without(&left)))
+    }
+
+    /// The smallest key it holds, if it holds any.
+    #[must_use]
+    pub fn start(&self) -> Option<&[u8]> {
+        self.ends
+            .first_key_value()
+            .map(|(start, _)| start.as_slice())
+    }
+
+    /// The spans that overlap or touch `span`, by start: those that start
+    /// at or before its end and reach its start.
+    fn meeting(&self, span: &Span) -> Vec<(Vec<u8>, End)> {
+        let upto = match span.end() {
+            End::Before(end) => Bound::Included(end.as_slice()),
+            End::Unbounded => Bound::Unbounded,
+        };
+        self.ends
+            .range::<[u8], _>((Bound::Unbounded, upto))
+            .rev()
+            .take_while(|(_, end)| reaches(end, span.start()))
+            .map(|(start, end)| (start.clone(), end.clone()))
+            .collect()
+    }
+
+    /// Adds the keys of `span`.
+    pub fn insert(&mut self, span: &Span) {
+        let mut start = span.start().to_vec();
+        let mut end = span.end().clone();
+        for (met, met_end) in self.meeting(span) {
+            let _gone = self.ends.remove(&met);
+            start = start.min(met);
+            if ends_after(&met_end, &end) {
+                end = met_end;
+            }
+        }
+        let _earlier = self.ends.insert(start, end);
+    }
+
+    /// Takes the keys of `span` out.
+    fn remove(&mut self, span: &Span) {
+        for (met, met_end) in self.meeting(span) {
+            let _gone = self.ends.remove(&met);
+            if met.as_slice() < span.start() {
+                let _left = self.ends.insert(met, End::Before(span.start().to_vec()));
+            }
+            if let End::Before(end) = span.end()
+                && ends_after(&met_end, span.end())
+            {
+                let _right = self.ends.insert(end.clone(), met_end);
+            }
+        }
+    }
+
+    /// The keys it holds that `other` does not.
+    #[must_use]
+    pub fn without(&self, other: &Self) -> Self {
+        let mut left = self.clone();
+        other.iter().for_each(|span| left.remove(&span));
+        left
+    }
+
+    /// The keys that both it and `other` hold.
+    #[must_use]
+    pub fn within(&self, other: &Self) -> Self {
+        self.without(&self.without(other))
+    }
+
+    /// Appends `count u32 | span * count`, as [`Span::encode`] writes them.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or there are too many or a key is too long for its
+    /// prefix.
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        let count = u32::try_from(self.ends.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        self.iter().try_for_each(|span| span.encode(out))
+    }
+
+    /// Takes them, as [`Spans::encode`] wrote them, off the front of
+    /// `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When they do not decode, or two are out of order, overlap or touch.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut ends = BTreeMap::<Vec<u8>, End>::new();
+        for _ in 0..reader.read::<u32>()? {
+            let span = Span::decode(reader)?;
+            let apart = ends
+                .last_key_value()
+                .is_none_or(|(_, last)| !reaches(last, span.start()));
+            if !apart {
+                return Err(DecodeError::Invalid);
+            }
+            let _none = ends.insert(span.start().to_vec(), span.end().clone());
+        }
+        Ok(Self { ends })
+    }
+}
+
+/// The keys of one span.
+impl From<&Span> for Spans {
+    fn from(span: &Span) -> Self {
+        let mut spans = Self::default();
+        spans.insert(span);
+        spans
+    }
+}
+
+impl From<Span> for Spans {
+    fn from(span: Span) -> Self {
+        Self::from(&span)
+    }
+}
+
+impl fmt::Display for Spans {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("none");
+        }
+        let mut first = true;
+        for span in self.iter() {
+            if !std::mem::take(&mut first) {
+                f.write_str(" ")?;
+            }
+            write!(f, "{span}")?;
+        }
+        Ok(())
     }
 }
 
@@ -843,6 +1097,215 @@ mod tests {
             prop_assert_eq!(Span::decode(&mut reader), Ok(span));
             prop_assert!(reader.finish().is_ok(), "nothing left");
         }
+    }
+}
+
+#[cfg(test)]
+mod sets {
+    use std::collections::BTreeSet;
+    use std::ops::Bound;
+
+    use oleaph_codec::{DecodeError, Reader};
+    use proptest::prelude::*;
+
+    use super::{End, Span, Spans};
+
+    fn key() -> impl Strategy<Value = Vec<u8>> {
+        proptest::collection::vec(0_u8..3, 0..3)
+    }
+
+    fn spans() -> impl Strategy<Value = Span> {
+        (key(), proptest::option::of(key())).prop_filter_map("empty", |(start, end)| {
+            Span::new(start, end.map_or(End::Unbounded, End::Before))
+        })
+    }
+
+    /// Every short key over a small alphabet: each sits next to its
+    /// neighbours, so a set of them tells sets of spans apart.
+    fn every_key() -> Vec<Vec<u8>> {
+        let mut keys = vec![Vec::new()];
+        let mut longest = vec![Vec::new()];
+        for _ in 0..3 {
+            longest = longest
+                .iter()
+                .flat_map(|prefix| (0..3).map(move |byte| [prefix.as_slice(), &[byte]].concat()))
+                .collect();
+            keys.extend(longest.iter().cloned());
+        }
+        keys
+    }
+
+    fn held(spans: &Spans) -> BTreeSet<Vec<u8>> {
+        every_key()
+            .into_iter()
+            .filter(|key| spans.contains(key))
+            .collect()
+    }
+
+    fn keys_of(span: &Span) -> BTreeSet<Vec<u8>> {
+        every_key()
+            .into_iter()
+            .filter(|key| span.contains(key))
+            .collect()
+    }
+
+    proptest! {
+        /// Inserting and removing spans holds the keys a set of keys does,
+        /// and the spans never overlap or touch.
+        #[test]
+        fn spans_hold_what_a_set_of_keys_does(
+            changes in proptest::collection::vec((any::<bool>(), spans()), 0..12),
+        ) {
+            let mut spans = Spans::default();
+            let mut model = BTreeSet::new();
+            for (insert, span) in changes {
+                if insert {
+                    spans.insert(&span);
+                    model.extend(keys_of(&span));
+                } else {
+                    spans.remove(&span);
+                    model.retain(|key| !span.contains(key));
+                }
+                prop_assert_eq!(held(&spans), model.clone(), "keys");
+                let listed: Vec<Span> = spans.iter().collect();
+                // Empty spans would hide from the keys and from the list.
+                let rebuilt = listed.iter().fold(Spans::default(), |mut gathered, each| {
+                    gathered.insert(each);
+                    gathered
+                });
+                prop_assert_eq!(&rebuilt, &spans, "only its spans");
+                for pair in listed.windows(2) {
+                    let (one, next) = (&pair[0], &pair[1]);
+                    let End::Before(end) = one.end() else {
+                        panic!("only the last span is unbounded");
+                    };
+                    prop_assert!(end.as_slice() < next.start(), "apart: {spans}");
+                }
+                let first = listed.first().map(Span::start);
+                prop_assert_eq!(spans.start(), first, "the first key");
+            }
+        }
+
+        /// `without` and `within` are the differences and intersections
+        /// of the keys.
+        #[test]
+        fn differences_and_intersections_are_of_keys(
+            one in proptest::collection::vec(spans(), 0..4),
+            other in proptest::collection::vec(spans(), 0..4),
+            clip in spans(),
+        ) {
+            let gather = |list: &[Span]| {
+                let mut spans = Spans::default();
+                for each in list {
+                    spans.insert(each);
+                }
+                spans
+            };
+            let (one, other) = (gather(&one), gather(&other));
+            let difference: BTreeSet<_> = held(&one).difference(&held(&other)).cloned().collect();
+            prop_assert_eq!(held(&one.without(&other)), difference, "without");
+            let intersection: BTreeSet<_> = held(&one).intersection(&keys_of(&clip)).cloned().collect();
+            prop_assert_eq!(held(&one.within(&Spans::from(clip))), intersection, "within");
+        }
+    }
+
+    fn gathered() -> impl Strategy<Value = Spans> {
+        proptest::collection::vec(spans(), 0..4).prop_map(|list| {
+            let mut gathered = Spans::default();
+            for each in &list {
+                gathered.insert(each);
+            }
+            gathered
+        })
+    }
+
+    fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
+        prop_oneof![
+            Just(Bound::Unbounded),
+            key().prop_map(Bound::Included),
+            key().prop_map(Bound::Excluded),
+        ]
+    }
+
+    fn borrowed(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+        bound.as_ref().map(Vec::as_slice)
+    }
+
+    proptest! {
+        #[test]
+        fn they_split_as_their_keys_do(spans in gathered(), at in key()) {
+            let keys = held(&spans);
+            let (before, after): (BTreeSet<_>, _) = keys.into_iter().partition(|key| *key < at);
+            let splits = after.contains(&at) && !before.is_empty();
+            let halves = spans.split_at(&at).map(|(left, right)| (held(&left), held(&right)));
+            prop_assert_eq!(halves, splits.then_some((before, after)));
+        }
+
+        /// `head` is what one span holds from the start of another on, and
+        /// the rest of it.
+        #[test]
+        fn the_head_of_a_span_is_held_whole(spans in gathered(), asked in spans()) {
+            let around = spans.around(asked.start());
+            prop_assert_eq!(around.is_some(), spans.contains(asked.start()), "around");
+            let Some((head, rest)) = spans.head(&asked) else {
+                prop_assert!(around.is_none(), "it holds the start");
+                return Ok(());
+            };
+            prop_assert!(Spans::from(&head).without(&spans).is_empty(), "held");
+            prop_assert_eq!(head.start(), asked.start(), "from the start");
+            let mut whole = Spans::from(&head);
+            if let Some(rest) = rest {
+                prop_assert!(!spans.contains(rest.start()), "as far as it holds");
+                whole.insert(&rest);
+            }
+            prop_assert_eq!(whole, Spans::from(&asked), "all of it");
+        }
+
+        /// `holds` holds bounds as one of them does.
+        #[test]
+        fn bounds_are_held_by_one_of_them(spans in gathered(), start in bound(), end in bound()) {
+            let (start, end) = (borrowed(&start), borrowed(&end));
+            let none = Span::between(start, end).is_none();
+            let one = none || spans.iter().any(|span| span.holds(start, end));
+            prop_assert_eq!(spans.holds(start, end), one, "one of them");
+        }
+
+        #[test]
+        fn they_roundtrip(spans in gathered()) {
+            let mut out = Vec::new();
+            spans.encode(&mut out).unwrap();
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(Spans::decode(&mut reader), Ok(spans));
+            prop_assert!(reader.finish().is_ok(), "nothing left");
+        }
+    }
+
+    #[test]
+    fn spans_that_touch_or_come_out_of_order_do_not_decode() {
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        for pair in [
+            [span("a", "b"), span("b", "c")],
+            [span("c", "d"), span("a", "b")],
+            [span("a", "c"), span("b", "d")],
+        ] {
+            let mut out = 2_u32.to_le_bytes().to_vec();
+            for each in &pair {
+                each.encode(&mut out).unwrap();
+            }
+            let decoded = Spans::decode(&mut Reader::new(&out));
+            assert_eq!(decoded, Err(DecodeError::Invalid), "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn spans_show_as_their_spans() {
+        let mut spans = Spans::default();
+        assert_eq!(spans.to_string(), "none", "empty");
+        spans.insert(&Span::new("a", End::Before(b"b".to_vec())).unwrap());
+        spans.insert(&Span::new("c", End::Unbounded).unwrap());
+        assert_eq!(spans.to_string(), "[a, b) [c, ..)", "two");
+        assert_eq!(Spans::from(Span::FULL).to_string(), "[, ..)", "every key");
+        assert!(Spans::from(&Span::FULL).contains(b"anything"), "of");
     }
 }
 

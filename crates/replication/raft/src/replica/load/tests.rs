@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use oleaph_storage::{End, Reach, Span, group};
+use oleaph_storage::{End, Reach, Span, Spans, group};
 
 use super::{CANDIDATES, Load, Rate, SAMPLED, WINDOW};
 
@@ -85,14 +85,14 @@ fn a_shard_splits_where_its_requests_fall_evenly() {
     // 320 writes over the ten seconds before: 32 a second.
     let busy = load.busy(at(WINDOW * 1000));
     let all = Span::FULL;
-    assert_eq!(busy.even(&all), Some(b"n".as_slice()));
+    assert_eq!(busy.even(&Spans::from(&all)), Some(b"n".as_slice()));
     assert_eq!((busy.rate().writes(), busy.rate().reads()), (32, 0));
     let left = Span::new("", End::Before(b"n".to_vec())).unwrap();
-    assert_eq!(busy.even(&left), None, "split there already");
+    assert_eq!(busy.even(&Spans::from(&left)), None, "split there already");
     let right = Span::new("n", End::Unbounded).unwrap();
-    assert_eq!(busy.even(&right), None, "where it starts");
+    assert_eq!(busy.even(&Spans::from(&right)), None, "where it starts");
     let wide = Span::new("m", End::Unbounded).unwrap();
-    assert_eq!(busy.even(&wide), Some(b"n".as_slice()));
+    assert_eq!(busy.even(&Spans::from(&wide)), Some(b"n".as_slice()));
 }
 
 /// The load of `b` taking a place first, then `before` requests on `a`
@@ -113,11 +113,14 @@ fn a_shard_splits_on_load_with_at_most_four_in_five_requests_on_one_side() {
     let even = leaning(4);
     let split = even.split().unwrap();
     assert_eq!((split.before(), split.after(), split.across()), (4, 1, 0));
-    assert_eq!(now(&even).even(&Span::FULL), Some(b"b".as_slice()));
+    assert_eq!(
+        now(&even).even(&Spans::from(Span::FULL)),
+        Some(b"b".as_slice())
+    );
     let lopsided = leaning(5);
     assert!(lopsided.split().is_some(), "a candidate with both sides");
     assert_eq!(
-        now(&lopsided).even(&Span::FULL),
+        now(&lopsided).even(&Spans::from(Span::FULL)),
         None,
         "five in six on one side"
     );

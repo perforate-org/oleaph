@@ -964,7 +964,7 @@ pub struct Txn<'replica, H> {
 
 impl<H: Host> Transaction for Txn<'_, H> {
     fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        if !self.shard.span().contains(key) {
+        if !self.shard.keys().contains(key) {
             return Err(misrouted(self.shard.clone()));
         }
         let inner = self.replica.inner.lock();
@@ -977,11 +977,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
     }
 
     fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
-        let (start, end) = self.shard.span().clip(start, end);
+        let held = self.shard.keys();
         let inner = self.replica.inner.lock();
         let read = inner
             .member
-            .read(|state| self.draft.range(state.kv(), start, end));
+            .read(|state| self.draft.range_in(held, state.kv(), start, end));
         drop(inner);
         Ok(read.sure().map_err(oleaph_storage::Error::from)?)
     }
