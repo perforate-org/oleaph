@@ -672,7 +672,8 @@ impl Core {
     /// A member that starts again where `base` has the ledger, with the
     /// blocks it kept for that ([`Core::held`]) and since, and the
     /// parcels they name: it makes no second block of a round it made
-    /// one of. It has given the decisions of no slot after the base's
+    /// one of. Others among `kept`, of rounds it keeps no blocks of,
+    /// it passes over. It has given the decisions of no slot after the base's
     /// yet.
     #[must_use]
     pub fn resume(
@@ -683,6 +684,24 @@ impl Core {
     ) -> Self {
         let mut core = Self::new(config);
         core.found(base);
+        let keeps = core.kept();
+        let kept: Vec<Block> = kept.into_iter().collect();
+        let own = kept
+            .iter()
+            .map(Block::header)
+            .filter(|header| header.author() == core.config.node)
+            .map(BlockHeader::round)
+            .max();
+        let kept = kept.into_iter().filter(|block| {
+            let header = block.header();
+            let last = header.author() == core.config.node && Some(header.round()) == own;
+            keeps(header.round()) || last
+        });
+        let kept: Vec<Block> = kept.collect();
+        let named = kept.iter().map(|block| block.header().payload().apart());
+        let named: BTreeSet<Carried> = named.flatten().collect();
+        let parcels = parcels.into_iter();
+        let parcels = parcels.filter(|parcel| named.contains(&parcel.named()));
         core.restarted(kept, parcels)
     }
 

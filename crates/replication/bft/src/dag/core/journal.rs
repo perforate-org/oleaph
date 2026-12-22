@@ -12,10 +12,15 @@
 //!
 //! A member that lets old blocks go starts again from a [`Base`], once
 //! its node holds the state there: the journal then writes down the
-//! blocks the member starts again with and the base after them, syncs,
-//! and lets go of all it wrote before. The base says how many records
-//! before it go with it: until it is written whole, what was written
-//! before counts, and the blocks written twice are the same blocks.
+//! base, which says since which record the blocks go with it, syncs,
+//! and lets go of those before. The blocks the member starts again with
+//! are written already, all since that record: writing them again would
+//! hold the member up for as long as a checkpoint's worth of blocks
+//! takes to reach the disk. One that starts again from a state it took
+//! from the others, or in another epoch, does write the few blocks it
+//! holds then again, and the base goes with those. Until a base is
+//! written whole, what was written before counts, and the blocks
+//! written twice are the same blocks.
 //!
 //! # Record format
 //!
@@ -24,13 +29,18 @@
 //! ```text
 //! 1 block:  a block as messages encode it
 //! 2 parcel: its bytes
-//! 3 base:   how many blocks, then how many parcels, the member
-//!           starts again with, and the base as it encodes itself
+//! 3 base:   the position of the first record that goes with it, `u64`,
+//!           and the base as it encodes itself
+//! 4 epoch:  as a base, with the epoch the member sits in, as
+//!           [`Handover`] encodes itself, before the base
 //! ```
 //!
 //! A parcel comes before the block that names it. Of what comes before
-//! a base, the last blocks and parcels count, as many as it says.
+//! a base, the blocks and parcels since the record it names count.
+//! Blocks of rounds the member keeps none of from the base may be among
+//! them: [`Core::resume`] passes them over.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -39,8 +49,7 @@ use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::{Config, Core, Handover, Step};
 use crate::dag::ledger::Base;
-use crate::dag::{Block, Parcel};
-use crate::wire::{put_count, read_count};
+use crate::dag::{Block, Parcel, Round};
 
 const FORMAT: Format = Format::new(*b"ODJL", 1);
 
@@ -49,6 +58,38 @@ const PARCEL: u8 = 2;
 const BASE: u8 = 3;
 const EPOCH: u8 = 4;
 
+/// Things read back, in the order they were written, each with the
+/// position of its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Written<T> {
+    at: Vec<Lsn>,
+    held: Vec<T>,
+}
+
+impl<T> Default for Written<T> {
+    fn default() -> Self {
+        Self {
+            at: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+}
+
+impl<T> Written<T> {
+    /// Adds `one`, of the record at `at`, which comes after the others.
+    fn push(&mut self, at: Lsn, one: T) {
+        self.at.push(at);
+        self.held.push(one);
+    }
+
+    /// Lets go of those before the record at `from`.
+    fn since(&mut self, from: Lsn) {
+        let before = self.at.partition_point(|at| *at < from);
+        self.at.drain(..before).for_each(drop);
+        self.held.drain(..before).for_each(drop);
+    }
+}
+
 /// What a member kept: where it starts again, if not where the
 /// committee did, the blocks, in the order it took them in, and the
 /// parcels they name.
@@ -56,8 +97,8 @@ const EPOCH: u8 = 4;
 pub struct Kept {
     handover: Option<Handover>,
     base: Option<Base>,
-    blocks: Vec<Block>,
-    parcels: Vec<Parcel>,
+    blocks: Written<Block>,
+    parcels: Written<Parcel>,
 }
 
 impl Kept {
@@ -69,8 +110,8 @@ impl Kept {
             None => config,
         };
         match self.base {
-            Some(base) => Core::resume(config, base, self.blocks, self.parcels),
-            None => Core::recover(config, self.blocks, self.parcels),
+            Some(base) => Core::resume(config, base, self.blocks.held, self.parcels.held),
+            None => Core::recover(config, self.blocks.held, self.parcels.held),
         }
     }
 
@@ -90,21 +131,21 @@ impl Kept {
     /// The blocks, in the order the member took them in.
     #[must_use]
     pub fn blocks(&self) -> &[Block] {
-        &self.blocks
+        &self.blocks.held
     }
 
-    /// Notes the record `bytes`.
-    fn note(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
+    /// Notes the record `bytes`, at `at`.
+    fn note(&mut self, at: Lsn, bytes: &[u8]) -> Result<(), DecodeError> {
         let mut reader = FORMAT.read(bytes)?;
         match reader.read::<u8>()? {
-            BLOCK => self.blocks.push(Block::decode(&mut reader)?),
+            BLOCK => self.blocks.push(at, Block::decode(&mut reader)?),
             PARCEL => {
                 let parcel = Parcel::new(reader.rest().to_vec());
-                self.parcels.push(parcel.map_err(|_| DecodeError::Invalid)?);
+                let parcel = parcel.map_err(|_| DecodeError::Invalid)?;
+                self.parcels.push(at, parcel);
             }
             tag @ (BASE | EPOCH) => {
-                let blocks = last(&mut self.blocks, read_count(&mut reader)?)?;
-                let parcels = last(&mut self.parcels, read_count(&mut reader)?)?;
+                let from = Lsn::new(reader.read()?);
                 // Once in a later epoch, a member writes that with each
                 // base.
                 let handover = match tag {
@@ -112,24 +153,15 @@ impl Kept {
                     _ => None,
                 };
                 let base = Some(Base::decode(&mut reader)?);
-                *self = Self {
-                    handover,
-                    base,
-                    blocks,
-                    parcels,
-                };
+                self.handover = handover;
+                self.base = base;
+                self.blocks.since(from);
+                self.parcels.since(from);
             }
             other => return Err(DecodeError::Tag(other)),
         }
         reader.finish()
     }
-}
-
-/// The last `count` of `kept`.
-fn last<T>(kept: &mut Vec<T>, count: u32) -> Result<Vec<T>, DecodeError> {
-    let count = usize::try_from(count).map_err(|_| DecodeError::Invalid)?;
-    let before = kept.len().checked_sub(count);
-    Ok(kept.split_off(before.ok_or(DecodeError::Invalid)?))
 }
 
 /// A member's write-ahead log.
@@ -139,6 +171,9 @@ pub struct Journal {
     /// The epoch the member sits in, if not the first it knew of:
     /// written with each base, for what was written before goes.
     handover: Option<Handover>,
+    /// Since which record every block of each round is written, of the
+    /// rounds it keeps blocks of.
+    since: BTreeMap<Round, Lsn>,
 }
 
 impl Journal {
@@ -151,11 +186,22 @@ impl Journal {
     /// this build does not read.
     pub fn open(dir: impl Into<PathBuf>, options: Options) -> oleaph_wal::Result<(Self, Kept)> {
         let mut kept = Kept::default();
-        let (wal, _report) = Wal::open(dir.into(), options, Start::Oldest, |_, bytes| {
-            kept.note(bytes)
+        let (wal, _report) = Wal::open(dir.into(), options, Start::Oldest, |at, bytes| {
+            kept.note(at, bytes)
         })?;
         let handover = kept.handover.clone();
-        Ok((Self { wal, handover }, kept))
+        let mut journal = Self {
+            wal,
+            handover,
+            since: BTreeMap::new(),
+        };
+        // A parcel comes just before the block that names it.
+        for (block, at) in kept.blocks.held.iter().zip(&kept.blocks.at) {
+            let apart = block.header().payload().apart();
+            let from = apart.and_then(|_| at.get().checked_sub(1)).map(Lsn::new);
+            journal.note(block.header().round(), from.unwrap_or(*at));
+        }
+        Ok((journal, kept))
     }
 
     /// Writes down what `step` had `core`'s member take in and make,
@@ -170,13 +216,22 @@ impl Journal {
     pub fn keep(&mut self, core: &Core, step: &Step) -> oleaph_wal::Result<()> {
         // What it let go of leaves the disk a little with each step.
         let _left = self.wal.tidy()?;
-        if let Some(base) = step.base() {
-            return self.turn(core, base);
-        }
         let made = step.made().iter().map(|block| block.header().id());
         let held = step.taken().iter().copied().chain(made);
-        let held = held.filter_map(|name| core.block(name));
-        let records = records(core, held)?;
+        let held: Vec<&Block> = held.filter_map(|name| core.block(name)).collect();
+        let mut records = records(core, held.iter().copied())?;
+        for block in held {
+            self.note(block.header().round(), self.wal.next_lsn());
+        }
+        if let Some(base) = step.base() {
+            let kept = core.kept();
+            self.since
+                .retain(|round, _| kept(*round) || *round == core.round());
+            let next = self.wal.next_lsn();
+            let from = self.since.values().min().copied().unwrap_or(next);
+            records.push(self.based(from, base)?);
+            return self.start(from, records);
+        }
         if records.is_empty() {
             return Ok(());
         }
@@ -188,6 +243,12 @@ impl Journal {
             self.wal.append_batch(records)?
         };
         Ok(())
+    }
+
+    /// Notes that a block of `round` is written, no earlier than the
+    /// record at `at`.
+    fn note(&mut self, round: Round, at: Lsn) {
+        let _first = self.since.entry(round).or_insert(at);
     }
 
     /// Writes down that `core`'s member starts again at `base`, the
@@ -221,21 +282,32 @@ impl Journal {
     /// Writes down the blocks `core`'s member starts again with and
     /// `base` after them, syncs, and lets go of what it wrote before.
     fn turn(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
+        let from = self.wal.next_lsn();
+        let rounds = core.held().map(|block| (block.header().round(), from));
+        self.since = rounds.collect();
         let mut records = records(core, core.held())?;
-        let blocks = core.held().count();
-        let parcels = records.len().saturating_sub(blocks);
+        records.push(self.based(from, base)?);
+        self.start(from, records)
+    }
+
+    /// The record that the member starts again at `base`, with the
+    /// blocks since the record at `from`.
+    fn based(&self, from: Lsn, base: &Base) -> io::Result<Vec<u8>> {
         let tag = self.handover.as_ref().map_or(BASE, |_| EPOCH);
-        records.push(record(tag, |out| {
-            put_count(out, blocks)?;
-            put_count(out, parcels)?;
+        record(tag, |out| {
+            out.write_all(&from.get().to_le_bytes())?;
             if let Some(handover) = &self.handover {
                 handover.encode(out)?;
             }
             base.encode(out)
-        })?);
-        let at = self.wal.next_lsn();
+        })
+    }
+
+    /// Writes down `records`, the last a base that goes with what is
+    /// written since `from`, syncs, and lets go of what is before.
+    fn start(&mut self, from: Lsn, records: Vec<Vec<u8>>) -> oleaph_wal::Result<()> {
         let _written = self.wal.append_batch(records)?;
-        if let Some(before) = at.get().checked_sub(1) {
+        if let Some(before) = from.get().checked_sub(1) {
             let _purged = self.wal.purge_through(Lsn::new(before))?;
         }
         Ok(())
