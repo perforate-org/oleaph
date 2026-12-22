@@ -146,7 +146,7 @@ impl Bodies {
             )));
         }
         let until = Time::new(now.get().saturating_add(LOOSE_FOR));
-        let digest = Digest::of(bytes);
+        let digest = Digest::component(bytes);
         if let Some(loose) = self.loose.get_mut(&digest) {
             loose.until = until;
             return Ok(());
@@ -194,7 +194,7 @@ impl Bodies {
     fn keep(&mut self, body: &[u8]) {
         let _kept = self
             .kept
-            .entry(Digest::of(body))
+            .entry(Digest::component(body))
             .or_insert_with(|| body.chunks(PART).map(Stocked::new).collect());
     }
 
@@ -263,7 +263,7 @@ impl Bodies {
         }
         for until in untils {
             let bytes = chunks.next().ok_or(DecodeError::Truncated)?;
-            let digest = Digest::of(bytes);
+            let digest = Digest::component(bytes);
             let last = bodies.loose.last_key_value();
             if last.is_some_and(|(last, _)| *last >= digest) {
                 return Err(DecodeError::Invalid);
@@ -276,7 +276,7 @@ impl Bodies {
             for _ in 0..count {
                 body.extend_from_slice(chunks.next().ok_or(DecodeError::Truncated)?);
             }
-            let digest = Digest::of(&body);
+            let digest = Digest::component(&body);
             let last = bodies.kept.last_key_value();
             if last.is_some_and(|(last, _)| *last >= digest) {
                 return Err(DecodeError::Invalid);

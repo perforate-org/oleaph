@@ -22,13 +22,13 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
 use super::card::{Access, Card};
-use super::install::digest::Digest;
+use super::digest::Digest;
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
-use super::library::Library;
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
+use super::script::library::Library;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -574,7 +574,11 @@ impl Call {
             return Ok(Err(Abort::Uninstalled));
         };
         let beside = self.is_beside();
-        if beside && self.body().is_some_and(|body| Digest::of(body) != digest) {
+        if beside
+            && self
+                .body()
+                .is_some_and(|body| !digest.names_component(body))
+        {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
@@ -644,7 +648,7 @@ impl Call {
         }))
     }
 
-    /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
+    /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
     /// call of an app `count u32 | shared prefix*`, the delivery as
     /// [`Delivery`] puts it and the caller as [`Caller`] puts it, then `0`,
@@ -657,7 +661,7 @@ impl Call {
         match &self.target {
             Target::Digest(digest) => {
                 out.push(BY_DIGEST);
-                out.extend_from_slice(digest.bytes());
+                digest.encode(out);
             }
             Target::App(app) => {
                 out.push(BY_APP);
@@ -710,7 +714,7 @@ impl Call {
     /// Reads what [`Call::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let target = match reader.read::<u8>()? {
-            BY_DIGEST => Target::Digest(Digest::new(reader.read()?)),
+            BY_DIGEST => Target::Digest(Digest::decode(reader)?),
             BY_APP => Target::App(AppName::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };

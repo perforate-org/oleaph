@@ -4,9 +4,9 @@
 pub(crate) mod batch;
 pub(crate) mod call;
 pub(crate) mod card;
+pub(crate) mod digest;
 pub(crate) mod install;
 pub(crate) mod kept;
-pub(crate) mod library;
 pub(crate) mod outcall;
 pub(crate) mod script;
 pub(crate) mod two_phase;

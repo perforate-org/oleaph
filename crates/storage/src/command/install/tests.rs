@@ -1,4 +1,4 @@
-use crate::command::install::digest::Digest;
+use crate::command::digest::Digest;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
@@ -168,7 +168,7 @@ fn a_body_goes_in_parts_then_the_list_of_them() {
     let (full, rest) = (vec![1; Install::PART], vec![2; 3]);
     let list = |parts: &[&[u8]]| Install::Assembly {
         app: app.clone(),
-        parts: parts.iter().map(|part| Digest::of(part)).collect(),
+        parts: parts.iter().map(|part| Digest::component(part)).collect(),
     };
     let parted = Install::in_parts(app.clone(), &[full.clone(), rest.clone()].concat());
     let listed = list(&[&full, &rest]);

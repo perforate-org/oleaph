@@ -313,7 +313,7 @@ impl Interpret for Wasm {
     fn admit(&self, body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
         admit::admitted(body, sizes)?;
         self.components
-            .get(Digest::of(body), body)
+            .get(Digest::component(body), body)
             .map(drop)
             .map_err(|_| Unadmitted::Unfit(Refused::NotAComponent.says().to_owned()))
     }

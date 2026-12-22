@@ -315,7 +315,7 @@ fn adding() -> Call {
     let _given = interpret_with(Language::Wasm, Arc::new(Adding));
     let body = b"adding".to_vec();
     Call::procedure(
-        Digest::of(&body),
+        Digest::component(&body),
         b"add".to_vec(),
         vec![b"count/".to_vec()],
         Vec::new(),
@@ -383,7 +383,7 @@ fn a_call_that_touches_a_key_it_does_not_declare_writes_nothing() {
         let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let narrow = Call::procedure(
-            Digest::of(b"adding"),
+            Digest::component(b"adding"),
             b"add".to_vec(),
             vec![b"count/a".to_vec()],
             Vec::new(),

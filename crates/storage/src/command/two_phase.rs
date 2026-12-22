@@ -71,8 +71,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{EdgeIntent, EdgeIntents};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::command::digest::Digest;
 use crate::command::install::AppName;
-use crate::command::install::digest::Digest;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -315,7 +315,7 @@ impl Part {
 
     /// Appends `namespace u32 | transaction | by | edges`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
-    /// a 1, the app's name length prefixed and the 20 bytes of its digest,
+    /// a 1, the app's name length prefixed and its digest,
     /// and the edges as [`EdgeIntents::encode`] writes them.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
@@ -325,7 +325,7 @@ impl Part {
             Some((app, digest)) => {
                 out.push(1);
                 app.encode(out)?;
-                out.extend_from_slice(digest.bytes());
+                digest.encode(out);
             }
         }
         let edges = self.edges.encode(out).map_err(std::io::Error::other);
@@ -340,7 +340,7 @@ impl Part {
             0 => part,
             1 => {
                 let app = AppName::decode(reader)?;
-                part.by(app, Digest::new(reader.read()?))
+                part.by(app, Digest::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
         };
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn a_part_a_call_of_an_app_wrote_names_the_app_and_its_version() {
         let app: crate::AppName = "shop".parse().unwrap();
-        let digest = crate::Digest::of(b"shop 1");
+        let digest = crate::Digest::component(b"shop 1");
         let plain = part(1, "a");
         let by = part(1, "a").by(app.clone(), digest);
         assert_eq!(by.writer(), Some(&(app.clone(), digest)));
@@ -741,7 +741,7 @@ mod tests {
             plain.digest().unwrap(),
             "the app is part of the part"
         );
-        let other = part(1, "a").by(app, crate::Digest::of(b"shop 2"));
+        let other = part(1, "a").by(app, crate::Digest::component(b"shop 2"));
         assert_ne!(
             by.digest().unwrap(),
             other.digest().unwrap(),

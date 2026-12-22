@@ -15,13 +15,12 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use self::digest::Digest;
+use crate::command::digest::Digest;
 use crate::error::{Error, Result};
 
 mod caller;
 mod curb;
 mod destinations;
-pub(crate) mod digest;
 mod grants;
 mod limits;
 mod searchable;
@@ -373,7 +372,7 @@ impl Install {
     /// this order.
     #[must_use]
     pub fn in_parts(app: AppName, body: &[u8]) -> Vec<Self> {
-        let parts = body.chunks(Self::PART).map(Digest::of).collect();
+        let parts = body.chunks(Self::PART).map(Digest::component).collect();
         body.chunks(Self::PART)
             .map(|part| Self::Part(part.to_vec()))
             .chain([Self::Assembly { app, parts }])
@@ -388,7 +387,7 @@ impl Install {
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body, or
-    /// `11 | name | count u32 | digest [20]*` for a body put together,
+    /// `11 | name | count u32 | digest*` for a body put together,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -450,7 +449,7 @@ impl Install {
                 let count = u32::try_from(parts.len()).map_err(|_| Error::BatchTooLarge)?;
                 out.extend_from_slice(&count.to_le_bytes());
                 for part in parts {
-                    out.extend_from_slice(part.bytes());
+                    part.encode(out);
                 }
             }
         }
@@ -494,7 +493,7 @@ impl Install {
                 // left ends at the first digest that is not there.
                 let mut parts = Vec::new();
                 for _ in 0..count {
-                    parts.push(Digest::new(reader.read()?));
+                    parts.push(Digest::decode(reader)?);
                 }
                 Ok(Self::Assembly { app, parts })
             }

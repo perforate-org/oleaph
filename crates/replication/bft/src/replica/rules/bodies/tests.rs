@@ -27,7 +27,7 @@ fn part(bytes: &[u8]) -> Command {
 fn assembly(parts: &[&[u8]]) -> Command {
     Command::Install(Install::Assembly {
         app: shop(),
-        parts: parts.iter().map(|part| Digest::of(part)).collect(),
+        parts: parts.iter().map(|part| Digest::component(part)).collect(),
     })
 }
 
@@ -77,7 +77,7 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
     refused(
         &mut bodies,
         assembly(&[b"a", b"c"]),
-        &Digest::of(b"c").hex(),
+        &Digest::component(b"c").hex(),
     );
     assert_eq!(
         bodies.read(assembly(&[b"a", b"b", b"a"]), NOW),
@@ -109,7 +109,10 @@ fn a_part_is_dropped_an_hour_after_it_last_came() {
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR - 1));
     assert_eq!(bodies.loose.len(), 2, "not yet");
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
-    assert!(bodies.loose.contains_key(&Digest::of(b"a")), "sent again");
+    assert!(
+        bodies.loose.contains_key(&Digest::component(b"a")),
+        "sent again"
+    );
     assert_eq!(bodies.loose.len(), 1, "the other dropped");
     bodies.advance(Time::new(later.get() + LOOSE_FOR));
     assert_eq!(bodies, Bodies::new());
@@ -144,9 +147,9 @@ fn only_the_bodies_of_installed_apps_stay() {
     for body in [b"one", b"two"] {
         let _whole = bodies.read(whole(body), NOW).unwrap();
     }
-    bodies.clear_but(&[Digest::of(b"two")]);
+    bodies.clear_but(&[Digest::component(b"two")]);
     let kept: Vec<&Digest> = bodies.kept.keys().collect();
-    assert_eq!(kept, [&Digest::of(b"two")]);
+    assert_eq!(kept, [&Digest::component(b"two")]);
 }
 
 #[test]
@@ -157,10 +160,14 @@ fn bodies_survive_their_encoding_and_give_the_process_what_it_runs() {
     let _short = bodies.read(whole(b"a body to read back"), NOW).unwrap();
     let (own, chunks) = cut(&bodies);
     assert_eq!(chunks.len(), 2 + 3 + 1, "the parts, then the pieces");
-    assert_eq!(oleaph_storage::module(Digest::of(&long)), None, "not yet");
+    assert_eq!(
+        oleaph_storage::module(Digest::component(&long)),
+        None,
+        "not yet"
+    );
     assert_eq!(decoded(&own, &chunks), Ok(bodies));
     assert_eq!(
-        oleaph_storage::module(Digest::of(&long)).as_deref(),
+        oleaph_storage::module(Digest::component(&long)).as_deref(),
         Some(long.as_slice())
     );
     assert_eq!(
@@ -237,7 +244,7 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     let on = || Ledger::new(ShardState::default()).on(Terms::first().with(Setting::Control(me)));
     let mut ledger = on();
     let body = [b"first half, ".as_slice(), b"second half"].concat();
-    let version = Digest::of(&body);
+    let version = Digest::component(&body);
     let early = assembly(&[b"first half, ", b"second half"]);
     let sent = vec![
         early.clone(),

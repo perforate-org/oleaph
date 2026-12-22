@@ -57,7 +57,7 @@ pub use command::call::{
     Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
-pub use command::install::digest::Digest;
+pub use command::digest::Digest;
 pub use command::install::{
     AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
@@ -68,7 +68,6 @@ pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
-pub use command::library::{Library, Registered, Writes};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{
@@ -76,6 +75,7 @@ pub use command::outcall::{
     Sent, Unanswered, Unmethodical,
 };
 pub use command::script::asked::{Asked, Published, Said};
+pub use command::script::library::{Library, Registered, Writes};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,

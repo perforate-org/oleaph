@@ -969,7 +969,7 @@ mod tests {
         );
         let shards = Two::new(None);
         let shop: AppName = "shop".parse().unwrap();
-        let digest = Digest::of(b"shop 1");
+        let digest = Digest::component(b"shop 1");
         let call = oleaph_storage::Call::app(shop.clone(), b"p".to_vec(), Vec::new(), Vec::new())
             .with_shared(vec![b"z".to_vec()]);
         let kept = oleaph_storage::Kept::installed(

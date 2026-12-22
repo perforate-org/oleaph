@@ -60,7 +60,10 @@ fn a_body_goes_to_every_shard_in_parts() {
         Install::Part(vec![2; 3]),
         Install::Assembly {
             app: app(),
-            parts: vec![Digest::of(&vec![1; Install::PART]), Digest::of(&[2; 3])],
+            parts: vec![
+                Digest::component(&vec![1; Install::PART]),
+                Digest::component(&[2; 3]),
+            ],
         },
     ];
     let on = |shard| steps.clone().map(|step| (ShardId::new(shard), step));

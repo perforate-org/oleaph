@@ -10,7 +10,7 @@ use super::{Keys, KvStateOn, Medium, Noted};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::call::{Call, Kept};
-use crate::command::install::digest::Digest;
+use crate::command::digest::Digest;
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;

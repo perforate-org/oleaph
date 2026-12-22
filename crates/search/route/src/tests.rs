@@ -151,7 +151,7 @@ fn installed(router: &Router, digest: Digest, body: &[u8]) -> Vec<Installed> {
 #[test]
 fn the_cards_of_a_version_are_read_once() {
     let router = router();
-    let digest = Digest::of(b"notes, once");
+    let digest = Digest::component(b"notes, once");
     assert!(!router.knows(digest));
     let question = "find my notes about gardening";
     let first = router.route_installed(question, installed(&router, digest, b"notes"));
@@ -165,7 +165,7 @@ fn the_cards_of_a_version_are_read_once() {
 #[test]
 fn cards_that_could_not_be_read_are_read_again() {
     let router = router();
-    let digest = Digest::of(b"notes, at last");
+    let digest = Digest::component(b"notes, at last");
     let question = "find my notes about gardening";
     let unsaid = router.route_installed(question, installed(&router, digest, b"nothing"));
     assert_eq!(unsaid, Routed::Abstained, "no cards");

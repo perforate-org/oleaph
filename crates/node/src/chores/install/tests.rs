@@ -10,7 +10,7 @@ fn app(name: &str) -> AppName {
 
 fn these(apps: &[(&str, &[u8])]) -> BTreeMap<AppName, Digest> {
     apps.iter()
-        .map(|&(name, body)| (app(name), Digest::of(body)))
+        .map(|&(name, body)| (app(name), Digest::component(body)))
         .collect()
 }
 
@@ -27,7 +27,7 @@ fn with(apps: &[(&str, &[u8])]) -> Shape {
 fn found(digest: Digest) -> Option<Vec<u8>> {
     [b"shop 1".as_slice(), b"shop 2", b"cart"]
         .into_iter()
-        .find(|body| Digest::of(body) == digest)
+        .find(|body| Digest::component(body) == digest)
         .map(<[u8]>::to_vec)
 }
 

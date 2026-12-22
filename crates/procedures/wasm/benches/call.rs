@@ -34,7 +34,7 @@ fn procedures(criterion: &mut Criterion) {
     let _given = interpret_with(Language::Wasm, Arc::new(wasm));
     let procedure = |procedure: &str, args: &[&[u8]]| {
         Call::procedure(
-            Digest::of(GUEST),
+            Digest::component(GUEST),
             procedure.as_bytes().to_vec(),
             vec![b"k".to_vec()],
             args.iter().map(|arg| arg.to_vec()).collect(),

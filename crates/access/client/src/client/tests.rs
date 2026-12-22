@@ -149,7 +149,7 @@ fn laid_with(
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
-        out.extend_from_slice(digest.bytes());
+        digest.encode(&mut out);
         out.extend_from_slice(&0_u32.to_le_bytes());
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
@@ -1602,7 +1602,7 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
 
 #[test]
 fn a_client_knows_the_version_and_fuel_of_each_app_installed() {
-    let digest = Digest::of(b"shop 1");
+    let digest = Digest::component(b"shop 1");
     let fuel = Fuel::new(7);
     let registry = laid_with(
         &halves(),

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::command::Command;
 use crate::command::install::Sizes;
-use crate::command::library::{Library, Registered, Writes};
+use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
@@ -458,12 +458,12 @@ fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
 /// The digest of the body every procedure of these tests carries, or
 /// would.
 fn component() -> Digest {
-    Digest::of(b"echo")
+    Digest::component(b"echo")
 }
 
 fn procedure(body: Option<&str>) -> Call {
     let call = Call::procedure(
-        body.map_or_else(component, |body| Digest::of(body.as_bytes())),
+        body.map_or_else(component, |body| Digest::component(body.as_bytes())),
         b"p".to_vec(),
         vec![b"k".to_vec()],
         vec![b"arg".to_vec()],
@@ -513,7 +513,7 @@ fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
     let mut failed = KvState::default();
     let _failed = apply(&mut failed, 1, procedure(Some("fail")));
     assert_eq!(
-        failed.procedure(Digest::of(b"fail")).as_deref(),
+        failed.procedure(Digest::component(b"fail")).as_deref(),
         Some(b"fail".as_slice())
     );
     let mut strayed = KvState::default();
@@ -522,7 +522,7 @@ fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
         Outcome::Aborted(Abort::Undeclared(b"plain".to_vec()))
     );
     assert_eq!(
-        strayed.procedure(Digest::of(b"stray")).as_deref(),
+        strayed.procedure(Digest::component(b"stray")).as_deref(),
         None,
         "an aborted call keeps nothing"
     );
@@ -569,7 +569,7 @@ fn a_procedure_whose_body_is_not_of_its_digest_runs_and_keeps_nothing() {
     interpreting();
     // A digest no other test keeps a body of: the bodies of installed
     // apps are kept once for the whole process.
-    let claimed = Digest::of(b"a body no test keeps");
+    let claimed = Digest::component(b"a body no test keeps");
     let lying = Call::procedure(claimed, b"p".to_vec(), vec![b"k".to_vec()], Vec::new())
         .with_body(b"set k v".to_vec());
     let mut state = KvState::default();

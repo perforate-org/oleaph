@@ -234,7 +234,7 @@ fn a_call_is_one_command_and_gives_its_reply() {
 #[test]
 fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
     let procedure = oleaph_storage::Call::procedure(
-        oleaph_storage::Digest::of(b"component"),
+        oleaph_storage::Digest::component(b"component"),
         b"p".to_vec(),
         vec![b"a".to_vec(), b"x".to_vec()],
         Vec::new(),
@@ -259,7 +259,7 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
 #[test]
 fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     let procedure = oleaph_storage::Call::procedure(
-        oleaph_storage::Digest::of(b"component"),
+        oleaph_storage::Digest::component(b"component"),
         b"p".to_vec(),
         vec![b"a".to_vec()],
         Vec::new(),
@@ -363,7 +363,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let shards = Scripted {
         second: Some(b"m"),
         installed: Some((
-            oleaph_storage::Digest::of(b"shop 1"),
+            oleaph_storage::Digest::component(b"shop 1"),
             oleaph_storage::Fuel::DEFAULT,
         )),
         ..Scripted::new([
@@ -397,7 +397,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .collect();
     let by = Some((
         "shop".parse().unwrap(),
-        oleaph_storage::Digest::of(b"shop 1"),
+        oleaph_storage::Digest::component(b"shop 1"),
     ));
     assert_eq!(writers, [by.clone(), by], "both parts, as the app's");
 }
@@ -1717,7 +1717,7 @@ fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
         .expect("splits");
     let shards = Scripted {
         installed: Some((
-            oleaph_storage::Digest::of(b"shop 1"),
+            oleaph_storage::Digest::component(b"shop 1"),
             oleaph_storage::Fuel::DEFAULT,
         )),
         ..Scripted::new([Reply::Misrouted(halves.left().clone())])
