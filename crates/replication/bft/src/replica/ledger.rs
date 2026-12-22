@@ -836,15 +836,23 @@ impl Ledger {
     }
 
     /// `ingress`, if its sender is a writer, or it resolves a transaction
-    /// whose deadline passed; or what became of it. An import needs no
+    /// whose deadline passed, or it is a controller's change to what is
+    /// installed; or what became of it. An import needs no
     /// writer: its feeds let its operator in.
     fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
         let forbidden = self.writers.admit(ingress.sender()) == Admit::Forbidden;
-        if forbidden && !self.resolves(&ingress) {
+        if forbidden && !self.resolves(&ingress) && !self.installs(&ingress) {
             self.keep(ingress.id(), ingress.expiry(), Receipt::Forbidden);
             return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
         Ok(ingress)
+    }
+
+    /// Whether `ingress` is a change to what the shard has installed, by
+    /// one of its controllers, who need not write its data.
+    fn installs(&self, ingress: &Ingress) -> bool {
+        self.terms.controls(ingress.sender())
+            && matches!(Command::decode(ingress.command()), Ok(Command::Install(_)))
     }
 
     /// Whether `ingress` aborts, at its primary here, a transaction across
@@ -874,10 +882,11 @@ impl Ledger {
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let signed = (sender, moment(self.receipts.now()));
-        let command = match self
-            .commands
-            .read(self.state.kv(), signed, ingress.into_command())
-        {
+        let command = match self.commands.read(
+            (self.state.kv(), &self.terms),
+            signed,
+            ingress.into_command(),
+        ) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, Receipt::Unapplied);
@@ -1553,6 +1562,27 @@ mod tests {
                 Version::new(1)
             )))],
             "writers write on"
+        );
+    }
+
+    #[test]
+    fn a_controller_installs_without_being_a_writer() {
+        let me = Principal::of(&caller().verifying_key());
+        let mut ledger = Ledger::new(ShardState::default())
+            .writers(Writers::Only(BTreeSet::new()))
+            .on(Terms::first().with(Setting::Control(me)));
+        let install = Command::Install(oleaph_storage::Install::Writers(
+            oleaph_storage::Writers::Apps,
+        ));
+        let bytes = install.encode().unwrap().payload().to_vec();
+        let sent = Tick::untimed(vec![order(&ingress(2, 1, bytes)), put("a", "1")]);
+        assert_eq!(
+            ledger.apply(&sent, &vouchers()),
+            vec![
+                Settled::Applied(Applied::Data(Outcome::Committed(Version::new(1)))),
+                Settled::Forbidden(me),
+            ],
+            "installs, but writes nothing"
         );
     }
 

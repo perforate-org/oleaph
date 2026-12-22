@@ -14,6 +14,8 @@ use std::sync::Arc;
 use oleaph_crypto::Principal;
 use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
 
+use super::terms::Terms;
+
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a
 /// lock of the transaction can still ask how it was decided. An honest
@@ -52,7 +54,8 @@ impl Disallowed {
 #[derive(Debug, Clone, Default)]
 pub(crate) enum Commands {
     /// The key-value model's own commands, as they encode, but for those
-    /// no sender may ask of the shard: see [`ordinary`].
+    /// no writer may ask of the shard: see [`ordinary`]. What is installed,
+    /// the shard's controllers change.
     #[default]
     KeyValue,
     /// What these rules read them as.
@@ -68,10 +71,11 @@ pub(crate) enum Unread {
 }
 
 impl Commands {
-    /// What `command`, which `sender` signed, does to `kv` at `now`.
+    /// What `command`, which `sender` signed, does to `kv` at `now`, on
+    /// `terms`.
     pub(crate) fn read(
         &self,
-        kv: &KvState,
+        (kv, terms): (&KvState, &Terms),
         (sender, now): (Principal, Deadline),
         command: Vec<u8>,
     ) -> Result<Command, Unread> {
@@ -79,7 +83,11 @@ impl Commands {
             Self::KeyValue => Encoded::decode(command)
                 .map_err(|_| Unread::Garbled)
                 .and_then(|encoded| {
-                    ordinary(encoded.into_command(), now).map_err(Unread::Disallowed)
+                    let asked = encoded.into_command();
+                    if matches!(asked, Command::Install(_)) && terms.controls(sender) {
+                        return Ok(asked);
+                    }
+                    ordinary(asked, now).map_err(Unread::Disallowed)
                 }),
             Self::Ruled(rules) => rules.read(kv, sender, &command).map_err(Unread::Disallowed),
         }
@@ -88,9 +96,8 @@ impl Commands {
 
 /// `command`, if any writer may ask it of the shard at `now`.
 ///
-/// Every replica holds what is installed, so a change to it is not one
-/// writer's to make, nor is the answer to an outcall one writer's to give:
-/// both are refused, as is a call, which runs what is installed or a body
+/// What is installed is for the shard's controllers to change, and the
+/// answer to an outcall is not one writer's to give: both are refused, as is a call, which runs what is installed or a body
 /// that a replica may lack. Decisions on transactions across shards are
 /// forgotten only once they were kept [`DECISIONS_KEPT`] long.
 fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
@@ -108,7 +115,7 @@ fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
             }
             "decisions are not forgotten so soon"
         }
-        Command::Install(_) => "a writer may not change what the shard has installed",
+        Command::Install(_) => "only a controller may change what the shard has installed",
         Command::Outcalled(_) => "a writer may not answer an outcall",
         Command::Call(_) => "procedures run on crash fault tolerant shards",
         Command::Collect(_) | _ => "the shard takes no such command",
@@ -140,14 +147,25 @@ mod tests {
     };
 
     use super::{Commands, DECISIONS_KEPT, Unread};
+    use crate::replica::terms::{Setting, Terms};
+
+    fn sender() -> Principal {
+        Principal::from_bytes(b"sender").unwrap()
+    }
 
     /// Why the shard refuses `command` at `now`; nothing when it takes it
     /// as it is.
     fn refusal(command: &Command, now: u64) -> String {
-        let sender = Principal::from_bytes(b"sender").unwrap();
+        refused_on(&Terms::first(), command, now)
+    }
+
+    /// Why the shard refuses `command` at `now`, on `terms`; nothing when
+    /// it takes it as it is.
+    fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
+        let sender = sender();
         let bytes = command.clone().encode().unwrap().payload().to_vec();
         let signed = (sender, Deadline::new(now));
-        match Commands::KeyValue.read(&KvState::default(), signed, bytes) {
+        match Commands::KeyValue.read((&KvState::default(), terms), signed, bytes) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()
@@ -174,6 +192,18 @@ mod tests {
             let refused = refusal(&command, u64::MAX);
             assert!(refused.contains(word), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_controller_installs_but_answers_no_outcall() {
+        let terms = Terms::first().with(Setting::Control(sender()));
+        let install = Command::Install(Install::Writers(Writers::Apps));
+        assert_eq!(refused_on(&terms, &install, 0), "");
+        let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
+        assert_ne!(refused_on(&terms, &Command::Outcalled(fired), 0), "");
+        let other = Principal::from_bytes(b"other").unwrap();
+        let theirs = Terms::first().with(Setting::Control(other));
+        assert_ne!(refused_on(&theirs, &install, 0), "", "another's");
     }
 
     #[test]

@@ -17,7 +17,10 @@
 //! applies twice or out of turn.
 //!
 //! Terms also say who may import keys into the shard, and where: its
-//! [`Feeds`].
+//! [`Feeds`]; and who controls the shard's apps: its controllers, who
+//! alone change what it has installed. A shard starts with those its
+//! charter names, and one that names none has its apps controlled by no
+//! one.
 //!
 //! Terms may follow a registry instead (`Setting::Follow`): from then
 //! on, the peers, namespaces and feeds are what the registry lists for
@@ -41,7 +44,7 @@ use super::feeds::{Feed, Feeds};
 use crate::committee::{Domain, Signatures, Vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::wire::{put_count, read_count};
+use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// The key derivation context of the digest of terms. Fixed forever.
 const TERMS_CONTEXT: &str = "oleaph 2026-11 bft terms";
@@ -57,6 +60,8 @@ const PEER: u8 = 2;
 const MIX: u8 = 3;
 const FOLLOW: u8 = 4;
 const FEED: u8 = 5;
+const CONTROL: u8 = 6;
+const RELINQUISH: u8 = 7;
 
 const UNFOLLOWED: u8 = 0;
 const FOLLOWING: u8 = 1;
@@ -136,6 +141,7 @@ pub struct Terms {
     mixed: BTreeSet<NamespaceId>,
     following: Option<Following>,
     feeds: Feeds,
+    controllers: BTreeSet<Principal>,
 }
 
 /// The registry a shard's terms follow, and the version of it they hold.
@@ -156,7 +162,7 @@ pub(crate) enum Taking<'terms> {
 
 impl Terms {
     /// The terms a shard starts with: on word, with no peers, mixed with
-    /// no namespace.
+    /// no namespace, its apps controlled by no one.
     #[must_use]
     pub const fn first() -> Self {
         Self {
@@ -166,7 +172,15 @@ impl Terms {
             mixed: BTreeSet::new(),
             following: None,
             feeds: Feeds::none(),
+            controllers: BTreeSet::new(),
         }
+    }
+
+    /// Whether `sender` controls the shard's apps: whether it may change
+    /// what the shard has installed.
+    #[must_use]
+    pub fn controls(&self, sender: Principal) -> bool {
+        self.controllers.contains(&sender)
     }
 
     /// How many amendments made them: the serial the next one names.
@@ -255,6 +269,12 @@ impl Terms {
                 });
             }
             Setting::Feed(feed) => self.feeds.set(feed),
+            Setting::Control(controller) => {
+                let _new = self.controllers.insert(controller);
+            }
+            Setting::Relinquish(controller) => {
+                let _held = self.controllers.remove(&controller);
+            }
         }
     }
 
@@ -294,10 +314,11 @@ impl Terms {
     }
 
     /// Writes `serial u64 | proving u8 | peers | mixed u32 | namespace
-    /// u32* | following u8 [registry u64 | version u64] | feeds`: proving
+    /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 | controller*`: proving
     /// 0 on word, 1 proven; peers as [`Peers`] encodes them; the
     /// namespaces in order; following 0 none, 1 the registry and its
-    /// version; the feeds as [`Feeds`] encodes them.
+    /// version; the feeds as [`Feeds`] encodes them; each controller, in
+    /// order, as [`put_principal`] writes it.
     ///
     /// # Errors
     ///
@@ -321,7 +342,11 @@ impl Terms {
                 out.write_all(&following.version.to_le_bytes())?;
             }
         }
-        self.feeds.encode(out)
+        self.feeds.encode(out)?;
+        put_count(out, self.controllers.len())?;
+        self.controllers
+            .iter()
+            .try_for_each(|controller| put_principal(out, *controller))
     }
 
     /// Reads what [`Terms::encode`] wrote.
@@ -350,6 +375,14 @@ impl Terms {
             other => return Err(DecodeError::Tag(other)),
         };
         let feeds = Feeds::decode(reader)?;
+        let mut controllers = BTreeSet::new();
+        for _ in 0..read_count(reader)? {
+            let controller = read_principal(reader)?;
+            if controllers.last().is_some_and(|last| *last >= controller) {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = controllers.insert(controller);
+        }
         Ok(Self {
             serial,
             proving,
@@ -357,14 +390,15 @@ impl Terms {
             mixed,
             following,
             feeds,
+            controllers,
         })
     }
 }
 
 /// Shows the serial, how the shard decides, whom it believes and takes
-/// the word of, the registry it follows, and who feeds it: `2: proven,
-/// peer s41, mix ns0, follow s0 at 7, feed <operator> from ns3 into
-/// <span>`.
+/// the word of, the registry it follows, who feeds it, and who controls
+/// its apps: `2: proven, peer s41, mix ns0, follow s0 at 7, feed
+/// <operator> from ns3 into <span>, controller <principal>`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let proving = match self.proving {
@@ -388,7 +422,10 @@ impl fmt::Display for Terms {
         }
         self.feeds
             .iter()
-            .try_for_each(|feed| write!(f, ", feed {feed}"))
+            .try_for_each(|feed| write!(f, ", feed {feed}"))?;
+        self.controllers
+            .iter()
+            .try_for_each(|controller| write!(f, ", controller {controller}"))
     }
 }
 
@@ -427,12 +464,19 @@ pub enum Setting {
     /// Let this operator import keys from this namespace into this span,
     /// in place of any span it fed from the namespace, or no longer.
     Feed(Feed),
+    /// Let this principal control the shard's apps.
+    Control(Principal),
+    /// Let this principal control the shard's apps no longer. Once no one
+    /// does, what is installed stays as it is, until the committee names a
+    /// controller.
+    Relinquish(Principal),
 }
 
 impl Setting {
     /// Writes a tag, then what it sets: 1 prove; 2 peer, the shard's id
     /// `u64` and its vouchers; 3 mix, the namespace `u32`; 4 follow, the
-    /// registry's id `u64`; 5 feed, the [`Feed`].
+    /// registry's id `u64`; 5 feed, the [`Feed`]; 6 control and 7
+    /// relinquish, the principal.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Prove => out.write_all(&[PROVE]),
@@ -453,6 +497,14 @@ impl Setting {
                 out.write_all(&[FEED])?;
                 feed.encode(out)
             }
+            Self::Control(controller) => {
+                out.write_all(&[CONTROL])?;
+                put_principal(out, *controller)
+            }
+            Self::Relinquish(controller) => {
+                out.write_all(&[RELINQUISH])?;
+                put_principal(out, *controller)
+            }
         }
     }
 
@@ -467,6 +519,8 @@ impl Setting {
             MIX => Ok(Self::Mix(NamespaceId::new(reader.read()?))),
             FOLLOW => Ok(Self::Follow(ShardId::new(reader.read()?))),
             FEED => Ok(Self::Feed(Feed::decode(reader)?)),
+            CONTROL => Ok(Self::Control(read_principal(reader)?)),
+            RELINQUISH => Ok(Self::Relinquish(read_principal(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -791,10 +845,10 @@ mod tests {
             .with(peer(2));
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
-        // The namespaces, then one byte, following none, and four, no
-        // feeds.
-        let mixed_at = bytes.len().checked_sub(13).unwrap();
-        let mixed_end = bytes.len().checked_sub(5).unwrap();
+        // The namespaces, then one byte, following none, and four each, no
+        // feeds and no controllers.
+        let mixed_at = bytes.len().checked_sub(17).unwrap();
+        let mixed_end = bytes.len().checked_sub(9).unwrap();
         let mut swapped = bytes.clone();
         swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "namespaces");
@@ -813,9 +867,42 @@ mod tests {
         out_of_order[at] = 3;
         assert_eq!(decoded(&out_of_order), Err(DecodeError::Invalid), "peers");
         let mut following = encoded(&Terms::first());
-        let flag = following.len().checked_sub(5).unwrap();
+        let flag = following.len().checked_sub(9).unwrap();
         following[flag] = 2;
         assert_eq!(decoded(&following), Err(DecodeError::Tag(2)), "following");
+        let one = encoded(&Terms::first().with(Setting::Control(operator())));
+        let start = encoded(&Terms::first()).len();
+        let doubled = [
+            &one[..start - 4],
+            &[2, 0, 0, 0],
+            &one[start..],
+            &one[start..],
+        ]
+        .concat();
+        assert_eq!(
+            decoded(&doubled),
+            Err(DecodeError::Invalid),
+            "a controller twice"
+        );
+    }
+
+    #[test]
+    fn a_controller_controls_until_it_relinquishes() {
+        let other = Principal::of(&key(2).verifying_key());
+        let terms = Terms::first();
+        assert!(!terms.controls(operator()), "no one at first");
+        let named = terms.clone().with(Setting::Control(operator()));
+        assert!(named.controls(operator()), "named");
+        assert!(!named.controls(other), "no other");
+        assert_ne!(named.digest(), terms.digest(), "attested");
+        assert_eq!(
+            named.to_string(),
+            format!("0: on word, controller {}", operator())
+        );
+        let mut listed = named.clone().with(Setting::Follow(ShardId::new(1)));
+        listed.follow(2, Peers::none(), Granted::default());
+        assert!(listed.controls(operator()), "whatever a registry lists");
+        assert_eq!(named.with(Setting::Relinquish(operator())), terms);
     }
 
     #[test]
@@ -827,6 +914,8 @@ mod tests {
             Setting::Mix(NamespaceId::new(3)),
             Setting::Follow(ShardId::new(4)),
             Setting::Feed(feed),
+            Setting::Control(operator()),
+            Setting::Relinquish(operator()),
         ];
         for setting in settings {
             let certificate = signed(&Amendment::new(5, setting), DOMAIN, &[1]);
@@ -876,6 +965,7 @@ mod tests {
             serial in any::<u64>(),
             following in proptest::option::of((any::<u64>(), any::<u64>())),
             fed in proptest::option::of(any::<u32>()),
+            controllers in proptest::collection::btree_set(1_u64..9, 0..4),
         ) {
             let mut terms = mixed
                 .into_iter()
@@ -888,6 +978,9 @@ mod tests {
                 let feed = Feed::new(operator(), NamespaceId::new(source), Span::FULL);
                 terms = terms.with(Setting::Feed(feed));
             }
+            terms = controllers.into_iter().fold(terms, |terms, seed| {
+                terms.with(Setting::Control(Principal::of(&key(seed).verifying_key())))
+            });
             terms.serial = serial;
             terms.following = following.map(|(registry, version)| Following {
                 registry: ShardId::new(registry),

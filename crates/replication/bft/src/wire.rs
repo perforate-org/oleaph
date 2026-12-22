@@ -2,9 +2,9 @@
 
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Signature, VerifyingKey};
+use oleaph_crypto::{Principal, Signature, VerifyingKey};
 
 /// Appends `node` as a `u64`.
 pub(crate) fn put_node(out: &mut dyn Write, node: NodeId) -> io::Result<()> {
@@ -34,6 +34,16 @@ pub(crate) fn put_key(out: &mut dyn Write, key: &VerifyingKey) -> io::Result<()>
 /// Reads a key written by [`put_key`].
 pub(crate) fn read_key(reader: &mut Reader<'_>) -> Result<VerifyingKey, DecodeError> {
     VerifyingKey::decode(reader)
+}
+
+/// Appends `principal` as `len u32 | bytes`.
+pub(crate) fn put_principal(out: &mut dyn Write, principal: Principal) -> io::Result<()> {
+    put_bytes(out, principal.as_bytes())
+}
+
+/// Reads a principal written by [`put_principal`].
+pub(crate) fn read_principal(reader: &mut Reader<'_>) -> Result<Principal, DecodeError> {
+    Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)
 }
 
 /// Appends how many items follow, as a `u32`.
