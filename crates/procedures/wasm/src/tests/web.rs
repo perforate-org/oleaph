@@ -247,6 +247,63 @@ fn a_handler_sets_a_timer_whose_firing_its_procedure_takes() {
 }
 
 #[test]
+fn a_handlers_job_runs_every_period_until_it_stops() {
+    use oleaph_storage::{OutcallId, Outcalled};
+    let mut state = installed();
+    let fire = |shard: &mut KvState, version: u64, (set, index): (u64, u32), at: u64| {
+        let outcome = shard
+            .apply_at(
+                Version::new(version),
+                Deadline::new(at),
+                Command::Outcalled(Outcalled::fired(OutcallId::new(Version::new(set), index))),
+            )
+            .unwrap_or_else(|never| match never {});
+        let Outcome::Called { reply, .. } = outcome else {
+            panic!("not called: {outcome:?}");
+        };
+        reply
+    };
+    let started = visit(&mut state, (2, 1_000), (Method::Post, "/every", ""));
+    assert_eq!(answered(&started), (200, "done".to_owned()));
+    let again = visit(&mut state, (3, 1_500), (Method::Post, "/every", ""));
+    assert_eq!(
+        answered(&again),
+        (200, "done".to_owned()),
+        "started already: no second timer"
+    );
+    // The tick sets the run, due when the tick was, and the next tick.
+    assert_eq!(
+        fire(&mut state, 4, (2, 0), 2_000),
+        Interpreted::Replied(b"set".to_vec())
+    );
+    assert_eq!(
+        fire(&mut state, 5, (4, 0), 2_000),
+        Interpreted::Replied(b"ran".to_vec())
+    );
+    assert_eq!(get(&mut state, 6, "/count"), (200, "100".to_owned()));
+    // A late tick sets the next one on the period's grid, still to come.
+    assert_eq!(
+        fire(&mut state, 7, (4, 1), 4_500),
+        Interpreted::Replied(b"set".to_vec())
+    );
+    let stopped = visit(&mut state, (8, 4_600), (Method::Delete, "/every", ""));
+    assert_eq!(answered(&stopped), (200, "done".to_owned()));
+    assert_eq!(
+        fire(&mut state, 9, (7, 0), 4_700),
+        Interpreted::Replied(b"stopped".to_vec())
+    );
+    assert_eq!(
+        fire(&mut state, 10, (7, 1), 5_000),
+        Interpreted::Replied(b"stopped".to_vec())
+    );
+    assert_eq!(
+        get(&mut state, 11, "/count"),
+        (200, "100".to_owned()),
+        "a stopped job runs nothing"
+    );
+}
+
+#[test]
 fn a_handler_says_the_cards_of_its_procedures() {
     interpreting();
     let body = Body::new(Digest::of(WEB_GUEST), WEB_GUEST, Fuel::DEFAULT);

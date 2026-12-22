@@ -2,12 +2,13 @@
 //! one route for each thing a handler may do or try, and a procedure that
 //! takes the firing of the timers it sets.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
-use oleaph_procedure::{Call, Card, Failed, Fired, Map, Procedures, Raw, Timer, handling};
+use std::num::NonZeroU64;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use oleaph_procedure::{Call, Card, Every, Failed, Fired, Map, Procedures, Raw, Timer, handling};
 
 /// The count, under the key `count` of the app's space.
 fn counts() -> Map<Raw, i64> {
@@ -41,15 +42,42 @@ fn later(at: &str) -> Result<&'static str, StatusCode> {
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// A job that adds a hundred to the count every second once started.
+const COUNTING: Every = Every::new(
+    "count",
+    match NonZeroU64::new(1_000) {
+        Some(period) => period,
+        None => NonZeroU64::MIN,
+    },
+);
+
+/// Starts the job (`POST`) or stops it (`DELETE`), as `act` does.
+fn counting(
+    act: fn(&Every, &mut oleaph_procedure::Update<'_>) -> Result<(), oleaph_procedure::Error>,
+) -> Result<&'static str, StatusCode> {
+    act(&COUNTING, &mut handling())
+        .map(|()| "done")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 /// The procedures that take what the handler sent.
 struct Replies;
 
 impl Procedures for Replies {
     fn catalog() -> Vec<Card> {
-        vec![Card::update("rang", "Takes a timer's firing: adds ten to the count.").reads(&counts())]
+        vec![
+            Card::update("rang", "Takes a timer's firing: adds ten to the count.").reads(&counts()),
+        ]
     }
 
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
+        let job = |update: &mut oleaph_procedure::Update<'_>, _due| {
+            let _sum = update.add(&counts(), &Raw::new("count"), 100)?;
+            Ok(())
+        };
+        if let Some(answered) = COUNTING.answer(&mut call, job) {
+            return answered;
+        }
         match call.name() {
             // A timer's firing: adds ten to the count.
             "rang" => {
@@ -78,11 +106,16 @@ fn main() -> Router {
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),
         )
         .route("/add", get(|| async { counted() }))
-        .route("/caller", get(|| async { format!("{:?}", handling().caller()) }))
+        .route(
+            "/caller",
+            get(|| async { format!("{:?}", handling().caller()) }),
+        )
         .route(
             "/now",
             get(|| async {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
                 let monotonic = wasip2::clocks::monotonic_clock::now();
                 format!("{} {monotonic}", now.as_millis())
             }),
@@ -138,7 +171,10 @@ fn main() -> Router {
         )
         .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
-        .route("/echo", axum::routing::post(|body: String| async move { body }))
+        .route(
+            "/echo",
+            axum::routing::post(|body: String| async move { body }),
+        )
         .route(
             "/fetch",
             get(|| async {
@@ -151,5 +187,13 @@ fn main() -> Router {
                 }
             }),
         )
-        .route("/later", axum::routing::post(|at: String| async move { later(&at) }))
+        .route(
+            "/later",
+            axum::routing::post(|at: String| async move { later(&at) }),
+        )
+        .route(
+            "/every",
+            axum::routing::post(|| async { counting(Every::start) })
+                .delete(|| async { counting(Every::stop) }),
+        )
 }
