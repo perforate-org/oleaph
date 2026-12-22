@@ -571,6 +571,21 @@ mod tests {
     }
 
     #[test]
+    fn receipts_are_alike_whatever_order_they_came_in() {
+        let (one, two) = (ingress(10, 0), ingress(10, 1));
+        let filed = |order: [(&Ingress, u64); 2]| {
+            let mut receipts = at(5);
+            for (ingress, version) in order {
+                keep(&mut receipts, ingress, committed(version));
+            }
+            receipts
+        };
+        let kept = filed([(&one, 1), (&two, 2)]);
+        assert_eq!(kept, filed([(&two, 2), (&one, 1)]), "another order");
+        assert_ne!(kept, filed([(&one, 1), (&two, 3)]), "another outcome");
+    }
+
+    #[test]
     fn a_submitter_gives_half_a_minute_to_spare() {
         assert_eq!(
             WINDOW.checked_sub(LIFETIME),
