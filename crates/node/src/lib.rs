@@ -32,7 +32,7 @@ use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
-use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
+use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
@@ -839,20 +839,22 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         .collect();
     let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap)?
         .with_clients(settings.clients().to_vec());
+    let quic = endpoint.transport();
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
+    let hearers = Arc::new(client::Hearers::default());
+    let broadcasting = Arc::new(client::Broadcasting::new(
+        settings.id(),
+        quic.clone(),
+        &hearers,
+    ));
+    let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
     let mut chartered = Vec::new();
     let mut kept = Vec::new();
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(
-            path,
-            settings,
-            member.secret(),
-            endpoint.transport(),
-            &births,
-        )?;
+        let started = bft(path, settings, member.secret(), quic.clone(), &tidings)?;
         let (shard, replica, family, namespace) = started;
         let _taken = replicas.insert(shard, replica)?;
         drop(kin.insert(shard, family));
@@ -880,20 +882,13 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         return Err(NodeError::Unpeered);
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
-    let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
     let tidying = chunks.tidy(inside(settings, me.clone(), &server, &anchors)?);
-    let hearers = Arc::new(client::Hearers::default());
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
-    let broadcasting = Arc::new(client::Broadcasting::new(
-        settings.id(),
-        quic.clone(),
-        &hearers,
-    ));
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
@@ -933,8 +928,8 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`
-/// names, reaching the committee through `quic`, and handing on to
-/// `births` the shards its splits make. Returns the shard, the replica,
+/// names, reaching the committee through `quic`, and telling
+/// `tidings` what its heights did. Returns the shard, the replica,
 /// what the replicas of the shards its splits make start like, and the
 /// namespace the charter makes, if it makes one.
 fn bft(
@@ -942,7 +937,7 @@ fn bft(
     settings: &Settings,
     secret: &NodeSecret,
     quic: Quic,
-    births: &Births,
+    tidings: &Tidings,
 ) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
     let charter = |error| NodeError::Charter {
         path: path.to_owned(),
@@ -953,7 +948,7 @@ fn bft(
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();
     let seat = parsed.seat(settings.id(), secret).map_err(charter)?;
-    let (replica, kin) = seat.start(&dir, quic, births.clone())?;
+    let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok((shard, replica, kin, chartered))
 }
 

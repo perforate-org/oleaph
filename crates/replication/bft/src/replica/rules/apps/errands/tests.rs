@@ -1,16 +1,14 @@
 use oleaph_shard::Applied;
 use oleaph_storage::{Call, Command, Deadline, Outcome};
 
-use super::super::super::fixture::{installed, shop};
+use super::super::super::fixture::{called, installed, shop};
 use crate::fixture::{Tick, committee, tick, vouchers};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
 
 /// Has the app's procedure `name` run with `arg`.
 fn asked(ledger: &mut Ledger, nonce: u8, name: &str, arg: &str) {
-    let args = vec![arg.as_bytes().to_vec()];
-    let call = Call::app(shop(), name.as_bytes().to_vec(), Vec::new(), args);
-    let settled = ledger.apply(&tick(nonce, vec![Command::Call(call)]), &vouchers());
+    let settled = ledger.apply(&tick(nonce, vec![called(name, arg)]), &vouchers());
     assert!(
         matches!(
             settled.as_slice(),

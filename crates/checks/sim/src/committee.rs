@@ -647,6 +647,9 @@ impl Host for Wire {
     /// The simulation splits no shard.
     fn part(&self, _parted: &Parted) {}
 
+    /// No one listens there to what its apps publish.
+    fn post(&self, _namespace: NamespaceId, _posted: &oleaph_bft::Posted) {}
+
     fn now(&self) -> Time {
         replica_now()
     }

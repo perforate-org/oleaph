@@ -47,7 +47,8 @@ use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Claim as Shown, Depot, Ledger, Listed, Lookup, Proof, Settled, Terms, Turn, Unlisted, start,
+    Claim as Shown, Depot, Ledger, Listed, Lookup, Posted, Proof, Settled, Terms, Turn, Unlisted,
+    start,
 };
 use crate::view::{Epoch, Time};
 
@@ -112,6 +113,7 @@ impl Ran {
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
     settled: Vec<(Height, Vec<Ran>)>,
+    posted: Vec<(Time, Vec<Posted>)>,
     timer: Option<Wait>,
     certified: Option<Certificate>,
     leapt: Option<Height>,
@@ -131,6 +133,13 @@ impl Done {
     #[must_use]
     pub fn settled(&self) -> &[(Height, Vec<Ran>)] {
         &self.settled
+    }
+
+    /// What the shard's apps published at those heights, for the node to
+    /// hand to those who listen, with the time of each height.
+    #[must_use]
+    pub fn posted(&self) -> &[(Time, Vec<Posted>)] {
+        &self.posted
     }
 
     /// How long to wait for the leaders of a round, when the member
@@ -848,6 +857,7 @@ impl Member {
             }
             let (settled, ended) = self.run(subdag, time)?;
             done.settled.push((height, settled));
+            done.posted.push((time, self.ledger.take_posted()));
             // The heights the committee commits after the one that ends
             // its epoch are no heights: the next committee goes on.
             if let Some(handover) = ended {

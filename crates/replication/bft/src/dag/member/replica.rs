@@ -15,7 +15,7 @@ use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, Reading, Shard, Split};
+use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
 use oleaph_storage::{
     Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, OutcallId, Outcalled,
@@ -35,7 +35,7 @@ use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress}
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Receipt, Settled, Terms, Turn, Unlisted, given, statement,
+    Posted, Receipt, Settled, Terms, Turn, Unlisted, given, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -43,6 +43,10 @@ use crate::view::{Epoch, Time};
 /// How many times as long as the first time a member waits for the
 /// leaders of a round at most, after waits that ran out.
 const LONGEST_WAIT: u32 = 8;
+
+/// How long after a height its member's node still hands out what the
+/// shard's apps published there.
+const NEWS: Duration = Duration::from_secs(10);
 
 /// What a replica needs from the node it runs on.
 ///
@@ -67,6 +71,11 @@ pub trait Host: Send + Sync {
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::splits`].
     fn part(&self, parted: &Parted);
+
+    /// Takes `posted`, what an app of `namespace` published, to hand to
+    /// those who listen: every member's node is given the same, in the
+    /// same order.
+    fn post(&self, namespace: NamespaceId, posted: &Posted);
 
     /// Calls [`Replica::expire`] with `round` once `after` has passed. A
     /// later call replaces the timer.
@@ -920,9 +929,24 @@ impl<H: Host> Replica<H> {
         for parted in ran.flat_map(|each| each.settled().parted()) {
             self.host.part(parted);
         }
+        self.post(inner.member.shard().namespace(), &done);
         inner.tell(&done);
         inner.tell_moves();
         Some(())
+    }
+
+    /// Gives the host what the apps of `namespace` published at the heights
+    /// `done` tells of: but for those long past, as a member that catches
+    /// up applies them, which are news to no one.
+    fn post(&self, namespace: NamespaceId, done: &Done) {
+        for (time, posted) in done.posted() {
+            if posted.is_empty() || time.after(NEWS) < self.host.now() {
+                continue;
+            }
+            for each in posted {
+                self.host.post(namespace, each);
+            }
+        }
     }
 
     /// Tells the host where the members of the committee the replica

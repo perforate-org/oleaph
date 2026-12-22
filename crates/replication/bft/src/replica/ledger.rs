@@ -26,7 +26,7 @@ use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::rules::apps::{self, Apps, Spent, Turn};
+use super::rules::apps::{self, Apps, Posted, Spent, Turn};
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -445,6 +445,12 @@ impl Ledger {
             }
             self.write(command).ok_or(Spent)
         });
+    }
+
+    /// What the shard's apps published at the height it applied last, in
+    /// order, unless it was taken: the member's node hands it out.
+    pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
+        self.apps.take_posted()
     }
 
     /// The first moment `committee` has something the shard's apps asked
@@ -1085,8 +1091,10 @@ impl Ledger {
                 Noted::Moment(version) => drop(moments.insert(version)),
                 Noted::Partition(vgp) => drop(partitions.insert(vgp)),
                 Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                // No node hands out what the shard's apps publish yet.
-                Noted::Published(..) | _ => {}
+                Noted::Published(app, published) => {
+                    self.apps.publish(self.height, app, published);
+                }
+                _ => {}
             })
             .sure();
         self.apps.burn(burned);

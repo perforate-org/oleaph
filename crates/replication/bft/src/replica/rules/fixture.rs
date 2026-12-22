@@ -6,7 +6,7 @@ use std::sync::Arc;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Install, Interpret, Interpreted, Language,
-    Library, Message, Outcall, Recipient, Request, WriteBatch,
+    Library, Message, Outcall, Published, Recipient, Request, Said, WriteBatch,
 };
 
 use crate::fixture::{caller, tick, vouchers};
@@ -20,7 +20,9 @@ use crate::replica::terms::{Setting, Terms};
 /// sets a timer for the moment its argument says, `tell` sends a message
 /// to the procedure `hear` of the app its argument names, `fetch` a
 /// request to the web, and each has `note` take the answer, which writes
-/// its last argument. `hear` burns its first argument and replies `heard`.
+/// its last argument. `hear` burns its first argument and replies `heard`,
+/// and `post` publishes as many messages as its argument says, each its
+/// number, on the channel `room`.
 struct Shop;
 
 impl Interpret for Shop {
@@ -53,6 +55,13 @@ impl Interpret for Shop {
                 session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
+            Some(b"post") => {
+                for number in 0..text.parse().unwrap_or(0_u32) {
+                    let said = Said::Text(number.to_string().into());
+                    session.publish(Published::new("room", said));
+                }
+                return Interpreted::Replied(Vec::new());
+            }
             Some(b"hear") => {
                 session.burn(text.parse().unwrap_or(0));
                 return Interpreted::Replied(b"heard".to_vec());
@@ -79,6 +88,13 @@ impl Interpret for Shop {
 
 pub(crate) fn shop() -> AppName {
     "shop".parse().unwrap()
+}
+
+/// Calls `procedure` of the app with `arg`.
+pub(crate) fn called(procedure: &str, arg: &str) -> Command {
+    let args = vec![arg.as_bytes().to_vec()];
+    let procedure = procedure.as_bytes().to_vec();
+    Command::Call(Call::app(shop(), procedure, Vec::new(), args))
 }
 
 /// Installs the app.

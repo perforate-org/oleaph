@@ -179,6 +179,11 @@ impl Channel {
         }
     }
 
+    /// The namespace that installed its app.
+    pub(crate) const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
     /// The channel as nodes name it to each other: the namespace, four
     /// bytes little-endian, the app's name, length prefixed the same way,
     /// then the channel's name.

@@ -267,6 +267,28 @@ impl Known {
         }
     }
 
+    /// The Byzantine fault tolerant shards mapped: the namespace of each,
+    /// and its committee.
+    #[cfg(feature = "bft")]
+    fn committees(&self) -> BTreeMap<ShardId, (NamespaceId, BTreeSet<NodeId>)> {
+        let shards = self.maps.values().flat_map(ShardMap::iter);
+        shards
+            .filter_map(|shard| {
+                let committee = self.anchors.get(&shard.id())?.committee();
+                Some((shard.id(), (shard.namespace(), committee)))
+            })
+            .collect()
+    }
+
+    /// The names of the namespaces a charter or the global meta shard
+    /// vouches for.
+    #[cfg(feature = "bft")]
+    fn vouched_names(&self) -> Vec<NamespaceName> {
+        let named = self.namespaces.iter();
+        let vouched = named.filter(|(_, namespace)| self.vouched.contains(&namespace.id()));
+        vouched.map(|(name, _)| name.clone()).collect()
+    }
+
     /// Believes a shard stands where `anchor` says, unless the client
     /// followed it further already.
     #[cfg(feature = "bft")]
@@ -663,6 +685,27 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
         self.known.lock().believe(following.into_anchor());
         self.anchor(shard)
+    }
+
+    /// The Byzantine fault tolerant shards this client routes to: the
+    /// namespace of each, and the committee it believes keeps it.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn committees(&self) -> BTreeMap<ShardId, (NamespaceId, BTreeSet<NodeId>)> {
+        self.known.lock().committees()
+    }
+
+    /// Finds the shards of each Byzantine fault tolerant namespace this
+    /// client routes to again, as splits made more, and follows each on to
+    /// the committee that keeps it now.
+    #[cfg(feature = "bft")]
+    pub async fn learn_committees(&self) {
+        let names = self.known.lock().vouched_names();
+        for name in names {
+            // One that is not found is routed as before.
+            let _found = self.learn_named(&name).await;
+        }
+        self.follow_on().await;
     }
 
     /// Follows every Byzantine fault tolerant shard this client believes a

@@ -19,17 +19,18 @@
 //! for what did not come, for as long as it lives.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Member, Message, Round, Standing};
-use oleaph_bft::{Pace, Parted};
+use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
-use oleaph_shard::ShardId;
+use oleaph_shard::{NamespaceId, ShardId};
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -38,11 +39,13 @@ use tokio::task::AbortHandle;
 use self::inlet::Inlet;
 use self::share::Room;
 pub(crate) use self::share::Share;
+pub use self::vouching::{Believed, Notice, Verdict, Vouching};
 use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
 
 mod inlet;
 mod share;
+mod vouching;
 
 /// A BFT replica whose host is QUIC.
 pub type BftReplica = oleaph_bft::dag::Replica<Wire>;
@@ -82,8 +85,41 @@ impl Birth {
     }
 }
 
-/// Where the replicas a node runs hand on the shards their splits made.
-pub type Births = mpsc::UnboundedSender<Birth>;
+/// Who hands out what the apps of the BFT shards a node keeps publish.
+pub trait Posts: Send + Sync + fmt::Debug {
+    /// Hands out `posted`, which an app of `namespace` published on the
+    /// shard `notice` names. A replica calls it as it applies a height,
+    /// in the order of the messages: it does not wait.
+    fn post(&self, notice: Notice, namespace: NamespaceId, posted: &Posted);
+}
+
+/// Whom the replicas a node runs tell what their heights did.
+#[derive(Debug, Clone)]
+pub struct Tidings {
+    /// Where they hand on the shards their splits made.
+    births: mpsc::UnboundedSender<Birth>,
+    /// Who hands out what their apps publish, if anyone.
+    posts: Option<Arc<dyn Posts>>,
+}
+
+impl Tidings {
+    /// The shards their splits make go to `births`, and what their apps
+    /// publish to no one.
+    #[must_use]
+    pub const fn new(births: mpsc::UnboundedSender<Birth>) -> Self {
+        Self {
+            births,
+            posts: None,
+        }
+    }
+
+    /// The same, with what their apps publish handed to `posts`.
+    #[must_use]
+    pub fn posting(mut self, posts: Arc<dyn Posts>) -> Self {
+        self.posts = Some(posts);
+        self
+    }
+}
 
 /// Starts BFT replicas that reach their peers through one [`Quic`].
 #[derive(Debug)]
@@ -91,25 +127,30 @@ pub struct Wiring {
     quic: Quic,
     shard: ShardId,
     caller: SigningKey,
-    births: Births,
+    tidings: Tidings,
     runtime: Handle,
 }
 
 impl Wiring {
     /// Wires the replica of `shard` to `quic`, on the Tokio runtime this
-    /// is called on, signing what it proposes with `caller`, and handing
-    /// on the shards its splits make to `births`.
+    /// is called on, signing what it proposes with `caller`, and telling
+    /// `tidings` what its heights did.
     ///
     /// # Errors
     ///
     /// When it is not called on a Tokio runtime.
-    pub fn new(quic: Quic, shard: ShardId, caller: SigningKey, births: Births) -> io::Result<Self> {
+    pub fn new(
+        quic: Quic,
+        shard: ShardId,
+        caller: SigningKey,
+        tidings: Tidings,
+    ) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
         Ok(Self {
             quic,
             shard,
             caller,
-            births,
+            tidings,
             runtime,
         })
     }
@@ -135,7 +176,7 @@ impl Wiring {
                 timer: Mutex::new(None),
                 replica: Weak::clone(replica),
                 caller: self.caller,
-                births: self.births,
+                tidings: self.tidings,
                 runtime: self.runtime,
             };
             for (node, peer) in &peers {
@@ -213,7 +254,7 @@ pub struct Wire {
     replica: Weak<BftReplica>,
     /// The key it signs the ingress it proposes with.
     caller: SigningKey,
-    births: Births,
+    tidings: Tidings,
     runtime: Handle,
 }
 
@@ -263,7 +304,16 @@ impl Host for Wire {
     fn part(&self, parted: &Parted) {
         // A node that stopped listening starts no replica of it now, and
         // learns of it again as the journal replays.
-        let _sent = self.births.send(Birth::new(self.shard, parted.clone()));
+        let birth = Birth::new(self.shard, parted.clone());
+        let _sent = self.tidings.births.send(birth);
+    }
+
+    fn post(&self, namespace: NamespaceId, posted: &Posted) {
+        if let Some(posts) = &self.tidings.posts {
+            let (height, place) = posted.order();
+            let notice = Notice::new(self.shard, (height.get(), place));
+            posts.post(notice, namespace, posted);
+        }
     }
 }
 

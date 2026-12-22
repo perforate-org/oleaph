@@ -1,19 +1,19 @@
 //! What the ledger of a shard keeps for its apps, beside their keys: their
 //! bodies, what the members say the web answered them, and the fuel they
-//! burned at the height it applies.
+//! burned and what they published at the height it applies.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline, KvState, OutcallId, Request};
+use oleaph_storage::{AppName, Command, Deadline, KvState, OutcallId, Published, Request};
 
 use super::Disallowed;
 use super::calls::Burned;
 use crate::committee::Committee;
 use crate::replica::pieces::Piece;
-use crate::view::Time;
+use crate::view::{Height, Time};
 
 use self::answers::Answers;
 pub use self::answers::Turn;
@@ -21,10 +21,13 @@ pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
 pub(crate) use self::errands::Spent;
+pub use self::posts::Posted;
+use self::posts::Posts;
 
 mod answers;
 mod bodies;
 mod errands;
+mod posts;
 
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +35,7 @@ pub(crate) struct Apps {
     bodies: Bodies,
     answers: Answers,
     burned: Burned,
+    posts: Posts,
 }
 
 impl Apps {
@@ -41,6 +45,7 @@ impl Apps {
             bodies: Bodies::new(),
             answers: Answers::new(),
             burned: Burned::new(),
+            posts: Posts::new(),
         }
     }
 
@@ -60,6 +65,19 @@ impl Apps {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
         self.burned = Burned::new();
+        self.posts = Posts::new();
+    }
+
+    /// Adds the message `published` that `app` published at `height`, the
+    /// one applied now.
+    pub(crate) fn publish(&mut self, height: Height, app: &AppName, published: &Published) {
+        self.posts.add(height, app, published);
+    }
+
+    /// What they published at the height applied last, unless it was
+    /// taken.
+    pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
+        self.posts.take()
     }
 
     /// Counts `fuel` more burned at this height.
@@ -164,6 +182,7 @@ impl Apps {
             bodies: Bodies::decode(reader, chunks)?,
             answers: Answers::decode(reader, chunks)?,
             burned: Burned::new(),
+            posts: Posts::new(),
         })
     }
 }

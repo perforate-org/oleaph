@@ -94,6 +94,26 @@ impl Channels {
         self.publish(&channel, &Arc::new(Event::from(published.said())));
     }
 
+    /// What `published`, by `app` of `namespace`, is to other nodes: the
+    /// channel and the message, as [`Channels::hear`] takes them.
+    #[must_use]
+    pub fn told(
+        namespace: NamespaceId,
+        app: &AppName,
+        published: &Published,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        let channel = Channel::new(namespace, app.clone(), published.channel());
+        let message = Event::from(published.said()).published()?;
+        Some((channel.encode(), message))
+    }
+
+    /// The namespace of the app whose channel nodes name `channel` to
+    /// each other, if it names one.
+    #[must_use]
+    pub fn namespace(channel: &[u8]) -> Option<NamespaceId> {
+        Channel::decode(channel).map(|channel| channel.namespace())
+    }
+
     /// Hands `message` to each connection that listens on `channel`, here
     /// and through the relay.
     pub(super) fn publish(&self, channel: &Channel, message: &Arc<Event>) {
@@ -306,6 +326,11 @@ mod tests {
         assert_eq!(Event::Open.published(), None, "only messages");
         assert_eq!(Event::of_published(&[2, 0]), None);
         assert_eq!(Event::of_published(&[]), None);
+        assert_eq!(Channels::namespace(&encoded), Some(NamespaceId::new(1)));
+        assert_eq!(Channels::namespace(b"no channel"), None);
+        let published = Published::new("a", Said::Text("hi".into()));
+        let told = Channels::told(NamespaceId::new(1), &"chat".parse().unwrap(), &published);
+        assert_eq!(told, Some((encoded.clone(), b"\0hi".to_vec())));
         let channels = Channels::default();
         channels.hear(b"no channel", &[0]);
         channels.hear(&encoded, &[9]);

@@ -89,7 +89,7 @@ use oleaph_crypto::{
 };
 use oleaph_meta::global::{Listings, Registry, Standing};
 use oleaph_meta::{Chartered, NamespaceName};
-use oleaph_net::{BftReplica, Birth, Births, Quic, Wiring};
+use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
@@ -588,8 +588,8 @@ pub struct Seat<'secret> {
 
 impl Seat<'_> {
     /// Starts the node's replica of the shard, with its journal in `dir`,
-    /// reaching the others through `quic`, and handing on to `births` the
-    /// shards its splits make. A replica that ran before goes on from
+    /// reaching the others through `quic`, and telling `tidings`
+    /// what its heights did. A replica that ran before goes on from
     /// what its journal holds. Returns the replica, and what a replica of
     /// a shard its splits make starts like.
     ///
@@ -601,7 +601,7 @@ impl Seat<'_> {
         self,
         dir: &Path,
         quic: Quic,
-        births: Births,
+        tidings: Tidings,
     ) -> Result<(Arc<BftReplica>, Kin), NodeError> {
         let terms = self.charter.terms();
         let Charter {
@@ -626,7 +626,7 @@ impl Seat<'_> {
             writers: writers.clone(),
             trust: trust.clone(),
             quic: quic.clone(),
-            births: births.clone(),
+            tidings: tidings.clone(),
             pace,
         };
         let vouchers = Vouchers::new(committee, domain);
@@ -639,7 +639,7 @@ impl Seat<'_> {
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
         };
         let member = open_member(dir, config, ledger, pace)?;
-        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?;
+        let wiring = Wiring::new(quic, shard, kin.caller.clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
 }
@@ -659,7 +659,7 @@ pub struct Kin {
     writers: Writers,
     trust: Trust,
     quic: Quic,
-    births: Births,
+    tidings: Tidings,
     pace: Pace,
 }
 
@@ -729,8 +729,8 @@ impl Kin {
             .trust(self.trust.clone())
             .listed(Arc::new(Listings::new()));
         let member = open_member(dir, config, ledger, self.pace)?;
-        let (quic, births) = (self.quic.clone(), self.births.clone());
-        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?;
+        let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
+        let wiring = Wiring::new(quic, shard, self.caller.clone(), tidings)?;
         Ok(wiring.start(member, peers, self.pace))
     }
 }

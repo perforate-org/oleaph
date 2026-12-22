@@ -16,7 +16,7 @@ pub use self::imports::{
 };
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub use self::rules::apps::Turn;
+pub use self::rules::apps::{Posted, Turn};
 pub(crate) use self::rules::apps::{given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;

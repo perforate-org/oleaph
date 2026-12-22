@@ -789,6 +789,74 @@ fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// A node outside the committee believes it of what its apps publish, as
+/// the committee's own node hands it out as it applies it.
+#[test]
+fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(on_ledger(ours, &["install", "site", WEB_GUEST]), installed);
+
+    let written = std::fs::read_to_string(&charter).unwrap();
+    let member = written
+        .split_whitespace()
+        .skip_while(|word| *word != "member");
+    let [listen, transport] = [2, 3].map(|at| member.clone().nth(at).unwrap());
+    let peer = format!("1={listen},{transport}");
+    let gate_dir = tempfile::tempdir().unwrap();
+    let gate_key = key_of(gate_dir.path());
+    let gate_listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let args = [
+        "--id",
+        "2",
+        "--listen",
+        &gate_listen,
+        "--peer",
+        &peer,
+        "--charter",
+        &charter,
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let mut gate = Console::start(&args, gate_dir.path());
+    let calling = gate.read(1);
+    let gate_addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_for(
+        &mut console,
+        &format!("add 2 {gate_listen} {gate_key}"),
+        1,
+        "ok",
+    ));
+    let served = gate.rounds_within("send", 100, |_| {
+        http(&gate_addr, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
+    });
+    assert!(served, "the gateway serves the committee's app");
+    let mut near = websocket(&addr, "/ledger/site/room");
+    let mut far = websocket(&gate_addr, "/ledger/site/room");
+    let said = http(&addr, "POST", "/ledger/site/say", "hi");
+    assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+    assert_eq!(heard(&mut near), "hi", "at the member's node");
+    assert_eq!(heard(&mut far), "hi", "at the gateway");
+    // What no request at either asked for: a timer long due.
+    let set = http(&gate_addr, "POST", "/ledger/site/later", "1");
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    assert!(console.rounds_within("send", 1, |_| true), "a look");
+    assert_eq!(heard(&mut near), "rang 10");
+    assert_eq!(heard(&mut far), "rang 10");
+    assert!(gate.quit().is_empty(), "nothing more");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_controller_installs_on_a_bft_namespace() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
