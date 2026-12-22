@@ -299,6 +299,14 @@ outcalls default api.example.com:443 10.0.0.7:8080   # アプリが外へ呼べ�
 apps                              # 名前空間ごとのアプリと版、書ける者、燃料、宛先
 ```
 
+BFT の名前空間のアプリは、charter の `controller <principal>` が名指す管理者が `oleaph apps` で
+入れる。本体は 1 MiB ごとに分けて管理者の鍵で署名して送り、委員会の全員が同じ高さで
+切り替わる(呼び出しはまだできない)。
+
+```sh
+oleaph apps --dir me --charter ledger.charter --namespace ledger install shop shop.wasm
+```
+
 ノードは `--http <addr>` で、アプリの手続きを HTTP で呼べるようにする。パスが名前空間・アプリ・
 手続き、クエリの `key` が呼び出しの触れるキー接頭辞、`arg` が引数で(どちらも繰り返せ、
 パーセント符号を外したバイト列)、空でない本文は最後の引数になる。`GET` は読むだけの

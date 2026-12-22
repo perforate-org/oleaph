@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use oleaph_client::{
-    Across, Client, Coordinator, Direct, Reach, Shards as _, Signer, Transacted, Unresolved,
+    Across, Client, Controller, Coordinator, Direct, Reach, Shards as _, Signer, Transacted,
+    Unresolved,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
@@ -25,13 +26,15 @@ use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Digest, Face, Language, Published};
+use oleaph_storage::{
+    AppName, Body, Digest, Face, Install, Language, Published, Sizes, Unadmitted,
+};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::NodeError;
-use crate::args::{Gateway, Joining, Numbered, Op, Session};
+use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session};
 use crate::charter::anchors::Anchors;
 use crate::secret;
 
@@ -96,6 +99,33 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
     }
     anchors.follow(&client).await?;
     Ok((endpoint, client))
+}
+
+/// Has a BFT namespace install what `installing` names, as one of its
+/// controllers, and says so.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such namespace,
+/// the file of an app cannot be read or holds none, or a shard refuses
+/// it, as one does whose terms name this client no controller.
+pub async fn install(installing: Installing) -> Result<String, NodeError> {
+    let (joining, installation) = installing.into_parts();
+    let install = installation.read()?;
+    if let Install::App { body, .. } = &install {
+        crate::speak_wasm(joining.dir())?;
+        match oleaph_storage::admit(Language::Wasm, body, &Sizes::DEFAULT) {
+            // Built without Wasm, it measures only the body.
+            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
+            Err(unadmitted) => return Err(unadmitted.into()),
+        }
+    }
+    let (_endpoint, client) = join(&joining).await?;
+    let namespace = id(&client, joining.namespace()).await?;
+    Controller::new(&client)
+        .install(namespace, &install)
+        .await?;
+    Ok(format!("ok: {}'s shards installed it", joining.namespace()))
 }
 
 /// Serves `joining`'s namespace to an AI as an MCP server, over standard

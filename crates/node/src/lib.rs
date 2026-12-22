@@ -14,6 +14,7 @@ pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
+pub mod installation;
 pub mod lineage;
 pub mod metrics;
 pub mod namespace;
@@ -105,6 +106,12 @@ pub enum NodeError {
     #[cfg(feature = "wasm")]
     #[error(transparent)]
     Wasm(#[from] oleaph_wasm::Unmade),
+    /// The file of an app's body could not be read.
+    #[error(transparent)]
+    Unread(#[from] installation::Unread),
+    /// An app's body is not one a namespace takes.
+    #[error("no such app is taken: {0}")]
+    Unadmitted(#[from] oleaph_storage::Unadmitted),
     /// The client that sends an app's outcalls could not be made.
     #[error(transparent)]
     Outcalls(#[from] oleaph_http::Unmade),

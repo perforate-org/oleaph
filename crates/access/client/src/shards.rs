@@ -229,6 +229,10 @@ pub enum Error {
     /// namespace, or not yet.
     #[error("no shards of {0} are known")]
     Unmapped(NamespaceId),
+    /// The namespace is crash fault tolerant: its meta shard records what
+    /// it installs, and its nodes install it.
+    #[error("what {0} installs, its cluster's console tells")]
+    Recorded(NamespaceId),
     /// The transaction would span two namespaces of different assurances
     /// that have no leave to mix.
     #[error("{0} are not given leave to mix in one transaction")]

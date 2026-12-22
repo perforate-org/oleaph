@@ -1486,6 +1486,7 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
 
 mod fast;
 mod held;
+pub(crate) mod installs;
 mod placing;
 mod snapshot;
 #[cfg(test)]

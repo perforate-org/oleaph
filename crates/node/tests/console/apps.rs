@@ -4,7 +4,7 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
-use super::{ANSWER_TIMEOUT, Console, ask_for};
+use super::{ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, key_of, once, principal_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -691,5 +691,86 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
     assert!(console.rounds_within("send", 1, |_| true), "a look");
     assert_eq!(heard(&mut socket), "rang 10", "by a timer's procedure");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A BFT namespace installs what the controller its charter names signs,
+/// from outside, and nothing of anyone else.
+#[test]
+fn a_controller_installs_on_a_bft_namespace() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stranger_dir = tempfile::tempdir().unwrap();
+    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let charter = dir.path().join("charter");
+    let controller = principal_of(client_dir.path());
+    std::fs::write(
+        &charter,
+        format!(
+            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n\
+             member 1 {listen} {transport} {consensus} alice\n"
+        ),
+    )
+    .unwrap();
+    let charter = charter.to_str().unwrap();
+    let (client_key, stranger_key) = (key_of(client_dir.path()), key_of(stranger_dir.path()));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        &listen,
+        "--client",
+        &client_key,
+        "--client",
+        &stranger_key,
+        "--bft",
+        charter,
+        "--found",
+    ];
+    let mut console = Console::start(&args, dir.path());
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    assert_eq!(
+        console.ask(&format!("install ledger shop {GUEST}"), 1),
+        "error: ledger's apps are its controllers' to install, with `oleaph apps`",
+        "not the console's"
+    );
+    let ledger = |command: &str, joins: &std::path::Path, rest: &[&str]| {
+        let joins = joins.to_str().unwrap();
+        let common = [
+            "--dir",
+            joins,
+            "--charter",
+            charter,
+            "--namespace",
+            "ledger",
+        ];
+        once(command, &[common.as_slice(), rest].concat())
+    };
+    let ours = client_dir.path();
+
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(ledger("apps", ours, &["install", "shop", GUEST]), installed);
+    let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
+        let (done, why) = ledger(command, joins, rest);
+        assert!(!done && why.contains(says), "{rest:?}: {why}");
+    };
+    refused("apps", ours, &["install", "shop", charter], "no such app");
+    // Of no controller's.
+    let stranger = stranger_dir.path();
+    refused("apps", stranger, &["writers", "apps"], "did not apply");
+    let (wrote, shown) = ledger("client", ours, &["put", "a", "1"]);
+    assert!(wrote, "nothing changed: {shown}");
+    assert_eq!(ledger("apps", ours, &["writers", "apps"]), installed);
+    let aborted = (true, "aborted: try again".to_owned());
+    assert_eq!(
+        ledger("client", ours, &["put", "a", "2"]),
+        aborted,
+        "only apps write now"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }

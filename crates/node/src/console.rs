@@ -126,10 +126,7 @@ use oleaph_raft::Busy;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{
-    AppName, Curb, Destinations, Fuel, Grants, Install, KvState, Limits, Outcome, Searchable,
-    Sizes, Spent, WriteBatch, Writers,
-};
+use oleaph_storage::{AppName, Curb, Grants, KvState, Limits, Outcome, Spent, WriteBatch};
 
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
@@ -139,6 +136,7 @@ use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
 use crate::chores::index::{self, Indexes};
 use crate::chores::{follow, report};
+use crate::installation::Installation;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
 
@@ -342,39 +340,6 @@ impl Command {
             ["protection", name, protection] => {
                 Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
-            ["install", name, app, file] => Self::Install(
-                name.parse().ok()?,
-                Installation::App(app.parse().ok()?, PathBuf::from(file)),
-            ),
-            ["uninstall", name, app] => {
-                Self::Install(name.parse().ok()?, Installation::Removal(app.parse().ok()?))
-            }
-            ["writers", name, writers] => Self::Install(
-                name.parse().ok()?,
-                Installation::Writers(writers.parse().ok()?),
-            ),
-            ["fuel", name, fuel] => {
-                Self::Install(name.parse().ok()?, Installation::Fuel(fuel.parse().ok()?))
-            }
-            ["outcalls", name, places @ ..] => Self::Install(
-                name.parse().ok()?,
-                Installation::Destinations(places.join(" ").parse().ok()?),
-            ),
-            ["grant", name, app, grants @ ..] if !grants.is_empty() => Self::Install(
-                name.parse().ok()?,
-                Installation::Grants(app.parse().ok()?, granted(grants)?),
-            ),
-            ["limit", name, app, limits @ ..] => Self::Install(
-                name.parse().ok()?,
-                Installation::Limits(app.parse().ok()?, limited(limits)?),
-            ),
-            ["sizes", name, sizes @ ..] => {
-                Self::Install(name.parse().ok()?, Installation::Sizes(sized(sizes)?))
-            }
-            ["searchable", name, searchable] => Self::Install(
-                name.parse().ok()?,
-                Installation::Searchable(searchable.parse().ok()?),
-            ),
             ["apps"] => Self::Apps,
             ["search", name, query @ ..] if !query.is_empty() => {
                 Self::Search(name.parse().ok()?, query.join(" "))
@@ -410,6 +375,9 @@ impl Command {
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["after", chore] => Self::After(chore.parse().ok()?),
             ["quit"] => Self::Quit,
+            [verb, name, words @ ..] => {
+                Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
+            }
             _ => return None,
         };
         Some(command)
@@ -1118,54 +1086,6 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
     }
 }
 
-/// What to install in a namespace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Installation {
-    /// The app of this name, as the Wasm component this file holds.
-    App(AppName, PathBuf),
-    /// No app of this name any more.
-    Removal(AppName),
-    /// Who may write the namespace.
-    Writers(Writers),
-    /// The fuel a call in the namespace may burn.
-    Fuel(Fuel),
-    /// Where the namespace's apps may call out to.
-    Destinations(Destinations),
-    /// Whether the namespace's replicas index its values for search.
-    Searchable(Searchable),
-    /// What the app of this name may reach outside its space.
-    Grants(AppName, Grants),
-    /// What the app of this name may spend.
-    Limits(AppName, Limits),
-    /// How large the namespace lets the body of an app be.
-    Sizes(Sizes),
-}
-
-/// The limits `words` name: none for `none`.
-fn limited(words: &[&str]) -> Option<Limits> {
-    match words {
-        ["none"] => Some(Limits::NONE),
-        _ => words.join(" ").parse().ok(),
-    }
-}
-
-/// The sizes `words` name: the default for `default`.
-fn sized(words: &[&str]) -> Option<Sizes> {
-    match words {
-        ["default"] => Some(Sizes::DEFAULT),
-        _ => words.join(" ").parse().ok(),
-    }
-}
-
-/// The grants `words` name: none for `none`.
-fn granted(words: &[&str]) -> Option<Grants> {
-    match words {
-        ["none"] => Some(Grants::NONE),
-        _ => words.join(" ").parse().ok(),
-    }
-}
-
 /// Has the shards of the namespace `name` install `installation`.
 async fn install(
     store: &Store,
@@ -1176,19 +1096,9 @@ async fn install(
     let Some(meta) = meta(store).await else {
         return no_meta();
     };
-    let install = match installation {
-        Installation::App(app, file) => match std::fs::read(&file) {
-            Ok(body) => Install::App { app, body },
-            Err(error) => return format!("error: {}: {error}", file.display()),
-        },
-        Installation::Removal(app) => Install::Removal(app),
-        Installation::Writers(writers) => Install::Writers(writers),
-        Installation::Fuel(fuel) => Install::Fuel(fuel),
-        Installation::Destinations(destinations) => Install::Destinations(destinations),
-        Installation::Searchable(searchable) => Install::Searchable(searchable),
-        Installation::Grants(app, grants) => Install::Grants { app, grants },
-        Installation::Limits(app, limits) => Install::Limits { app, limits },
-        Installation::Sizes(sizes) => Install::Sizes(sizes),
+    let install = match installation.read() {
+        Ok(install) => install,
+        Err(error) => return format!("error: {error}"),
     };
     match Box::pin(Meta::new(&meta, ask).install(name.clone(), install)).await {
         Ok(Installing::Installed(_)) => format!(
@@ -1196,7 +1106,7 @@ async fn install(
             namespace::KEPT_EVERY.as_secs()
         ),
         Ok(Installing::Uninstalled(_)) => {
-            format!("error: {name}'s apps are its controllers' to install")
+            format!("error: {name}'s apps are its controllers' to install, with `oleaph apps`")
         }
         Ok(Installing::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(Installing::Unadmitted(_, unadmitted)) => {
@@ -1441,6 +1351,7 @@ fn members(members: &Members) -> String {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use crate::installation::Installation;
     use oleaph_consensus::{Members, NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
@@ -1512,14 +1423,14 @@ mod tests {
             Command::parse("grant games shop read:users/ write:orders/"),
             Some(Command::Install(
                 name(),
-                super::Installation::Grants(shop(), "write:orders/ read:users/".parse().unwrap())
+                Installation::Grants(shop(), "write:orders/ read:users/".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("grant games shop none"),
             Some(Command::Install(
                 name(),
-                super::Installation::Grants(shop(), oleaph_storage::Grants::NONE)
+                Installation::Grants(shop(), oleaph_storage::Grants::NONE)
             ))
         );
         assert_eq!(Command::parse("grant games shop users/"), None);
@@ -1534,14 +1445,14 @@ mod tests {
             Command::parse("limit games shop stores 1000 burns none"),
             Some(Command::Install(
                 name(),
-                super::Installation::Limits(shop(), "stores 1000 burns none".parse().unwrap())
+                Installation::Limits(shop(), "stores 1000 burns none".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("limit games shop none"),
             Some(Command::Install(
                 name(),
-                super::Installation::Limits(shop(), oleaph_storage::Limits::NONE)
+                Installation::Limits(shop(), oleaph_storage::Limits::NONE)
             ))
         );
         assert_eq!(Command::parse("limit games shop stores 1000"), None);
@@ -1556,14 +1467,14 @@ mod tests {
             Command::parse(&format!("sizes games {sizes}")),
             Some(Command::Install(
                 name(),
-                super::Installation::Sizes(sizes.parse().unwrap())
+                Installation::Sizes(sizes.parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("sizes games default"),
             Some(Command::Install(
                 name(),
-                super::Installation::Sizes(oleaph_storage::Sizes::DEFAULT)
+                Installation::Sizes(oleaph_storage::Sizes::DEFAULT)
             ))
         );
         assert_eq!(Command::parse("sizes games body 1"), None);
@@ -1578,28 +1489,25 @@ mod tests {
             Command::parse("install games shop shop.wasm"),
             Some(Command::Install(
                 name(),
-                super::Installation::App(shop(), "shop.wasm".into())
+                Installation::App(shop(), "shop.wasm".into())
             ))
         );
         assert_eq!(
             Command::parse("uninstall games shop"),
-            Some(Command::Install(
-                name(),
-                super::Installation::Removal(shop())
-            ))
+            Some(Command::Install(name(), Installation::Removal(shop())))
         );
         assert_eq!(
             Command::parse("writers games apps"),
             Some(Command::Install(
                 name(),
-                super::Installation::Writers(oleaph_storage::Writers::Apps)
+                Installation::Writers(oleaph_storage::Writers::Apps)
             ))
         );
         assert_eq!(
             Command::parse("fuel games 1000"),
             Some(Command::Install(
                 name(),
-                super::Installation::Fuel(oleaph_storage::Fuel::new(1000))
+                Installation::Fuel(oleaph_storage::Fuel::new(1000))
             ))
         );
         assert_eq!(Command::parse("fuel games lots"), None);
@@ -1607,30 +1515,28 @@ mod tests {
             Command::parse("outcalls games api.example.com:443 [::1]:8080"),
             Some(Command::Install(
                 name(),
-                super::Installation::Destinations(
-                    "[::1]:8080 api.example.com:443".parse().unwrap()
-                )
+                Installation::Destinations("[::1]:8080 api.example.com:443".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("outcalls games none"),
             Some(Command::Install(
                 name(),
-                super::Installation::Destinations(oleaph_storage::Destinations::NONE)
+                Installation::Destinations(oleaph_storage::Destinations::NONE)
             ))
         );
         assert_eq!(
             Command::parse("searchable games text"),
             Some(Command::Install(
                 "games".parse().unwrap(),
-                super::Installation::Searchable(oleaph_storage::Searchable::Text)
+                Installation::Searchable(oleaph_storage::Searchable::Text)
             ))
         );
         assert_eq!(
             Command::parse("searchable games judged"),
             Some(Command::Install(
                 "games".parse().unwrap(),
-                super::Installation::Searchable(oleaph_storage::Searchable::Judged)
+                Installation::Searchable(oleaph_storage::Searchable::Judged)
             ))
         );
         assert_eq!(Command::parse("searchable games yes"), None);

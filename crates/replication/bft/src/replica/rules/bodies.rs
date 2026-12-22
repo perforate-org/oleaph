@@ -29,9 +29,9 @@ use crate::replica::pieces::Piece;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
-/// The most bytes of a part, and of each piece of a body kept: a
-/// checkpoint hands a part on as one chunk.
-const PART: usize = 1_048_576;
+/// The most bytes of each piece of a body kept: those of a part, so that a
+/// checkpoint hands one on as one chunk.
+const PART: usize = Install::PART;
 
 /// The most bytes the parts no list named yet hold together.
 const LOOSE: usize = 67_108_864;

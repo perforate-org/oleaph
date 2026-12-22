@@ -4,6 +4,7 @@
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
+//! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! ```
 //!
@@ -17,6 +18,13 @@
 //! searchable namespace that best match its query, one a line as
 //! `<key> #<passage> <text>`, as each shard's leader finds them in the
 //! index its node keeps.
+//!
+//! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
+//! else `default`, as one of the controllers its
+//! [charter](crate::charter) names: it signs with its caller key. The
+//! change is a line of the [console](crate::console)'s without the
+//! namespace, such as `install <app> <file>`, `uninstall <app>` or
+//! `writers apps`. A CFT namespace's are told at the console instead.
 //!
 //! `oleaph redis` joins the cluster as a client does, and serves the keys
 //! of `--namespace`, or else of `default`, to Redis clients at
@@ -119,6 +127,8 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::installation::Installation;
+
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -139,6 +149,8 @@ pub enum Invocation {
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
+    /// Change what a BFT namespace installs, as one of its controllers.
+    Apps(Installing),
     /// Serve a namespace of a cluster to Redis clients.
     Redis(Gateway),
     /// Serve a namespace of a cluster to an AI as an MCP server, over
@@ -257,6 +269,22 @@ impl Session {
         self.ops
             .iter()
             .map(|(op, within)| (within.as_ref().unwrap_or(&self.joining.namespace), op))
+    }
+}
+
+/// What a controller changes of the apps of a namespace, and how it joins
+/// the namespace's cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installing {
+    joining: Joining,
+    installation: Installation,
+}
+
+impl Installing {
+    /// How the controller joins its cluster, and what it changes.
+    #[must_use]
+    pub fn into_parts(self) -> (Joining, Installation) {
+        (self.joining, self.installation)
     }
 }
 
@@ -534,7 +562,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...` or `redis --dir <dir> --peer ... [--listen <addr>]`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>` or `redis --dir <dir> --peer ... [--listen <addr>]`"
     )]
     Command,
     /// A client with nothing to do.
@@ -597,6 +625,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         }
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
+        Some("apps") => apps(args).map(Invocation::Apps),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some(_) | None => Err(UsageError::Command),
@@ -778,6 +807,25 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
         return Err(UsageError::Nothing);
     }
     Ok(Session { joining, ops })
+}
+
+fn apps(mut args: impl Iterator<Item = String>) -> Result<Installing, UsageError> {
+    let mut joins = Joins::default();
+    while let Some(verb) = args.next() {
+        if joins.take(&verb, &mut args)? == Taken::Taken {
+            continue;
+        }
+        let words: Vec<String> = args.collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let installation = Installation::parse(&verb, &words).ok_or_else(|| {
+            UsageError::Option([&[verb.as_str()], words.as_slice()].concat().join(" "))
+        })?;
+        return Ok(Installing {
+            joining: joins.joining()?,
+            installation,
+        });
+    }
+    Err(UsageError::Missing("apps <change>"))
 }
 
 fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> {
@@ -1001,6 +1049,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use crate::installation::Installation;
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::NamespaceName;
     use oleaph_raft::{NodeId, Waiting};
@@ -1512,6 +1561,33 @@ mod tests {
             parse(args("mcp --charter r")),
             Err(UsageError::Missing("--dir"))
         );
+    }
+
+    #[test]
+    fn a_line_changes_the_apps_of_a_namespace() {
+        let line = "apps --dir c --charter r --namespace ledger install shop shop.wasm";
+        let Ok(Invocation::Apps(installing)) = parse(args(line)) else {
+            panic!("parses");
+        };
+        let (joining, installation) = installing.into_parts();
+        assert_eq!(joining.namespace().as_str(), "ledger", "namespace");
+        assert_eq!(
+            installation,
+            Installation::App("shop".parse().unwrap(), "shop.wasm".into())
+        );
+        for (bad, error) in [
+            (
+                "apps --dir c --charter r",
+                UsageError::Missing("apps <change>"),
+            ),
+            ("apps --dir c uninstall shop", UsageError::Missing("--peer")),
+            (
+                "apps --dir c --charter r install shop",
+                UsageError::Option("install shop".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(args(bad)), Err(error), "{bad}");
+        }
     }
 
     #[test]

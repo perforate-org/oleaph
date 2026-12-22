@@ -2,6 +2,7 @@
 //! a script, and how it gives up.
 
 mod graph;
+mod installs;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -34,6 +35,10 @@ struct Scripted {
     second: Option<&'static [u8]>,
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
+    /// The shard each call was made on.
+    asked: Mutex<Vec<ShardId>>,
+    /// The shards each look finds, and none once they run out.
+    looks: Mutex<VecDeque<Vec<Shard>>>,
     pauses: Mutex<Vec<Duration>>,
     /// What each replica answers a write on the fast path as a witness,
     /// when the namespace takes them.
@@ -74,10 +79,11 @@ impl Shards for Scripted {
     }
 
     async fn refresh(&self) -> Vec<Shard> {
-        Vec::new()
+        self.looks.lock().pop_front().unwrap_or_default()
     }
 
-    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        self.asked.lock().push(shard);
         self.calls.lock().push(call);
         self.replies.lock().pop_front()
     }

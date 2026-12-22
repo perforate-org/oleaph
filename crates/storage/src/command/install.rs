@@ -323,7 +323,8 @@ pub enum Install {
     /// is asked to install: a shard takes no notice.
     Sizes(Sizes),
     /// A part of the body of an app to come, which a Byzantine fault
-    /// tolerant shard holds until an [`Install::Assembly`] names it. Any
+    /// tolerant shard holds until an [`Install::Assembly`] names it:
+    /// [`Install::PART`] bytes at most. Any
     /// other shard takes a body whole, and no notice of this.
     Part(Vec<u8>),
     /// The app is, from now on, the Wasm component that the parts of these
@@ -364,6 +365,21 @@ const PART: u8 = 10;
 const ASSEMBLY: u8 = 11;
 
 impl Install {
+    /// The most bytes an [`Install::Part`] holds.
+    pub const PART: usize = 1_048_576;
+
+    /// What makes `body` the app's on a Byzantine fault tolerant shard:
+    /// each part of it, then what puts them together, to be applied in
+    /// this order.
+    #[must_use]
+    pub fn in_parts(app: AppName, body: &[u8]) -> Vec<Self> {
+        let parts = body.chunks(Self::PART).map(Digest::of).collect();
+        body.chunks(Self::PART)
+            .map(|part| Self::Part(part.to_vec()))
+            .chain([Self::Assembly { app, parts }])
+            .collect()
+    }
+
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or

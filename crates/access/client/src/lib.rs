@@ -41,6 +41,7 @@ pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted}
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Uncarried, Unresolved};
 pub use client::{Client, Time};
+pub use direct::installs::Controller;
 pub use direct::{Direct, Next, Page, Snapshot, Step};
 pub use flush::{Round, Unflushed, flush};
 #[cfg(feature = "json")]
