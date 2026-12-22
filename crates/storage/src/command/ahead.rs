@@ -257,11 +257,11 @@ impl Ahead {
     /// what the claim says of the shard's keys, unless the claim does not
     /// hold together.
     fn prepared(self, writes: &WriteBatch) -> Option<(Prepare, Scout)> {
-        let mut parts = self.claim.parts(writes).ok()??;
+        let parts = self.claim.parts(writes).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
         let read = self.claim.read.within(self.keys()?);
-        let part = (self.place < parts.len()).then(|| parts.swap_remove(self.place))?;
+        let part = parts.into_iter().nth(self.place)?;
         let prepare = Prepare::new(self.id, self.primary, self.deadline, outline, part);
         Some((prepare, read))
     }

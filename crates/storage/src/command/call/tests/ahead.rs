@@ -74,7 +74,8 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
     let digest = Digest::component(body.as_bytes());
     let kept = Kept::installed(states[0].procedure(digest), states[0].fuel(), digest);
     let mut scout = Scout::default();
-    loop {
+    // Each run reads one key or span more than the one before.
+    for _ in 0..64 {
         match call().run(Deadline::new(0), &mut scout, &kept) {
             Ok(ran) => {
                 assert!(ran.is_ok());
@@ -95,6 +96,7 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
             }
         }
     }
+    panic!("a run reads what the one before read");
 }
 
 /// The claim that the app of `body` read `read` on the two shards.
@@ -350,15 +352,23 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
         Outcome::Aborted(Abort::Unfounded(ID)),
         "a moment far from now"
     );
-    let _newer = install(&mut states[0], 3, version("echo"));
+    let _newer = install(&mut states[0], 3, version("burn 5"));
     let ahead = || Command::Ahead(Box::new(Ahead::new(txn(), claimed.clone(), 0).unwrap()));
     assert_eq!(
         command(&mut states[0], 4, ahead()),
         Outcome::Aborted(Abort::Reinstalled)
     );
-    let _removed = install(&mut states[0], 5, Install::Removal(shop()));
+    let mut burned = Vec::new();
+    let again = states[0].apply_noting(Version::new(5), Deadline::new(0), ahead(), |noted| {
+        if let Noted::Burned(fuel) = noted {
+            burned.push(fuel);
+        }
+    });
+    assert_eq!(again, Ok(Outcome::Aborted(Abort::Reinstalled)));
+    assert_eq!(burned, [0], "the newer version does not run");
+    let _removed = install(&mut states[0], 6, Install::Removal(shop()));
     assert_eq!(
-        command(&mut states[0], 6, ahead()),
+        command(&mut states[0], 7, ahead()),
         Outcome::Aborted(Abort::Uninstalled)
     );
 }
