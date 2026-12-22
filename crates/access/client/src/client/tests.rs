@@ -172,6 +172,8 @@ fn laid_with(
 enum Node {
     /// It cannot be reached.
     Down,
+    /// It gets a request, and its answer is lost.
+    Loses,
     /// It does not lead a shard, and names the leader it knows of. It
     /// does tell where the shards are.
     Follows(Option<NodeId>),
@@ -278,7 +280,8 @@ impl Reach for Nodes {
         self.asked.lock().push((node, request.clone()));
         let behaviour = self.behaviour.lock().get(&node).cloned();
         match (behaviour.unwrap_or(Node::Down), request) {
-            (Node::Down, _) => Err(io::Error::other("down")),
+            (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
+            (Node::Loses, _) => Err(io::Error::other("lost")),
             (_, Request::Map) => Ok(Reply::Map {
                 registry: self.registry.clone(),
                 peers: peers(&self.named),
@@ -615,6 +618,50 @@ fn a_call_tries_each_replica_and_pauses_before_unnamed_ones() {
     assert!(begin(&client, ShardId::FIRST).is_some(), "answered");
     assert_eq!(client.reach.calls(), [1, 2, 3], "every replica in turn");
     assert_eq!(*client.time.pauses.lock(), 2, "a pause after each miss");
+}
+
+/// Has node 1 do as `first` does and node 2 lead, and makes `command` on
+/// the first shard: the reply, and the first two nodes asked.
+fn proposed(first: Node, command: Command) -> (Option<Reply>, Vec<u64>) {
+    let nodes = Nodes::new(&[(1, first), (2, Node::Leads)], registry(&[Shard::first()]));
+    let client = client(nodes, &[2, 1]);
+    assert!(client.learn().now_or_never().unwrap(), "learned");
+    let reply = client
+        .call(ShardId::FIRST, Call::Propose(command))
+        .now_or_never()
+        .unwrap();
+    let mut asked = client.reach.calls();
+    asked.truncate(2);
+    (reply, asked)
+}
+
+#[test]
+fn a_write_that_may_have_applied_is_not_made_again() {
+    let write = || Command::Kv(WriteBatch::new().put("k", "v"));
+    assert_eq!(
+        proposed(Node::Loses, write()),
+        (Some(Reply::Discarded(None)), vec![1]),
+        "its answer was lost"
+    );
+    let dropped = Reply::Discarded(Some(node(2)));
+    assert_eq!(
+        proposed(Node::says(dropped.clone()), write()),
+        (Some(dropped), vec![1]),
+        "its leader lost its lead"
+    );
+    assert_eq!(
+        proposed(Node::Down, write()).1,
+        [1, 2],
+        "one that got to no node is"
+    );
+}
+
+#[test]
+fn a_step_that_may_have_applied_is_made_again() {
+    let dropped = Node::says(Reply::Discarded(Some(node(2))));
+    for first in [Node::Loses, dropped] {
+        assert_eq!(proposed(first, Command::Tick).1, [1, 2], "asked again");
+    }
 }
 
 #[test]

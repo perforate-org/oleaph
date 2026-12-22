@@ -41,6 +41,7 @@ mod id;
 mod map;
 mod shard;
 mod state;
+mod weight;
 
 pub use ceiling::{BadCeiling, Ceiling};
 

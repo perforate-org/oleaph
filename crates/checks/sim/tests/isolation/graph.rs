@@ -246,3 +246,62 @@ fn a_traversal_sees_every_edge_across_shards_whole() {
     let total: u64 = checked.iter().sum();
     assert!(total > 0, "traversals were read: {checked:?}");
 }
+
+/// Adds vertices with two neighbors in partition 9 and one in partition 1
+/// before and after the shard that holds both splits between them.
+fn place_past_a_split(seed: u64) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let add = |to, vgp| {
+            let (vgp, labels) = (Vgp::new(vgp), Vec::new());
+            let change = Change::AddNode { vgp, labels };
+            Direct::new(to).change_graph(NamespaceId::DEFAULT, change)
+        };
+        let mut neighbors = Vec::new();
+        for vgp in [1, 9, 9] {
+            let Ok(Answer::Applied(Applied::Added(vertex))) = add(&cluster, vgp).await else {
+                panic!("seed {seed}: a vertex");
+            };
+            neighbors.push(vertex);
+        }
+        let middle = Slot::new(MIDDLE).unwrap().start();
+        let mut added = Vec::new();
+        for step in 0..3 {
+            if step == 1 {
+                assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
+            }
+            let direct = Direct::new(&cluster);
+            let adding = (0..4).map(|_| direct.add_vertex(NamespaceId::DEFAULT, &[], &neighbors));
+            for answer in join_all(adding).await {
+                added.push(answer.unwrap().expect("room"));
+            }
+        }
+        assert!(
+            added.iter().all(|vertex| vertex.vgp() == Vgp::new(9)),
+            "seed {seed}: beside most of its neighbors: {added:?}"
+        );
+        let distinct: BTreeSet<_> = added.iter().chain(&neighbors).collect();
+        assert_eq!(distinct.len(), 15, "seed {seed}: each is one of its own");
+        cluster.settle().await.unwrap();
+        let reads: Vec<_> = added
+            .iter()
+            .map(|vertex| Neighbors::new(*vertex, FOLLOWS, Direction::Outgoing))
+            .collect();
+        let snapshot = Snapshot::now(&cluster, NamespaceId::DEFAULT);
+        let found = snapshot.neighbors(&reads).await.unwrap();
+        assert!(
+            found
+                .iter()
+                .all(|found| found.as_ref().is_ok_and(Vec::is_empty)),
+            "seed {seed}: they are there: {found:?}"
+        );
+        cluster.shutdown().unwrap();
+    });
+}
+
+#[test]
+fn a_vertex_goes_beside_its_neighbors_past_a_split() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let _runs = each_seed(&seeds, place_past_a_split).expect("every seed's run");
+}

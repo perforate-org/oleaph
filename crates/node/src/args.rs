@@ -116,8 +116,8 @@ use oleaph_judge::Launch;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::Ceiling;
-use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
+use oleaph_shard::{Ceiling, Reading};
+use oleaph_storage::{End, Keeping, Medium, Span};
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -975,15 +975,18 @@ impl Ceilings {
         }
     }
 
-    /// Where a shard whose state is `kv` should split, as
-    /// [`Ceiling::split_point`] says under the ceiling of where `kv` keeps
-    /// its keys.
+    /// Where a shard whose state is `reading` should split, as
+    /// [`Ceiling::split_point`] says under the ceiling of where it keeps its
+    /// keys.
     ///
     /// # Errors
     ///
-    /// When the medium of `kv` fails.
-    pub fn split_point<M: Medium>(self, kv: &KvStateOn<M>) -> Result<Option<Vec<u8>>, M::Error> {
-        self.of(kv.keeping()).split_point(kv)
+    /// When the medium of its keys fails.
+    pub fn split_point<M: Medium>(
+        self,
+        reading: Reading<'_, M>,
+    ) -> Result<Option<Vec<u8>>, M::Error> {
+        self.of(reading.kv().keeping()).split_point(reading)
     }
 }
 
@@ -1005,9 +1008,9 @@ mod tests {
     use std::num::NonZeroU64;
 
     use oleaph_raft::Rate;
-    use oleaph_shard::Ceiling;
+    use oleaph_shard::{Ceiling, Reading, ShardState};
 
-    use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
+    use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
     use super::{
@@ -1660,23 +1663,24 @@ mod tests {
 
     #[test]
     fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
-        let mut four = KvState::default();
+        let mut state = ShardState::default();
         let batch = WriteBatch::new()
             .put("a", "1")
             .put("b", "2")
             .put("c", "3")
             .put("d", "4");
-        let _put = four.apply(Version::new(1), Command::Kv(batch)).sure();
+        let _put = state.apply(Version::new(1), Command::Kv(batch)).sure();
+        let four = Reading::from(&state);
         let footprint = four.footprint().sure().bytes();
         let low = Ceilings::new(ceiling(footprint - 1), ceiling(footprint));
         assert_eq!(
-            low.split_point(&four).sure(),
+            low.split_point(four).sure(),
             Some(b"c".to_vec()),
             "in memory"
         );
         let high = Ceilings::new(ceiling(footprint), ceiling(footprint - 1));
         assert_eq!(
-            high.split_point(&four).sure(),
+            high.split_point(four).sure(),
             None,
             "not by the pages' ceiling"
         );

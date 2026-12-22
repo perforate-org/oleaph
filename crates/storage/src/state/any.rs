@@ -154,10 +154,10 @@ impl Keys for AnyMedium {
         }
     }
 
-    fn middle(&self, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
         match self {
-            Self::Memory(memory) => Ok(memory.middle(newest).sure()),
-            Self::Strata(paged) => paged.middle(newest),
+            Self::Memory(memory) => Ok(memory.reaching(bytes, newest).sure()),
+            Self::Strata(paged) => paged.reaching(bytes, newest),
         }
     }
 }

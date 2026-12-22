@@ -39,6 +39,7 @@ mod memory;
 mod neighbors;
 mod partitions;
 mod past;
+mod place;
 mod roots;
 mod stored;
 
@@ -52,5 +53,6 @@ pub use neighbors::found::{self, Neighboring, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Mark, Taken};
 pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
 pub use past::Past;
+pub use place::Place;
 pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};

@@ -7,6 +7,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -416,6 +417,17 @@ async fn authentication() {
         .connect(NodeId::new(1), &Peer::new(closed, key(1)));
     let silent = nowhere.call(mail_from(2), Duration::from_millis(300)).await;
     assert!(silent.is_err(), "nobody there: {silent:?}");
+    // A client learns that its request got to no node.
+    let request = ClientRequest::Map;
+    let unheard = trusted
+        .transport()
+        .reach(NodeId::new(1), &Peer::new(closed, key(1)), &request)
+        .await;
+    assert_eq!(
+        unheard.map_err(|error| error.kind()),
+        Err(ErrorKind::NotConnected),
+        "not sent"
+    );
 
     // Dropping the server closes the endpoint.
     let Node { store, server, .. } = target;

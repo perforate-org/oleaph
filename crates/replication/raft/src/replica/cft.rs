@@ -539,7 +539,7 @@ impl<C: Config> Replica<C> {
             status.last().index().get(),
             status.applied().get(),
         ];
-        let size = self.machine.read(|state| size(state.kv()).ok());
+        let size = self.machine.read(|state| size(state.into()).ok());
         expose_shard(out, &shard, gauges, size);
         let held = self.flush.lock().period().unwrap_or_default();
         out.value(

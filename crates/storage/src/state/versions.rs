@@ -519,7 +519,9 @@ impl Footprint {
         )
     }
 
-    pub(super) const fn saturating_add(self, other: Self) -> Self {
+    /// Both together.
+    #[must_use]
+    pub const fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
     }
 
@@ -693,8 +695,8 @@ mod tests {
         }
 
         #[test]
-        fn the_tallies_match_a_walk_of_every_key(writes in writes()) {
-            use crate::state::medium::{Keys as _, middle_of_all};
+        fn the_tallies_match_a_walk_of_every_key(writes in writes(), share in 1_u64..=100) {
+            use crate::state::medium::{Keys as _, reaching_of_all};
             let state = written(&writes);
             let keys = &state.keys;
             let newest = state.version;
@@ -704,7 +706,12 @@ mod tests {
                 walked = walked.saturating_add(Footprint::of(&key, &versions));
             }
             prop_assert_eq!(keys.footprint(newest).sure(), walked);
-            prop_assert_eq!(keys.middle(newest).sure(), middle_of_all(keys, newest).sure());
+            // Up to all it takes, and one byte past that.
+            let bytes = walked.bytes().saturating_mul(share).div_euclid(99).max(1);
+            prop_assert_eq!(
+                keys.reaching(bytes, newest).sure(),
+                reaching_of_all(keys, bytes, newest).sure()
+            );
         }
 
         #[test]
