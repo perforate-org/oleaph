@@ -26,7 +26,7 @@ use oleaph_bft::{Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
-use oleaph_net::{Quic, Replica, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled, Recipient,
@@ -119,19 +119,11 @@ impl Sending {
         for (shard, replica, id, turn, asked) in work {
             let _new = awaited.insert((shard, id));
             let has = (&mut self.late, &self.flying);
-            if !begins(has, (shard, id), turn, now) {
-                continue;
+            if begins(has, (shard, id), turn, now) {
+                let with = (self.sender.clone(), Arc::clone(&self.client));
+                let sending = asked.go(with, Arc::clone(replica), id);
+                self.flying.land_after((shard, id), sending);
             }
-            let flying = self.flying.clone();
-            let (sender, client) = (self.sender.clone(), Arc::clone(&self.client));
-            let replica = Arc::clone(replica);
-            drop(tokio::spawn(async move {
-                match asked {
-                    Asked::Web(request) => shared::fetch(sender, replica, id, request).await,
-                    Asked::App(letter) => shared::carry(&client, &replica, &letter).await,
-                }
-                flying.land((shard, id));
-            }));
         }
         self.late.clear_but(&awaited);
     }
@@ -186,6 +178,22 @@ enum Asked {
     App(Letter),
 }
 
+impl Asked {
+    /// Sends it, asked for as `id` by an app of `replica`'s shard, and
+    /// brings the shard what came back.
+    async fn go(
+        self,
+        (sender, client): (Sender, Arc<Client<Quic, Wall>>),
+        replica: Arc<BftReplica>,
+        id: OutcallId,
+    ) {
+        match self {
+            Self::Web(request) => shared::fetch(sender, replica, id, request).await,
+            Self::App(letter) => shared::carry(&client, &replica, &letter).await,
+        }
+    }
+}
+
 /// The outcalls this node is sending, by shard.
 #[derive(Debug, Clone, Default)]
 struct Flying(Arc<Mutex<BTreeSet<(ShardId, OutcallId)>>>);
@@ -197,6 +205,19 @@ impl Flying {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((shard, id))
+    }
+
+    /// Does `sending`, then marks `flown` as no longer in flight.
+    fn land_after(
+        &self,
+        flown: (ShardId, OutcallId),
+        sending: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let flying = self.clone();
+        drop(tokio::spawn(async move {
+            sending.await;
+            flying.land(flown);
+        }));
     }
 
     /// Marks `landed` as no longer in flight.
