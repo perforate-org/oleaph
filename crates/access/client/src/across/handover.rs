@@ -321,3 +321,6 @@ impl<S: Shards> Carrier<'_, S> {
         Passage::new(self.id, self.primary.clone(), deadline, self.span.clone())
     }
 }
+
+#[cfg(test)]
+mod tests;

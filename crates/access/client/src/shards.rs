@@ -265,6 +265,10 @@ pub enum Error {
     /// one.
     #[error("the script's keys lie on several shards")]
     Scattered,
+    /// Keys a script watched lie on another shard than they were watched
+    /// on, so that nothing tells whether they changed since.
+    #[error("the keys watched moved to another shard")]
+    Outdated,
     /// Fewer replicas of the shard than it takes said they hold a chunk.
     #[error("{held} replicas hold the chunk, and it takes {needed}")]
     Unheld {
@@ -276,6 +280,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether it says that what a script watched does not stand any more:
+    /// a read of the keys again may.
+    #[must_use]
+    pub const fn is_outdated(&self) -> bool {
+        matches!(self, Self::Outdated | Self::Refused(Abort::Watched(_)))
+    }
+
     /// The error a reply stands for, when it is not the one expected.
     pub(crate) fn of(reply: Reply) -> Self {
         match reply {

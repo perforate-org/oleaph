@@ -21,7 +21,7 @@ use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
-use crate::span::Spans;
+use crate::span::{Span, Spans};
 use crate::version::{Retention, Unreadable, Unsettled, Version};
 
 pub use self::any::{AnyMedium, AnyRange};
@@ -61,6 +61,9 @@ mod versions;
 pub enum Noted<'key> {
     /// The versions of this key.
     Key(&'key [u8]),
+    /// Every key of this span: the shard gave it to another, or took it
+    /// from one. Their versions stay as they are.
+    Handed(&'key Span),
     /// Where this transaction across shards stands.
     Txn(TxnId),
     /// The moment this version was made at, which the state marks or
@@ -350,6 +353,7 @@ impl<M: Keys> KvStateOn<M> {
                 };
                 self.clock.commit(version, at);
                 if let Some(handing) = prepared.part().hands() {
+                    noted(Noted::Handed(handing.span()));
                     let note = |id| noted(Noted::Txn(id));
                     self.transit.change_hands(
                         &mut self.locks,

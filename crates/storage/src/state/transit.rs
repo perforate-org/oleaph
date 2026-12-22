@@ -84,6 +84,16 @@ impl Transit {
         self.expects(id).map(|arrival| &arrival.decisions)
     }
 
+    /// Whether a span is on its way in that its carrier left: its deadline
+    /// passed by `now`, and `locks` hold no part of its handover.
+    fn is_abandoned(&self, locks: &Locks, now: Deadline) -> bool {
+        self.arrival
+            .as_ref()
+            .is_some_and(|Arrival { passage, .. }| {
+                passage.deadline().has_passed(now) && !locks.is_prepared(passage.id())
+            })
+    }
+
     /// Expects no span any more: what was staged is litter.
     fn drop_arrival(&mut self) {
         if let Some(arrival) = self.arrival.take() {
@@ -386,19 +396,29 @@ impl<'a, M: Keys> Moving<'a, M> {
         self.transit.strays()
     }
 
-    /// What is left of spans that are gone, for a leader to have swept with
-    /// [`Hand::Sweep`]: whether any value is.
+    /// Whether a leader is to have the state swept with [`Hand::Sweep`]: a
+    /// value is left of a span that is gone, or a span that was on its way
+    /// in comes no more: its carrier left it past its deadline.
     ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn is_littered(&self) -> Result<bool, M::Error> {
+        if self.is_abandoned() {
+            return Ok(true);
+        }
         for span in self.transit.litter.iter() {
             if self.kept.values_in(&span).next().transpose()?.is_some() {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Whether the carrier of a span on its way in left it: its deadline
+    /// passed, and no part of its handover is prepared here.
+    fn is_abandoned(&self) -> bool {
+        self.transit.is_abandoned(self.locks, self.now)
     }
 
     /// The span on its way in, if one is.
@@ -537,13 +557,13 @@ impl<'a, M: Keys> Mover<'a, M> {
                 *other = passage;
                 return Ok(());
             }
-            let at_work = !other.deadline().has_passed(self.now);
-            if at_work || self.locks.is_prepared(other.id()) {
-                return Err(Abort::Held {
-                    by: other.id(),
-                    primary: other.primary().clone(),
-                    deadline: other.deadline(),
-                });
+            let held = Abort::Held {
+                by: other.id(),
+                primary: other.primary().clone(),
+                deadline: other.deadline(),
+            };
+            if !self.transit.is_abandoned(self.locks, self.now) {
+                return Err(held);
             }
         }
         self.transit.drop_arrival();
@@ -581,8 +601,12 @@ impl<'a, M: Keys> Mover<'a, M> {
         }
     }
 
-    /// Clears a little of the litter, and forgets what is clear of it.
+    /// Clears a little of the litter, what was staged of a span its carrier
+    /// left among it, and forgets what is clear of it.
     fn sweep(&mut self) -> Result<WriteBatch, M::Error> {
+        if self.transit.is_abandoned(self.locks, self.now) {
+            self.transit.drop_arrival();
+        }
         let mut clear = Vec::new();
         let mut writes = WriteBatch::new();
         for span in self.transit.litter.iter() {

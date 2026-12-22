@@ -13,8 +13,8 @@ if runs mutants; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a span that changed hands while it was
-  # written, one a lapsed hold kept, one whose carrier was gone, and one
-  # that took a decision with it.
+  # written, one a lapsed hold kept, one whose carrier was gone, one
+  # dropped before it was taken, and one that took a decision with it.
   step "scenarios"
   quint test "${backend[@]}" --main w2k2 "$spec"
 
@@ -28,6 +28,7 @@ if runs mutants; then
     "an abort after the commit|s/Set\(\"committed\", \"aborted\"\).contains\(w.gives\)/w.gives == \"aborted\"/"
     "a span given past another part|s/else if \(w.xHere\) unchanged\(\"locked\"\)\n//"
     "a decision left behind|s/become\(\{ ...w, taker: w.staged, takes/become({ ...w, taker: { ...w.staged, verdict: \"\" }, takes/"
+    "a sweep of what a part prepared says|s/if \(w.takes != \"\" or not\(w.expired\)\) unchanged/if (not(w.expired)) unchanged/"
   )
   check_mutants "$spec" w2k2
 fi

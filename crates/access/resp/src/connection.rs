@@ -18,9 +18,9 @@ mod settle;
 
 pub use self::local::Local;
 use futures_util::future::join_all;
-use oleaph_client::{Error, Ranking};
+use oleaph_client::{Error, Ranking, Watched};
 use oleaph_storage::{
-    Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, Version, Watch, group,
+    Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, group,
 };
 use parking_lot::Mutex;
 
@@ -231,7 +231,7 @@ pub struct Connection<'server, K> {
     queued: Option<Queue>,
     /// The keys `WATCH` named since the last `EXEC`, and the version they
     /// were watched at.
-    watched: Option<Watch>,
+    watched: Option<Watched>,
     /// The channels and patterns it listens on.
     listens: Listens,
 }
@@ -777,18 +777,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             .iter()
             .flat_map(Plan::ops)
             .fold(Script::new(), Script::then);
-        let script = match watched {
-            Some(watch) => script.watching(watch),
-            None => script,
+        let ran = match watched {
+            Some(watched) => self.keyspace.run_watching(script, watched).await,
+            None => self.keyspace.run(script).await,
         };
-        match self.keyspace.run(script).await {
+        match ran {
             Ok(answers) => Reply::Array(
                 plan::replies_ran(&plans, &answers)
                     .into_iter()
                     .map(|reply| reply.unwrap_or_else(Reply::from))
                     .collect(),
             ),
-            Err(Error::Refused(Abort::Watched(_))) => Reply::NilArray,
+            Err(error) if error.is_outdated() => Reply::NilArray,
             Err(Error::Scattered) => Refusal::CrossSlot.into(),
             Err(error) => Refusal::from(error).into(),
         }
@@ -807,8 +807,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 // A write to a hash's field writes its head too.
                 let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
                 self.routed(keys.iter().map(Vec::as_slice))?;
-                let at = self.watch(&keys).await?;
-                self.watched = Some(watched(self.watched.take(), at, keys));
+                let now = self.watch(&keys).await?;
+                self.watched = Some(match self.watched.take() {
+                    Some(before) => before.and(now),
+                    None => now,
+                });
                 Ok(Reply::OK)
             }
             Multi::Unwatch => {
@@ -1191,18 +1194,6 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 /// each holds.
 fn names(entries: Vec<(Vec<u8>, Vec<u8>)>) -> impl Iterator<Item = (Vec<u8>, part::Kind)> {
     entries.into_iter().filter_map(|(key, _)| part::named(&key))
-}
-
-/// What `before` watched and `keys`, watched at `at`: the older version
-/// of the two, so that a write after either stops the script.
-fn watched(before: Option<Watch>, at: Version, keys: Vec<Vec<u8>>) -> Watch {
-    match before {
-        None => Watch::new(at, keys),
-        Some(before) => {
-            let at = before.at().min(at);
-            Watch::new(at, before.keys().iter().cloned().chain(keys))
-        }
-    }
 }
 
 /// What a command that reads a lifetime answers of `lifetime`, read at

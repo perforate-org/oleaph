@@ -97,11 +97,17 @@ impl Commands {
 /// `command`, if any writer may ask it of the shard at `now`.
 ///
 /// What is installed is for the shard's controllers to change, and the
-/// answer to an outcall is not one writer's to give: both are refused, as is a call, which runs what is installed or a body
-/// that a replica may lack. Decisions on transactions across shards are
-/// forgotten only once they were kept [`DECISIONS_KEPT`] long.
+/// answer to an outcall is not one writer's to give: both are refused, as is
+/// a call, which runs what is installed or a body that a replica may lack.
+/// Decisions on transactions across shards are forgotten only once they were
+/// kept [`DECISIONS_KEPT`] long. No step hands keys to another shard or takes
+/// them: the shard cannot check yet what its members would hold after.
 fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
     let refused = match &command {
+        Command::Prepare(prepare) if prepare.part().hands().is_some() => {
+            "a bft shard does not hand keys over"
+        }
+        Command::Hand(_) => "a bft shard does not hand keys over",
         Command::Kv(_)
         | Command::Txn(_)
         | Command::Prepare(_)
@@ -142,8 +148,9 @@ impl Eq for Commands {}
 mod tests {
     use oleaph_crypto::Principal;
     use oleaph_storage::{
-        Call, Collect, Command, Deadline, Digest, Install, KvState, OutcallId, Outcalled, Version,
-        WriteBatch, Writers,
+        Call, Collect, Command, Contents, Deadline, Digest, Draft, End, Hand, Handing, Install,
+        KvState, NamespaceId, OutcallId, Outcalled, Outline, Part, Prepare, Primary, Span, TxnId,
+        Version, Way, WriteBatch, Writers,
     };
 
     use super::{Commands, DECISIONS_KEPT, Unread};
@@ -204,6 +211,29 @@ mod tests {
         let other = Principal::from_bytes(b"other").unwrap();
         let theirs = Terms::first().with(Setting::Control(other));
         assert_ne!(refused_on(&theirs, &install, 0), "", "another's");
+    }
+
+    #[test]
+    fn no_command_hands_keys_over() {
+        let nothing = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+        let prepare = |part: Part| {
+            let outline = Outline::of([part.digest().unwrap()]).unwrap();
+            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let deadline = Deadline::new(9);
+            let id = TxnId::new(1);
+            Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
+        };
+        let contents = Contents::new([0; 32]);
+        let span = Span::new("m", End::Unbounded).unwrap();
+        let handing = Handing::new(Way::Take, span, contents);
+        for command in [
+            Command::Hand(Hand::Sweep),
+            prepare(nothing().handing(handing)),
+        ] {
+            let refused = refusal(&command, 0);
+            assert!(refused.contains("hand keys over"), "{refused}");
+        }
+        assert_eq!(refusal(&prepare(nothing()), 0), "", "it hands nothing");
     }
 
     #[test]

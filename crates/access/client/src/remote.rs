@@ -334,9 +334,10 @@ pub enum Call {
     /// checks the signatures as it records the split.
     Divided,
     /// The first [`Parcel`] of the keys in a span at a version, cut by
-    /// [`Cut::DEFAULT`]: a [`Reply::Parcel`]. Asking again for the span
+    /// [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT): a
+    /// [`Reply::Parcel`]. Asking again for the span
     /// that starts just after its last key gives the next, as one
-    /// [`Export`] would, so a span moves a parcel at a time.
+    /// [`Export`](oleaph_storage::Export) would, so a span moves a parcel at a time.
     Parcel {
         /// The version to read.
         at: Version,
@@ -371,7 +372,7 @@ pub enum Call {
     /// [`Reply::NoReplica`].
     Chunk(ChunkName),
     /// The digests of the parcels a shard holds of a span now, in key
-    /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
+    /// order, cut by [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT) as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
     /// stage what the shard holds already.
     Digests(Span),

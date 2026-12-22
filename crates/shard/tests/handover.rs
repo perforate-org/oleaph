@@ -23,8 +23,8 @@ use oleaph_shard::{
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Hand,
-    Handing, KvState, Memory, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, Sure,
-    TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
+    Handing, KvState, Memory, Noted, Outcome, Outline, Part, Passage, Piece, Prepare, Primary,
+    Span, Sure, TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
 };
 use proptest::prelude::*;
 use thiserror as _;
@@ -345,6 +345,66 @@ fn a_span_and_its_partitions_change_hands() {
         giver.state.kv().get(&key(1, b"stays")).sure().unwrap(),
         b"1".as_slice()
     );
+}
+
+#[test]
+fn what_its_carrier_left_is_swept_past_its_deadline() {
+    let (mut giver, mut taker) = shards();
+    let _put = giver.put(key(2, b"a"), "1");
+    let _vertex = giver.vertex(3);
+    let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
+    let _pieces = stage(&giver, &mut taker, 1);
+    let staged = taker.manifest();
+    taker.clock = EXPIRES.millis();
+    let _tick = taker.apply(Command::Tick);
+    assert!(!taker.state.kv().moving().is_littered().sure(), "in time");
+    let _early = taker.apply(Command::Hand(Hand::Sweep));
+    assert_eq!(taker.manifest(), staged, "nothing was swept");
+    taker.clock += 1;
+    let _later = taker.apply(Command::Tick);
+    assert!(taker.state.kv().moving().is_littered().sure(), "left");
+    let _swept = taker.apply(Command::Hand(Hand::Sweep));
+    assert!(!taker.state.kv().moving().is_littered().sure(), "swept");
+    assert!(taker.state.kv().moving().arrival().is_none());
+    assert_eq!(taker.values().len(), 0);
+    assert_eq!(taker.state.graph().footprints().count(), 0, "nor pages");
+    let took = taker.prepare(1, Way::Take, giver.manifest().contents());
+    assert!(
+        matches!(took, Outcome::Aborted(Abort::Unhanded(_))),
+        "not taken any more: {took:?}"
+    );
+}
+
+#[test]
+fn a_span_that_changes_hands_is_told_of() {
+    let (mut giver, mut taker) = shards();
+    let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
+    let _pieces = stage(&giver, &mut taker, 1);
+    let contents = giver.manifest().contents();
+    let took = prepared(&taker.prepare(1, Way::Take, contents));
+    let gave = prepared(&giver.prepare(1, Way::Give, contents));
+    let at = gave.max(took).next();
+    for (side, decision) in [
+        (&mut giver, Decision::Commit(at)),
+        (&mut taker, Decision::Committed(at)),
+    ] {
+        let passage = passage(1);
+        let decide = Decide::new(passage.id(), passage.primary().clone(), EXPIRES, decision);
+        let version = Version::new(side.state.kv().version().get() + 1);
+        let mut handed = Vec::new();
+        let applied = side.state.apply_noting(
+            version,
+            Deadline::new(side.clock),
+            Command::Decide(decide),
+            |noted| {
+                if let Noted::Handed(span) = noted {
+                    handed.push(span.clone());
+                }
+            },
+        );
+        assert!(matches!(applied.sure(), Applied::Data(Outcome::Decided(_))));
+        assert_eq!(handed, [span()], "once, on either side");
+    }
 }
 
 #[test]

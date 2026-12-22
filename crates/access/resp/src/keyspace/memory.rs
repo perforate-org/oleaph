@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
-use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking};
+use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Abort, Answer, Call, Deadline, Fuel, Kept, KeyValue, KvOp, Lifetime, Script, Span, Stale,
@@ -224,10 +224,20 @@ impl Keyspace for Memory {
         Ok(reply.into_bytes())
     }
 
-    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {
+    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
+        let keys = || watched.keys().chain(script.keys());
+        self.one_side(keys())?;
+        let side = keys().next().map_or(ShardId::FIRST, |key| self.side(key));
+        let watch = watched.on(side)?;
+        self.run(script.watching(watch)).await
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
         self.round();
         self.one_side(keys.iter().map(Vec::as_slice))?;
-        Ok(Version::new(self.written.lock().0))
+        let side = keys.first().map_or(ShardId::FIRST, |key| self.side(key));
+        let at = Version::new(self.written.lock().0);
+        Ok(Watched::new(side, at, keys.iter().cloned()))
     }
 
     /// Returns at once: nothing writes while a test's one task waits.
