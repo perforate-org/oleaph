@@ -904,9 +904,9 @@ fn a_controller_installs_on_a_bft_namespace() {
     let began = http(&addr, "POST", "/ledger/web/every", "");
     assert!(began.ends_with("\r\n\r\ndone"), "{began}");
     let twice = console.rounds_within("send", 100, |_| {
-        let count = http(&addr, "GET", "/ledger/web/count", "");
-        let count = count.rsplit("\r\n").next().unwrap().parse::<i64>();
-        count.unwrap() >= 211
+        let counting = http(&addr, "GET", "/ledger/web/count", "");
+        let sum = counting.rsplit("\r\n").next().unwrap();
+        sum.parse::<i64>().unwrap() >= 211
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
