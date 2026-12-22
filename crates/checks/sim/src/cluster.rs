@@ -1449,16 +1449,8 @@ impl Shards for Cluster {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        self.on_leader(shard, |replica| {
-            let call = call.clone();
-            async move {
-                let reply = answer(&replica, call).await;
-                reply
-                    .redirect()
-                    .map_or(Ok(reply), |leader| Err(Redirected(leader)))
-            }
-        })
-        .await
+        self.on_leader(shard, |replica| led(replica, call.clone()))
+            .await
     }
 
     fn now(&self) -> Deadline {
@@ -1508,6 +1500,19 @@ impl Shards for Cluster {
         let reply = answer(&replica, call).await;
         self.network.hop().await;
         Some(reply)
+    }
+}
+
+/// The reply of `replica` to `call`, or where to make it instead. One
+/// that may have been carried out is made again only when that does no
+/// harm, as a client on a network has it.
+async fn led(replica: Arc<Replica<Sim>>, call: Call) -> Result<Reply, Redirected> {
+    let once = !call.is_repeatable();
+    let reply = answer(&replica, call).await;
+    match reply.redirect() {
+        Some(_) if once && matches!(reply, Reply::Discarded(_)) => Ok(reply),
+        Some(leader) => Err(Redirected(leader)),
+        None => Ok(reply),
     }
 }
 

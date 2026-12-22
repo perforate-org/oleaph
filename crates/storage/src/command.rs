@@ -122,6 +122,27 @@ const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
 
 impl Command {
+    /// Whether proposing the command again, when it is not known whether
+    /// it applied, changes nothing more: a step of a protocol that names
+    /// the transaction or the passage it is of finds itself taken. Any
+    /// other command may undo, or do twice, what was written since.
+    #[must_use]
+    pub const fn is_repeatable(&self) -> bool {
+        match self {
+            Self::Prepare(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Outcalled(_)
+            | Self::Tick => true,
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Graph(_) => false,
+        }
+    }
+
     /// Whether everything the command reads or writes is in `span` of
     /// `namespace`, so a state that holds only `span` can apply it. A
     /// decision touches no key: the shard that prepared the transaction
