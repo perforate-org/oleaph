@@ -67,10 +67,12 @@ jobs:
       # The whole workspace's tests take some 260 seconds at two jobs a
       # runner, and the first test a mutant fails may be among the last to
       # run: a timeout near that length called such mutants hung.
+      # Three dots: what the pull request changes, not what the base gained
+      # since this run's merge commit was made.
       - name: Mutants in the diff (pull requests)
         if: github.event_name == 'pull_request'
         run: |
-          git diff "origin/${{ github.base_ref }}.." > pr.diff
+          git diff "origin/${{ github.base_ref }}..." > pr.diff
           cargo mutants --workspace --in-diff pr.diff --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: All mutants
         if: github.event_name != 'pull_request'
