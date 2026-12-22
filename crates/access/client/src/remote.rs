@@ -6,8 +6,8 @@
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call
-//!         | 9 txn u128(id) u8(1 prepared, 2 decided) | 10 grounded bytes(command) count u32 bytes(proof)*
-//!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
+//!         | 9 txn u128(id) u8(1 prepared, 2 decided, 3 any) | 10 grounded bytes(command) count u32 bytes(proof)*
+//!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 neighbors as-of (as `remote/as_of.rs` writes them)
 //! reply   = 1 map registry count u32 (node u64 peer)*
@@ -18,7 +18,7 @@
 //!         | 11 failed bytes(utf-8) | 12 status status
 //!         | 13 certified bytes(certified) | 14 uncertified
 //!         | 16 listed bytes | 17 successions bytes
-//!         | 18 divided bytes | 19 parcel option(parcel)
+//!         | 18 reshaped bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
 //!         | 34 neighbors found | 35 unsettled
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
@@ -96,7 +96,7 @@ const TXN: u8 = 9;
 const GROUNDED: u8 = 10;
 const LIST: u8 = 11;
 const SUCCEED: u8 = 12;
-const DIVIDE: u8 = 13;
+const RESHAPE: u8 = 13;
 const PARCEL: u8 = 14;
 const DIGESTS: u8 = 15;
 const LATEST: u8 = 16;
@@ -134,7 +134,7 @@ const CERTIFIED: u8 = 13;
 const UNCERTIFIED: u8 = 14;
 const LISTED: u8 = 16;
 const SUCCEEDED: u8 = 17;
-const DIVIDED: u8 = 18;
+const RESHAPED: u8 = 18;
 const PARCELED: u8 = 19;
 const DIGESTED: u8 = 20;
 const VALUES: u8 = 21;
@@ -332,11 +332,12 @@ pub enum Call {
     /// [`Reply::Successions`]. A client that believes the committee of
     /// that epoch checks each against the one before.
     Successions(u64),
-    /// The split of its span a quorum of a Byzantine fault tolerant
-    /// shard's committee endorsed through its blocks, with their
-    /// signatures, as a member knows: a [`Reply::Divided`]. The registry
-    /// checks the signatures as it records the split.
-    Divided,
+    /// The split of its span and the handover of its keys that a quorum
+    /// of a Byzantine fault tolerant shard's committee endorsed through
+    /// its blocks, with their signatures, as a member knows: a
+    /// [`Reply::Reshaped`]. The registry checks the signatures as it
+    /// records either.
+    Reshaped,
     /// The first [`Parcel`] of the keys in a span at a version, cut by
     /// [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT): a
     /// [`Reply::Parcel`]. Asking again for the span
@@ -534,9 +535,9 @@ pub enum Reply {
     /// The answer to [`Call::Successions`]: their count, `u32`, then each
     /// succession's bytes.
     Successions(Vec<u8>),
-    /// The answer to [`Call::Divided`]: a tag, none or some, then the
-    /// split and the signatures.
-    Divided(Vec<u8>),
+    /// The answer to [`Call::Reshaped`]: how many there are, `u32`, then
+    /// each split or handover and the signatures.
+    Reshaped(Vec<u8>),
     /// The answer to [`Call::Parcel`]: the first parcel, or none when the
     /// span holds no key at the version.
     Parcel(Option<Parcel>),
@@ -613,15 +614,19 @@ pub enum Progress {
     Prepared,
     /// It is decided there.
     Decided,
+    /// It came as far as it did, if it began there at all: the proof is of
+    /// where the shard stands.
+    Any,
 }
 
 impl Progress {
-    /// Whether a transaction at `stage` came this far.
+    /// Whether a transaction at `stage`, or none, came this far.
     #[must_use]
-    pub const fn is_reached_at(self, stage: Stage) -> bool {
+    pub const fn is_reached_at(self, stage: Option<Stage>) -> bool {
         match self {
-            Self::Prepared => true,
-            Self::Decided => matches!(stage, Stage::Decided { .. }),
+            Self::Prepared => stage.is_some(),
+            Self::Decided => matches!(stage, Some(Stage::Decided { .. })),
+            Self::Any => true,
         }
     }
 
@@ -629,6 +634,7 @@ impl Progress {
         match self {
             Self::Prepared => 1,
             Self::Decided => 2,
+            Self::Any => 3,
         }
     }
 
@@ -636,6 +642,7 @@ impl Progress {
         match tag {
             1 => Ok(Self::Prepared),
             2 => Ok(Self::Decided),
+            3 => Ok(Self::Any),
             _ => Err(DecodeError::Invalid),
         }
     }
@@ -675,7 +682,7 @@ impl Call {
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
-            | Self::Divided { .. }
+            | Self::Reshaped { .. }
             | Self::Parcel { .. }
             | Self::Digests { .. }
             | Self::Search(_)
@@ -768,7 +775,7 @@ impl Call {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
             }
-            Self::Divided => out.push(DIVIDE),
+            Self::Reshaped => out.push(RESHAPE),
             Self::Parcel { at, span } => put_span_at(out, PARCEL, *at, span)?,
             Self::Digests(span) => {
                 out.push(DIGESTS);
@@ -821,7 +828,7 @@ impl Call {
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
-            | Self::Divided
+            | Self::Reshaped
             | Self::Parcel { .. }
             | Self::Search(_)
             | Self::Route(_)
@@ -900,7 +907,7 @@ impl Call {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
             }),
-            DIVIDE => Ok(Self::Divided),
+            RESHAPE => Ok(Self::Reshaped),
             DIGESTS => Ok(Self::Digests(Span::decode(reader)?)),
             ACCEPT => {
                 let (id, batch) = read_fast(reader)?;
@@ -973,7 +980,7 @@ impl Reply {
             | Self::Uncertified
             | Self::Listed(_)
             | Self::Successions(_)
-            | Self::Divided(_)
+            | Self::Reshaped(_)
             | Self::Appended { .. }
             | Self::Witnessed(_) => None,
         }
@@ -1065,7 +1072,7 @@ impl Reply {
             Self::Uncertified => out.push(UNCERTIFIED),
             Self::Listed(listed) => put_tagged(&mut out, LISTED, listed)?,
             Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
-            Self::Divided(divided) => put_tagged(&mut out, DIVIDED, divided)?,
+            Self::Reshaped(reshaped) => put_tagged(&mut out, RESHAPED, reshaped)?,
             Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
             Self::Digests(digests) => {
                 out.push(DIGESTED);
@@ -1154,7 +1161,7 @@ impl Reply {
             UNCERTIFIED => Self::Uncertified,
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
             SUCCEEDED => Self::Successions(reader.bytes()?.to_vec()),
-            DIVIDED => Self::Divided(reader.bytes()?.to_vec()),
+            RESHAPED => Self::Reshaped(reader.bytes()?.to_vec()),
             PARCELED => Self::Parcel(match reader.read::<u8>()? {
                 NONE => None,
                 SOME => Some(Parcel::decode(&mut reader)?),
@@ -1182,8 +1189,6 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
     span.encode(out)
 }
 
-/// The call tagged `tag` that names the ingress `ingress`, which
-/// expires at `expiry`.
 /// A [`Call::Txn`], after its tag.
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
@@ -1231,6 +1236,8 @@ fn read_watch(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     })
 }
 
+/// The call tagged `tag` that names the ingress `ingress`, which
+/// expires at `expiry`.
 fn put_ingress(out: &mut Vec<u8>, tag: u8, ingress: &[u8; 32], expiry: u64) {
     out.push(tag);
     out.extend_from_slice(ingress);

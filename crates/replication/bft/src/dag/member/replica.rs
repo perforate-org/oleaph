@@ -28,7 +28,7 @@ use super::Track;
 use super::{Done, Member, Told};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Division, Domain, Endorsement, Signatures, Vouchers,
+    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
 use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
@@ -471,21 +471,21 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `division`, through [`Replica::divide`], as
-    /// its latest of a split.
+    /// own endorsement of `reshaping`, through [`Replica::reshape`], as
+    /// its latest of a split, or of a handover, whichever it is.
     #[must_use]
-    pub fn divides(&self, division: &Division) -> bool {
-        self.inner.lock().member.consent().divides(division)
+    pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
+        self.inner.lock().member.consent().reshapes(reshaping)
     }
 
-    /// The split a quorum of the committee endorsed through
-    /// [`Replica::divide`], in the heights this replica applied in its
-    /// epoch, with their signatures: what the registry takes to record
-    /// it.
+    /// The split and the handover a quorum of the committee endorsed
+    /// through [`Replica::reshape`], if any, in the heights this replica
+    /// applied in its epoch, each with their signatures: what the registry
+    /// takes to record it.
     #[must_use]
-    pub fn divided(&self) -> Option<(Division, Signatures)> {
+    pub fn reshaped(&self) -> Vec<Consented> {
         let member = &self.inner.lock().member;
-        member.consent().divided(&member.shard())
+        member.consent().reshaped(&member.shard())
     }
 
     /// The split of the shard to endorse, as this replica applied it,
@@ -553,18 +553,18 @@ impl<H: Host> Replica<H> {
         ))
     }
 
-    /// Endorses `division` through the shard's blocks, and waits until
+    /// Endorses `reshaping` through the shard's blocks, and waits until
     /// a height holds the endorsement: once a quorum of the committee
-    /// endorsed one split so, [`Replica::divided`] has it.
+    /// endorsed one so, [`Replica::reshaped`] has it.
     ///
     /// # Errors
     ///
-    /// As [`Consent::divide`](crate::dag::Consent::divide), or
+    /// As [`Consent::reshape`](crate::dag::Consent::reshape), or
     /// [`Replica::offer`].
-    pub async fn divide(&self, division: Division) -> Result<()> {
-        let endorsed = self.inner.lock().member.consent().divide(&division);
+    pub async fn reshape(&self, reshaping: Reshaping) -> Result<()> {
+        let endorsed = self.inner.lock().member.consent().reshape(&reshaping);
         let endorsement = endorsed.map_err(refused)?;
-        self.endorsed(&Order::Divide(division, endorsement)).await
+        self.endorsed(&Order::Reshape(reshaping, endorsement)).await
     }
 
     /// Submits `endorsement`, an order that endorses, and waits until a

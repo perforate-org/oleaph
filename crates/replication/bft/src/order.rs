@@ -10,7 +10,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Division, Endorsement};
+use crate::committee::{Change, ChangeCertificate, Endorsement, Reshaping};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
@@ -49,10 +49,11 @@ pub enum Order {
     /// once a quorum endorse one change, offers the change, with their
     /// signatures, as a [`Order::Change`].
     Endorse(Change, Endorsement),
-    /// One member's endorsement of a split of the shard's span. The core
-    /// gathers them as it gathers endorsements of a change, each member's
-    /// latest, for whoever records the split in the registry.
-    Divide(Division, Endorsement),
+    /// One member's endorsement of a split of the shard's span, or of a
+    /// handover of its keys. The core gathers them as it gathers
+    /// endorsements of a change, each member's latest of either, for
+    /// whoever records it in the registry.
+    Reshape(Reshaping, Endorsement),
     /// One step of an import of keys into the shard, as its sender
     /// submitted and signed it: the ingress's command is the
     /// [`ImportStep`](crate::ImportStep) as it encodes. The bytes are the
@@ -76,7 +77,7 @@ const GROUNDED: u8 = 2;
 const AMEND: u8 = 3;
 const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
-const DIVIDE: u8 = 6;
+const RESHAPE: u8 = 6;
 const IMPORT: u8 = 7;
 const BATCH: u8 = 10;
 const ANSWER: u8 = 11;
@@ -110,11 +111,11 @@ impl Order {
                 let _endorsement = endorsement.encode(&mut out);
                 out
             }
-            Self::Divide(division, endorsement) => {
-                let mut out = vec![DIVIDE];
+            Self::Reshape(reshaping, endorsement) => {
+                let mut out = vec![RESHAPE];
                 // Writing to a vector does not fail, and a key is shorter
                 // than a `u32` counts.
-                let _division = division.encode(&mut out);
+                let _reshaping = reshaping.encode(&mut out);
                 let _endorsement = endorsement.encode(&mut out);
                 out
             }
@@ -163,11 +164,11 @@ impl Order {
                 reader.finish()?;
                 Ok(Self::Endorse(change, endorsement))
             }
-            DIVIDE => {
-                let division = Division::decode(&mut reader)?;
+            RESHAPE => {
+                let reshaping = Reshaping::decode(&mut reader)?;
                 let endorsement = Endorsement::decode(&mut reader)?;
                 reader.finish()?;
-                Ok(Self::Divide(division, endorsement))
+                Ok(Self::Reshape(reshaping, endorsement))
             }
             ANSWER => {
                 let by = Endorsement::decode(&mut reader)?;

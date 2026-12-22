@@ -26,7 +26,7 @@ use tempfile::TempDir;
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Vouchers,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
 use crate::dag::{BlockId, Config, Depth, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
@@ -739,8 +739,8 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let fifth = open(&dir, 5, &cluster.net, PLAIN);
     let stranger = Rejection::Stranger(NodeId::new(5));
     assert_eq!(fifth.endorse(&next), Err(stranger));
-    let split = division(b"m");
-    let divided = fifth.inner.lock().member.consent().divide(&split);
+    let split = Reshaping::Split(division(b"m"));
+    let divided = fifth.inner.lock().member.consent().reshape(&split);
     assert_eq!(divided, Err(stranger));
     drop((fifth, first));
     // A member that starts again in the epoch holds none either.
@@ -1045,11 +1045,11 @@ fn division(at: &[u8]) -> Division {
     Division::new(shard().id(), shard().epoch(), at)
 }
 
-/// Has the replica `node` of `cluster` endorse `division` through the
+/// Has the replica `node` of `cluster` endorse `reshaping` through the
 /// shard's blocks.
-fn divide(cluster: &Cluster, node: u64, division: &Division) {
+fn divide(cluster: &Cluster, node: u64, reshaping: &Reshaping) {
     let mut divided: Waited<'_> = Box::pin(async {
-        let divided = cluster.replica(node).divide(division.clone()).await;
+        let divided = cluster.replica(node).reshape(reshaping.clone()).await;
         divided.map(|()| Settled::Endorsed)
     });
     assert!(poll(&mut divided).is_none());
@@ -1061,8 +1061,8 @@ fn divide(cluster: &Cluster, node: u64, division: &Division) {
 fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_the_state() {
     let cluster = Cluster::shaped(SHEDDING);
     cluster.cut(&[4]);
-    let split = division(b"m");
-    assert_eq!(cluster.replica(1).divided(), None);
+    let split = Reshaping::Split(division(b"m"));
+    assert_eq!(cluster.replica(1).reshaped(), []);
     assert_eq!(
         cluster.replica(1).division(Ceiling::BFT),
         None,
@@ -1082,47 +1082,53 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
         divide(&cluster, node, &split);
     }
     let gathered = cluster.replica(3).division(tiny);
-    assert_eq!(gathered, Some(split.clone()), "the one others endorse");
-    assert!(cluster.replica(1).divides(&split));
-    assert!(!cluster.replica(3).divides(&split));
-    assert_eq!(cluster.replica(3).divided(), None, "two are no quorum");
+    assert_eq!(
+        gathered.map(Reshaping::Split),
+        Some(split.clone()),
+        "the one others endorse"
+    );
+    assert!(cluster.replica(1).reshapes(&split));
+    assert!(!cluster.replica(3).reshapes(&split));
+    assert_eq!(cluster.replica(3).reshaped(), [], "two are no quorum");
     divide(&cluster, 3, &split);
-    let (divided, signatures) = cluster.replica(1).divided().unwrap();
-    assert_eq!(divided, split);
+    let divided = cluster.replica(1).reshaped();
+    let [consented] = divided.as_slice() else {
+        panic!("{divided:?}");
+    };
+    let opened = consented.clone().open(shard().id(), &vouchers());
+    assert_eq!(opened.map(|(what, _)| what), Some(split));
     for node in 1..=3 {
-        let signed = cluster.replica(node).divided().unwrap();
-        assert_eq!(signed, (divided.clone(), signatures.clone()), "{node}");
+        assert_eq!(cluster.replica(node).reshaped(), divided, "{node}");
     }
     // The fourth lacks the blocks that held the endorsements, which
     // the others let go: they come with the state it takes.
     without_the_fourth(&cluster, 1, 9);
-    assert_eq!(cluster.replica(4).divided(), None);
+    assert_eq!(cluster.replica(4).reshaped(), []);
     cluster.cut(&[]);
     for _ in 0..6 {
         cluster.beat();
     }
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
-    let taken = cluster.replica(4).divided();
-    assert_eq!(taken, Some((divided, signatures)));
+    assert_eq!(cluster.replica(4).reshaped(), divided);
     cluster.run(4, put(100, "y", b"1"));
 }
 
 #[test]
 fn a_member_that_starts_again_holds_the_consent_it_ran_before() {
     let cluster = Cluster::shaped(SHEDDING);
-    let split = division(b"m");
+    let split = Reshaping::Split(division(b"m"));
     for node in 1..=3 {
         divide(&cluster, node, &split);
     }
-    let before = cluster.replica(1).divided().unwrap();
+    let before = cluster.replica(1).reshaped();
     let height = cluster.replica(1).height();
     let cluster = cluster.again(SHEDDING);
     for node in 1..=3 {
         assert_eq!(cluster.replica(node).height(), height, "{node}");
-        let kept = cluster.replica(node).divided();
-        assert_eq!(kept, Some(before.clone()), "{node}");
+        let kept = cluster.replica(node).reshaped();
+        assert_eq!(kept, before, "{node}");
     }
-    assert!(cluster.replica(2).divides(&split));
+    assert!(cluster.replica(2).reshapes(&split));
     cluster.run(1, put(1, "x", b"1"));
 }
 
@@ -1135,11 +1141,11 @@ fn a_member_that_went_on_without_the_blocks_holds_what_the_next_committee_consen
     let mut changed = cluster.give(1, change);
     let became = cluster.settle(&mut changed, &[1, 2, 3]);
     assert_eq!(became, Settled::Change(Epoch::new(1)));
-    let split = division(b"m");
+    let split = Reshaping::Split(division(b"m"));
     for node in 1..=3 {
         divide(&cluster, node, &split);
     }
-    let divided = cluster.replica(1).divided().unwrap();
+    let divided = cluster.replica(1).reshaped();
     without_the_fourth(&cluster, 5, 9);
     cluster.cut(&[]);
     for _ in 0..8 {
@@ -1147,7 +1153,7 @@ fn a_member_that_went_on_without_the_blocks_holds_what_the_next_committee_consen
     }
     assert_eq!(cluster.replica(4).epoch(), Epoch::new(1));
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
-    assert_eq!(cluster.replica(4).divided(), Some(divided));
+    assert_eq!(cluster.replica(4).reshaped(), divided);
 }
 
 #[test]

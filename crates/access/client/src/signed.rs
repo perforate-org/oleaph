@@ -18,7 +18,7 @@ use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, NONE, Reply, SOME, Status, answer, put_count};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -272,7 +272,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Txn(..) => certified(replica, &call).await,
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
-        Call::Divided => divided(replica),
+        Call::Reshaped => reshaped(replica),
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
@@ -320,24 +320,15 @@ fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
     }
 }
 
-/// The split a quorum of `replica`'s committee endorsed, with their
-/// signatures, if it knows of one.
-fn divided<H: Host>(replica: &Replica<H>) -> Reply {
+/// The split and the handover a quorum of `replica`'s committee endorsed,
+/// with their signatures, if it knows of any.
+fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     let mut bytes = Vec::new();
-    let written = match replica.divided() {
-        None => {
-            bytes.push(NONE);
-            Ok(())
-        }
-        Some((division, signatures)) => {
-            bytes.push(SOME);
-            division
-                .encode(&mut bytes)
-                .and_then(|()| signatures.encode(&mut bytes))
-        }
-    };
+    let known = replica.reshaped();
+    let written = put_count(&mut bytes, known.len())
+        .and_then(|()| known.iter().try_for_each(|each| each.encode(&mut bytes)));
     match written {
-        Ok(()) => Reply::Divided(bytes),
+        Ok(()) => Reply::Reshaped(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }
@@ -370,8 +361,11 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             // The wait begins before the look, so that it misses no move.
             let moved = replica.moves();
             let certified = replica.certify(&claim);
-            let shows = certified.as_ref().and_then(|shown| shown.claimed_txn(*id));
-            if shows.is_some_and(|standing| progress.is_reached_at(standing.stage())) {
+            let shows = certified.as_ref().is_some_and(|shown| {
+                let standing = shown.claimed_txn(*id);
+                progress.is_reached_at(standing.map(|standing| standing.stage()))
+            });
+            if shows {
                 break certified;
             }
             if moved.await.is_err() {

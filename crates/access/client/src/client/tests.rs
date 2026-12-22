@@ -328,7 +328,7 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Stalls, _) => Ok(Reply::Status(crate::Status::Pending)),
             #[cfg(feature = "bft")]
-            (Node::Proves(proof), Request::Shard(_, Call::Certified(_))) => {
+            (Node::Proves(proof), Request::Shard(_, Call::Certified(_) | Call::Txn(..))) => {
                 Ok(Reply::Certified(proof))
             }
             #[cfg(feature = "bft")]
@@ -1458,8 +1458,40 @@ fn a_transaction_s_proof_is_passed_on_once_it_came_as_far_as_asked() {
     ]);
     let prepared = agreed(&client, Call::Txn(id, Progress::Prepared));
     assert_eq!(prepared, Some(Reply::Certified(proof.clone())), "it is");
+    let any = agreed(&client, Call::Txn(id, Progress::Any));
+    assert_eq!(any, Some(Reply::Certified(proof.clone())), "as it is");
     let decided = agreed(&client, Call::Txn(id, Progress::Decided));
     assert_ne!(decided, Some(Reply::Certified(proof)), "it is not yet");
+}
+
+/// A proof of where a shard stands says so also of a transaction that
+/// never began there, and is asked for until a member tells one that the
+/// shard's committee vouches for.
+#[cfg(feature = "bft")]
+#[test]
+fn a_shard_s_standing_is_proved_with_no_trace_of_the_transaction_asked_for() {
+    use crate::proved::fixture::{ATTESTED, certified, encoded, vouchers};
+    let id = TxnId::new(7);
+    let kept = crate::proved::fixture::ledger(ledger());
+    let proof = |claim: &oleaph_bft::Claim| encoded(&certified(&kept, claim, ATTESTED));
+    let shows = proof(&oleaph_bft::Claim::Txn(id));
+    let mut forged = shows.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    let client = committee(&[
+        (1, Node::Proves(forged)),
+        (2, Node::says(Reply::Uncertified)),
+        (3, Node::Proves(shows.clone())),
+        (4, Node::Proves(shows.clone())),
+    ]);
+    let peers = client.known.lock().peers.clone();
+    let standing = oleaph_meta::global::Standing::new(oleaph_bft::Epoch::FIRST, vouchers(), peers);
+    let stands = |shard| client.stands(shard, &standing, id).now_or_never().unwrap();
+    let told = stands(ledger().id()).unwrap();
+    assert_eq!(encoded(&told), shows);
+    assert_eq!(client.reach.calls().len(), 3, "until one checks");
+    assert_eq!(told.claimed_txn(id), None, "it never began");
+    let elsewhere = ShardId::new(ledger().id().get() + 1);
+    assert_eq!(stands(elsewhere), None, "a proof of another shard");
 }
 
 #[cfg(feature = "bft")]

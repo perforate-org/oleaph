@@ -3,6 +3,7 @@
 //! again on the next.
 
 pub mod balance;
+pub mod convey;
 pub mod endorse;
 pub mod follow;
 pub mod index;
@@ -13,7 +14,6 @@ pub mod record;
 pub mod report;
 pub mod split;
 pub mod sweep;
-pub mod wake;
 
 use std::fmt;
 use std::str::FromStr;

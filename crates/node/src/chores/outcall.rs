@@ -245,6 +245,7 @@ fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
 }
 
 mod shared;
+pub mod wake;
 
 #[cfg(test)]
 mod tests {

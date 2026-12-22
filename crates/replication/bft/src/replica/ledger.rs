@@ -27,7 +27,7 @@ use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Posted, Spent, Turn};
-use super::rules::{Commands, Disallowed, Rules, Unread};
+use super::rules::{Commands, Disallowed, Passing, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Height, Interval, Milestone};
@@ -845,7 +845,7 @@ impl Ledger {
             }
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
+            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Settled::Endorsed,
             Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
@@ -969,12 +969,9 @@ impl Ledger {
     /// What becomes of the command `ingress` carries, with `grounds`.
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
-        let signed = (sender, moment(self.receipts.now()));
-        let command = match self.commands.read(
-            (self.state.kv(), &self.terms),
-            signed,
-            ingress.into_command(),
-        ) {
+        let signed = (self.terms.asker(sender), moment(self.receipts.now()));
+        let seen = (self.state.kv(), self.passing());
+        let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, Receipt::Unapplied);
@@ -1023,6 +1020,16 @@ impl Ledger {
         self.apps
             .answered(on, member, answer)
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    }
+
+    /// What it may hand over to another shard now, or take: nothing while an
+    /// import is open, whose span could go.
+    fn passing(&self) -> Option<Passing<'_>> {
+        if !self.imports.is_empty() {
+            return None;
+        }
+        let now = moment(self.receipts.now());
+        self.terms.passing(self.state.shard(), now)
     }
 
     /// Whether `command` stands on `grounds`: a decision on a transaction
@@ -1111,7 +1118,7 @@ impl Ledger {
                 Noted::Published(app, published) => {
                     self.apps.publish(self.height, app, published);
                 }
-                // No step of this shard hands keys over.
+                // Keys that change hands keep their versions here.
                 Noted::Handed(_) | _ => {}
             })
             .sure();

@@ -23,6 +23,12 @@
 //! registry/listen/<node>       where a node listens
 //! registry/span/<shard>        a shard's namespace, span, and the
 //!                              epoch its span is in, if it keeps one
+//! registry/split/<shard><epoch> how the shard's span changed in the
+//!                              epoch: a split, or a handover
+//! registry/convey/<shard>      the handover the shard is to give or take
+//!                              keys by, while it is open
+//! registry/conveyed/<shard>    until when the last handover the shard
+//!                              gave keys by could be made
 //! ```
 //!
 //! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
@@ -35,8 +41,8 @@ use std::fmt;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Feeds, Grant, Granted,
-    Height, Listing, Peers, Rejection, Rules, Vouchers,
+    Certified, Change, ChangeCertificate, Committee, Conveyance, Directory, Disallowed, Epoch,
+    Feeds, Grant, Granted, Height, Listing, Peers, Rejection, Rules, Unproved, Vouched, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 
@@ -44,9 +50,10 @@ use super::whole;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{DualKey, Principal};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
-use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
+use oleaph_storage::{Command, End, KvState, Span, Stage, WriteBatch};
 
 use super::anchor::{Anchor, AnchorCertificate};
+use super::conveying::{ConveyanceCertificate, Turn, parties};
 use super::division::DivisionCertificate;
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
 use super::feeding::{FeedingCertificate, feed_of, recorded};
@@ -84,9 +91,13 @@ const LISTENINGS: &[u8] = b"registry/listen/";
 const REQUIREMENTS: &[u8] = b"registry/requirements";
 /// Where the span of each shard that keeps a namespace is kept.
 const SPANS: &[u8] = b"registry/span/";
-/// Where each split of each shard is kept, by the epoch of the span it
-/// split.
+/// Where each turn of each shard's span is kept, by the epoch of the span
+/// it changed.
 const SPLITS: &[u8] = b"registry/split/";
+/// Where the open conveyance of each shard is kept.
+const CONVEYANCES: &[u8] = b"registry/convey/";
+/// Where the moment of each giver's last conveyance is kept.
+const CONVEYED: &[u8] = b"registry/conveyed/";
 
 /// The derivation context of which standby node takes a seat.
 const SEAT_CONTEXT: &str = "oleaph 2026-12 registry standby seat";
@@ -128,7 +139,7 @@ pub(super) fn shard_key(shard: ShardId) -> Vec<u8> {
 }
 
 /// The key of `shard`'s span.
-fn span_key(shard: ShardId) -> Vec<u8> {
+pub(super) fn span_key(shard: ShardId) -> Vec<u8> {
     [SPANS, &shard.get().to_be_bytes()].concat()
 }
 
@@ -137,9 +148,19 @@ fn splits_key(shard: ShardId) -> Vec<u8> {
     [SPLITS, &shard.get().to_be_bytes()].concat()
 }
 
-/// The key of `shard`'s split of its span in `epoch`.
+/// The key of the turn `shard`'s span took in `epoch`.
 pub(super) fn split_key(shard: ShardId, epoch: oleaph_shard::Epoch) -> Vec<u8> {
     [splits_key(shard).as_slice(), &epoch.get().to_be_bytes()].concat()
+}
+
+/// The key of `shard`'s open conveyance.
+fn conveyance_key(shard: ShardId) -> Vec<u8> {
+    [CONVEYANCES, &shard.get().to_be_bytes()].concat()
+}
+
+/// The key of the moment of the last conveyance `giver` was to give by.
+fn conveyed_key(giver: ShardId) -> Vec<u8> {
+    [CONVEYED, &giver.get().to_be_bytes()].concat()
 }
 
 /// The key of `operator`'s key.
@@ -397,6 +418,19 @@ pub enum Refusal {
         /// The height anchored.
         height: Height,
     },
+    /// A split or another handover of a shard whose handover is open: the
+    /// giver's state settles it first.
+    #[error("{0} is handing keys over, or taking them")]
+    Conveying(ShardId),
+    /// A proof of a shard that is to give no keys away.
+    #[error("{0} has no keys to give away")]
+    Settled(ShardId),
+    /// A proof of the giver of a handover that may still be made.
+    #[error("{0} may still give its keys away")]
+    Undecided(ShardId),
+    /// A proof that does not show what it claims.
+    #[error("the proof shows nothing: {0}")]
+    Unproved(Unproved),
     /// A region or requirements no newer than those recorded: each word
     /// says more than the one before it.
     #[error("the serial is not past {held}")]
@@ -636,6 +670,8 @@ impl Registry {
             Mutation::Split(certificate) => self.split(kv, certificate),
             Mutation::Feed(certificate) => self.feed(kv, certificate),
             Mutation::Anchor(certificate) => self.anchor_with(kv, certificate),
+            Mutation::Convey(certificate) => self.convey(kv, certificate),
+            Mutation::Settle(giver) => self.settle(kv, giver),
         }
     }
 
@@ -707,7 +743,7 @@ impl Registry {
     ) -> Result<WriteBatch, Refusal> {
         let shard = certificate.shard();
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
-        let kept = Self::span(kv, shard)?.ok_or(Refusal::Unspanned(shard))?;
+        let kept = Self::free(kv, shard)?;
         certificate
             .consented(today.vouchers())
             .map_err(|rejection| Refusal::Unendorsed {
@@ -729,7 +765,7 @@ impl Registry {
             Vouchers::first(right, &first),
             first.peers().clone(),
         );
-        let split = Split::new(halves.right().start(), right, kept.epoch());
+        let split = Turn::Split(Split::new(halves.right().start(), right, kept.epoch()));
         let feeds = Self::feeds(kv, shard)?;
         let batch = Self::leaves(kv, shard)?.into_iter().fold(
             WriteBatch::new()
@@ -747,6 +783,146 @@ impl Registry {
         Ok(feeds
             .iter()
             .fold(batch, |batch, feed| recorded(batch, FEEDS, right, &feed)))
+    }
+
+    /// The conveyance that `shard` is to give or take keys by, if `kv`
+    /// holds one open.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn conveyance(kv: &KvState, shard: ShardId) -> Result<Option<Conveyance>, Refusal> {
+        kv.get(&conveyance_key(shard))
+            .sure()
+            .map(|bytes| whole(&bytes, Conveyance::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// The span of `shard`, which may change: it keeps one, and no
+    /// conveyance of it is open.
+    fn free(kv: &KvState, shard: ShardId) -> Result<Shard, Refusal> {
+        let kept = Self::span(kv, shard)?.ok_or(Refusal::Unspanned(shard))?;
+        if Self::conveyance(kv, shard)?.is_some() {
+            return Err(Refusal::Conveying(shard));
+        }
+        Ok(kept)
+    }
+
+    /// What opening the conveyance of `certificate` writes, if the
+    /// registry in `kv` allows it: both shards' committees consent, and
+    /// [`Registry::opens`] says so.
+    fn convey(
+        &self,
+        kv: &KvState,
+        certificate: &ConveyanceCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let [giver, taker] = certificate.parties();
+        let standing = |shard| self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard));
+        let (from, to) = (standing(giver)?, standing(taker)?);
+        let conveyance = certificate
+            .consented(from.vouchers(), to.vouchers())
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection,
+            })?;
+        Self::opens(kv, conveyance)?;
+        let until = conveyance.until().millis().to_le_bytes().to_vec();
+        let batch = WriteBatch::new().put(conveyed_key(giver), until);
+        Ok(parties(conveyance).into_iter().fold(batch, |batch, shard| {
+            batch.put(conveyance_key(shard), encoded(|out| conveyance.encode(out)))
+        }))
+    }
+
+    /// Whether the registry in `kv` opens `conveyance`, once both shards'
+    /// committees consent to it: their spans are as it says and in no other
+    /// conveyance, and it may be made until later than the giver's last, so
+    /// that no consent opens one twice.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not.
+    pub fn opens(kv: &KvState, conveyance: &Conveyance) -> Result<(), Refusal> {
+        let [giver, taker] = parties(conveyance);
+        let spans = (Self::free(kv, giver)?, Self::free(kv, taker)?);
+        if conveyance.handover(&spans.0, &spans.1).is_none() {
+            return Err(Refusal::Astray(giver));
+        }
+        if let Some(bytes) = kv.get(&conveyed_key(giver)).sure() {
+            let held = version_of(&bytes)?;
+            if conveyance.until().millis() <= held {
+                return Err(Refusal::Outdated { held });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the registry in `kv` settles an open conveyance by `giver`,
+    /// a proof of its giver's state, whose shard stands as `standing` says.
+    ///
+    /// # Errors
+    ///
+    /// When no conveyance of the giver is open, or the proof does not
+    /// check.
+    pub fn settles(kv: &KvState, giver: &Certified, standing: &Standing) -> Result<bool, Refusal> {
+        let (_, done) = Self::given(kv, giver, standing.vouchers())?;
+        Ok(!matches!(done, Given::Open))
+    }
+
+    /// The open conveyance of the shard whose state `giver` proves to
+    /// `vouchers`, and what it did of it.
+    fn given(
+        kv: &KvState,
+        giver: &Certified,
+        vouchers: &Vouchers,
+    ) -> Result<(Conveyance, Given), Refusal> {
+        let shard = giver.claimed();
+        let conveyance = Self::conveyance(kv, shard)?
+            .filter(|conveyance| conveyance.giver() == shard)
+            .ok_or(Refusal::Settled(shard))?;
+        let vouched = giver
+            .open(vouchers)
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection,
+            })?;
+        let done = given(&conveyance, &vouched).map_err(Refusal::Unproved)?;
+        Ok((conveyance, done))
+    }
+
+    /// What settling the open conveyance of the giver whose state `giver`
+    /// proves writes: both shards' spans and turns if it gave the keys
+    /// away, and nothing of it if it never will.
+    fn settle(&self, kv: &KvState, giver: &Certified) -> Result<WriteBatch, Refusal> {
+        let shard = giver.claimed();
+        let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
+        let (conveyance, done) = Self::given(kv, giver, today.vouchers())?;
+        let settled = parties(&conveyance)
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, party| {
+                batch.delete(conveyance_key(party))
+            });
+        match done {
+            Given::Never => Ok(settled),
+            Given::Open => Err(Refusal::Undecided(shard)),
+            Given::Away => {
+                let span = |party| Self::span(kv, party)?.ok_or(Refusal::Unspanned(party));
+                let before = (span(shard)?, span(conveyance.taker())?);
+                let after = conveyance
+                    .handover(&before.0, &before.1)
+                    .ok_or(Refusal::Astray(shard))?;
+                let turns = [(&before.0, after.from()), (&before.1, after.to())];
+                Ok(turns.into_iter().fold(settled, |batch, (was, is)| {
+                    let turn = Turn::Handed(is.clone());
+                    batch
+                        .put(span_key(is.id()), encoded(|out| is.encode(out)))
+                        .put(
+                            split_key(was.id(), was.epoch()),
+                            encoded(|out| turn.encode(out)),
+                        )
+                }))
+            }
+        }
     }
 
     /// One past the greatest id of a shard `kv` records: an id no shard
@@ -1100,7 +1276,39 @@ impl Registry {
     }
 }
 
-/// What `encode` writes to a vector: a shard or a split, as the registry
+/// What the giver of a conveyance did, as a proof of its state shows.
+enum Given {
+    /// It gave the keys away.
+    Away,
+    /// It may still give them.
+    Open,
+    /// It never will.
+    Never,
+}
+
+/// What the giver of `conveyance` did, as `vouched`, a proof of its state,
+/// shows.
+///
+/// While the registry holds the conveyance open, only it changes the
+/// giver's span. The giver prepares its part until the moment the
+/// conveyance names, so past it, with no part prepared, none ever is.
+fn given(conveyance: &Conveyance, vouched: &Vouched<'_>) -> Result<Given, Unproved> {
+    let state = vouched.state()?;
+    if state.gave(conveyance) {
+        return Ok(Given::Away);
+    }
+    let standing = vouched.txn(conveyance.id())?;
+    let prepared = standing.is_some_and(|here| matches!(here.stage(), Stage::Prepared { .. }));
+    Ok(
+        if conveyance.until().has_passed(state.moment()) && !prepared {
+            Given::Never
+        } else {
+            Given::Open
+        },
+    )
+}
+
+/// What `encode` writes to a vector: a shard or a turn, as the registry
 /// keeps it.
 fn encoded(encode: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -1246,6 +1454,7 @@ impl Directory for Listings {
             under(LEAVES),
             under(FEEDS),
             under(&splits_key(here)),
+            under(&conveyance_key(here)),
         ]
         .into_iter()
         .flatten()
@@ -1258,6 +1467,7 @@ impl Directory for Listings {
         let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
         let mut feeds: BTreeMap<ShardId, Feeds> = BTreeMap::new();
         let mut splits = Vec::new();
+        let mut conveyance = None;
         for (key, bytes) in entries {
             if key.as_slice() == VERSION {
                 version = version_of(bytes).map_err(Disallowed::new)?;
@@ -1265,7 +1475,10 @@ impl Directory for Listings {
                 let (shard, standing) = shard_of(key, bytes).map_err(Disallowed::new)?;
                 drop(shards.insert(shard, standing.vouchers().clone()));
             } else if key.starts_with(SPLITS) {
-                splits.push(whole(bytes, Split::decode).map_err(Disallowed::new)?);
+                let turn = whole(bytes, Turn::decode).map_err(Disallowed::new)?;
+                splits.extend(turn.into_split());
+            } else if key.starts_with(CONVEYANCES) {
+                conveyance = Some(whole(bytes, Conveyance::decode).map_err(Disallowed::new)?);
             } else if key.starts_with(FEEDS) {
                 let (shard, feed) = feed_of(FEEDS, key, bytes)
                     .ok_or_else(|| Disallowed::new(DecodeError::Invalid))?;
@@ -1287,14 +1500,16 @@ impl Directory for Listings {
                 feeds.get(&shard).cloned().unwrap_or_default(),
             )
         };
+        let own = conveyance
+            .into_iter()
+            .fold(granted(here), Granted::conveying);
         // The splits' keys run in the order of their epochs.
-        Ok(splits.into_iter().fold(
-            Listing::new(version, peers, granted(here)),
-            |listing, split| {
+        Ok(splits
+            .into_iter()
+            .fold(Listing::new(version, peers, own), |listing, split| {
                 let theirs = granted(split.right());
                 listing.splitting(split, theirs)
-            },
-        ))
+            }))
     }
 }
 
