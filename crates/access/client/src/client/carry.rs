@@ -63,6 +63,7 @@ use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 #[cfg(doc)]
 use super::Client;
 use crate::remote::{Call, Progress, Reply};
+use crate::shards::Shards;
 use crate::signed::Signer;
 
 /// The most parcels a client carries in one import: four times as many
@@ -628,7 +629,7 @@ struct Lot {
 /// the piece, if it is not the whole span: the keys from the first
 /// parcel that did not fit on.
 async fn lots(
-    client: &impl Lands,
+    client: &impl Shards,
     (source, at): (ShardId, Version),
     carriage: &Carriage,
     targets: Vec<(Target, Span)>,
@@ -692,10 +693,82 @@ const fn fits(weight: u64, count: usize, piece: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{ImportId, STAGED_BYTES, Unimported};
-    use oleaph_storage::{End, Span, Version};
+    use std::collections::BTreeSet;
 
-    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, next};
+    use futures_util::FutureExt as _;
+    use oleaph_bft::{ImportId, Landing, STAGED_BYTES, Unimported};
+    use oleaph_codec::{Reader, put_bytes};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, End, Lifetime, Parcel, Span, Stored, TxnId, Version};
+
+    use super::{
+        Carriage, Carried, MOST_PARCELS, Next, Routes, Target, Uncarried, fits, lots, next,
+    };
+    use crate::remote::{Call, Reply};
+    use crate::shards::Shards;
+
+    /// A shard that holds the keys `b`, `h` and `n`, each in a parcel of
+    /// its own.
+    struct Holding;
+
+    impl Shards for Holding {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+            let Call::Parcel { span, .. } = call else {
+                return None;
+            };
+            let held = ["b", "h", "n"].map(str::as_bytes);
+            let first = held.into_iter().find(|key| span.contains(key));
+            Some(Reply::Parcel(first.map(|key| {
+                let mut encoded = 1_u64.to_le_bytes().to_vec();
+                put_bytes(&mut encoded, key).unwrap();
+                let value = Stored::new(b"v", Lifetime::Lasting).encode();
+                put_bytes(&mut encoded, &value).unwrap();
+                Parcel::decode(&mut Reader::new(&encoded)).unwrap()
+            })))
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(1)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_piece_ends_where_a_shard_it_goes_to_comes_again() {
+        let span = |start: &str, end: &str| {
+            Span::new(start, End::Before(end.as_bytes().to_vec())).unwrap()
+        };
+        let into = NamespaceId::new(1);
+        let carriage = Carriage::new(NamespaceId::DEFAULT, into, span("a", "z"), Landing::Fresh);
+        // Shard 1 holds the span on both sides of what shard 2 holds.
+        let targets = [(1, "a", "g"), (2, "g", "m"), (1, "m", "z")].map(|(id, start, end)| {
+            let part = span(start, end);
+            let shard = Shard::new(into, ShardId::new(id), part.clone(), Epoch::ZERO);
+            (Target::new(shard, BTreeSet::new()), part)
+        });
+        let from = (ShardId::new(9), Version::new(1));
+        let cut = lots(&Holding, from, &carriage, targets.to_vec()).now_or_never();
+        let (piece, after) = cut.unwrap().unwrap();
+        let spans: Vec<_> = piece.into_iter().map(|lot| lot.span).collect();
+        assert_eq!(spans, [span("a", "g"), span("g", "m")], "each shard once");
+        assert_eq!(after, Some(span("m", "z")), "the rest in the next piece");
+    }
 
     #[test]
     fn an_import_holds_as_many_bytes_and_parcels_as_the_shard_stages() {
