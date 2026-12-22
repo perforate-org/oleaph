@@ -338,10 +338,18 @@ impl<'state, M: Medium> Home<'state, M> {
         &mut self,
         mut ask: impl FnMut(&mut Scout) -> Result<T, Missing>,
     ) -> Result<T, Stopped<M::Error>> {
+        let mut filled = None;
         loop {
             match ask(&mut self.read) {
                 Ok(found) => return Ok(found),
-                Err(missing) => self.fill(missing)?,
+                // Asked for again, it is not to be had here.
+                Err(missing) if filled.as_ref() == Some(&missing) => {
+                    return Err(Stopped::Lacks(missing));
+                }
+                Err(missing) => {
+                    self.fill(missing.clone())?;
+                    filled = Some(missing);
+                }
             }
         }
     }
@@ -382,15 +390,17 @@ impl<M: Medium> Holding for Home<'_, M> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Bound::{Excluded, Included};
+
     use futures_util::FutureExt as _;
-    use oleaph_consensus::Route;
+    use oleaph_consensus::{Replicated as _, Route};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Call, Command, Deadline, Delivery, Digest, End, Interpreted, MessageId, Missing,
-        Outcome, Scout, Span, Version, WriteBatch,
+        Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted,
+        MessageId, Missing, Outcome, Scout, Span, Version, WriteBatch,
     };
 
-    use super::{MOST_READ, Rehearsal, Rehearse, Rehearsed};
+    use super::{Home, MOST_READ, Rehearsal, Rehearse, Rehearsed};
     use crate::fixture::call;
     use crate::remote::Reply;
     use crate::remote::tests::{Fake, NOW, applied, with_app};
@@ -477,6 +487,26 @@ mod tests {
             rehearsed(&replica, ("all", &[]), others),
             ran("126", read, &[])
         );
+    }
+
+    #[test]
+    fn keys_are_counted_and_picked_among_the_shard_s_and_those_read() {
+        let replica = home();
+        let past = Span::new("app/shop/m", End::past_prefix(b"app/shop/")).unwrap();
+        let mut others = Scout::default();
+        let entry = |key: &str| (key.as_bytes().to_vec(), Vec::new());
+        others.scanned(&past, vec![entry("app/shop/y"), entry("app/shop/z")]);
+        let read = replica.read(|state| {
+            let view = state.kv().latest();
+            let mut home = Home::new(view, state.shard().keys(), others);
+            let (first, end) = (b"app/shop/".as_slice(), b"app/shop0".as_slice());
+            let all = || (Included(first), Excluded(end));
+            let nth = [0, 2, 3].map(|index| home.nth_between(all().0, all().1, index));
+            (home.count_between(all().0, all().1), nth)
+        });
+        let key = |key: &str| Ok(Some(key.as_bytes().to_vec()));
+        let picked = [key("app/shop/a"), key("app/shop/z"), Ok(None)];
+        assert_eq!(read.now_or_never().unwrap().unwrap(), (Ok(3), picked));
     }
 
     #[test]
