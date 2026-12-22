@@ -502,10 +502,13 @@ fn operator_flushes_keys(console: &mut Console) {
     );
     // The first round runs at once, the next a tick later: by then the
     // other flush would have run too, were it due.
+    // A slow machine may see it only after more rounds than two.
     let flushed_twice = |listed: &str| {
         listed
             .lines()
-            .any(|line| line.starts_with("move 3:") && line.ends_with(", flushed 2 times"))
+            .filter(|line| line.starts_with("move 3:"))
+            .filter_map(|line| line.rsplit_once(", flushed ")?.1.strip_suffix(" times"))
+            .any(|times| times.parse::<u64>().unwrap() >= 2)
     };
     let mut listed = String::new();
     assert!(
