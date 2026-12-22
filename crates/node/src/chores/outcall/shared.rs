@@ -1,4 +1,5 @@
-//! Sending the requests of a BFT shard's apps, as one of its members.
+//! Sending the requests of a BFT shard's apps, and carrying their
+//! messages to other shards, as one of its members.
 //!
 //! The app is handed what one member more than may be faulty was answered
 //! alike, so that many send each request at first, and each gives what
@@ -10,19 +11,29 @@
 //! An answer says when it was made and by which server in its headers, so
 //! that no two are quite alike: a member gives its status, its body and
 //! its `content-type` alone.
+//!
+//! A message is carried by one member first, as its shards take it on
+//! proof, whoever brings it; the others hold back the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use oleaph_bft::Turn;
+use oleaph_bft::{Letter, Turn};
+use oleaph_client::Client;
+use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
-use oleaph_net::BftReplica;
+use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, OutcallId, Outcalled, Request, Response};
 
 /// How long a member that is not among the first to send a request waits
 /// for those that are, in milliseconds.
 const HOLDS: u64 = 3_000;
+
+/// How long a member waits before it carries a message again that did not
+/// get there and back.
+const AGAIN: Duration = Duration::from_millis(500);
 
 /// Since when this node holds back each request it is not the first to
 /// send.
@@ -59,6 +70,24 @@ pub(super) async fn fetch(
     // An answer the shard did not take is fetched again on a later look, if
     // the app awaits it still.
     drop(replica.answer(&outcalled).await);
+}
+
+/// Carries `letter`, which an app of `replica`'s shard sent, to the shard
+/// of its keys with `client`, and what it came to there back. A letter that
+/// did not get there and back is carried again on a later look.
+pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, letter: &Letter) {
+    // Too few members vouch for the height it was sent at yet.
+    let Some(proof) = replica.sent(letter.id()) else {
+        return;
+    };
+    let to = (replica.shard().namespace(), letter.home());
+    let handed = match client.deliver(to, letter.message(), proof).await {
+        Some(came) => replica.hand(letter.message(), came).await.is_ok(),
+        None => false,
+    };
+    if !handed {
+        tokio::time::sleep(AGAIN).await;
+    }
 }
 
 /// `response` with none of its headers but `content-type`.

@@ -49,11 +49,11 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Listed, Succession};
+use oleaph_bft::{Certified, Listed, Succession};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
-use oleaph_storage::Span;
+use oleaph_storage::{MessageId, Span};
 
 #[cfg(feature = "bft")]
 mod absent;
@@ -257,9 +257,15 @@ impl Known {
         map: ShardMap,
         standings: BTreeMap<ShardId, Standing>,
     ) {
-        let id = map.namespace();
-        let namespace = Namespace::new(id, Assurance::Bft);
+        let namespace = Namespace::new(map.namespace(), Assurance::Bft);
         let _named = self.namespaces.insert(name.clone(), namespace);
+        self.hold(map, standings);
+    }
+
+    /// Routes a Byzantine fault tolerant namespace by `map`, whose shards
+    /// stand as `standings` say.
+    fn hold(&mut self, map: ShardMap, standings: BTreeMap<ShardId, Standing>) {
+        let id = map.namespace();
         let _vouched = self.vouched.insert(id);
         let _mapped = self.maps.insert(id, map);
         for (shard, standing) in standings {
@@ -413,6 +419,33 @@ impl<R: Reach, T: Time> Client<R, T> {
         carry::divide(self, carriage, at).await
     }
 
+    /// Has the Byzantine fault tolerant shard of `namespace` that holds
+    /// `home` take the message `message` for it, which an app of another
+    /// shard sent as `proof` shows: the proof of what the message came to,
+    /// for that shard to take, or `None` when it is to be brought again. The
+    /// client finds the shards of `namespace` in the global meta shard
+    /// first, then, as the keys may have moved.
+    #[cfg(feature = "bft")]
+    pub async fn deliver(
+        &self,
+        (namespace, home): (NamespaceId, &[u8]),
+        message: MessageId,
+        proof: Vec<u8>,
+    ) -> Option<Certified> {
+        let came = match self.locate(namespace, home) {
+            Some(shard) => self.call(shard, Call::Deliver(message, proof)).await,
+            None => None,
+        };
+        if let Some(Reply::Certified(bytes)) = came {
+            return proved::decode(&bytes);
+        }
+        if let Some(Found::Shards { map, standings, .. }) = self.trace(Finding::of(namespace)).await
+        {
+            self.known.lock().hold(map, standings);
+        }
+        None
+    }
+
     /// Every shard of every namespace as this client knows it, by
     /// namespace and then by key.
     #[must_use]
@@ -557,12 +590,17 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// signed.
     #[cfg(feature = "bft")]
     pub async fn find(&self, name: &NamespaceName) -> Option<Found> {
+        self.trace(Finding::new(name.clone())).await
+    }
+
+    /// Where `finding` leads in the global meta shard, as [`Client::find`].
+    #[cfg(feature = "bft")]
+    async fn trace(&self, mut finding: Finding) -> Option<Found> {
         let shard = self.global?;
         let committee = self.follow(shard).await?.committee();
         let Reply::Begun { at, .. } = self.read(&committee, Call::Begin, shard).await? else {
             return None;
         };
-        let mut finding = Finding::new(name.clone());
         loop {
             let call = Call::Get {
                 at,
@@ -1002,12 +1040,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client followed the shard to, or, when that one did not sign it, the
     /// one its members then lead on to.
     #[cfg(feature = "bft")]
-    async fn check(
-        &self,
-        shard: ShardId,
-        call: &Call,
-        certified: &oleaph_bft::Certified,
-    ) -> Option<Reply> {
+    async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
         let anchor = self.anchor(shard)?;
         let vouched = if let Ok(vouched) = certified.open(anchor.vouchers()) {
             vouched
@@ -1015,11 +1048,18 @@ impl<R: Reach, T: Time> Client<R, T> {
             let newer = self.follow(shard).await?;
             certified.open(newer.vouchers()).ok()?
         };
-        if let Call::Txn(id, progress) = call {
-            // The proof is the answer, for the shard that decides on it to
-            // check again.
+        // The proof is the answer, for the shard that acts on it to check
+        // again.
+        let shows = if let Call::Txn(id, progress) = call {
             let standing = vouched.txn(*id).ok()??;
-            if !progress.is_reached_at(standing.stage()) {
+            Some(progress.is_reached_at(standing.stage()))
+        } else if let Call::Deliver(id, _) = call {
+            Some(vouched.taken(*id).ok()?.is_some())
+        } else {
+            None
+        };
+        if let Some(shows) = shows {
+            if !shows {
                 return None;
             }
             let mut bytes = Vec::new();
@@ -1071,6 +1111,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Watch { .. }
             | Call::Certified(_)
             | Call::Txn(..)
+            | Call::Deliver(..)
             | Call::Listed(_)
             | Call::Successions(_)
             | Call::Divided

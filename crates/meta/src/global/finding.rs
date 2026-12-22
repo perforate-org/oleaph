@@ -142,6 +142,12 @@ impl Finding {
         Self(Stage::Name(name))
     }
 
+    /// A finding of the namespace `id`.
+    #[must_use]
+    pub const fn of(id: NamespaceId) -> Self {
+        Self(Stage::Holder(id))
+    }
+
     /// The key it reads.
     #[must_use]
     pub fn key(&self) -> Vec<u8> {

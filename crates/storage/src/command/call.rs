@@ -268,8 +268,7 @@ impl Call {
     /// with its arguments.
     #[must_use]
     pub fn delivered(message: &Message) -> Option<Self> {
-        let delivery = message.delivery()?;
-        let (app, procedure, prefixes, args) = message.parts();
+        let (delivery, (app, procedure, prefixes, args)) = message.delivering()?;
         Some(
             Self::app(app, procedure, prefixes, args)
                 .delivering(delivery)

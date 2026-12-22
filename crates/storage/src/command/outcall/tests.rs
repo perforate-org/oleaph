@@ -196,12 +196,13 @@ fn an_outcall_says_what_it_asks_for() {
 #[test]
 fn a_message_is_stamped_with_an_id_of_its_own_and_its_moment() {
     let message = || Message::new("cart".parse().unwrap(), b"add", Vec::new(), Vec::new());
-    assert_eq!(message().delivery(), None, "not yet kept");
+    assert_eq!(message().delivering(), None, "not yet kept");
     let stamp = |home: &[u8], at: u64, index: u32| {
         message()
             .stamped(home, (Version::new(at), index), Deadline::new(5))
-            .delivery()
+            .delivering()
             .unwrap()
+            .0
     };
     let first = stamp(b"a", 3, 0);
     assert_eq!(stamp(b"a", 3, 0), first, "the same on every replica");

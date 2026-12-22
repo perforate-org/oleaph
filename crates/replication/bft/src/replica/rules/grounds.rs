@@ -39,9 +39,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Standing, TxnId};
 
-use super::certified::{Certified, Vouched};
-use super::terms::{Peers, Taking, Terms};
 use crate::order::{Order, SignedIngress};
+use crate::replica::certified::{Certified, Vouched};
+use crate::replica::terms::{Peers, Taking, Terms};
 
 /// Whether `here`, a shard that holds `prepared` prepared, if anything,
 /// may take `decide` on `grounds`, on its `terms`.
@@ -63,7 +63,7 @@ pub(crate) fn check(
 
 /// The proof of `certified`, if the committee `peers` name for the shard
 /// it is from certified it.
-fn open<'certified>(
+pub(super) fn open<'certified>(
     peers: &Peers,
     certified: &'certified Certified,
 ) -> Option<Vouched<'certified>> {
@@ -222,21 +222,20 @@ fn holds(shard: &Shard, primary: &Primary) -> bool {
 #[cfg(test)]
 mod tests {
 
-    use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
+    use oleaph_shard::{Applied, Shard, ShardState};
     use oleaph_storage::{
-        Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, End, KvState,
-        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, Span, TxnId, Version,
+        Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
+        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version,
     };
 
     use super::{Grounds, Ungrounded};
-    use crate::committee::{Domain, Vouchers};
-    use crate::fixture::Tick;
-    use crate::fixture::{caller, certificate, committee, ingress, vouchers};
+    use crate::fixture::{caller, ingress};
     use crate::order::{Order, SignedIngress};
-    use crate::replica::rules::fixture::{controlling, install, shop};
-    use crate::replica::terms::{Setting, Terms};
+    use crate::replica::rules::fixture::{
+        apply, controlling, install, proving, shop, side, signed_for, vouched,
+    };
+    use crate::replica::terms::Setting;
     use crate::replica::{Certified, Ledger, Settled};
-    use crate::view::Time;
 
     const ID: TxnId = TxnId::new(7);
     const DEADLINE: Deadline = Deadline::new(1_000);
@@ -244,36 +243,9 @@ mod tests {
     /// Where shard 2 starts, among the keys of an app.
     const HALF: &[u8] = b"app/shop/m";
 
-    /// Shard 1 holds the keys before [`HALF`], the primary key `a` among
-    /// them; shard 2 the rest.
+    /// Shard 1 holds the primary key `a`; shard 2 the rest.
     fn shard(id: u64) -> Shard {
-        let span = if id == 1 {
-            Span::new("", End::Before(HALF.to_vec()))
-        } else {
-            Span::new(HALF, End::Unbounded)
-        };
-        Shard::new(
-            NamespaceId::DEFAULT,
-            ShardId::new(id),
-            span.unwrap(),
-            Epoch::ZERO,
-        )
-    }
-
-    fn domain(id: u64) -> Domain {
-        Domain::new([u8::try_from(id).unwrap(); 32])
-    }
-
-    /// Terms that prove, believing the committees of both shards.
-    fn proving() -> Terms {
-        [1, 2]
-            .into_iter()
-            .fold(Terms::first().with(Setting::Prove), |terms, id| {
-                terms.with(Setting::Peer(
-                    ShardId::new(id),
-                    Vouchers::new(committee(), domain(id)),
-                ))
-            })
+        side(HALF, id)
     }
 
     fn ledger(id: u64) -> Ledger {
@@ -300,21 +272,13 @@ mod tests {
     /// `command` for shard `id`, signed by the tests' client, with nonce
     /// `nonce`, and `grounds`, if any.
     fn ordered(id: u64, command: &Command, nonce: u8, grounds: Option<&Grounds>) -> Vec<u8> {
-        let payload = command.clone().encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &shard(id), ingress(100, nonce, payload));
+        let signed = signed_for(&shard(id), command, nonce);
         grounds
             .map_or_else(
                 || Order::Command(signed.clone()),
                 |grounds| grounds.order(signed.clone()).unwrap(),
             )
             .encode()
-    }
-
-    /// What became of `command` alone in the next block of `ledger`.
-    fn apply(ledger: &mut Ledger, command: Vec<u8>) -> Settled {
-        let view = ledger.height().get().checked_add(1).unwrap();
-        let block = Tick::at(Time::new(view), vec![command]);
-        ledger.apply(&block, &vouchers()).remove(0)
     }
 
     /// Prepares the part that writes `key` on shard `id` with `outline`.
@@ -343,8 +307,7 @@ mod tests {
     /// The proof of where the transaction stands on `ledger`, of shard
     /// `id`, which nodes 1 and 2 say they applied.
     fn certified(ledger: &Ledger, id: u64) -> Certified {
-        let certificate = certificate(ledger, &[1, 2], domain(id), Time::new(1));
-        Certified::new(ledger.prove_txn(ID), certificate)
+        vouched(ledger, id, ledger.prove_txn(ID))
     }
 
     fn grounds(proofs: Vec<Certified>) -> Grounds {

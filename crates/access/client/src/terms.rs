@@ -18,6 +18,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
         Call::Txn(id, _) => Claim::Txn(*id),
+        Call::Deliver(id, _) => Claim::Taken(*id),
         Call::LatestNeighbors(neighbors) => Claim::Neighbors(*neighbors),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
@@ -100,6 +101,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         | Settled::Change(_)
         | Settled::Endorsed
         | Settled::Answered
+        | Settled::Carried
         | Settled::Refused(_)
         | Settled::Untimely
         | Settled::Forged(_)
@@ -115,7 +117,9 @@ mod tests {
     };
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
-    use oleaph_storage::{Command, End, Outcome, PartDigest, Span, TxnId, Version, WriteBatch};
+    use oleaph_storage::{
+        Command, End, MessageId, Outcome, PartDigest, Span, TxnId, Version, WriteBatch,
+    };
 
     use super::{claim, one, status, told};
     use crate::remote::{Call, Progress, Status};
@@ -154,6 +158,12 @@ mod tests {
             claim(&Call::Txn(id, Progress::Prepared)),
             Some(Claim::Txn(id)),
             "txn"
+        );
+        let message = MessageId::new([6; 20]);
+        assert_eq!(
+            claim(&Call::Deliver(message, Vec::new())),
+            Some(Claim::Taken(message)),
+            "message"
         );
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
         for call in [

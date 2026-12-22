@@ -20,6 +20,7 @@ pub(crate) mod apps;
 mod calls;
 #[cfg(test)]
 pub(crate) mod fixture;
+pub(crate) mod grounds;
 
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a

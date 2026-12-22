@@ -115,7 +115,8 @@ impl Foresight {
                 | Order::List(_)
                 | Order::Endorse(..)
                 | Order::Divide(..)
-                | Order::Answer(..),
+                | Order::Answer(..)
+                | Order::Carry(_),
             )
             | Err(_) => false,
         };

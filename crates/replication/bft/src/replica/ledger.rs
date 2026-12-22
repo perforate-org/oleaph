@@ -21,12 +21,12 @@ use oleaph_storage::{End, Span};
 
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
-use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::rules::apps::{self, Apps, Posted, Spent, Turn};
+use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
+use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -60,6 +60,9 @@ pub enum Settled {
     /// One member's answer to a request an app made of the web, which
     /// counts from now on: it takes no version.
     Answered,
+    /// A proof from another shard that brought a message to an app or the
+    /// reply to one.
+    Carried,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -238,7 +241,7 @@ impl Ledger {
     #[must_use]
     pub fn new(state: ShardState) -> Self {
         Self {
-            tree: StateTree::of(&state, &Receipts::new(), &Imports::default()),
+            tree: StateTree::of(&state, (&Receipts::new(), &Imports::default()), []),
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
@@ -364,7 +367,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::of(&state, &receipts, &imports),
+            tree: StateTree::of(&state, (&receipts, &imports), apps.all_came_to()),
             state,
             receipts,
             imports,
@@ -403,7 +406,9 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
-        self.apps.advance(self.state.kv(), self.receipts.now());
+        for forgotten in self.apps.advance(self.state.kv(), self.receipts.now()) {
+            self.touched.taken(forgotten, None);
+        }
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
         let aborts = self
@@ -437,7 +442,7 @@ impl Ledger {
     /// now.
     fn run_errands(&mut self, committee: &Committee) {
         let now = moment(self.receipts.now());
-        let state = (self.state.shard(), self.state.kv());
+        let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(|command| {
             if self.apps.rests() {
@@ -456,7 +461,24 @@ impl Ledger {
     /// The first moment `committee` has something the shard's apps asked
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
-        self.apps.errand(self.state.kv(), committee)
+        self.apps.errand(self.standing(), committee)
+    }
+
+    /// The shard, its terms and its keys: what its apps ask on.
+    const fn standing(&self) -> (&Shard, &Terms, &KvState) {
+        (self.state.shard(), &self.terms, self.state.kv())
+    }
+
+    /// The messages the shard's apps sent to keys of other shards, for
+    /// `member` of `committee` to carry.
+    pub(crate) fn letters(&self, member: NodeId, committee: &Committee) -> Vec<Letter> {
+        Apps::letters(self.standing(), (member, committee))
+    }
+
+    /// Why a height that held `carried` now would take nothing from it, if
+    /// it would not.
+    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+        self.apps.brought(self.standing(), carried).map(drop)
     }
 
     /// The requests to the web `member` of `committee` is to send for the
@@ -567,7 +589,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
-        self.tree = StateTree::of(&shard, &receipts, &imports);
+        self.tree = StateTree::of(&shard, (&receipts, &imports), apps.all_came_to());
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
@@ -610,20 +632,23 @@ impl Ledger {
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
-        StateTree::of(&self.state, &self.receipts, &self.imports).attested(&self.summary())
+        let held = (&self.receipts, &self.imports);
+        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if no import were open.
     #[cfg(test)]
     pub(crate) fn afresh_without_imports(&self) -> Digest {
-        StateTree::of(&self.state, &self.receipts, &Imports::default()).attested(&self.summary())
+        let held = (&self.receipts, &Imports::default());
+        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if the shard held no graph.
     #[cfg(test)]
     pub(crate) fn afresh_without_graph(&self) -> Digest {
         let bare = ShardState::new(self.state.shard().clone(), self.state.kv().clone());
-        StateTree::of(&bare, &self.receipts, &self.imports).attested(&self.summary())
+        let held = (&self.receipts, &self.imports);
+        StateTree::of(&bare, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
@@ -693,6 +718,12 @@ impl Ledger {
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
+            Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id),
+            Claim::Taken(id) => {
+                let came = self.apps.came_to(*id);
+                self.tree
+                    .prove_taken(self.summary(), (*id, came.as_deref()))
+            }
             Claim::Neighbors(neighbors) => {
                 self.tree
                     .prove_neighbors(self.summary(), self.state.graph(), neighbors)
@@ -709,9 +740,9 @@ impl Ledger {
     }
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
-    /// of the last few it applied: unless `claim` is of more than keys or
-    /// a transaction, the ledger no longer keeps that state, or the
-    /// transaction came further since.
+    /// of the last few it applied: unless `claim` is of a receipt or the
+    /// graph, the ledger no longer keeps that state, or the transaction or
+    /// the message came further since.
     #[must_use]
     pub fn prove_back(&self, height: Height, claim: &Claim) -> Option<Proof> {
         if height == self.height {
@@ -728,6 +759,11 @@ impl Ledger {
                 self.tree.prove_keys_back(height, kv, &span, None)
             }
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
+            Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id),
+            Claim::Taken(id) => {
+                let came = (*id, self.apps.came_to(*id));
+                self.tree.prove_taken_back(height, came)
+            }
             Claim::Receipt(..) | Claim::Neighbors(_) => None,
         }
     }
@@ -830,6 +866,7 @@ impl Ledger {
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
             Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
+            Ok(Order::Carry(carried)) => return self.carry(&carried),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
@@ -1006,6 +1043,40 @@ impl Ledger {
         self.apps
             .answered(on, member, answer)
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    }
+
+    /// What becomes of `carried`, a proof from another shard: a message for
+    /// an app here, or the reply to one an app here sent.
+    fn carry(&mut self, carried: &[u8]) -> Settled {
+        let brought = match self.apps.brought(self.standing(), carried) {
+            Ok(brought) => brought,
+            Err(disallowed) => return Settled::Disallowed(disallowed),
+        };
+        if self.apps.rests() {
+            return Settled::Disallowed(Disallowed::new("the height has no fuel left for it"));
+        }
+        let now = moment(self.receipts.now());
+        let (id, delivery, applied) = match brought {
+            Brought::Known => return Settled::Carried,
+            Brought::Reply(reply) => {
+                let told = self.write(Command::Outcalled(reply));
+                return told.map_or(Settled::Exhausted, |_| Settled::Carried);
+            }
+            Brought::Stray(id, delivery) => (id, delivery, None),
+            Brought::Message(id, delivery, call) => {
+                let Some(applied) = self.write(Command::Call(*call)) else {
+                    return Settled::Exhausted;
+                };
+                (id, delivery, Some(applied))
+            }
+        };
+        if self.apps.came((id, delivery), applied, now) {
+            let message = delivery.id();
+            self.touched.taken(message, self.apps.came_to(message));
+            Settled::Carried
+        } else {
+            Settled::Disallowed(Disallowed::new("a transaction holds its keys"))
+        }
     }
 
     /// Whether `command` stands on `grounds`: a decision on a transaction
@@ -1207,8 +1278,6 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_storage::{KvState, NamespaceId, Retention};
     use proptest::prelude::*;
-
-    use crate::replica::certified::StateTree;
 
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
@@ -1921,7 +1990,7 @@ mod tests {
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),
-                    StateTree::of(&ledger.state, &ledger.receipts, &ledger.imports).attested(&ledger.summary())
+                    ledger.afresh()
                 );
             }
         }

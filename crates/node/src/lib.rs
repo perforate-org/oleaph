@@ -346,7 +346,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut reaps = tokio::time::interval(reap::EVERY);
     let mut sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
-        client(&store, &quic),
+        anchors.give(client(&store, &quic)),
     );
     let waking = wake::Waking::default();
     let mut reaping = reap::Reaping::default();

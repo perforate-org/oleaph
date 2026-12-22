@@ -5,19 +5,20 @@
 //! No member brings these to the shard: each does them as it applies a
 //! height, by the height's time, so that all do them alike. What the web
 //! answered, they know from the [`Answers`] the heights hold. A message
-//! for keys of another shard needs word from that shard, which nothing
-//! brings yet: it is refused, and its handler told so.
+//! for keys of another shard is carried there, and its reply back, with
+//! proofs ([`letters`](super::letters)).
 
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, KvState, OutcallId, Outcalled, Outcome, Recipient, Replied,
-    Unanswered,
+    Call, Command, Deadline, KvState, OutcallId, Outcalled, Recipient, Unanswered,
 };
 
 use super::answers::{self, Answers};
+use super::letters::{is_away, replied};
 use crate::committee::Committee;
+use crate::replica::terms::Terms;
 
 /// Something in a shard's outbox its members can do now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,11 +31,11 @@ enum Errand {
     Deliver(OutcallId, Box<Call>),
 }
 
-/// The errands of `kv`, the keys `shard` holds, at `now`, in the order
-/// they were asked for, by what the members of `committee` say in
+/// The errands of `kv`, the keys `shard` holds, on its `terms`, at `now`, in
+/// the order they were asked for, by what the members of `committee` say in
 /// `answers`.
 pub(super) fn due(
-    (shard, kv): (&Shard, &KvState),
+    (shard, terms, kv): (&Shard, &Terms, &KvState),
     (answers, committee): (&Answers, &Committee),
     now: Deadline,
 ) -> Errands {
@@ -42,9 +43,11 @@ pub(super) fn due(
     let due = kv.outbox().filter_map(|(id, sent)| {
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
-            Recipient::App(message) => Call::delivered(&message)
-                .filter(|call| call.fits(shard.span()))
-                .map_or_else(|| refused(id), |call| Errand::Deliver(id, Box::new(call))),
+            Recipient::App(message) => match Call::delivered(&message) {
+                Some(call) if call.fits(shard.span()) => Errand::Deliver(id, Box::new(call)),
+                Some(call) if is_away(&call, (shard, terms)) => return None,
+                Some(_) | None => refused(id),
+            },
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
             _ => refused(id),
         })
@@ -52,13 +55,20 @@ pub(super) fn due(
     Errands(due.collect())
 }
 
-/// The first moment `kv` has an errand at, if it has any, by what the
-/// members of `committee` say in `answers`.
-pub(super) fn next(kv: &KvState, (answers, committee): (&Answers, &Committee)) -> Option<Deadline> {
+/// The first moment `kv`, the keys `shard` holds, has an errand at on its
+/// `terms`, if it has any, by what the members of `committee` say in
+/// `answers`.
+pub(super) fn next(
+    (shard, terms, kv): (&Shard, &Terms, &KvState),
+    (answers, committee): (&Answers, &Committee),
+) -> Option<Deadline> {
     let awaited: BTreeSet<OutcallId> = answers::requests(kv).map(|(id, _)| id).collect();
     kv.outbox()
         .filter_map(|(id, sent)| {
-            if awaited.contains(&id) {
+            let carried = sent.outcall().message().and_then(Call::delivered);
+            if carried.is_some_and(|call| is_away(&call, (shard, terms))) {
+                None
+            } else if awaited.contains(&id) {
                 answers.decided(id, committee)
             } else {
                 Some(sent.outcall().due().unwrap_or(Deadline::new(0)))
@@ -105,20 +115,6 @@ impl Errand {
                 Ok(replied(applied).map(|reply| Outcalled::replied(id, reply)))
             }
         }
-    }
-}
-
-/// What a delivery that `applied` so tells its sender, or `None` when it
-/// is to be made again: only a prepared transaction's keys give way with
-/// time on the shard's own word.
-fn replied(applied: Applied) -> Option<Replied> {
-    match applied {
-        Applied::Data(Outcome::Called { reply, .. }) => Some(Ok(reply)),
-        Applied::Data(Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })) => None,
-        Applied::Data(Outcome::Aborted(abort)) => Some(Err(
-            Unanswered::of_delivery(&abort).unwrap_or(Unanswered::Refused)
-        )),
-        Applied::Data(_) | Applied::Split(_) | Applied::Misrouted(_) | Applied::Locked | _ => None,
     }
 }
 

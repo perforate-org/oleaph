@@ -79,6 +79,21 @@ pub enum Turn {
     Later,
 }
 
+/// How many of `committee` go before `member` with the outcall `id`: each
+/// has others go first, so that none does more than its share.
+pub(super) fn place(id: OutcallId, member: NodeId, committee: &Committee) -> Option<usize> {
+    let size = committee.members().count();
+    let (at, _) = id.parts();
+    let first = usize::try_from(at.get())
+        .unwrap_or_default()
+        .checked_rem(size)?;
+    committee
+        .members()
+        .skip(first)
+        .chain(committee.members().take(first))
+        .position(|sitting| sitting == member)
+}
+
 /// One of the answers to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
@@ -267,17 +282,7 @@ impl Answers {
         if answered || self.decided(id, committee) == Some(Deadline::new(0)) {
             return None;
         }
-        // Each request has others go first, so that none does more than
-        // its share.
-        let size = committee.members().count();
-        let first = usize::try_from(id.asked_at().get())
-            .unwrap_or_default()
-            .checked_rem(size)?;
-        let place = committee
-            .members()
-            .skip(first)
-            .chain(committee.members().take(first))
-            .position(|sitting| sitting == member)?;
+        let place = place(id, member, committee)?;
         let came = tally.map_or(0, |tally| tally.given.len());
         let faults = committee.faults();
         Some(if place <= faults || came > faults {

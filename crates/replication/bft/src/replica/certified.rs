@@ -24,7 +24,14 @@
 //!   encodes: so that another shard can tell how far it came here;
 //! - each open import, under `i` and its id, `u128` big-endian, with its
 //!   sender, its opening and the places of the parcels it staged, whose
-//!   digests the opening lists.
+//!   digests the opening lists;
+//! - each message an app of the shard sent and awaits the reply to, under
+//!   `s`, the version it was sent at, `u64` big-endian, and its place
+//!   there, `u32` big-endian, with the call it makes as it encodes: so
+//!   that the shard of the keys it is for can tell that it was sent; and
+//! - what each message from another shard came to here, under `g` and the
+//!   message's id, as the [`Outcalled`] the shard that sent it hands its
+//!   app.
 //!
 //! and of the root of the graph's trees ([`GraphRoots`]): a
 //! [`Dense`](oleaph_crypto::merkle::Dense) tree over each partition's
@@ -40,20 +47,20 @@
 //! the contents of the leaves in it, and checks against an attested root
 //! that the committee signed.
 
-use oleaph_storage::Sure;
-use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
-use oleaph_graph::{Neighboring, Neighbors, Paged, Partitions, Roots as GraphRoots, Unpaged, Vgp};
+use oleaph_crypto::merkle::{Digest, Invalid, Witness};
+use oleaph_graph::{Neighboring, Neighbors, Paged, Unpaged};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
+    Call, Command, Deadline, End, KvState, Message, MessageId, OutcallId, Outcalled, Retention,
+    Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
-use super::imports::{ImportId, Imports, moment};
+pub(crate) use self::tree::{StateTree, Touched};
+use super::imports::{ImportId, moment};
 use super::terms::Terms;
 use crate::attest::Certificate;
 use crate::checkpoint::Milestone;
@@ -61,7 +68,9 @@ use crate::committee::Vouchers;
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt, Receipts};
-use crate::view::{Height, Time};
+use crate::view::Time;
+
+mod tree;
 
 /// What a key's label starts with.
 const KEY: u8 = b'k';
@@ -73,6 +82,10 @@ const RECEIPT: u8 = b'r';
 const TXN: u8 = b't';
 /// What the label of an open import starts with.
 const IMPORT: u8 = b'i';
+/// What the label of a message sent starts with.
+const SENT: u8 = b's';
+/// What the label of what a message came to starts with.
+const TAKEN: u8 = b'g';
 /// The context of an attested root.
 const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
@@ -122,6 +135,45 @@ fn txn_label(id: TxnId) -> Vec<u8> {
 /// The label of import `id` in the tree.
 fn import_label(id: ImportId) -> Vec<u8> {
     [&[IMPORT][..], &id.get().to_be_bytes()].concat()
+}
+
+/// The label of the message sent as `id` in the tree.
+fn sent_label(id: OutcallId) -> Vec<u8> {
+    let (at, index) = id.parts();
+    [&[SENT][..], &at.get().to_be_bytes(), &index.to_be_bytes()].concat()
+}
+
+/// The label of what message `id` came to in the tree.
+fn taken_label(id: MessageId) -> Vec<u8> {
+    [&[TAKEN][..], id.bytes()].concat()
+}
+
+/// The content of the leaf of a message sent: the call it makes.
+fn message_content(message: &Message) -> Vec<u8> {
+    let call = Call::delivered(message).map(Command::Call);
+    // A message that did not encode could not have been sent.
+    call.and_then(|call| call.encode().ok())
+        .map_or_else(Vec::new, |encoded| encoded.payload().to_vec())
+}
+
+/// The call [`message_content`] wrote.
+fn read_sent(content: &[u8]) -> Result<Call, DecodeError> {
+    if let Command::Call(call) = Command::decode(content)? {
+        Ok(call)
+    } else {
+        Err(DecodeError::Invalid)
+    }
+}
+
+/// Reads all of a leaf's content with `decode`.
+fn whole<T>(
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> impl FnOnce(&[u8]) -> Result<T, DecodeError> {
+    |content| {
+        let mut reader = Reader::new(content);
+        let held = decode(&mut reader)?;
+        reader.finish().map(|()| held)
+    }
 }
 
 /// The content of a transaction's leaf.
@@ -380,408 +432,6 @@ impl Outline {
         let summary = Summary::decode(reader)?;
         let roots = Roots::decode(reader)?;
         Ok(Self { summary, roots })
-    }
-}
-
-/// The leaves a block's changes reach, as it applies: brought up to date
-/// together once it applied, each once however often it changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Touched {
-    keys: BTreeSet<Vec<u8>>,
-    pages: BTreeSet<Page>,
-    txns: BTreeSet<TxnId>,
-    moments: BTreeSet<Version>,
-    imports: BTreeSet<ImportId>,
-    partitions: BTreeSet<Vgp>,
-}
-
-impl Touched {
-    /// `key`'s leaf.
-    pub(crate) fn key(&mut self, key: &[u8]) {
-        if !self.keys.contains(key) {
-            let _new = self.keys.insert(key.to_vec());
-        }
-    }
-
-    /// The leaf of `page` of receipts.
-    pub(crate) fn page(&mut self, page: Page) {
-        let _new = self.pages.insert(page);
-    }
-
-    /// The leaf of the transaction across shards `id`.
-    pub(crate) fn txn(&mut self, id: TxnId) {
-        let _new = self.txns.insert(id);
-    }
-
-    /// The leaf of the moment of `version`.
-    pub(crate) fn moment(&mut self, version: Version) {
-        let _new = self.moments.insert(version);
-    }
-
-    /// The leaf of import `id`.
-    pub(crate) fn import(&mut self, id: ImportId) {
-        let _new = self.imports.insert(id);
-    }
-
-    /// The leaves of partition `vgp` of the graph.
-    pub(crate) fn partition(&mut self, vgp: Vgp) {
-        let _new = self.partitions.insert(vgp);
-    }
-}
-
-/// Sets `label`'s leaf to the digest of `content`, or takes it out.
-fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
-    let _old = match content {
-        Some(content) => batch.insert(label, Digest::of(&content)),
-        None => batch.remove(label),
-    };
-}
-
-/// How many of the last heights a ledger keeps the tree of, to prove
-/// reads against the state a committee certified while it applies more.
-const RECENT: usize = 32;
-
-/// The tree a ledger keeps over its keys, its graph and its receipts,
-/// as they change.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct StateTree {
-    tree: Tree,
-    graph: GraphRoots,
-    /// The trees of the last heights, oldest first, each with the root
-    /// of the graph's then and what its attested root says besides.
-    recent: VecDeque<(Height, Sealed, Digest, Summary)>,
-}
-
-impl PartialEq for StateTree {
-    /// Trees with the same root hold the same.
-    fn eq(&self, other: &Self) -> bool {
-        self.roots() == other.roots()
-    }
-}
-
-impl Eq for StateTree {}
-
-impl StateTree {
-    /// The tree of everything `state`, `receipts` and `imports` hold.
-    pub(crate) fn of(state: &ShardState, receipts: &Receipts, imports: &Imports) -> Self {
-        let kv = state.kv();
-        let mut tree = Tree::new();
-        let mut batch = tree.batch();
-        for (key, versions) in kv.all_versions().map(Sure::sure) {
-            let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
-        }
-        let pages: BTreeSet<Page> = receipts
-            .iter()
-            .map(|(id, expiry, _)| Page::of(id, expiry))
-            .collect();
-        for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
-        }
-        for (id, standing) in kv.standings() {
-            let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
-        }
-        for (version, made) in kv.moments() {
-            let _new = batch.insert(&moment_label(version), Digest::of(&moment_content(made)));
-        }
-        for id in imports.ids() {
-            set(&mut batch, &import_label(id), imports.content(id));
-        }
-        drop(batch);
-        Self {
-            tree,
-            graph: GraphRoots::of(state.graph()),
-            recent: VecDeque::new(),
-        }
-    }
-
-    /// Keeps the tree as it is now, the tree of `height`, whose attested
-    /// root says `summary` besides: for the last [`RECENT`] heights.
-    pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
-        let graph = self.graph.root();
-        self.recent
-            .push_back((height, self.tree.seal(), graph, summary));
-        if self.recent.len() > RECENT {
-            let _oldest = self.recent.pop_front();
-        }
-        if let Some((_, oldest, ..)) = self.recent.front() {
-            self.tree.release(oldest);
-        }
-    }
-
-    /// [`StateTree::prove_keys`] against the tree of `height`, one of
-    /// the last it kept, with what `kv`, now, says it held then: unless
-    /// it no longer keeps that tree, or `kv` forgot what it held there.
-    /// It proves `span` at version `at`, or at the version of that height
-    /// without one.
-    pub(crate) fn prove_keys_back(
-        &self,
-        height: Height,
-        kv: &KvState,
-        span: &Span,
-        at: Option<Version>,
-    ) -> Option<Proof> {
-        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
-        let then = summary.version();
-        let at = at.unwrap_or(then);
-        if at > then {
-            return None;
-        }
-        let (start, end) = span_labels(span);
-        let range = (
-            start.as_ref().map(Vec::as_slice),
-            end.as_ref().map(Vec::as_slice),
-        );
-        let content = |label: &[u8]| {
-            let versions = kv.versions(label.get(1..)?).sure()?;
-            Some(versions_content(versions.as_of(then)?.as_ref()))
-        };
-        let shown = self.show_back(sealed, range, content)?;
-        let (from, first, last) = clock_span(kv, at);
-        let moments = (
-            Bound::Included(first.as_slice()),
-            Bound::Included(last.as_slice()),
-        );
-        let clock = self.show_back(sealed, moments, |label| marked(kv, label))?;
-        Some(Proof {
-            summary: summary.clone(),
-            roots: Roots {
-                tree: sealed.root(),
-                graph: *graph,
-            },
-            shows: Shows::Leaves {
-                shown,
-                clock: Some((from, clock)),
-            },
-        })
-    }
-
-    /// [`StateTree::prove_txn`] against the tree of `height`, one of the
-    /// last it kept: unless it no longer keeps that tree, or the
-    /// transaction came further since.
-    pub(crate) fn prove_txn_back(&self, height: Height, kv: &KvState, id: TxnId) -> Option<Proof> {
-        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
-        let label = txn_label(id);
-        let range = (
-            Bound::Included(label.as_slice()),
-            Bound::Included(label.as_slice()),
-        );
-        // One forgotten since has no content, which is not what it held.
-        let content = kv
-            .standing(id)
-            .map_or_else(Vec::new, |standing| standing_content(&standing));
-        let shown = self.show_back(sealed, range, |_| Some(content.clone()))?;
-        Some(Proof {
-            summary: summary.clone(),
-            roots: Roots {
-                tree: sealed.root(),
-                graph: *graph,
-            },
-            shows: Shows::Leaves { shown, clock: None },
-        })
-    }
-
-    /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
-    /// gives a leaf is not what that tree held.
-    fn show_back(
-        &self,
-        sealed: &Sealed,
-        range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Option<Shown> {
-        let witness = self.tree.witness_at(sealed, range)?;
-        let leaves = witness.verify(sealed.root(), range).ok()?;
-        let contents = leaves
-            .into_iter()
-            .filter_map(|(label, digest)| {
-                contents(label).map(|content| (Digest::of(&content) == digest).then_some(content))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Shown { witness, contents })
-    }
-
-    /// Brings every leaf `touched` names up to date with `state`,
-    /// `receipts` and `imports`, all together: a branch above many of them
-    /// is hashed once.
-    pub(crate) fn update(
-        &mut self,
-        touched: Touched,
-        state: &ShardState,
-        (receipts, imports): (&Receipts, &Imports),
-    ) {
-        let Touched {
-            keys,
-            pages,
-            txns,
-            moments,
-            imports: opened,
-            partitions,
-        } = touched;
-        let kv = state.kv();
-        self.graph.update(state.graph(), partitions);
-        let mut batch = self.tree.batch();
-        for key in keys {
-            let content = kv
-                .versions(&key)
-                .sure()
-                .map(|versions| versions_content(&versions));
-            set(&mut batch, &key_label(&key), content);
-        }
-        for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
-        }
-        for id in txns {
-            let content = kv.standing(id).map(|standing| standing_content(&standing));
-            set(&mut batch, &txn_label(id), content);
-        }
-        for version in moments {
-            set(
-                &mut batch,
-                &moment_label(version),
-                kv.moment_of(version).map(moment_content),
-            );
-        }
-        for id in opened {
-            set(&mut batch, &import_label(id), imports.content(id));
-        }
-    }
-
-    /// The attested root of the state with `summary`.
-    pub(crate) fn attested(&self, summary: &Summary) -> Digest {
-        summary.attested(self.roots())
-    }
-
-    /// The roots of its trees as they are now.
-    fn roots(&self) -> Roots {
-        Roots {
-            tree: self.tree.root(),
-            graph: self.graph.root(),
-        }
-    }
-
-    /// `summary` with what makes the attested root of it.
-    pub(crate) fn outline(&self, summary: Summary) -> Outline {
-        Outline {
-            summary,
-            roots: self.roots(),
-        }
-    }
-
-    /// The leaves of `range` of labels, as `contents` gives each label's
-    /// content.
-    fn show(
-        &self,
-        range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Shown {
-        let witness = self.tree.witness(range);
-        // The witness shows what the tree holds: its contents are the
-        // ledger's own.
-        let contents = witness
-            .verify(self.tree.root(), range)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(label, _)| contents(label))
-            .collect();
-        Shown { witness, contents }
-    }
-
-    /// A proof of `range` of labels, with `summary`, as `contents` gives
-    /// each label's content.
-    fn prove(
-        &self,
-        summary: Summary,
-        range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Proof {
-        Proof {
-            summary,
-            roots: self.roots(),
-            shows: Shows::Leaves {
-                shown: self.show(range, contents),
-                clock: None,
-            },
-        }
-    }
-
-    /// A proof of what a read of `neighbors` finds in `graph`: the root
-    /// of the vertex's partition's tree, or its absence, and each page
-    /// the read reads.
-    pub(crate) fn prove_neighbors(
-        &self,
-        summary: Summary,
-        graph: &Partitions,
-        neighbors: &Neighbors,
-    ) -> Proof {
-        Proof {
-            summary,
-            roots: self.roots(),
-            shows: Shows::Graph(self.graph.prove(graph, neighbors)),
-        }
-    }
-
-    /// A proof of what `kv` holds in `span`, or of `key` alone, at
-    /// version `at`: with the moment `at` was made at.
-    pub(crate) fn prove_keys(
-        &self,
-        summary: Summary,
-        kv: &KvState,
-        span: &Span,
-        at: Version,
-    ) -> Proof {
-        let (start, end) = span_labels(span);
-        let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?).sure()?));
-        let range = (
-            start.as_ref().map(Vec::as_slice),
-            end.as_ref().map(Vec::as_slice),
-        );
-        let (from, first, last) = clock_span(kv, at);
-        let moments = (
-            Bound::Included(first.as_slice()),
-            Bound::Included(last.as_slice()),
-        );
-        Proof {
-            summary,
-            roots: self.roots(),
-            shows: Shows::Leaves {
-                shown: self.show(range, content),
-                clock: Some((from, self.show(moments, |label| marked(kv, label)))),
-            },
-        }
-    }
-
-    /// A proof of where the transaction across shards `id` stands.
-    pub(crate) fn prove_txn(&self, summary: Summary, kv: &KvState, id: TxnId) -> Proof {
-        let label = txn_label(id);
-        let content = |_: &[u8]| Some(standing_content(&kv.standing(id)?));
-        self.prove(
-            summary,
-            (
-                Bound::Included(label.as_slice()),
-                Bound::Included(label.as_slice()),
-            ),
-            content,
-        )
-    }
-
-    /// A proof of what became of ingress `id`, which expires at
-    /// `expiry`: the page it is on, or would be.
-    pub(crate) fn prove_receipt(
-        &self,
-        summary: Summary,
-        receipts: &Receipts,
-        (id, expiry): (IngressId, Time),
-    ) -> Proof {
-        let page = Page::of(id, expiry);
-        let label = page_label(page);
-        let content = |_: &[u8]| page_content(receipts, page);
-        self.prove(
-            summary,
-            (
-                Bound::Included(label.as_slice()),
-                Bound::Included(label.as_slice()),
-            ),
-            content,
-        )
     }
 }
 
@@ -1064,15 +714,45 @@ impl Proof {
     /// [`Unproved`] when the proof is not of that state, or does not show
     /// the transaction's leaf or its absence.
     pub fn txn(&self, root: Digest, id: TxnId) -> Result<Option<Standing>, Unproved> {
-        let label = txn_label(id);
-        let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
+        self.one(root, &txn_label(id), whole(Standing::decode))
+    }
+
+    /// The call the message makes that an app of the shard sent as `id`
+    /// and awaited the reply to, as the state whose attested root is `root` shows, if it did.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// the message's leaf or its absence.
+    pub fn sent(&self, root: Digest, id: OutcallId) -> Result<Option<Call>, Unproved> {
+        self.one(root, &sent_label(id), read_sent)
+    }
+
+    /// What message `id` came to on the shard, as the state whose attested
+    /// root is `root` shows: `None` when it was not delivered there, or
+    /// that is forgotten.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// the leaf of what the message came to or its absence.
+    pub fn taken(&self, root: Digest, id: MessageId) -> Result<Option<Outcalled>, Unproved> {
+        self.one(root, &taken_label(id), whole(Outcalled::decode))
+    }
+
+    /// What the leaf of `label` holds, as `decode` reads it, if there is
+    /// one.
+    fn one<T>(
+        &self,
+        root: Digest,
+        label: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, Unproved> {
+        let leaves = self.leaves(root, (Bound::Included(label), Bound::Included(label)))?;
         let Some((_, content)) = leaves.first() else {
             return Ok(None);
         };
-        let mut reader = Reader::new(content);
-        let standing = Standing::decode(&mut reader).map_err(|_| Unproved::Content)?;
-        reader.finish().map_err(|_| Unproved::Content)?;
-        Ok(Some(standing))
+        decode(content).map(Some).map_err(|_| Unproved::Content)
     }
 
     /// Writes the proof: the summary, the roots of the trees, then `0`
@@ -1180,6 +860,10 @@ pub enum Claim {
     Txn(TxnId),
     /// What a read of a vertex's neighbors finds, at the newest version.
     Neighbors(Neighbors),
+    /// The message an app of the shard sent as this outcall.
+    Sent(OutcallId),
+    /// What this message, from another shard, came to.
+    Taken(MessageId),
 }
 
 /// A proof, and the certificate of the attested root it checks against:
@@ -1225,6 +909,21 @@ impl Certified {
     pub fn claimed_txn(&self, id: TxnId) -> Option<Standing> {
         let root = self.certificate.applied().root();
         self.proof.txn(root, id).ok()?
+    }
+
+    /// Whether it says an app sent a message as `id`, before anything
+    /// checked its certificate.
+    pub(crate) fn claims_sent(&self, id: OutcallId) -> bool {
+        let root = self.certificate.applied().root();
+        matches!(self.proof.sent(root, id), Ok(Some(_)))
+    }
+
+    /// Whether it says what message `id` came to, before anything checked
+    /// its certificate.
+    #[must_use]
+    pub fn claims_taken(&self, id: MessageId) -> bool {
+        let root = self.certificate.applied().root();
+        matches!(self.proof.taken(root, id), Ok(Some(_)))
     }
 
     /// Writes the proof, then the certificate.
@@ -1310,6 +1009,24 @@ impl Vouched<'_> {
     pub fn txn(&self, id: TxnId) -> Result<Option<Standing>, Unproved> {
         self.proof.txn(self.root, id)
     }
+
+    /// The call the message sent as `id` makes, as [`Proof::sent`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::sent`].
+    pub fn sent(&self, id: OutcallId) -> Result<Option<Call>, Unproved> {
+        self.proof.sent(self.root, id)
+    }
+
+    /// What message `id` came to on the shard, as [`Proof::taken`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::taken`].
+    pub fn taken(&self, id: MessageId) -> Result<Option<Outcalled>, Unproved> {
+        self.proof.taken(self.root, id)
+    }
 }
 
 #[cfg(test)]
@@ -1327,9 +1044,8 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::{
-        Claim, Keys, Proof, RECENT, StateTree, Unproved, moment_label, on_page, page_content,
-    };
+    use super::tree::RECENT;
+    use super::{Claim, Keys, Proof, StateTree, Unproved, moment_label, on_page, page_content};
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
@@ -1393,15 +1109,15 @@ mod tests {
     fn trees_of_other_states_differ() {
         let ledger = ledger();
         let receipts = Receipts::new();
-        let tree = StateTree::of(ledger.state(), &receipts, &Imports::default());
+        let tree = StateTree::of(ledger.state(), (&receipts, &Imports::default()), []);
         assert_eq!(
             tree,
-            StateTree::of(ledger.state(), &receipts, &Imports::default()),
+            StateTree::of(ledger.state(), (&receipts, &Imports::default()), []),
             "the same state"
         );
         assert_ne!(
             tree,
-            StateTree::of(&ShardState::default(), &receipts, &Imports::default()),
+            StateTree::of(&ShardState::default(), (&receipts, &Imports::default()), []),
             "an empty state"
         );
     }
@@ -1459,7 +1175,7 @@ mod tests {
         // A proof whose range starts at version 2, which has no moment of
         // its own, shows none, as if no version before it had one.
         let kv = ledger.kv();
-        let tree = StateTree::of(ledger.state(), &Receipts::new(), &Imports::default());
+        let tree = StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []);
         let mut forged = tree.prove_keys(older.summary().clone(), kv, &Span::FULL, second);
         let label = moment_label(second);
         let range = (
@@ -1480,7 +1196,7 @@ mod tests {
         let ledger = ledger();
         let summary = ledger.prove_keys(&Span::FULL).summary().clone();
         let kv = ledger.kv();
-        let mut tree = StateTree::of(ledger.state(), &Receipts::new(), &Imports::default());
+        let mut tree = StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []);
         let newest = u64::try_from(RECENT).unwrap() + 1;
         for height in 1..=newest {
             tree.seal(Height::new(height), summary.clone());
@@ -1641,11 +1357,8 @@ mod tests {
         let _second = both.keep(id(4), later, Receipt::Forbidden);
         let mut one = Receipts::new();
         let _only = one.keep(id(4), later, Receipt::Forbidden);
-        let root = |receipts: &Receipts| {
-            StateTree::of(&kv, receipts, &Imports::default())
-                .tree
-                .root()
-        };
+        let root =
+            |receipts: &Receipts| StateTree::of(&kv, (receipts, &Imports::default()), []).roots();
         assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
     }
 

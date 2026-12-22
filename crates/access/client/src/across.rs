@@ -949,6 +949,7 @@ mod tests {
                 | Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Submit(_)
+                | Call::Deliver(..)
                 | Call::Status { .. }
                 | Call::Watch { .. }
                 | Call::Certified(_)
@@ -1294,6 +1295,7 @@ mod tests {
                 | Call::Await { .. }
                 | Call::Propose(_)
                 | Call::Txn(..)
+                | Call::Deliver(..)
                 | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }

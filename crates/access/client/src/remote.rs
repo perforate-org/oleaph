@@ -52,8 +52,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, AppName, Command, Cut, Deadline, End, Export, Face, KeyValue, Keys, KvStateOn,
-    MAX_PARTS, Medium, Outcome, Parcel, ParcelDigest, Script, Span, Stage, TxnId, Unreadable,
-    Unsettled, Version, WriteBatch,
+    MAX_PARTS, Medium, MessageId, Outcome, Parcel, ParcelDigest, Script, Span, Stage, TxnId,
+    Unreadable, Unsettled, Version, WriteBatch,
 };
 
 mod as_of;
@@ -123,6 +123,7 @@ const NEIGHBORS_AS_OF: u8 = 30;
 const QUERY: u8 = 31;
 const FACE: u8 = 32;
 const REHEARSE: u8 = 33;
+const DELIVER: u8 = 34;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -320,6 +321,12 @@ pub enum Call {
     /// [`Reply::Certified`] of it. The member waits until its committee
     /// vouches for a state that shows the transaction this far.
     Txn(TxnId, Progress),
+    /// Has the shard take a message an app of another Byzantine fault
+    /// tolerant shard sent, on the proof that shard gives of it, which only
+    /// a member answers, with a proof of what the message came to: a
+    /// [`Reply::Certified`], or [`Reply::Uncertified`] when it is to be
+    /// brought again.
+    Deliver(MessageId, Vec<u8>),
     /// [`Call::Propose`], with the proofs from other shards that a
     /// Byzantine fault tolerant shard needs to decide a transaction
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
@@ -676,6 +683,7 @@ impl Call {
             | Self::Watch { .. }
             | Self::Certified(_)
             | Self::Txn(..)
+            | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
@@ -757,6 +765,11 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
+            Self::Deliver(id, proof) => {
+                out.push(DELIVER);
+                out.extend_from_slice(id.bytes());
+                put_bytes(out, proof)?;
+            }
             Self::Grounded(command, proofs) => {
                 out.push(GROUNDED);
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
@@ -809,7 +822,8 @@ impl Call {
             | Self::Get { .. }
             | Self::Scan { .. }
             | Self::Status { .. }
-            | Self::Txn(..) => true,
+            | Self::Txn(..)
+            | Self::Deliver(..) => true,
             // One proof shows one key's newest value, not several.
             Self::Latest(keys) => keys.len() == 1,
             Self::LatestRange(_)
@@ -887,6 +901,10 @@ impl Call {
                 }
             }
             TXN => read_txn(reader),
+            DELIVER => {
+                let id = MessageId::new(reader.read()?);
+                Ok(Self::Deliver(id, reader.bytes()?.to_vec()))
+            }
             GROUNDED => {
                 let command = Command::decode(reader.bytes()?)?;
                 let count = reader.read::<u32>()?;
@@ -1187,8 +1205,6 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
     span.encode(out)
 }
 
-/// The call tagged `tag` that names the ingress `ingress`, which
-/// expires at `expiry`.
 /// A [`Call::Txn`], after its tag.
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
@@ -1236,6 +1252,8 @@ fn read_watch(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     })
 }
 
+/// The call tagged `tag` that names the ingress `ingress`, which
+/// expires at `expiry`.
 fn put_ingress(out: &mut Vec<u8>, tag: u8, ingress: &[u8; 32], expiry: u64) {
     out.push(tag);
     out.extend_from_slice(ingress);
@@ -1627,6 +1645,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         }
         Call::Certified(_)
         | Call::Txn(..)
+        | Call::Deliver(..)
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided => {

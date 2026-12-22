@@ -3,22 +3,28 @@
 
 use std::sync::Arc;
 
-use oleaph_shard::ShardState;
+use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Deadline, Install, Interpret, Interpreted, Language,
-    Library, Message, Outcall, Published, Recipient, Request, Said, WriteBatch,
+    AppName, Body, Call, Calling, Command, Deadline, End, Install, Interpret, Interpreted,
+    Language, Library, Message, NamespaceId, Outcall, Published, Recipient, Request, Said, Span,
+    WriteBatch,
 };
 
-use crate::fixture::{caller, tick, vouchers};
-use crate::replica::ledger::Ledger;
+use crate::committee::{Domain, Vouchers};
+use crate::fixture::{Tick, caller, certificate, committee, ingress, tick, vouchers};
+use crate::order::SignedIngress;
+use crate::replica::certified::{Certified, Proof};
+use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::terms::{Setting, Terms};
+use crate::view::Time;
 
 /// The app's procedure `tells` writes `n`, replies who called, and burns
 /// what its first argument says.
 ///
 /// The others ask for something, or note what came of it: `later`
 /// sets a timer for the moment its argument says, `tell` sends a message
-/// to the procedure `hear` of the app its argument names, `fetch` a
+/// to the procedure `hear` of the app its argument names, for the keys
+/// under the prefixes it names after what `hear` is to burn, `fetch` a
 /// request to the web, and each has `note` take the answer, which writes
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
@@ -37,14 +43,11 @@ impl Interpret for Shop {
         let to = match call.procedure_name() {
             Some(b"later") => Recipient::Later(Deadline::new(text.parse().unwrap_or(0))),
             Some(b"tell") => {
-                let (app, burns) = text.split_once(' ').unwrap_or((&text, "0"));
-                let args = vec![burns.as_bytes().to_vec()];
-                Recipient::App(Message::new(
-                    app.parse().unwrap(),
-                    b"hear",
-                    Vec::new(),
-                    args,
-                ))
+                let mut words = text.split(' ');
+                let app = words.next().unwrap_or_default().parse().unwrap();
+                let args = vec![words.next().unwrap_or("0").as_bytes().to_vec()];
+                let prefixes = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+                Recipient::App(Message::new(app, b"hear", prefixes, args))
             }
             Some(b"fetch") => {
                 let method = oleaph_storage::Method::Get;
@@ -123,4 +126,57 @@ pub(crate) fn installed() -> Ledger {
     let mut ledger = controlled(Ledger::new(ShardState::default()));
     let _installed = ledger.apply(&tick(0, vec![install()]), &vouchers());
     ledger
+}
+
+/// Shard `id` of two: shard 1 holds the keys before `half`, shard 2 the
+/// rest.
+pub(crate) fn side(half: &[u8], id: u64) -> Shard {
+    let span = if id == 1 {
+        Span::new("", End::Before(half.to_vec()))
+    } else {
+        Span::new(half, End::Unbounded)
+    };
+    Shard::new(
+        NamespaceId::DEFAULT,
+        ShardId::new(id),
+        span.unwrap(),
+        Epoch::ZERO,
+    )
+}
+
+/// The domain the committee of shard `id` signs in.
+fn domain(id: u64) -> Domain {
+    Domain::new([u8::try_from(id).unwrap(); 32])
+}
+
+/// Terms that prove, believing the committees of shards 1 and 2.
+pub(crate) fn proving() -> Terms {
+    [1, 2]
+        .into_iter()
+        .fold(Terms::first().with(Setting::Prove), |terms, id| {
+            terms.with(Setting::Peer(
+                ShardId::new(id),
+                Vouchers::new(committee(), domain(id)),
+            ))
+        })
+}
+
+/// `proof` of what `ledger`, of shard `id`, holds, which nodes 1 and 2 say
+/// they applied.
+pub(crate) fn vouched(ledger: &Ledger, id: u64, proof: Proof) -> Certified {
+    let certificate = certificate(ledger, &[1, 2], domain(id), Time::new(1));
+    Certified::new(proof, certificate)
+}
+
+/// `command` for `shard`, signed by the tests' client under `nonce`.
+pub(crate) fn signed_for(shard: &Shard, command: &Command, nonce: u8) -> SignedIngress {
+    let payload = command.clone().encode().unwrap().payload().to_vec();
+    SignedIngress::sign(&caller(), shard, ingress(100, nonce, payload))
+}
+
+/// What became of `order` alone in the next block of `ledger`.
+pub(crate) fn apply(ledger: &mut Ledger, order: Vec<u8>) -> Settled {
+    let view = ledger.height().get().checked_add(1).unwrap();
+    let block = Tick::at(Time::new(view), vec![order]);
+    ledger.apply(&block, &vouchers()).remove(0)
 }

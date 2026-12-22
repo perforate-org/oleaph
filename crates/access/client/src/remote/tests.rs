@@ -623,6 +623,11 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(any::<u8>(), 0..6)
 }
 
+fn deliver() -> impl Strategy<Value = Call> {
+    (any::<[u8; 20]>(), bytes())
+        .prop_map(|(id, proof)| Call::Deliver(oleaph_storage::MessageId::new(id), proof))
+}
+
 fn txn() -> impl Strategy<Value = Call> {
     let progress = prop_oneof![Just(Progress::Prepared), Just(Progress::Decided)];
     (any::<u128>(), progress)
@@ -694,6 +699,7 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        deliver(),
         txn(),
     ];
     prop_oneof![
@@ -1163,6 +1169,11 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
         ),
         "proves nothing"
     );
+    let message = oleaph_storage::MessageId::new([1; 20]);
+    assert!(matches!(
+        ask(&replica, Call::Deliver(message, Vec::new())),
+        Reply::Failed(_)
+    ));
 }
 
 proptest! {
