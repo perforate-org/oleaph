@@ -102,6 +102,7 @@ impl<M> KvStateOn<M> {
             | Command::Install(_)
             | Command::Outcalled(_)
             | Command::Graph(_)
+            | Command::Hand(_)
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
@@ -226,6 +227,10 @@ impl<M: Medium> KvStateOn<M> {
         let burned = ran.burned();
         let (reply, writes, asked, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        // What it leaves for its first key, besides its writes, stays there.
+        if let Some(abort) = self.locks.shuts(&call.home()) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = strayed {

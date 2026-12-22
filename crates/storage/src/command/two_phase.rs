@@ -72,11 +72,12 @@ use oleaph_graph::{EdgeIntent, EdgeIntents};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::call::Digest;
+use crate::command::hand::{Handing, Way};
 use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{NamespaceId, Spans};
+use crate::span::{NamespaceId, Span, Spans};
 
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
@@ -162,6 +163,19 @@ impl Prepare {
         self.part.into_transaction()
     }
 
+    /// Whether it reads, writes or decides anything in `span`, which its
+    /// shard holds, or gives some of it away.
+    pub(crate) fn touches(&self, span: &Span) -> bool {
+        let decided =
+            self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
+        let mut vgps = self.part.edges().iter().flat_map(EdgeIntent::vgps);
+        let spans = Spans::from(span);
+        decided
+            || self.transaction().touches(span)
+            || vgps.any(|vgp| holds_partition(&spans, vgp))
+            || self.part.gives().is_some_and(|given| given.overlaps(span))
+    }
+
     /// Whether it is decided at or after `at`: which half of a split at
     /// `at` keeps it.
     pub(crate) fn is_decided_from(&self, at: &[u8]) -> bool {
@@ -235,6 +249,9 @@ pub struct Part {
     by: Option<Box<(AppName, Digest)>>,
     /// What it does to edges of the shard's graph.
     edges: EdgeIntents,
+    /// The span it hands to another shard, or takes from one, if it does:
+    /// boxed, as `by` is.
+    handing: Option<Box<Handing>>,
 }
 
 impl Part {
@@ -246,6 +263,7 @@ impl Part {
             transaction,
             by: None,
             edges: EdgeIntents::NONE,
+            handing: None,
         }
     }
 
@@ -262,11 +280,35 @@ impl Part {
         &self.edges
     }
 
+    /// The part with a span that changes hands as well, when it commits.
+    #[must_use]
+    pub fn handing(self, handing: Handing) -> Self {
+        Self {
+            handing: Some(Box::new(handing)),
+            ..self
+        }
+    }
+
+    /// The span that changes hands with it, if one does.
+    #[must_use]
+    pub fn hands(&self) -> Option<&Handing> {
+        self.handing.as_deref()
+    }
+
+    /// The span it gives away, if it gives one.
+    pub(crate) fn gives(&self) -> Option<&Span> {
+        self.hands()
+            .filter(|handing| handing.way() == Way::Give)
+            .map(Handing::span)
+    }
+
     /// Whether `held` holds every key it touches, and the partitions of
     /// every end of an edge it changes.
+    /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
         let mut vgps = self.edges.iter().flat_map(EdgeIntent::vgps);
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp))
+        let hands = self.hands().is_none_or(|handing| handing.fits(held));
+        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -313,10 +355,11 @@ impl Part {
         Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `namespace u32 | transaction | by | edges`, the
+    /// Appends `namespace u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and the 20 bytes of its digest,
-    /// and the edges as [`EdgeIntents::encode`] writes them.
+    /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
+    /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.transaction.encode(out)?;
@@ -329,7 +372,12 @@ impl Part {
             }
         }
         let edges = self.edges.encode(out).map_err(std::io::Error::other);
-        edges.map_err(Error::too_large)
+        edges.map_err(Error::too_large)?;
+        match self.hands() {
+            None => out.push(0),
+            Some(handing) => handing.encode(out).map_err(Error::too_large)?,
+        }
+        Ok(())
     }
 
     /// Reads a part written by [`Part::encode`].
@@ -344,7 +392,11 @@ impl Part {
             }
             _ => return Err(DecodeError::Invalid),
         };
-        Ok(part.changing(EdgeIntents::decode(reader)?))
+        let part = part.changing(EdgeIntents::decode(reader)?);
+        match reader.read::<u8>()? {
+            0 => Ok(part),
+            way => Ok(part.handing(Handing::decode(way, reader)?)),
+        }
     }
 }
 
@@ -756,8 +808,9 @@ mod tests {
         }
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
-        // Before the count of the edges it changes, none.
-        if let Some(tag) = bad.iter_mut().nth_back(4) {
+        // Before the count of the edges it changes, none, and what it
+        // hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(5) {
             *tag = 2;
         }
         assert_eq!(

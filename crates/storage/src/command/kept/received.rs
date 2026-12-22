@@ -11,6 +11,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::across::Deadline;
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::outcome::{Abort, Interpreted};
+use crate::span::Span;
 use crate::version::Version;
 
 /// The messages a shard took, each until [`MEMORY`] after its delivery's
@@ -44,6 +45,12 @@ const fn remembered(until: Deadline) -> Deadline {
 impl Received {
     /// None taken.
     pub(crate) const EMPTY: Self = Self(BTreeMap::new());
+
+    /// Whether a call that took one, as it remembers, has its first key in
+    /// `span`.
+    pub(crate) fn is_from(&self, span: &Span) -> bool {
+        self.0.values().any(|taken| span.contains(&taken.home))
+    }
 
     /// Whether to run the call that makes `delivery` at `now`: `None`
     /// when it is to run, or the version and reply of the call that

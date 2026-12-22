@@ -71,6 +71,17 @@ impl Parcel {
         })
     }
 
+    /// Its keys and values as the state stores them, in key order.
+    pub(super) fn into_stored(self) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
+        self.entries.into_iter()
+    }
+
+    /// The parcel of `entries`, stored values by key in key order; `None`
+    /// when there are none.
+    pub(super) fn of(entries: Vec<(Vec<u8>, Vec<u8>)>) -> Option<Self> {
+        (!entries.is_empty()).then_some(Self { entries })
+    }
+
     /// The bytes of its keys and values.
     #[must_use]
     pub fn weight(&self) -> u64 {

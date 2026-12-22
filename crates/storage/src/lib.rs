@@ -59,6 +59,7 @@ pub use command::call::{
     register,
 };
 pub use command::card::{Access, Card, Kind, Need, Parameter};
+pub use command::hand::{Contents, Hand, Handing, Passage, Piece, Unhanded, Way};
 pub use command::install::{
     AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
     BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
@@ -97,10 +98,10 @@ pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
 pub use lifetime::{Lifetime, Stored};
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired, Export,
-    Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
-    MemoryRange, Merged, Merging, Noted, Paged, PagedCheckpoint, PagedError, PagedRange,
-    PagedState, Parcel, ParcelDigest, Record, Restrata, Stage, Standing, Strata, StrataRange,
-    Stratified, Sure, Swept, Uncut, Versions, View, Written,
+    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Decisions, Entry,
+    Expired, Export, Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering,
+    Medium, Memory, MemoryRange, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint,
+    PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record, Restrata, Stage, Standing,
+    Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View, Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

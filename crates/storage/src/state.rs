@@ -28,16 +28,18 @@ pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
+pub use self::locks::Decisions;
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Record,
-    Sure, Swept, Written,
+    Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Paged,
+    PagedCheckpoint, PagedError, PagedRange, Record, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
-pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
+pub use self::transit::{Belongings, Moving, Tile};
+use self::transit::{Mover, Transit};
 use self::versions::value_at;
 pub use self::versions::{Footprint, Versions};
 
@@ -47,10 +49,10 @@ mod clock;
 mod holding;
 mod locks;
 mod medium;
-mod paged;
 mod parcel;
 mod standing;
 mod strata;
+mod transit;
 mod versions;
 
 /// What applying a command changed, as
@@ -108,6 +110,8 @@ pub struct KvStateOn<M> {
     clock: Clock,
     locks: Locks,
     procedures: Procedures,
+    /// The keys it keeps but does not hold.
+    transit: Transit,
     /// The version a reader holds readable past the retention, if one
     /// does: see [`KvState::hold`]. It is not part of the state, and is
     /// not encoded.
@@ -137,6 +141,7 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
             && self.retention == other.retention
             && self.clock == other.clock
             && self.locks == other.locks
+            && self.transit == other.transit
     }
 }
 
@@ -155,6 +160,7 @@ impl KvStateOn<AnyMedium> {
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             procedures: self.procedures.clone(),
+            transit: self.transit.clone(),
             held: None,
             due: Due::Unknown,
         })
@@ -188,6 +194,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: Clock::new(),
             locks: Locks::EMPTY,
             procedures: Procedures::EMPTY,
+            transit: Transit::EMPTY,
             held: None,
             due: Due::Unknown,
         }
@@ -203,6 +210,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock,
             locks: self.locks,
             procedures: self.procedures,
+            transit: self.transit,
             held: self.held,
             due: self.due,
         }
@@ -229,6 +237,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             procedures: self.procedures.clone(),
+            transit: self.transit.clone(),
             held: None,
             due: Due::Unknown,
         })
@@ -336,11 +345,15 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Decide(decide) => {
                 noted(Noted::Txn(decide.id()));
-                let (writes, at) = match self.decide((version, moment), &decide) {
+                let (prepared, at) = match self.decide((version, moment), &decide) {
                     Ok(committed) => committed,
                     Err(outcome) => return Ok(outcome),
                 };
                 self.clock.commit(version, at);
+                if let Some(handing) = prepared.part().hands() {
+                    Mover::of(self).change_hands((prepared.id(), version), handing, noted);
+                }
+                let writes = prepared.into_transaction().into_writes();
                 let _written: Outcome = self.write(version, writes, noted)?;
                 return Ok(Outcome::Decided(Stamp::new(version, at)));
             }
@@ -352,6 +365,7 @@ impl<M: Keys> KvStateOn<M> {
                 self.procedures.install(install);
                 WriteBatch::new()
             }
+            Command::Hand(step) => return Mover::of(self).hand(version, step, noted),
             // The shard's graph applies it; the keys only move to its
             // version.
             Command::Graph(_) | Command::Tick => WriteBatch::new(),
@@ -388,6 +402,9 @@ impl<M: Keys> KvStateOn<M> {
             {
                 return Ok(Outcome::Aborted(abort));
             }
+            if let Err(abort) = self.moving().passes(&prepare) {
+                return Ok(Outcome::Aborted(abort));
+            }
             if let Some(key) = self.expiring(prepare.transaction())? {
                 return Ok(Outcome::Aborted(Abort::Expiring(key)));
             }
@@ -400,8 +417,8 @@ impl<M: Keys> KvStateOn<M> {
         Ok(Outcome::Prepared(Stamp::new(version, at)))
     }
 
-    /// Decides `decide` at `version`: the writes to apply when it commits
-    /// a part this state prepared, and the moment it commits at, otherwise
+    /// Decides `decide` at `version`: the part to carry out when it commits
+    /// one this state prepared, and the moment it commits at, otherwise
     /// how the transaction came out.
     /// A transaction this state does not know of is not decided once it may
     /// have been, and been forgotten. Behind the fence but not forgotten
@@ -415,7 +432,7 @@ impl<M: Keys> KvStateOn<M> {
         &mut self,
         (version, moment): (Version, Deadline),
         decide: &Decide,
-    ) -> Result<(WriteBatch, Deadline), Outcome> {
+    ) -> Result<(Prepare, Deadline), Outcome> {
         let id = decide.id();
         if let Some(outcome) = self.locks.told(id) {
             return Err(outcome);
@@ -423,6 +440,12 @@ impl<M: Keys> KvStateOn<M> {
         let held = self.locks.prepared_at(id);
         if held.is_none() && self.locks.is_forgotten(decide.deadline()) {
             return Err(Outcome::Aborted(Abort::Fenced(id)));
+        }
+        // What is decided in a span about to change hands goes with it.
+        if held.is_none()
+            && let Some(abort) = self.locks.gives(decide.primary().key())
+        {
+            return Err(Outcome::Aborted(abort));
         }
         let told = match decide.decision() {
             Decision::Commit(at) | Decision::Committed(at) => Some(at),
@@ -443,10 +466,10 @@ impl<M: Keys> KvStateOn<M> {
         let prepared = self
             .locks
             .decide(id, decide.primary(), decide.deadline(), decided);
-        prepared
-            .zip(commits)
-            .map(|(prepared, at)| (prepared.into_transaction().into_writes(), at))
-            .ok_or(Outcome::Aborted(Abort::RolledBack(id)))
+        prepared.zip(commits).ok_or_else(|| {
+            Mover::of(self).turn_back(id);
+            Outcome::Aborted(Abort::RolledBack(id))
+        })
     }
 
     /// Takes `step` of forgetting decisions, at `version`, telling `noted`
@@ -652,6 +675,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
             procedures: self.procedures.split_off(at, moved),
+            transit: self.transit.split_off(at),
             held: None,
             due: self.due.split_off(at),
         })
@@ -683,6 +707,19 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub fn is_locked(&self) -> bool {
         self.locks.is_locked()
+    }
+
+    /// The spans of keys on their way to this state, or that left it.
+    #[must_use]
+    pub const fn moving(&self) -> Moving<'_, M> {
+        Moving::of(self)
+    }
+
+    /// What holds `key` still, for a handover, if anything does: the shard
+    /// takes no write there until the handover is decided.
+    #[must_use]
+    pub fn shuts(&self, key: &[u8]) -> Option<Abort> {
+        self.locks.shuts(key)
     }
 
     /// The first lock of a transaction across shards prepared here that a
@@ -911,7 +948,11 @@ impl<M: Keys> KvStateOn<M> {
         self.retention.horizon(self.version)
     }
 
-    const fn readable(&self, at: Version) -> Result<(), Unreadable> {
+    fn readable(&self, at: Version) -> Result<(), Unreadable> {
+        let floor = self.transit.floor();
+        if at < floor {
+            return Err(Unreadable::Forgotten { at, horizon: floor });
+        }
         self.retention.readable(self.version, at)
     }
 
@@ -1168,7 +1209,7 @@ impl<M: Keys> KvStateOn<M> {
     /// ```text
     /// retention u64 | version u64 | clock | keys u64
     /// (key | versions u32 | (version u64 | tag u8 | value?)*)*
-    /// locks | procedures
+    /// locks | procedures | transit
     /// ```
     ///
     /// keys in order and each key's versions oldest first; tag 1 carries a
@@ -1176,8 +1217,9 @@ impl<M: Keys> KvStateOn<M> {
     /// tag 0 marks a removal. The clock is the moment the last command
     /// applied at, `u64`, then the marked versions and their moments,
     /// `count u32 | (version u64 | moment u64)*`. The locks are the
-    /// prepared transactions and the decisions, and the procedures the
-    /// bodies of the Wasm components its calls ran.
+    /// prepared transactions and the decisions, the procedures the bodies
+    /// of the Wasm components its calls ran, and the transit the keys it
+    /// keeps but does not hold.
     ///
     /// # Errors
     ///
@@ -1193,7 +1235,8 @@ impl<M: Keys> KvStateOn<M> {
             put_record(out, &key, &history)?;
         }
         self.locks.encode(out)?;
-        self.procedures.encode(out)
+        self.procedures.encode(out)?;
+        self.transit.encode(out)
     }
 
     /// Reads a state written by [`KvState::encode`] off the front of
@@ -1223,6 +1266,7 @@ impl<M: Keys> KvStateOn<M> {
         }
         state.locks = Locks::decode(reader, version)?;
         state.procedures = Procedures::decode(reader)?;
+        state.transit = Transit::decode(reader, version)?;
         Ok(state)
     }
 
@@ -1266,7 +1310,7 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Writes all of the state but its keys: `retention u64 | version u64
-    /// | clock | locks | procedures`, as [`KvState::encode`] writes them.
+    /// | clock | locks | procedures | transit`, as [`KvState::encode`] writes them.
     ///
     /// # Errors
     ///
@@ -1276,7 +1320,8 @@ impl<M: Keys> KvStateOn<M> {
         out.write_all(&self.version.get().to_le_bytes())?;
         self.clock.encode(out)?;
         self.locks.encode(out)?;
-        self.procedures.encode(out)
+        self.procedures.encode(out)?;
+        self.transit.encode(out)
     }
 
     /// The state whose head [`KvState::encode_head`] wrote, over `keys`
@@ -1287,7 +1332,7 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the head does not decode.
     pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
-        let (retention, version, clock, locks, procedures) = read_head(head)?;
+        let (retention, version, clock, locks, procedures, transit) = read_head(head)?;
         Ok(Self {
             keys,
             version,
@@ -1295,6 +1340,7 @@ impl<M: Keys> KvStateOn<M> {
             clock,
             locks,
             procedures,
+            transit,
             held: None,
             due: Due::Unknown,
         })
@@ -1317,6 +1363,7 @@ impl<M: Keys> KvStateOn<M> {
         self.clock = state.clock;
         self.locks = state.locks;
         self.procedures = state.procedures;
+        self.transit = state.transit;
         self.held = None;
         self.due = Due::Unknown;
         Ok(())
@@ -1474,7 +1521,7 @@ impl<M: Keys> KvStateOn<M> {
 /// Reads a head [`KvState::encode_head`] wrote: the retention, the
 /// version, the clock and the locks.
 /// What [`KvState::encode_head`] writes.
-type Head = (Retention, Version, Clock, Locks, Procedures);
+type Head = (Retention, Version, Clock, Locks, Procedures, Transit);
 
 fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
     let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
@@ -1482,7 +1529,15 @@ fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
     let clock = Clock::decode(head, version)?;
     let locks = Locks::decode(head, version)?;
     let procedures = Procedures::decode(head)?;
-    Ok((Retention::new(retention), version, clock, locks, procedures))
+    let transit = Transit::decode(head, version)?;
+    Ok((
+        Retention::new(retention),
+        version,
+        clock,
+        locks,
+        procedures,
+        transit,
+    ))
 }
 
 /// Writes one key's record as [`KvState::encode`] writes it: the length

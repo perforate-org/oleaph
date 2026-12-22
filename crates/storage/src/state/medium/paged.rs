@@ -10,8 +10,8 @@ use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
 use oleaph_tree::{Checkpointed, Removed, Stored, Tally, Tree, TreeError};
 
-use super::medium::{Checkpoints, Keeping, Keys, Medium, Record, Swept, split};
-use super::{Footprint, Version, Versions};
+use super::{Checkpoints, Keeping, Keys, Medium, Record, Swept, split};
+use crate::state::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
 /// [`Versions::encode`] writes them, in a [`Tree`].
@@ -69,7 +69,7 @@ impl Paged {
 
     /// Keeps `versions` as the versions of `key`, or with `None` keeps
     /// none: says whether the key came or went.
-    pub(super) fn set(
+    pub(in crate::state) fn set(
         &mut self,
         key: &[u8],
         versions: Option<&Versions>,
@@ -123,7 +123,7 @@ impl Paged {
 
 /// What [`Paged::set`] did to a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shift {
+pub(in crate::state) enum Shift {
     /// It was not kept, and is now.
     Came,
     /// It was kept, and is not now.
@@ -385,7 +385,7 @@ impl<'a> PagedRange<'a> {
         entries: impl FnOnce() -> oleaph_tree::Range<'a>,
     ) -> Self {
         Self {
-            entries: super::is_ordered(start, end).then(entries),
+            entries: crate::state::is_ordered(start, end).then(entries),
             newest,
         }
     }

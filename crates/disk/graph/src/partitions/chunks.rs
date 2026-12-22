@@ -202,6 +202,14 @@ impl Partitions<SharedMemory> {
         Ok(pages.vgp)
     }
 
+    /// The partition whose pages `chunk` carries, if [`Self::stage`] takes
+    /// it.
+    #[must_use]
+    pub fn can_stage(&self, chunk: &[u8]) -> Option<Vgp> {
+        let pages = Pages::read(chunk).ok()?;
+        self.graph(pages.vgp).is_none().then_some(pages.vgp)
+    }
+
     /// Whether every partition on its way in opens as a graph, checked
     /// whole, so that [`Self::land`] holds them all.
     #[must_use]

@@ -2705,6 +2705,7 @@ dependencies = [
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "lara-graph",
  "oleaph-codec",
  "oleaph-graph",

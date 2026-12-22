@@ -38,8 +38,11 @@ use crate::command::install::{
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Spans};
+use crate::span::{End, Span, Spans};
 use crate::version::Version;
+
+/// The context of [`Procedures::fingerprint`].
+const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 
 /// The bodies a shard keeps, its apps and who may write it: see the
 /// module docs.
@@ -394,6 +397,39 @@ impl Procedures {
             usage: self.usage.split_off(held),
             ..self.clone()
         }
+    }
+
+    /// Whether an app awaits an answer, or remembers a message it took, by a
+    /// handler whose first key is in `span`: nothing carries either to
+    /// another shard.
+    pub(crate) fn is_at_work_in(&self, span: &Span) -> bool {
+        let mut awaited = self.outbox.values();
+        awaited.any(|sent| span.contains(Call::handling(sent).home().as_slice()))
+            || self.received.is_from(span)
+    }
+
+    /// The digest of the apps installed, the settings they run by and what
+    /// they are granted, which every shard of a namespace has alike once
+    /// each was told.
+    pub(crate) fn fingerprint(&self) -> io::Result<[u8; 32]> {
+        let mut encoded = Vec::new();
+        for (app, digest) in &self.apps {
+            app.encode(&mut encoded).map_err(io::Error::other)?;
+            encoded.extend_from_slice(digest.bytes());
+        }
+        // Where the names end, whatever comes after.
+        put_bytes(&mut encoded, &[])?;
+        self.settings
+            .encode(&mut encoded)
+            .map_err(io::Error::other)?;
+        for (app, grants) in &self.grants {
+            let granting = Install::Grants {
+                app: app.clone(),
+                grants: grants.clone(),
+            };
+            granting.encode(&mut encoded).map_err(io::Error::other)?;
+        }
+        Ok(blake3::derive_key(FINGERPRINT, &encoded))
     }
 
     /// Counts a write of `key`, whose newest value was `before`, or none,

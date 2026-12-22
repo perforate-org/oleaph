@@ -4,6 +4,7 @@
 pub(crate) mod batch;
 pub(crate) mod call;
 pub(crate) mod card;
+pub(crate) mod hand;
 pub(crate) mod install;
 pub(crate) mod kept;
 pub(crate) mod library;
@@ -18,6 +19,7 @@ use oleaph_graph::Change;
 
 use crate::command::batch::WriteBatch;
 use crate::command::call::Call;
+use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::script::Script;
@@ -60,6 +62,9 @@ pub enum Command {
     /// A change to the shard's graph: its keys note only the version it
     /// applies at.
     Graph(Change),
+    /// A step of handing a span of keys to another shard, or of taking
+    /// one from it.
+    Hand(Hand),
     /// Changes nothing but the state's clock, which it moves on to the
     /// moment it is stamped with, as every command does: so that a shard
     /// nobody writes to closes the moment a read asks for.
@@ -121,6 +126,7 @@ const KIND_INSTALL: u8 = 8;
 const KIND_OUTCALLED: u8 = 9;
 const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
+const KIND_HAND: u8 = 12;
 
 impl Command {
     /// Whether proposing the command again, when it is not known whether
@@ -168,6 +174,7 @@ impl Command {
             // A partition is the slot of the same number: the shard that
             // holds the first key of the slot's begin in holds it.
             Self::Graph(change) => change.vgps().all(|vgp| holds_partition(held, vgp)),
+            Self::Hand(step) => step.fits(held),
         }
     }
 
@@ -187,6 +194,7 @@ impl Command {
             | Self::Install(_)
             | Self::Outcalled(_)
             | Self::Graph(_)
+            | Self::Hand(_)
             | Self::Tick => None,
         }
     }
@@ -196,8 +204,8 @@ impl Command {
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
-    /// [`Outcalled`], kind 10 a graph [`Change`] and kind 11, with no body,
-    /// a [`Command::Tick`].
+    /// [`Outcalled`], kind 10 a graph [`Change`], kind 11, with no body, a
+    /// [`Command::Tick`] and kind 12 a step of a handover, a [`Hand`].
     ///
     /// # Errors
     ///
@@ -273,6 +281,10 @@ impl Command {
                     .encode(&mut payload)
                     .map_err(|_| Error::BatchTooLarge)?;
             }
+            Self::Hand(step) => {
+                payload.push(KIND_HAND);
+                step.encode(&mut payload)?;
+            }
             Self::Tick => payload.push(KIND_TICK),
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
@@ -308,6 +320,7 @@ impl Command {
             KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
             KIND_TICK => Self::Tick,
+            KIND_HAND => Self::Hand(Hand::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

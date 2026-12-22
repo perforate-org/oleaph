@@ -17,6 +17,7 @@
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
+//!         | 29 unhanded unhanded
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -25,7 +26,8 @@
 //! ```
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
-//! and `graph-refusal` as [`oleaph_graph::Refusal::encode`] does.
+//! `graph-refusal` as [`oleaph_graph::Refusal::encode`] does, and
+//! `unhanded` is a byte, as [`Unhanded`] counts from 1.
 
 use std::io;
 
@@ -33,6 +35,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::command::hand::Unhanded;
 use crate::lifetime::Lifetime;
 use crate::version::{Unreadable, Version};
 
@@ -84,6 +87,8 @@ const UNRECALLED: u8 = 26;
 const SKEWED: u8 = 27;
 /// The tag of [`Abort::Graph`].
 const GRAPH: u8 = 28;
+/// The tag of [`Abort::Unhanded`].
+const UNHANDED: u8 = 29;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -461,6 +466,11 @@ pub enum Abort {
     /// while the graph stays as it is.
     #[error("the shard's graph refused: {0}")]
     Graph(GraphRefusal),
+    /// The shard did not take a step of a handover of a span of keys, or
+    /// prepare its part of one. Its carrier starts again, from what the
+    /// shards hold now.
+    #[error(transparent)]
+    Unhanded(#[from] Unhanded),
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -489,6 +499,21 @@ impl From<Stale> for Abort {
             Stale::Written { key, version } => Self::Conflict { key, version },
             Stale::Unreadable(unreadable) => Self::Unreadable(unreadable),
         }
+    }
+}
+
+impl Failure {
+    /// Appends its binary form.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (tag, key) = match self {
+            Self::NotInteger(key) => (NOT_INTEGER, key),
+            Self::Overflow(key) => (OVERFLOW, key),
+            Self::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
+            Self::Taken(key) => (TAKEN, key),
+            Self::NotANumber(key) => (NOT_A_NUMBER, key),
+        };
+        out.push(tag);
+        put_bytes(out, key)
     }
 }
 
@@ -539,6 +564,10 @@ impl Abort {
                 out.push(SKEWED);
                 id.encode(out);
             }
+            Self::Unhanded(why) => {
+                out.push(UNHANDED);
+                why.encode(out);
+            }
             Self::Graph(refusal) => {
                 out.push(GRAPH);
                 refusal.encode(out);
@@ -549,15 +578,7 @@ impl Abort {
             }
             Self::Failed(failure) => {
                 out.push(FAILED);
-                let (tag, key) = match failure {
-                    Failure::NotInteger(key) => (NOT_INTEGER, key),
-                    Failure::Overflow(key) => (OVERFLOW, key),
-                    Failure::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
-                    Failure::Taken(key) => (TAKEN, key),
-                    Failure::NotANumber(key) => (NOT_A_NUMBER, key),
-                };
-                out.push(tag);
-                put_bytes(out, key)?;
+                failure.encode(out)?;
             }
             Self::Expiring(key) => {
                 out.push(EXPIRING);
@@ -621,6 +642,7 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
+            UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
             UNSCRIPTED => Self::Unscripted,
@@ -836,6 +858,8 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
+    use crate::command::hand::Unhanded;
+
     use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
@@ -866,6 +890,13 @@ mod tests {
             txn.clone().prop_map(Abort::Unlisted),
             txn.clone().prop_map(Abort::Skewed),
             Just(Abort::Graph(oleaph_graph::Refusal::Absent)),
+            prop_oneof![
+                Just(Unhanded::Unexpected),
+                Just(Unhanded::Unlike),
+                Just(Unhanded::Busy),
+                Just(Unhanded::Unfit),
+            ]
+            .prop_map(Abort::Unhanded),
             (txn, primary, deadline).prop_map(|(by, primary, deadline)| Abort::Held {
                 by,
                 primary,
