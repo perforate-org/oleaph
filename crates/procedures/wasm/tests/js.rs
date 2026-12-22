@@ -444,6 +444,15 @@ fn an_express_app_redirects_and_sets_cookies() {
 }
 
 #[test]
+fn a_native_addon_fails_to_load_and_its_package_falls_back() {
+    let mut state = installed_as(js_node());
+    assert_eq!(
+        get(&mut state, 2, "/native"),
+        (200, "ERR_OLEAPH_NATIVE_ADDON".to_owned())
+    );
+}
+
+#[test]
 fn an_express_app_writes_the_apps_space_and_a_get_only_reads_it() {
     let mut state = installed_as(js_node());
     let post =

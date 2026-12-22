@@ -118,6 +118,46 @@ async function gathered(directories) {
   return files.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
+/** The packages that load a native addon: a `.node` file built for a machine. */
+const NATIVE_LOADERS = new Set(["bindings", "node-gyp-build", "node-gyp-build-optional-packages", "@mapbox/node-pre-gyp", "node-pre-gyp", "prebuild-install"]);
+
+/** The package a module at `id` belongs to. */
+function packageOf(id) {
+  const at = id?.lastIndexOf("node_modules/") ?? -1;
+  if (at === -1) return "the app";
+  const [scope, name] = id.slice(at + "node_modules/".length).split("/");
+  return scope.startsWith("@") ? `${scope}/${name}` : scope;
+}
+
+/**
+ * Native addons, in place of which a module that throws when required: an
+ * app runs on every replica as Wasm, where no machine code loads, so a
+ * package that falls back to JavaScript (as most do, in a try) still works,
+ * and one that does not fails when it loads, naming the addon. The build
+ * names the packages that asked for one.
+ */
+function nativeAddons(asked) {
+  const PREFIX = "\0oleaph-native:";
+  return {
+    name: "oleaph-native-addons",
+    resolveId(source, importer) {
+      if (!source.endsWith(".node") && !NATIVE_LOADERS.has(source)) return null;
+      asked.add(`${packageOf(importer)} (${source})`);
+      return { id: `${PREFIX}${source}` };
+    },
+    load(id) {
+      if (!id.startsWith(PREFIX)) return null;
+      const name = JSON.stringify(id.slice(PREFIX.length));
+      return {
+        code: `const error = new Error(\`native addon \${${name}} is not available in Oleaph apps: use a package in JavaScript\`);
+error.code = "ERR_OLEAPH_NATIVE_ADDON";
+throw error;`,
+        moduleType: "js",
+      };
+    },
+  };
+}
+
 /** node/fs.cjs's files: those `--files` names, in place of none. */
 function files(held) {
   return {
@@ -133,6 +173,7 @@ function files(held) {
 }
 
 async function build(entry, out, directories) {
+  const asked = new Set();
   const scratch = await mkdtemp(join(tmpdir(), "oleaph-js-"));
   try {
     const bundle = await rolldown({
@@ -141,11 +182,14 @@ async function build(entry, out, directories) {
       resolve: { mainFields: ["module", "main"], alias: aliases() },
       transform: { inject: { ...unenv.inject, process: join(root, "node", "process.cjs") } },
       external: [/^oleaph:/, /^wasi:/],
-      plugins: [engineCompatPlugin(), mimeDb, files(await gathered(directories))],
+      plugins: [engineCompatPlugin(), mimeDb, files(await gathered(directories)), nativeAddons(asked)],
     });
     const bundled = join(scratch, "app.js");
     await bundle.write({ file: bundled, format: "esm", minify: true });
     await bundle.close();
+    for (const addon of asked) {
+      console.warn(`oleaph-js: ${addon} asks for a native addon, which fails when it loads`);
+    }
     // The componentizer reads the WIT in a sandbox that follows no links:
     // `oleaph:db` links to the one the host binds.
     const copied = join(scratch, "wit");
