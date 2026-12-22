@@ -2,14 +2,15 @@
 //! they were cut from.
 #![expect(
     clippy::unwrap_used,
-    clippy::unwrap_in_result,
     clippy::panic,
     reason = "test code: a failure should panic with context"
 )]
 
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::DecodeError;
-use oleaph_graph::{Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Partitions, Vgp};
+use oleaph_graph::{
+    Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Keeping, Partitions, Vgp,
+};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 
@@ -47,14 +48,12 @@ fn chunks(partitions: &Partitions) -> Vec<Vec<u8>> {
 
 /// The partitions `chunks` hold, and whether every one came in whole.
 fn assembled(chunks: &[Vec<u8>]) -> Result<(Partitions, bool), DecodeError> {
-    let mut assembly = Assembly::default();
     let mut partitions = Partitions::default();
     for chunk in chunks {
-        if let (_, Some((vgp, graph))) = assembly.take(chunk)? {
-            partitions.take(vgp, graph).unwrap();
-        }
+        let _mark = partitions.take_chunk(chunk, |_| Some(Keeping::Held))?;
     }
-    Ok((partitions, assembly.is_idle()))
+    let whole = !partitions.is_assembling();
+    Ok((partitions, whole))
 }
 
 #[test]
@@ -123,7 +122,7 @@ fn partitions_come_back_from_their_chunks() {
         "a chunk with no page part way through a partition"
     );
     let mut into = Partitions::default();
-    let _: oleaph_graph::Mark = into.take_chunk(first, |_| true).unwrap();
+    let _: oleaph_graph::Mark = into.take_chunk(first, |_| Some(Keeping::Held)).unwrap();
     assert!(into.is_assembling(), "the partitions are taking one in");
     assert_eq!(
         partial.take(&astray).map(|(_, taken)| taken.is_some()),
@@ -164,7 +163,7 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     assert_eq!(chunks.len(), 2, "one chunk a small partition");
     let mut refusing = Partitions::default();
     assert_eq!(
-        refusing.take_chunk(chunks.first().unwrap(), |_| false),
+        refusing.take_chunk(chunks.first().unwrap(), |_| None),
         Err(DecodeError::Invalid),
         "a partition the shard does not hold"
     );
@@ -172,7 +171,7 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     assert_eq!(refusing.held().count(), 0);
     let mut taking = Partitions::default();
     let _: oleaph_graph::Mark = taking
-        .take_chunk(chunks.first().unwrap(), |_| true)
+        .take_chunk(chunks.first().unwrap(), |_| Some(Keeping::Held))
         .unwrap();
     assert!(
         !taking.is_assembling(),
@@ -190,9 +189,7 @@ fn chunks_out_of_order_or_damaged_are_refused() {
         *byte ^= 0xFF;
     }
     assert_eq!(
-        Assembly::default()
-            .take(&damaged)
-            .map(|(_, taken)| taken.is_some()),
+        assembled(&[damaged]).map(|(_, whole)| whole),
         Err(DecodeError::Invalid),
         "a graph that does not open"
     );
@@ -208,4 +205,158 @@ fn chunks_out_of_order_or_damaged_are_refused() {
         Err(DecodeError::Invalid),
         "a chunk with no page"
     );
+}
+
+/// A chunk that says that it carries `count` pages from `first` on, of the
+/// `of` of partition 1: all zeros.
+fn raw(of: u32, first: u32, count: u32) -> Vec<u8> {
+    let head = [of, first, count].map(u32::to_le_bytes).concat();
+    let pages = vec![0_u8; 4096].repeat(usize::try_from(count).unwrap());
+    [1_u16.to_le_bytes().as_slice(), &head, &pages].concat()
+}
+
+#[test]
+fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
+    let take = |partial: &mut Assembly, chunk: Vec<u8>| {
+        let taken = partial.take(&chunk);
+        taken.map(|(mark, whole)| (mark.vgp(), whole.is_some()))
+    };
+    let mut partial = Assembly::default();
+    assert_eq!(
+        take(&mut partial, raw(16, 0, 17)),
+        Err(DecodeError::Invalid)
+    );
+    let first = Ok((Vgp::new(1), false));
+    assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
+    let other = take(&mut partial, raw(48, 16, 16));
+    assert_eq!(other, Err(DecodeError::Invalid), "of another size");
+    assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
+    let last = take(&mut partial, raw(32, 16, 16));
+    assert_eq!(last, Ok((Vgp::new(1), true)), "of the same");
+}
+
+/// Brings the partitions from 0 to 100 of `into` on their way in to the
+/// same as in `from`: only the chunks whose digests differ. How many that
+/// took.
+fn stage(into: &mut Partitions, from: &Partitions) -> usize {
+    let all = (Vgp::new(0), Vgp::new(100));
+    let staged = into.digests(all.0, all.1);
+    let missing: Vec<_> = from
+        .digests(all.0, all.1)
+        .into_iter()
+        .filter(|chunk| !staged.contains(chunk))
+        .collect();
+    for (from_page, _) in &missing {
+        let chunk = from.chunk_from(*from_page).unwrap();
+        assert_eq!(into.stage(&chunk), Ok(from_page.vgp()), "staged");
+    }
+    assert_eq!(
+        into.digests(all.0, all.1),
+        from.digests(all.0, all.1),
+        "nothing is missing"
+    );
+    missing.len()
+}
+
+#[test]
+fn a_partition_on_its_way_in_is_no_graph_until_it_lands() {
+    let mut giver = Partitions::default();
+    let hub = add(&mut giver, 3);
+    for _ in 0..40_000 {
+        let other = add(&mut giver, 9);
+        link(&mut giver, hub, other);
+    }
+    let mut taker = Partitions::default();
+    let own = add(&mut taker, 5);
+    let wanted = giver_and(&giver, &taker);
+    let full = stage(&mut taker, &wanted);
+    assert!(full > 3, "{full} chunks");
+    assert_eq!(taker.held().collect::<Vec<_>>(), [Vgp::new(5)], "not held");
+    assert!(taker.can_land());
+
+    // The giver goes on changing, and what changed is all there is to send.
+    let _late = add(&mut giver, 9);
+    let changed = giver_and(&giver, &taker);
+    let again = stage(&mut taker, &changed);
+    assert!(again < full, "{again} of {full} chunks sent again");
+
+    // Its chunks and its footprint are those of any partition.
+    let kept = |vgp: Vgp| match vgp.get() {
+        5 => Some(Keeping::Held),
+        _ => Some(Keeping::Arriving),
+    };
+    let mut copy = Partitions::default();
+    for chunk in chunks(&taker) {
+        let _mark = copy.take_chunk(&chunk, kept).unwrap();
+    }
+    assert!(copy == taker, "a copy has the same on its way in");
+    assert_eq!(taker.footprints().count(), 3);
+    let twice = chunks(&taker);
+    let twice = twice.iter().map(|chunk| copy.take_chunk(chunk, kept));
+    assert_eq!(
+        twice.filter(Result::is_err).count(),
+        3,
+        "each is in already"
+    );
+
+    let mut turned_back = taker.clone();
+    turned_back.turn_back();
+    assert_eq!(turned_back.footprints().count(), 1, "its own alone");
+    assert!(
+        turned_back != taker,
+        "what is on its way in tells them apart"
+    );
+
+    taker.land();
+    assert_eq!(taker.held().count(), 3);
+    assert_eq!(
+        taker.neighbors(hub, FOLLOWS, Direction::Outgoing).unwrap(),
+        giver.neighbors(hub, FOLLOWS, Direction::Outgoing).unwrap()
+    );
+    assert_eq!(
+        taker.neighbors(own, FOLLOWS, Direction::Outgoing),
+        Ok(vec![])
+    );
+    let held = giver.chunk_after(None).unwrap().0;
+    assert_eq!(
+        taker.stage(&held),
+        Err(DecodeError::Invalid),
+        "a partition held already"
+    );
+}
+
+/// The partitions of `giver` and those `taker` holds: what `taker` is to
+/// have once they are in.
+fn giver_and(giver: &Partitions, taker: &Partitions) -> Partitions {
+    let mut all = giver.clone();
+    for vgp in taker.held() {
+        all.take(vgp, taker.graph(vgp).unwrap().clone()).unwrap();
+    }
+    all
+}
+
+#[test]
+fn a_partition_staged_in_part_does_not_land() {
+    let mut giver = Partitions::default();
+    let hub = add(&mut giver, 3);
+    for _ in 0..40_000 {
+        let other = add(&mut giver, 3);
+        link(&mut giver, hub, other);
+    }
+    let mut taker = Partitions::default();
+    let (_, second) = giver.chunk_after(None).unwrap();
+    let (rest, _) = giver.chunk_after(Some(second)).unwrap();
+    assert_eq!(taker.stage(&rest), Ok(Vgp::new(3)));
+    assert!(!taker.can_land(), "its first pages are missing");
+    taker.land();
+    assert_eq!(taker.footprints().count(), 0, "nothing is left of it");
+
+    // One staged before when it had more pages starts again.
+    let _more = stage(&mut taker, &giver);
+    let mut small = Partitions::default();
+    let _one = add(&mut small, 3);
+    let _less = stage(&mut taker, &small);
+    assert!(taker.can_land());
+    taker.land();
+    assert!(taker.eq(&small), "the giver's last pages alone");
 }

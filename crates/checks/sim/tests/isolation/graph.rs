@@ -19,18 +19,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use futures_util::future::{join, join_all};
+use futures_util::future::{join, join_all, join3};
 use lara_graph::{Direction, EdgeLabel};
-use oleaph_client::{Direct, Error, Snapshot, Step};
+use oleaph_client::{Coordinator, Direct, Error, Shards as _, Snapshot, Step};
 use oleaph_graph::{Answer, Applied, Change, Ends, GlobalVertexId, Neighbors, Removed, Vgp};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::group::Slot;
+use oleaph_storage::{End, Span};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
 const STEPS: u64 = 50;
+/// How many rounds of work go on as a partition changes hands.
+const MEANWHILE: usize = 4;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(1);
 /// The slot the second shard starts at.
 const MIDDLE: u16 = 8;
@@ -69,13 +72,37 @@ impl Told {
     }
 }
 
+/// What came of work done at once.
+struct Worked {
+    changes: Vec<((Edge, i64), Result<Answer, Error>)>,
+    checked: u64,
+}
+
 /// The run of one seed.
 struct Run {
     cluster: Cluster,
     vertices: Vec<GlobalVertexId>,
     told: BTreeMap<Edge, Told>,
+    seen: Seen,
+}
+
+/// What a run saw, over all its steps.
+#[derive(Debug, Default, Clone, Copy)]
+struct Seen {
     /// How many traversals of some edges were checked.
     checked: u64,
+    /// How many partitions went from one shard to the other.
+    moved: u64,
+    /// How many changes and checked traversals came out while one was
+    /// handed over.
+    meanwhile: u64,
+}
+
+/// Whether partitions go from shard to shard while clients are at work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Partitions {
+    Stay,
+    Move,
 }
 
 impl Run {
@@ -101,19 +128,42 @@ impl Run {
             cluster,
             vertices,
             told: BTreeMap::new(),
-            checked: 0,
+            seen: Seen::default(),
         }
     }
 
-    /// Two changes to edges and two traversals, all at once.
-    async fn work(&mut self, rng: &mut Rng) {
-        let changes: Vec<(Edge, i64)> = (0..2)
-            .map(|_| {
-                let from = *rng.pick(&self.vertices[..3]).unwrap();
-                let to = *rng.pick(&self.vertices).unwrap();
-                ((from, to), if rng.chance(500) { 1 } else { -1 })
-            })
-            .collect();
+    /// Hands a partition over from the shard that holds it to the other:
+    /// whether it went, as far as the carrier was told.
+    async fn hand_over(&self, vgp: u16) -> bool {
+        let slot = |at| Slot::new(at).unwrap().start().to_vec();
+        let span = Span::new(slot(vgp), End::Before(slot(vgp + 1))).unwrap();
+        // The client knows a shard that changed from the registry.
+        let shards = self.cluster.refresh().await;
+        let to = shards
+            .iter()
+            .find(|shard| shard.id() != ShardId::META && !shard.keys().contains(span.start()));
+        let Some(to) = to.map(Shard::id) else {
+            return false;
+        };
+        let coordinator = Coordinator::new(&self.cluster);
+        let handed = coordinator.hand_over(NamespaceId::DEFAULT, &span, to).await;
+        let _learnt: Vec<Shard> = self.cluster.refresh().await;
+        handed.is_ok()
+    }
+
+    /// Two changes to edges.
+    fn changes(&self, rng: &mut Rng) -> Vec<(Edge, i64)> {
+        let mut change = || {
+            let from = *rng.pick(&self.vertices[..3]).unwrap();
+            let to = *rng.pick(&self.vertices).unwrap();
+            ((from, to), if rng.chance(500) { 1 } else { -1 })
+        };
+        vec![change(), change()]
+    }
+
+    /// Makes `changes` and two traversals, all at once: how each change
+    /// came out, and how many traversals were checked.
+    async fn at_once(&self, changes: Vec<(Edge, i64)>) -> Worked {
         let changing = join_all(changes.iter().map(|&((from, to), by)| {
             let ends = Ends::new(from, FOLLOWS, to);
             let change = if by > 0 {
@@ -125,10 +175,62 @@ impl Run {
         }));
         let reading = join_all([self.traverse(), self.traverse()]);
         let (answers, read) = join(changing, reading).await;
-        for ((edge, by), answer) in changes.into_iter().zip(&answers) {
-            self.told.entry(edge).or_default().hear(by, answer);
+        Worked {
+            changes: changes.into_iter().zip(answers).collect(),
+            checked: read.into_iter().sum(),
         }
-        self.checked += read.into_iter().sum::<u64>();
+    }
+
+    /// Hears what came of `worked`: how much of it came out.
+    fn hear(&mut self, worked: &Worked) -> u64 {
+        for ((edge, by), answer) in &worked.changes {
+            self.told.entry(*edge).or_default().hear(*by, answer);
+        }
+        self.seen.checked += worked.checked;
+        let made = worked.changes.iter().filter(|(_, answer)| answer.is_ok());
+        worked.checked + u64::try_from(made.count()).unwrap()
+    }
+
+    /// Two changes to edges and two traversals, all at once.
+    async fn work(&mut self, rng: &mut Rng) {
+        let changes = self.changes(rng);
+        let worked = self.at_once(changes).await;
+        let _much = self.hear(&worked);
+    }
+
+    /// Works on, one thing after another, while a partition changes hands;
+    /// every other time, the leader of one of the shards is cut off
+    /// midway, for a while. The nodes are all up before.
+    async fn work_past(&mut self, rng: &mut Rng) {
+        self.cluster.heal();
+        for id in self.cluster.down() {
+            self.cluster.restart(id).unwrap();
+        }
+        let vgp = *rng.pick(&PARTITIONS).unwrap();
+        let rounds: Vec<_> = (0..MEANWHILE).map(|_| self.changes(rng)).collect();
+        let working = async {
+            let mut worked = Vec::new();
+            for changes in rounds {
+                worked.push(self.at_once(changes).await);
+            }
+            worked
+        };
+        let (cut, shard) = (rng.chance(500), ShardId::new(1 + rng.below(2)));
+        let [before, length] = [100, 2_000].map(|most| Duration::from_millis(rng.below(most)));
+        let faults = async {
+            SimRuntime::sleep(before).await;
+            if let Some(leader) = self.cluster.leader_of(shard).filter(|_| cut) {
+                self.cluster.isolate(leader);
+                SimRuntime::sleep(length).await;
+                self.cluster.heal();
+            }
+        };
+        let (went, all, ()) = join3(self.hand_over(vgp), working, faults).await;
+        for worked in &all {
+            let much = self.hear(worked);
+            self.seen.meanwhile += if went { much } else { 0 };
+        }
+        self.seen.moved += u64::from(went);
     }
 
     /// Every edge as of the moment of `snapshot`, with how often it is
@@ -203,13 +305,14 @@ fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
     }
 }
 
-fn run(seed: u64) -> u64 {
+fn run(seed: u64, partitions: Partitions) -> Seen {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut run = Run::start(seed).await;
         for _ in 0..STEPS {
             let cluster = &mut run.cluster;
             match rng.below(100) {
+                0..20 if partitions == Partitions::Move => run.work_past(&mut rng).await,
                 0..70 => run.work(&mut rng).await,
                 70..78 => crash_one(cluster, &mut rng),
                 78..90 => restart_one(cluster, &mut rng),
@@ -235,16 +338,28 @@ fn run(seed: u64) -> u64 {
             );
         }
         run.cluster.shutdown().unwrap();
-        run.checked
+        run.seen
     })
 }
 
 #[test]
 fn a_traversal_sees_every_edge_across_shards_whole() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
-    let checked = each_seed(&seeds, run).expect("every seed's run");
-    let total: u64 = checked.iter().sum();
+    let checked = each_seed(&seeds, |seed| run(seed, Partitions::Stay)).expect("every seed's run");
+    let total: u64 = checked.iter().map(|seen| seen.checked).sum();
     assert!(total > 0, "traversals were read: {checked:?}");
+}
+
+/// The gate of moving partitions online: under traversals of several hops
+/// and edges written across shards, partitions change hands, and no one is
+/// refused or reads an edge by one end alone.
+#[test]
+fn partitions_change_hands_under_traversals_and_edges_across_shards() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let seen = each_seed(&seeds, |seed| run(seed, Partitions::Move)).expect("every seed's run");
+    let sum = |of: fn(&Seen) -> u64| seen.iter().map(of).sum::<u64>();
+    assert!(sum(|each| each.moved) > 0, "partitions went: {seen:?}");
+    assert!(sum(|each| each.meanwhile) > 0, "work went on: {seen:?}");
 }
 
 /// Adds vertices with two neighbors in partition 9 and one in partition 1

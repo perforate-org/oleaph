@@ -76,26 +76,21 @@ impl AsOf {
     pub(crate) async fn answer(&self, replica: &impl Replicated) -> Reply {
         let found = replica
             .read(|state| {
+                let shard = state.shard();
+                let mut asked = self.reads.iter();
+                if !asked.all(|read| holds_partition(shard.keys(), read.vgp())) {
+                    return Ok(Reply::Misrouted(shard.clone()));
+                }
                 self.reads
                     .iter()
                     .map(|read| state.neighbors_as_of(self.moment, read))
                     .collect::<Result<_, _>>()
+                    .map(Reply::NeighborsAsOf)
                     .map_err(|unsettled| (unsettled, state.kv().held_before(self.moment)))
             })
             .await;
         match found {
-            Ok(Ok(found)) => {
-                let shard = replica.shard();
-                if self
-                    .reads
-                    .iter()
-                    .all(|read| holds_partition(shard.keys(), read.vgp()))
-                {
-                    Reply::NeighborsAsOf(found)
-                } else {
-                    Reply::Misrouted(shard)
-                }
-            }
+            Ok(Ok(reply)) => reply,
             Ok(Err((Unsettled::Open { .. }, Some(held)))) => Reply::Refused(held),
             Ok(Err((unsettled, _))) => Reply::Unsettled(unsettled),
             Err(error) => failed(error),

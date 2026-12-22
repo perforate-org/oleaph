@@ -7,11 +7,13 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::EdgeIntents;
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Primary, TxnId};
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
+use crate::command::hand::Passage;
+use crate::command::two_phase::{Decided, PartDigest, Prepare};
+use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::outcome::{Abort, Outcome};
-use crate::span::Spans;
+use crate::span::{Span, Spans};
 
 use super::standing::{Stage, Standing};
 use crate::command::txn::ReadSet;
@@ -29,11 +31,11 @@ use crate::version::Version;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
-    /// Decisions on transactions with a deadline before this are forgotten.
-    /// Never past the fence.
-    forgotten: Deadline,
     prepared: BTreeMap<TxnId, Held>,
-    decided: BTreeMap<TxnId, Record>,
+    /// Those made here, forgotten up to the fence at most.
+    decisions: Decisions,
+    /// The span held still for a handover not prepared yet, if one is.
+    still: Option<Passage>,
 }
 
 /// A part prepared and not decided yet, with the digest its outline names
@@ -70,45 +72,24 @@ impl Held {
     }
 }
 
-/// A decision, where its transaction is decided, whose key tells which half
-/// of a split keeps it, its deadline, which tells when it may be
-/// forgotten, and the outline its part here was prepared with, if it had
-/// one, which tells which transaction it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Record {
-    primary: Primary,
-    deadline: Deadline,
-    outline: Option<OutlineDigest>,
-    decided: Decided,
-}
-
-impl Record {
-    fn standing(&self) -> Standing {
-        let stage = Stage::Decided {
-            outline: self.outline,
-            decided: self.decided,
-        };
-        Standing::new(self.primary.clone(), self.deadline, stage)
-    }
-}
-
-const DECIDED_COMMITTED: u8 = 1;
-const DECIDED_ABORTED: u8 = 2;
-
-const UNOUTLINED: u8 = 0;
-const OUTLINED: u8 = 1;
+const MOVING: u8 = 0;
+const STILL: u8 = 1;
 
 impl Locks {
     /// No transaction at all.
     pub(super) const EMPTY: Self = Self {
         fence: Deadline::new(0),
-        forgotten: Deadline::new(0),
         prepared: BTreeMap::new(),
-        decided: BTreeMap::new(),
+        decisions: Decisions::NONE,
+        still: None,
     };
 
     /// The first lock that reading `reads` and writing `writes` runs into.
     pub(super) fn conflict(&self, reads: &ReadSet, writes: &WriteBatch) -> Option<Abort> {
+        let mut keys = writes.ops().iter().map(KvOp::key);
+        if let Some(abort) = keys.find_map(|key| self.shuts(key)) {
+            return Some(abort);
+        }
         self.pending().find_map(|prepared| {
             let theirs = prepared.transaction();
             let written = writes
@@ -137,6 +118,132 @@ impl Locks {
         })
     }
 
+    /// The spans no write goes to: one held still, and those of the parts
+    /// prepared that give them away; each with the abort that says so, but
+    /// not the one of `but`.
+    fn shut(&self, but: Option<TxnId>) -> impl Iterator<Item = (&Span, Abort)> {
+        let still = self.still.iter().map(|passage| {
+            let abort = Abort::Held {
+                by: passage.id(),
+                primary: passage.primary().clone(),
+                deadline: passage.deadline(),
+            };
+            (passage.id(), passage.span(), abort)
+        });
+        let given = self.prepared.iter().filter_map(|(id, held)| {
+            let span = held.prepare.part().gives()?;
+            Some((*id, span, held.in_the_way()))
+        });
+        still
+            .chain(given)
+            .filter(move |(id, ..)| Some(*id) != but)
+            .map(|(_, span, abort)| (span, abort))
+    }
+
+    /// The part prepared that gives away the span of `key`, if one does.
+    pub(super) fn gives(&self, key: &[u8]) -> Option<Abort> {
+        let mut given = self.prepared.values();
+        given
+            .find(|held| {
+                let span = held.prepare.part().gives();
+                span.is_some_and(|span| span.contains(key))
+            })
+            .map(Held::in_the_way)
+    }
+
+    /// What holds the span of `key` still, if anything: it takes no write.
+    pub(super) fn shuts(&self, key: &[u8]) -> Option<Abort> {
+        self.shut(None)
+            .find_map(|(span, abort)| span.contains(key).then_some(abort))
+    }
+
+    /// What keeps `prepare` from being prepared, of the handovers here: it
+    /// touches a span held still, or gives away one that a part prepared
+    /// touches, or it takes one with the decision on a part still prepared
+    /// here, which is told that decision first.
+    pub(super) fn contends(
+        &self,
+        prepare: &Prepare,
+        arriving: Option<&Decisions>,
+    ) -> Option<Abort> {
+        let shut = self.shut(Some(prepare.id()));
+        if let Some((_, abort)) = shut.into_iter().find(|(span, _)| prepare.touches(span)) {
+            return Some(abort);
+        }
+        let given = prepare.part().gives();
+        let decided = |id: &TxnId| {
+            let told = arriving.and_then(|decisions| decisions.decided(*id));
+            told.is_some_and(|decided| decided != Decided::Aborted)
+        };
+        self.prepared
+            .iter()
+            .find(|(id, held)| given.is_some_and(|span| held.prepare.touches(span)) || decided(id))
+            .map(|(_, held)| held.in_the_way())
+    }
+
+    /// Holds the span of `passage` still, unless another is, or its
+    /// transaction came further already.
+    pub(super) fn hold_still(&mut self, passage: Passage) -> Result<(), Abort> {
+        let id = passage.id();
+        if let Some(outcome) = self.told(id) {
+            return outcome.into_result().map(drop);
+        }
+        if self.is_fenced(passage.deadline()) {
+            return Err(Abort::Fenced(id));
+        }
+        if self.is_prepared(id) {
+            return Ok(());
+        }
+        if let Some((_, abort)) = self.shut(Some(id)).next() {
+            return Err(abort);
+        }
+        self.still = Some(passage);
+        Ok(())
+    }
+
+    /// How every transaction decided here came out, in id order.
+    pub(super) fn decisions(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
+        self.decisions.iter()
+    }
+
+    /// The decisions kept on the transactions whose primary key is in
+    /// `span`, as they go to another shard.
+    pub(super) fn decisions_in(&self, span: &Span) -> Decisions {
+        self.decisions.within(span)
+    }
+
+    /// Lets go of the decisions whose primary key is in `span`, which
+    /// another shard holds now, telling `went` of each.
+    pub(super) fn give(&mut self, span: &Span, went: impl FnMut(TxnId)) {
+        self.decisions.drop_in(span, went);
+    }
+
+    /// Keeps `decisions`, which came with a span, made here at `version`,
+    /// telling `came` of each. A part prepared here of a transaction they
+    /// say aborted is dropped.
+    pub(super) fn take(
+        &mut self,
+        decisions: Decisions,
+        version: Version,
+        mut came: impl FnMut(TxnId),
+    ) {
+        for (id, decided) in decisions.iter() {
+            if decided == Decided::Aborted {
+                drop(self.prepared.remove(&id));
+            }
+        }
+        // One prepared here still, of a transaction that committed, is
+        // never there: [`Locks::contends`] waited for it.
+        let prepared = &self.prepared;
+        self.decisions.join(decisions, version, self.fence, |id| {
+            let kept = !prepared.contains_key(&id);
+            if kept {
+                came(id);
+            }
+            kept
+        });
+    }
+
     /// The first part prepared that is in the way of changing `edges`,
     /// or that they are in the way of.
     pub(super) fn holds_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
@@ -148,7 +255,7 @@ impl Locks {
 
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
-        Some(match self.decided.get(&id)?.decided {
+        Some(match self.decided(id)? {
             Decided::Committed(at) => Outcome::Decided(at),
             Decided::Aborted => Outcome::Aborted(Abort::RolledBack(id)),
         })
@@ -156,14 +263,14 @@ impl Locks {
 
     /// How `id` was decided here, if it was.
     pub(super) fn decided(&self, id: TxnId) -> Option<Decided> {
-        Some(self.decided.get(&id)?.decided)
+        self.decisions.decided(id)
     }
 
     /// Where `id` stands here, if this state knows of it.
     pub(super) fn standing(&self, id: TxnId) -> Option<Standing> {
         match self.prepared.get(&id) {
             Some(held) => Some(held.standing()),
-            None => Some(self.decided.get(&id)?.standing()),
+            None => Some(standing(self.decisions.get(id)?)),
         }
     }
 
@@ -174,19 +281,12 @@ impl Locks {
             .iter()
             .map(|(id, held)| (*id, held.standing()));
         let decided = self
-            .decided
-            .iter()
-            .map(|(id, record)| (*id, record.standing()));
+            .decisions
+            .records()
+            .map(|(id, record)| (id, standing(record)));
         let mut all: Vec<(TxnId, Standing)> = prepared.chain(decided).collect();
         all.sort_unstable_by_key(|(id, _)| *id);
         all.into_iter()
-    }
-
-    /// Every decision kept, in id order.
-    pub(super) fn decisions(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
-        self.decided
-            .iter()
-            .map(|(id, record)| (*id, record.decided))
     }
 
     /// The part of `id` prepared and not decided yet, if any.
@@ -242,7 +342,7 @@ impl Locks {
     /// Whether a decision on a transaction with `deadline` may have been
     /// forgotten: one this state does not know of may have been decided.
     pub(super) fn is_forgotten(&self, deadline: Deadline) -> bool {
-        deadline < self.forgotten
+        deadline < self.decisions.forgotten()
     }
 
     /// Moves the fence up to `horizon`, unless a transaction with a
@@ -256,30 +356,30 @@ impl Locks {
             return Err(held.in_the_way());
         }
         self.fence = self.fence.max(horizon);
+        // Its transaction is not prepared here any more.
+        drop(self.still.take_if(|passage| passage.deadline() < horizon));
         Ok(())
     }
 
     /// Forgets the decisions on the transactions whose deadline is before
     /// `horizon` and the fence, telling `forgot` of each.
-    pub(super) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
-        let before = horizon.min(self.fence);
-        self.forgotten = self.forgotten.max(before);
-        self.decided.retain(|id, record| {
-            let kept = record.deadline >= before;
-            if !kept {
-                forgot(*id);
-            }
-            kept
-        });
+    pub(super) fn forget(&mut self, horizon: Deadline, forgot: impl FnMut(TxnId)) {
+        self.decisions.forget(horizon.min(self.fence), forgot);
     }
 
     /// Holds `prepare`, whose part the outline names by `part`, from the
     /// moment `at` until it is decided.
     pub(super) fn lock(&mut self, prepare: Prepare, part: PartDigest, at: Deadline) {
+        self.lapse(prepare.id());
         drop(
             self.prepared
                 .insert(prepare.id(), Held { prepare, part, at }),
         );
+    }
+
+    /// Holds the span of the handover `id` still no more.
+    fn lapse(&mut self, id: TxnId) {
+        drop(self.still.take_if(|passage| passage.id() == id));
     }
 
     /// Records that `id`, decided at `primary`, whose deadline is
@@ -293,40 +393,42 @@ impl Locks {
         deadline: Deadline,
         decided: Decided,
     ) -> Option<Prepare> {
+        self.lapse(id);
         let prepared = self.prepared.remove(&id).map(|held| held.prepare);
-        let record = Record {
-            primary: primary.clone(),
-            deadline: prepared.as_ref().map_or(deadline, Prepare::deadline),
-            outline: prepared
+        let record = Record::new(
+            primary.clone(),
+            prepared.as_ref().map_or(deadline, Prepare::deadline),
+            prepared
                 .as_ref()
                 .map(|prepared| prepared.outline().digest()),
             decided,
-        };
-        drop(self.decided.insert(id, record));
+        );
+        self.decisions.record(id, record);
         prepared
     }
 
     /// Moves what belongs to the keys at or after `at` into the locks this
     /// returns: the transactions whose primary key is there. Both halves
-    /// keep the fence and the horizon forgotten up to.
+    /// keep the fence and the horizon forgotten up to; neither holds a span
+    /// still any more, which the split may have cut.
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
+        self.still = None;
         Self {
             fence: self.fence,
-            forgotten: self.forgotten,
             prepared: split_off(&mut self.prepared, |held| held.prepare.is_decided_from(at)),
-            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
+            decisions: self.decisions.split_off(at),
+            still: None,
         }
     }
 
-    /// Writes `fence u64 | forgotten u64 | prepared u32 | (prepare | moment u64)* |
-    /// decided u32 | (id u128 | primary | deadline u64 | tag u8 | stamp? |
-    /// outline)*`, each in id order, prepares as [`Prepare`] encodes them;
-    /// tag 1 is a commit at the [`Stamp`], tag 2 an abort; the outline is
-    /// tag 0 for none, or 1 and its 32 bytes.
+    /// Writes `fence u64 | prepared u32 | (prepare | moment u64)* |
+    /// decisions | still`, the prepares in id order as [`Prepare`] encodes
+    /// them and the decisions as [`Decisions`] does; still is tag 0 for none,
+    /// or 1 and the [`Passage`].
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
-        out.write_all(&self.forgotten.millis().to_le_bytes())?;
-        put_count(out, self.prepared.len())?;
+        let count = u32::try_from(self.prepared.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
         for held in self.prepared.values() {
             let mut encoded = Vec::new();
             held.prepare
@@ -335,40 +437,19 @@ impl Locks {
             held.at.encode(&mut encoded);
             out.write_all(&encoded)?;
         }
-        put_count(out, self.decided.len())?;
-        for (id, record) in &self.decided {
-            out.write_all(&id.get().to_le_bytes())?;
-            let mut primary = Vec::new();
-            record.primary.encode(&mut primary)?;
-            out.write_all(&primary)?;
-            out.write_all(&record.deadline.millis().to_le_bytes())?;
-            match record.decided {
-                Decided::Committed(at) => {
-                    let mut stamp = vec![DECIDED_COMMITTED];
-                    at.encode(&mut stamp);
-                    out.write_all(&stamp)?;
-                }
-                Decided::Aborted => out.write_all(&[DECIDED_ABORTED])?,
-            }
-            match record.outline {
-                Some(outline) => {
-                    out.write_all(&[OUTLINED])?;
-                    out.write_all(outline.as_bytes())?;
-                }
-                None => out.write_all(&[UNOUTLINED])?,
-            }
-        }
-        Ok(())
+        self.decisions.encode(out)?;
+        let Some(passage) = &self.still else {
+            return out.write_all(&[MOVING]);
+        };
+        let mut still = vec![STILL];
+        passage.encode(&mut still)?;
+        out.write_all(&still)
     }
 
     /// Reads locks written by [`Locks::encode`] off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let mut locks = Self::EMPTY;
         locks.fence = Deadline::new(reader.read()?);
-        locks.forgotten = Deadline::new(reader.read()?);
-        if locks.forgotten > locks.fence {
-            return Err(DecodeError::Invalid);
-        }
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;
             let after = locks
@@ -381,64 +462,39 @@ impl Locks {
             }
             locks.lock(prepared, part, Deadline::decode(reader)?);
         }
-        for _ in 0..reader.read::<u32>()? {
-            let id = TxnId::decode(reader)?;
-            let primary = Primary::decode(reader)?;
-            let deadline = Deadline::new(reader.read()?);
-            let decided = match reader.read::<u8>()? {
-                DECIDED_COMMITTED => Decided::Committed(Stamp::decode(reader)?),
-                DECIDED_ABORTED => Decided::Aborted,
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let outline = match reader.read::<u8>()? {
-                UNOUTLINED => None,
-                OUTLINED => Some(OutlineDigest::new(reader.read()?)),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let ordered = locks
-                .decided
-                .last_key_value()
-                .is_none_or(|(last, _)| *last < id);
-            let past = !matches!(decided, Decided::Committed(at) if at.version() > newest);
-            if !ordered || !past || locks.prepared.contains_key(&id) {
-                return Err(DecodeError::Invalid);
-            }
-            let record = Record {
-                primary,
-                deadline,
-                outline,
-                decided,
-            };
-            drop(locks.decided.insert(id, record));
+        locks.decisions = Decisions::read(reader, newest)?;
+        let both = |(id, _)| locks.is_prepared(id);
+        if locks.decisions.forgotten() > locks.fence || locks.decisions.iter().any(both) {
+            return Err(DecodeError::Invalid);
         }
+        locks.still = match reader.read::<u8>()? {
+            MOVING => None,
+            STILL => Some(Passage::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(locks)
     }
 }
 
-/// Moves the entries of `map` that belong `right` into the map it returns.
-fn split_off<V>(map: &mut BTreeMap<TxnId, V>, right: impl Fn(&V) -> bool) -> BTreeMap<TxnId, V> {
-    let (moved, kept) = std::mem::take(map)
-        .into_iter()
-        .partition(|(_, value)| right(value));
-    *map = kept;
-    moved
-}
-
-/// Writes `len` as a `u32` count.
-fn put_count(out: &mut (impl Write + ?Sized), len: usize) -> io::Result<()> {
-    let count = u32::try_from(len).map_err(io::Error::other)?;
-    out.write_all(&count.to_le_bytes())
+/// Where the transaction `record` tells of stands.
+fn standing(record: &Record) -> Standing {
+    let stage = Stage::Decided {
+        outline: record.outline(),
+        decided: record.decided(),
+    };
+    Standing::new(record.primary().clone(), record.deadline(), stage)
 }
 
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks, UNOUTLINED};
+    use super::{Locks, MOVING};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
-    use crate::command::two_phase::Prepare;
+    use crate::command::hand::Passage;
+    use crate::command::two_phase::{Decided, Prepare};
     use crate::draft::Draft;
-    use crate::span::NamespaceId;
+    use crate::span::{End, NamespaceId, Span};
     use crate::version::Version;
 
     /// Locks fenced at `fence` with the transactions `prepared`, then
@@ -446,7 +502,6 @@ mod tests {
     /// is 1.
     fn encode(fence: u64, prepared: &[u128], decided: &[(u128, Option<u64>)]) -> Vec<u8> {
         let mut out = fence.to_le_bytes().to_vec();
-        out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&u32::try_from(prepared.len()).unwrap().to_le_bytes());
         for id in prepared {
             let prepare = Prepare::alone(
@@ -459,6 +514,8 @@ mod tests {
             prepare.encode(&mut out).unwrap();
             Deadline::new(1).encode(&mut out);
         }
+        // Nothing is forgotten.
+        out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&u32::try_from(decided.len()).unwrap().to_le_bytes());
         for (id, committed) in decided {
             out.extend_from_slice(&id.to_le_bytes());
@@ -468,13 +525,15 @@ mod tests {
             out.extend_from_slice(&1_u64.to_le_bytes());
             match committed {
                 Some(version) => {
-                    out.push(DECIDED_COMMITTED);
+                    out.push(1);
                     Stamp::new(Version::new(*version), Deadline::new(1)).encode(&mut out);
                 }
-                None => out.push(DECIDED_ABORTED),
+                None => out.push(2),
             }
-            out.push(UNOUTLINED);
+            // No outline.
+            out.push(0);
         }
+        out.push(MOVING);
         out
     }
 
@@ -487,11 +546,38 @@ mod tests {
     }
 
     #[test]
+    fn a_span_is_held_still_until_decided_or_fenced() {
+        let id = TxnId::new(1);
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let held = || {
+            let mut locks = decode(&encode(0, &[], &[])).unwrap();
+            let passage = Passage::new(id, primary.clone(), Deadline::new(5), span.clone());
+            locks.hold_still(passage).unwrap();
+            locks
+        };
+        let mut locks = held();
+        locks.fence(Deadline::new(5)).unwrap();
+        assert_eq!(locks, {
+            let mut same = held();
+            same.fence = Deadline::new(5);
+            same
+        });
+        locks.fence(Deadline::new(6)).unwrap();
+        assert_eq!(locks.still, None, "past its deadline");
+        for (other, still) in [(id, false), (TxnId::new(2), true)] {
+            let mut decided = held();
+            let _none = decided.decide(other, &primary, Deadline::new(5), Decided::Aborted);
+            assert_eq!(decided.still.is_some(), still, "{other} decided");
+        }
+    }
+
+    #[test]
     fn nothing_is_forgotten_past_the_fence() {
         let forgotten = |up_to: u64| {
             let mut encoded = encode(2, &[], &[]);
             let horizon = up_to.to_le_bytes();
-            drop(encoded.splice(8..16, horizon));
+            drop(encoded.splice(12..20, horizon));
             decode(&encoded)
         };
         let locks = forgotten(2).unwrap();

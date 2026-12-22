@@ -24,6 +24,7 @@
 //! offers the decision again with them.
 
 pub(crate) mod collect;
+mod handover;
 pub(crate) mod resolve;
 mod scout;
 
@@ -143,6 +144,27 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         }
     }
 
+    /// Hands `span` of `namespace` over from the shard that holds it to
+    /// the shard `to`: the version of the shard it came from at which it
+    /// did.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unmapped`] when the client knows no shards of `namespace`,
+    /// [`Error::Failed`] when it is Byzantine fault tolerant, or the shard
+    /// does not hold all of the span and more, or `to` is not one to take
+    /// it; [`Error::Refused`] or [`Error::Contended`] when other work kept
+    /// being in the way, and the span stays where it was; and
+    /// [`Error::Uncertain`] when the shard did not say whether it did.
+    pub async fn hand_over(
+        self,
+        namespace: NamespaceId,
+        span: &Span,
+        to: ShardId,
+    ) -> Result<Version, Error> {
+        handover::hand_over(self.shards, namespace, span, to).await
+    }
+
     /// Prepares `prepare` on `shard`'s leader. A lock in the way whose
     /// deadline passed is resolved, for a later transaction to pass.
     async fn prepare(self, shard: &Shard, prepare: Prepare) -> Prepared {
@@ -157,13 +179,6 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             }
             answer @ (Prepared::Locked(_) | Prepared::Refused | Prepared::Unknown) => answer,
         }
-    }
-
-    /// When a coordinator that starts now means to have decided, if it
-    /// takes `ttl`.
-    fn deadline(self, ttl: Duration) -> Deadline {
-        let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
-        Deadline::new(self.shards.now().millis().saturating_add(ttl))
     }
 }
 
@@ -523,7 +538,7 @@ impl<S: Shards> Across<'_, S> {
             .map(|(_, part)| lock_ttl(part.assurance))
             .max()
             .unwrap_or(LOCK_TTL);
-        let deadline = coordinator.deadline(ttl);
+        let deadline = coordinator.shards.within(ttl);
         let assurance = coordinator.shards.assurance(primary_key.namespace());
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
@@ -850,6 +865,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::LatestNeighbors(_)
                 | Call::NeighborsAsOf(_)
+                | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -1220,6 +1236,7 @@ mod tests {
                 | Call::LatestIndexing(_)
                 | Call::LatestNeighbors(_)
                 | Call::NeighborsAsOf(_)
+                | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

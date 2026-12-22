@@ -2,7 +2,7 @@
 //! other names.
 
 use super::{check, check_timed, session};
-use crate::keyspace::memory::Memory;
+use crate::keyspace::memory::{Crossing, Memory};
 
 #[test]
 fn sets_take_members_once() {
@@ -194,4 +194,18 @@ fn smove_moves_a_member_it_finds() {
         ("SMOVE {p}s {p}b x", wrong),
         ("SCARD {p}b", ":2\r\n"),
     ]);
+}
+
+#[test]
+fn a_member_moves_though_its_set_is_written_meanwhile() {
+    let memory = Memory::default();
+    let added = session(&memory, &["SADD {p}a x y"]);
+    assert_eq!(added, [":2\r\n"]);
+    memory.cross(Crossing::Write);
+    let moved = session(&memory, &["SMOVE {p}a {p}b x"]);
+    assert_eq!(moved, [":1\r\n"], "it read them again");
+    memory.cross(Crossing::Silence);
+    let answered = session(&memory, &["SMOVE {p}a {p}b y", "SCARD {p}b"]);
+    assert!(answered[0].starts_with('-'), "not known: {answered:?}");
+    assert_eq!(answered[1], ":1\r\n", "nor tried again");
 }

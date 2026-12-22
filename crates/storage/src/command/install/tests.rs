@@ -5,7 +5,7 @@ use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
     Searchable, Sizes, Writers, is_label,
 };
-use crate::command::card::Access;
+use crate::command::library::Access;
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())

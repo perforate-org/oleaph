@@ -36,6 +36,13 @@ pub trait Shards: Sync {
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
 
+    /// The moment `length` from [`Shards::now`]: when a coordinator that
+    /// starts now means to have decided, if it takes `length`.
+    fn within(&self, length: Duration) -> Deadline {
+        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+        Deadline::new(self.now().millis().saturating_add(length))
+    }
+
     /// Waits `length`, as a coordinator does before it asks again. Not at
     /// all, unless the shards keep a clock that runs.
     fn pause(&self, _length: Duration) -> impl Future<Output = ()> + Send {
@@ -258,6 +265,10 @@ pub enum Error {
     /// one.
     #[error("the script's keys lie on several shards")]
     Scattered,
+    /// Keys a script watched lie on another shard than they were watched
+    /// on, so that nothing tells whether they changed since.
+    #[error("the keys watched moved to another shard")]
+    Outdated,
     /// Fewer replicas of the shard than it takes said they hold a chunk.
     #[error("{held} replicas hold the chunk, and it takes {needed}")]
     Unheld {
@@ -269,6 +280,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether it says that what a script watched does not stand any more:
+    /// a read of the keys again may.
+    #[must_use]
+    pub const fn is_outdated(&self) -> bool {
+        matches!(self, Self::Outdated | Self::Refused(Abort::Watched(_)))
+    }
+
     /// The error a reply stands for, when it is not the one expected.
     pub(crate) fn of(reply: Reply) -> Self {
         match reply {
@@ -285,6 +303,7 @@ impl Error {
             | Reply::Indexed(_)
             | Reply::Neighbors(_)
             | Reply::NeighborsAsOf(_)
+            | Reply::Moved(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)
@@ -320,11 +339,26 @@ mod tests {
     use oleaph_consensus::{FastId, NodeId};
     use oleaph_meta::Assurance;
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Deadline, TxnId};
+    use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
-    use super::{Ended, Shards, Witnesses};
+    use super::{Ended, Error, Shards, Witnesses};
     use crate::remote::{Call, Reply};
+
+    #[test]
+    fn only_what_a_watch_says_changed_is_outdated() {
+        let (key, version) = (b"k".to_vec(), Version::ZERO);
+        let watched = Abort::Watched(Stale::Written { key, version });
+        for error in [Error::Outdated, Error::Refused(watched)] {
+            assert!(error.is_outdated(), "{error}");
+        }
+        for error in [
+            Error::Unanswered,
+            Error::Refused(Abort::Fenced(TxnId::new(1))),
+        ] {
+            assert!(!error.is_outdated(), "{error}");
+        }
+    }
 
     /// Shards that note each method called on them, and answer with
     /// what no default would.

@@ -12,11 +12,14 @@ pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, Keep, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
+pub(super) use self::paged::Shift;
+pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 use super::{Footprint, Version, Versions};
 
 mod checkpoints;
 mod cow;
 mod due;
+mod paged;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);

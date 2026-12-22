@@ -65,7 +65,10 @@
 //! one that only read is checked the same way by
 //! [`KvState::confirm`](crate::KvState::confirm).
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{self, Write};
+use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{EdgeIntent, EdgeIntents};
@@ -76,7 +79,8 @@ use crate::command::install::AppName;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{NamespaceId, Spans};
+use crate::span::{NamespaceId, Span, Spans};
+use crate::version::Version;
 
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
@@ -162,6 +166,19 @@ impl Prepare {
         self.part.into_transaction()
     }
 
+    /// Whether it reads, writes or decides anything in `span`, which its
+    /// shard holds, or gives some of it away.
+    pub(crate) fn touches(&self, span: &Span) -> bool {
+        let decided =
+            self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
+        let mut vgps = self.part.edges().iter().flat_map(EdgeIntent::vgps);
+        let spans = Spans::from(span);
+        decided
+            || self.transaction().touches(span)
+            || vgps.any(|vgp| holds_partition(&spans, vgp))
+            || self.part.gives().is_some_and(|given| given.overlaps(span))
+    }
+
     /// Whether it is decided at or after `at`: which half of a split at
     /// `at` keeps it.
     pub(crate) fn is_decided_from(&self, at: &[u8]) -> bool {
@@ -235,6 +252,9 @@ pub struct Part {
     by: Option<Box<(AppName, Digest)>>,
     /// What it does to edges of the shard's graph.
     edges: EdgeIntents,
+    /// The span it hands to another shard, or takes from one, if it does:
+    /// boxed, as `by` is.
+    handing: Option<Box<Handing>>,
 }
 
 impl Part {
@@ -246,6 +266,7 @@ impl Part {
             transaction,
             by: None,
             edges: EdgeIntents::NONE,
+            handing: None,
         }
     }
 
@@ -262,11 +283,35 @@ impl Part {
         &self.edges
     }
 
+    /// The part with a span that changes hands as well, when it commits.
+    #[must_use]
+    pub fn handing(self, handing: Handing) -> Self {
+        Self {
+            handing: Some(Box::new(handing)),
+            ..self
+        }
+    }
+
+    /// The span that changes hands with it, if one does.
+    #[must_use]
+    pub fn hands(&self) -> Option<&Handing> {
+        self.handing.as_deref()
+    }
+
+    /// The span it gives away, if it gives one.
+    pub(crate) fn gives(&self) -> Option<&Span> {
+        self.hands()
+            .filter(|handing| handing.way() == Way::Give)
+            .map(Handing::span)
+    }
+
     /// Whether `held` holds every key it touches, and the partitions of
     /// every end of an edge it changes.
+    /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
         let mut vgps = self.edges.iter().flat_map(EdgeIntent::vgps);
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp))
+        let hands = self.hands().is_none_or(|handing| handing.fits(held));
+        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -313,10 +358,11 @@ impl Part {
         Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `namespace u32 | transaction | by | edges`, the
+    /// Appends `namespace u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and the 20 bytes of its digest,
-    /// and the edges as [`EdgeIntents::encode`] writes them.
+    /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
+    /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.transaction.encode(out)?;
@@ -328,8 +374,13 @@ impl Part {
                 out.extend_from_slice(digest.bytes());
             }
         }
-        let edges = self.edges.encode(out).map_err(std::io::Error::other);
-        edges.map_err(Error::too_large)
+        let edges = self.edges.encode(out).map_err(io::Error::other);
+        edges.map_err(Error::too_large)?;
+        match self.hands() {
+            None => out.push(0),
+            Some(handing) => handing.encode(out).map_err(Error::too_large)?,
+        }
+        Ok(())
     }
 
     /// Reads a part written by [`Part::encode`].
@@ -344,7 +395,11 @@ impl Part {
             }
             _ => return Err(DecodeError::Invalid),
         };
-        Ok(part.changing(EdgeIntents::decode(reader)?))
+        let part = part.changing(EdgeIntents::decode(reader)?);
+        match reader.read::<u8>()? {
+            0 => Ok(part),
+            way => Ok(part.handing(Handing::decode(way, reader)?)),
+        }
     }
 }
 
@@ -690,16 +745,401 @@ pub enum Decided {
     Aborted,
 }
 
+/// Which way a span changes hands on a shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a span leaves a shard or comes to it: there is no third way"
+)]
+pub enum Way {
+    /// The shard gives it away.
+    Give,
+    /// It takes it.
+    Take,
+}
+
+impl Way {
+    /// Whether `span` may change hands so on a shard of `held`: a giver
+    /// holds all of it, and a taker none of it yet.
+    pub(crate) fn fits(self, span: &Span, held: &Spans) -> bool {
+        match self {
+            Self::Give => held.holds(Bound::Included(span.start()), span.end().bound()),
+            Self::Take => held.within(&Spans::from(span)).is_empty(),
+        }
+    }
+}
+
+/// What a part of a transaction across shards does to the span that
+/// changes hands: a shard prepares it only if it holds, or staged, just
+/// the contents it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handing {
+    way: Way,
+    span: Span,
+    contents: Contents,
+}
+
+const GIVE: u8 = 1;
+const TAKE: u8 = 2;
+
+impl Handing {
+    /// `span`, which holds `contents`, changes hands `way`.
+    #[must_use]
+    pub const fn new(way: Way, span: Span, contents: Contents) -> Self {
+        Self {
+            way,
+            span,
+            contents,
+        }
+    }
+
+    /// Whether the shard gives or takes it.
+    #[must_use]
+    pub const fn way(&self) -> Way {
+        self.way
+    }
+
+    /// The span.
+    #[must_use]
+    pub const fn span(&self) -> &Span {
+        &self.span
+    }
+
+    /// What it holds.
+    #[must_use]
+    pub const fn contents(&self) -> Contents {
+        self.contents
+    }
+
+    /// Whether a shard of `held` may prepare it.
+    pub(crate) fn fits(&self, held: &Spans) -> bool {
+        self.way.fits(&self.span, held)
+    }
+
+    /// Appends `way u8 | span | contents [32]`: give 1, take 2.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(match self.way {
+            Way::Give => GIVE,
+            Way::Take => TAKE,
+        });
+        self.span.encode(out)?;
+        out.extend_from_slice(&self.contents.0);
+        Ok(())
+    }
+
+    /// Reads one written by [`Handing::encode`], after its first byte,
+    /// `way`.
+    pub(crate) fn decode(way: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let way = match way {
+            GIVE => Way::Give,
+            TAKE => Way::Take,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let span = Span::decode(reader)?;
+        Ok(Self::new(way, span, Contents(reader.read()?)))
+    }
+}
+
+/// The digest of all that a span holds on a shard: its values, the
+/// decisions kept there, its partitions, and the apps it is served with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Contents([u8; 32]);
+
+impl Contents {
+    /// The digest whose bytes are `bytes`.
+    #[must_use]
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl fmt::Debug for Contents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second, ..] = self.0;
+        write!(f, "Contents({first:02x}{second:02x})")
+    }
+}
+
+/// A decision, where its transaction is decided, whose key tells which
+/// shard keeps it, its deadline, which tells when it may be forgotten, and
+/// the outline its part here was prepared with, if it had one, which tells
+/// which transaction it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Record {
+    primary: Primary,
+    deadline: Deadline,
+    outline: Option<OutlineDigest>,
+    decided: Decided,
+}
+
+impl Record {
+    pub(crate) const fn new(
+        primary: Primary,
+        deadline: Deadline,
+        outline: Option<OutlineDigest>,
+        decided: Decided,
+    ) -> Self {
+        Self {
+            primary,
+            deadline,
+            outline,
+            decided,
+        }
+    }
+
+    pub(crate) const fn primary(&self) -> &Primary {
+        &self.primary
+    }
+
+    pub(crate) const fn deadline(&self) -> Deadline {
+        self.deadline
+    }
+
+    pub(crate) const fn outline(&self) -> Option<OutlineDigest> {
+        self.outline
+    }
+
+    pub(crate) const fn decided(&self) -> Decided {
+        self.decided
+    }
+
+    /// The record, of a decision that applied at `version`.
+    fn made_at(self, version: Version) -> Self {
+        let decided = match self.decided {
+            Decided::Committed(at) => Decided::Committed(Stamp::new(version, at.moment())),
+            Decided::Aborted => Decided::Aborted,
+        };
+        Self { decided, ..self }
+    }
+
+    /// Reads a record as [`Decisions::encode`] writes each past its id.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::decode(reader)?;
+        let decided = match reader.read::<u8>()? {
+            COMMITTED => Decided::Committed(Stamp::decode(reader)?),
+            ABORTED => Decided::Aborted,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let outline = match reader.read::<u8>()? {
+            UNOUTLINED => None,
+            OUTLINED => Some(OutlineDigest::new(reader.read()?)),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(primary, deadline, outline, decided))
+    }
+}
+
+const COMMITTED: u8 = 1;
+const ABORTED: u8 = 2;
+
+const UNOUTLINED: u8 = 0;
+const OUTLINED: u8 = 1;
+
+/// The decisions a shard made on transactions across shards.
+///
+/// Those on the transactions whose primary key is in a span go with it to another
+/// shard: how each came out, and when, but not at which version, which
+/// means nothing there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decisions {
+    /// Those on transactions with a deadline before this are forgotten.
+    forgotten: Deadline,
+    decided: BTreeMap<TxnId, Record>,
+}
+
+impl Decisions {
+    /// None at all.
+    pub(crate) const NONE: Self = Self {
+        forgotten: Deadline::new(0),
+        decided: BTreeMap::new(),
+    };
+
+    /// Up to where decisions are forgotten.
+    pub(crate) const fn forgotten(&self) -> Deadline {
+        self.forgotten
+    }
+
+    /// The record of `id`, if it was decided.
+    pub(crate) fn get(&self, id: TxnId) -> Option<&Record> {
+        self.decided.get(&id)
+    }
+
+    /// How `id` was decided, if it was.
+    pub(crate) fn decided(&self, id: TxnId) -> Option<Decided> {
+        self.get(id).map(Record::decided)
+    }
+
+    /// The record of every decision, in id order.
+    pub(crate) fn records(&self) -> impl Iterator<Item = (TxnId, &Record)> {
+        self.decided.iter().map(|(id, record)| (*id, record))
+    }
+
+    /// How every transaction was decided, in id order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (TxnId, Decided)> + '_ {
+        self.records().map(|(id, record)| (id, record.decided))
+    }
+
+    /// Keeps `record` of `id`.
+    pub(crate) fn record(&mut self, id: TxnId, record: Record) {
+        drop(self.decided.insert(id, record));
+    }
+
+    /// Those on the transactions whose primary key is in `span`, as they
+    /// go to another shard.
+    pub(crate) fn within(&self, span: &Span) -> Self {
+        let decided = self.records();
+        Self {
+            forgotten: self.forgotten,
+            decided: decided
+                .filter(|(_, record)| span.contains(record.primary.key()))
+                .map(|(id, record)| (id, record.clone().made_at(Version::ZERO)))
+                .collect(),
+        }
+    }
+
+    /// Drops those on the transactions whose primary key is in `span`,
+    /// telling `went` of each.
+    pub(crate) fn drop_in(&mut self, span: &Span, mut went: impl FnMut(TxnId)) {
+        self.decided.retain(|id, record| {
+            let gone = span.contains(record.primary.key());
+            if gone {
+                went(*id);
+            }
+            !gone
+        });
+    }
+
+    /// Adds those of `others` that `keep` says, made here at `version`. What
+    /// they forgot is forgotten here, up to `fence`: every shard was fenced
+    /// for it.
+    pub(crate) fn join(
+        &mut self,
+        others: Self,
+        version: Version,
+        fence: Deadline,
+        mut keep: impl FnMut(TxnId) -> bool,
+    ) {
+        self.forgotten = self.forgotten.max(others.forgotten.min(fence));
+        for (id, record) in others.decided {
+            if keep(id) {
+                let _kept: &mut Record = self
+                    .decided
+                    .entry(id)
+                    .or_insert_with(|| record.made_at(version));
+            }
+        }
+    }
+
+    /// Forgets those on transactions whose deadline is before `horizon`,
+    /// telling `forgot` of each.
+    pub(crate) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
+        self.forgotten = self.forgotten.max(horizon);
+        self.decided.retain(|id, record| {
+            let kept = record.deadline >= horizon;
+            if !kept {
+                forgot(*id);
+            }
+            kept
+        });
+    }
+
+    /// Moves those on transactions whose primary key is at or after `at`
+    /// into the decisions this returns.
+    pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
+        Self {
+            forgotten: self.forgotten,
+            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
+        }
+    }
+
+    /// Appends `forgotten u64 | decided u32 | (id u128 | primary | deadline
+    /// u64 | tag u8 | stamp? | outline)*` in id order: tag 1 is a commit at
+    /// the [`Stamp`], tag 2 an abort; the outline is tag 0 for none, or 1
+    /// and its 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// When there are too many or a key is too long for its prefix.
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(&self.forgotten.millis().to_le_bytes())?;
+        let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        for (id, record) in &self.decided {
+            let mut encoded = Vec::new();
+            id.encode(&mut encoded);
+            record.primary.encode(&mut encoded)?;
+            record.deadline.encode(&mut encoded);
+            match record.decided {
+                Decided::Committed(at) => {
+                    encoded.push(COMMITTED);
+                    at.encode(&mut encoded);
+                }
+                Decided::Aborted => encoded.push(ABORTED),
+            }
+            match record.outline {
+                Some(outline) => {
+                    encoded.push(OUTLINED);
+                    encoded.extend_from_slice(outline.as_bytes());
+                }
+                None => encoded.push(UNOUTLINED),
+            }
+            out.write_all(&encoded)?;
+        }
+        Ok(())
+    }
+
+    /// Reads decisions written by [`Decisions::encode`], as they go to
+    /// another shard.
+    ///
+    /// # Errors
+    ///
+    /// When they do not decode, or name a version.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::read(reader, Version::ZERO)
+    }
+
+    /// Reads decisions written by [`Decisions::encode`], none committed at
+    /// a version past `newest`.
+    pub(crate) fn read(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
+        let forgotten = Deadline::decode(reader)?;
+        let mut decided: BTreeMap<TxnId, Record> = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let id = TxnId::decode(reader)?;
+            let record = Record::decode(reader)?;
+            let ordered = decided.last_key_value().is_none_or(|(last, _)| *last < id);
+            let past = !matches!(record.decided, Decided::Committed(at) if at.version() > newest);
+            if !ordered || !past {
+                return Err(DecodeError::Invalid);
+            }
+            drop(decided.insert(id, record));
+        }
+        Ok(Self { forgotten, decided })
+    }
+}
+
+/// Moves the entries of `map` that belong `right` into the map it returns.
+pub(crate) fn split_off<V>(
+    map: &mut BTreeMap<TxnId, V>,
+    right: impl Fn(&V) -> bool,
+) -> BTreeMap<TxnId, V> {
+    let (moved, kept) = std::mem::take(map)
+        .into_iter()
+        .partition(|(_, value)| right(value));
+    *map = kept;
+    moved
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_graph::{EdgeIntent, EdgeIntents};
     use proptest::prelude::*;
 
-    use super::{MAX_PARTS, Outline, OutlineDigest, Part, PartDigest};
+    use super::{Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Way};
     use crate::command::batch::WriteBatch;
     use crate::command::txn::{ReadSet, Transaction};
-    use crate::span::NamespaceId;
+    use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
 
     fn part(namespace: u32, key: &str) -> Part {
@@ -717,6 +1157,23 @@ mod tests {
         let outline = Outline::decode(&mut reader)?;
         reader.finish()?;
         Ok(outline)
+    }
+
+    #[test]
+    fn a_shard_gives_what_it_holds_and_takes_what_it_does_not() {
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let held = Spans::from(span("b", "d"));
+        let handing = |way, handed| Handing::new(way, handed, Contents::new([7; 32]));
+        assert!(handing(Way::Give, span("b", "c")).fits(&held));
+        assert!(!handing(Way::Give, span("d", "e")).fits(&held));
+        assert!(handing(Way::Take, span("d", "e")).fits(&held));
+        assert!(!handing(Way::Take, span("b", "c")).fits(&held));
+    }
+
+    #[test]
+    fn contents_show_how_their_digest_starts() {
+        let contents = Contents::new([0x0a; 32]);
+        assert_eq!(format!("{contents:?}"), "Contents(0a0a)");
     }
 
     #[test]
@@ -756,8 +1213,9 @@ mod tests {
         }
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
-        // Before the count of the edges it changes, none.
-        if let Some(tag) = bad.iter_mut().nth_back(4) {
+        // Before the count of the edges it changes, none, and what it
+        // hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(5) {
             *tag = 2;
         }
         assert_eq!(

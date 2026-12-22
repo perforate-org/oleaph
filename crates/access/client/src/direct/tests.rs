@@ -14,11 +14,11 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
 use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
-    Script, Stored, TxnId, Unsettled, Version, WriteBatch,
+    Script, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
-use super::{Direct, MOST_PAUSE, Next, TRIES};
+use super::{Direct, MOST_PAUSE, Next, TRIES, Watched};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
     Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
@@ -196,6 +196,50 @@ fn a_script_on_one_shard_is_one_command() {
         [Call::Propose(Command::Script(script))],
         "one call"
     );
+}
+
+#[test]
+fn a_script_runs_while_what_it_watched_stands() {
+    let shards = Scripted::new([ran(vec![Answer::Integer(1)])]);
+    let script = Script::new().add("k", 1);
+    let run = |shard| {
+        Direct::new(&shards)
+            .run_watching(
+                NamespaceId::DEFAULT,
+                script.clone(),
+                Watched::new(shard, Version::new(7), [b"w".to_vec()]),
+            )
+            .now_or_never()
+            .expect("ready")
+    };
+    assert_eq!(run(ShardId::new(2)), Err(Error::Outdated), "they moved");
+    assert!(shards.calls.lock().is_empty(), "nothing was sent");
+    assert_eq!(run(ShardId::FIRST), Ok(vec![Answer::Integer(1)]), "answers");
+    let watching = script
+        .clone()
+        .watching(Watch::new(Version::new(7), [b"w".to_vec()]));
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Propose(Command::Script(watching))],
+        "one call"
+    );
+}
+
+#[test]
+fn keys_watched_apart_from_the_script_s_are_scattered() {
+    let shards = Scripted {
+        second: Some(b"m"),
+        ..Scripted::default()
+    };
+    let ran = Direct::new(&shards)
+        .run_watching(
+            NamespaceId::DEFAULT,
+            Script::new().add("z", 1),
+            Watched::new(ShardId::FIRST, Version::new(7), [b"a".to_vec()]),
+        )
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(ran, Err(Error::Scattered), "on two shards");
 }
 
 fn script_call() -> oleaph_storage::Call {
@@ -631,7 +675,11 @@ fn keys_are_watched_at_the_version_their_leader_read_them_at() {
         .watch(NamespaceId::DEFAULT, &keys)
         .now_or_never()
         .expect("ready");
-    assert_eq!(watched, Ok(Version::new(7)), "the version read");
+    assert_eq!(
+        watched,
+        Ok(Watched::new(ShardId::FIRST, Version::new(7), keys.clone())),
+        "the version read"
+    );
     assert_eq!(
         *shards.calls.lock(),
         [Call::Latest(keys.to_vec())],

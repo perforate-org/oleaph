@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+blake3.workspace = true
 lara-graph.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
