@@ -175,6 +175,19 @@ mod fixture {
         Order::Command(SignedIngress::sign(&caller(), &shard(), ingress.clone())).encode()
     }
 
+    /// `commands`, each signed by the tests' client under a nonce of its own
+    /// from `nonce`.
+    pub(crate) fn tick(nonce: u8, commands: Vec<oleaph_storage::Command>) -> Tick {
+        let orders = (nonce..)
+            .zip(commands)
+            .map(|(nonce, command)| {
+                let bytes = command.encode().unwrap().payload().to_vec();
+                order(&ingress(2, nonce, bytes))
+            })
+            .collect();
+        Tick::untimed(orders)
+    }
+
     /// Nodes 1 to 4.
     pub(crate) fn committee() -> Committee {
         let members = (1..=4)

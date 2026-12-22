@@ -729,9 +729,16 @@ fn a_controller_installs_on_a_bft_namespace() {
         &stranger_key,
         "--bft",
         charter,
+        "--http",
+        "127.0.0.1:0",
         "--found",
     ];
     let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
     drop(ask_for(&mut console, "put a plain", 1, "ok at"));
     console.after("record");
     assert_eq!(
@@ -759,6 +766,8 @@ fn a_controller_installs_on_a_bft_namespace() {
         let (done, why) = ledger(command, joins, rest);
         assert!(!done && why.contains(says), "{rest:?}: {why}");
     };
+    let set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=v", "");
+    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
     refused("apps", ours, &["install", "shop", charter], "no such app");
     // Of no controller's.
     let stranger = stranger_dir.path();
@@ -772,5 +781,7 @@ fn a_controller_installs_on_a_bft_namespace() {
         aborted,
         "only apps write now"
     );
+    let app_set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=w", "");
+    assert!(app_set.starts_with("HTTP/1.1 200 "), "an app: {app_set}");
     assert!(console.quit().is_empty(), "nothing more");
 }

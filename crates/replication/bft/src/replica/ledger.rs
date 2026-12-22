@@ -11,7 +11,8 @@ use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Command, Decision, KvState, Memory, NamespaceId, Noted, PartDigest, TxnId, Version,
+    Abort, Command, Decision, KvState, Memory, NamespaceId, Noted, Outcome, PartDigest, TxnId,
+    Version,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -25,6 +26,7 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::bodies::Bodies;
+use super::rules::calls::Burned;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -173,6 +175,8 @@ pub struct Ledger {
     /// The bodies of the apps the shard has installed, and the parts of
     /// those to come.
     bodies: Bodies,
+    /// What the calls of the height it applies burned.
+    burned: Burned,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -238,6 +242,7 @@ impl Ledger {
             receipts: Receipts::new(),
             imports: Imports::default(),
             bodies: Bodies::default(),
+            burned: Burned::default(),
             height: Height::ZERO,
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
@@ -261,6 +266,7 @@ impl Ledger {
         Self {
             origin: Origin::Parted,
             bodies: parted.bodies,
+            burned: Burned::default(),
             ..Self::new(parted.state).on(parted.terms)
         }
     }
@@ -414,6 +420,7 @@ impl Ledger {
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect();
+        self.burned = Burned::default();
         self.tree.update(
             mem::take(&mut self.touched),
             &self.state,
@@ -925,14 +932,18 @@ impl Ledger {
             return Settled::Ungrounded(ungrounded);
         }
         let installs = matches!(command, Command::Install(_));
-        let shelved = match self.bodies.read(command, self.receipts.now()) {
+        let whole = match self.bodies.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, Receipt::Unapplied);
                 return Settled::Disallowed(disallowed);
             }
         };
-        let Some(applied) = self.write(shelved) else {
+        let applied = if self.burned.holds_back(&whole) {
+            Applied::Data(Outcome::Aborted(Abort::Crowded))
+        } else if let Some(applied) = self.write(whole) {
+            applied
+        } else {
             return Settled::Exhausted;
         };
         if installs {
@@ -1016,6 +1027,7 @@ impl Ledger {
         let mut txns = BTreeSet::new();
         let mut moments = BTreeSet::new();
         let mut partitions = BTreeSet::new();
+        let mut burned = self.burned;
         let now = moment(self.receipts.now());
         let applied = self
             .state
@@ -1024,10 +1036,12 @@ impl Ledger {
                 Noted::Txn(txn) => drop(txns.insert(txn)),
                 Noted::Moment(version) => drop(moments.insert(version)),
                 Noted::Partition(vgp) => drop(partitions.insert(vgp)),
-                // No app runs on this shard: none publishes.
+                Noted::Burned(fuel) => burned.burn(fuel),
+                // No node hands out what the shard's apps publish yet.
                 Noted::Published(..) | _ => {}
             })
             .sure();
+        self.burned = burned;
         for version in moments {
             self.touched.moment(version);
         }

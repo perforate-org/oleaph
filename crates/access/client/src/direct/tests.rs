@@ -410,7 +410,49 @@ fn a_call_refused_is_not_tried_again() {
 }
 
 #[test]
-fn a_call_on_a_byzantine_namespace_is_refused_unsent() {
+fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
+    let called = |replies: Vec<Reply>| {
+        let shards = Scripted {
+            assurance: Some(Assurance::Bft),
+            ..Scripted::new(replies)
+        };
+        let app = "shop".parse().unwrap();
+        let call = oleaph_storage::Call::app(app, b"p".to_vec(), Vec::new(), Vec::new());
+        let ran = Direct::new(&shards)
+            .run_call(NamespaceId::DEFAULT, &call)
+            .now_or_never()
+            .expect("ready");
+        (ran, shards.calls.lock().len())
+    };
+    let crowded = || Reply::Applied(Outcome::Aborted(Abort::Crowded));
+    let done = Reply::Applied(Outcome::Called {
+        at: Version::new(2),
+        reply: Interpreted::Replied(b"ok".to_vec()),
+    });
+    assert_eq!(
+        called(vec![crowded(), done]),
+        (Ok(Interpreted::Replied(b"ok".to_vec())), 2)
+    );
+    assert_eq!(
+        called(vec![crowded(); TRIES + 1]),
+        (Err(Error::Refused(Abort::Crowded)), TRIES)
+    );
+    let halves = shard()
+        .split(&oleaph_shard::Split::new(
+            b"app/shop/m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .unwrap();
+    assert_eq!(
+        called(vec![Reply::Misrouted(halves.left().clone())]),
+        (Err(Error::Scattered), 1),
+        "its keys lie on two shards"
+    );
+}
+
+#[test]
+fn a_call_by_digest_on_a_byzantine_namespace_is_refused_unsent() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
         ..Scripted::default()

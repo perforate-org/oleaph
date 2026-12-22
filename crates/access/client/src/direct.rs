@@ -1030,10 +1030,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard holds
     /// no body of its digest and it carries none: send it again with the
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
-    /// or prefix it declares; [`Error::Failed`] on a Byzantine fault
-    /// tolerant namespace, whose shards run no such scripts, or when the
+    /// or prefix it declares; [`Error::Failed`] for a script on a
+    /// Byzantine fault tolerant namespace, whose shards run only the apps
+    /// they installed, or when the
     /// keys a call by digest, or one that delivers a message, may touch
-    /// lie on more than one shard. A call of an app whose keys do runs
+    /// lie on more than one shard, [`Error::Scattered`] when those of a
+    /// call on a Byzantine fault tolerant namespace do. A call of an app whose keys do runs
     /// ahead in a transaction across them
     /// ([`Across::run_in`]), as many times as writes to what it read come
     /// first: [`Error::Contended`] when they always do; and as
@@ -1043,7 +1045,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+        // A Byzantine fault tolerant shard's members hold the bodies of
+        // the apps it has installed, and run no other.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) && call.app_name().is_none() {
             return Err(Error::Failed(
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
             ));
@@ -1079,6 +1083,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
+        // No committee takes this client's word that the app wrote what a
+        // transaction carries.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+            return Err(Error::Scattered);
+        }
         // A message is taken once by the shard that runs it, which a
         // transaction across shards does not do.
         let Some(app) = call.app_name().filter(|_| call.delivery().is_none()) else {
@@ -1202,6 +1211,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
+            Abort::Crowded => Ok(Error::Refused(abort)),
             Abort::Locked { .. } | Abort::Held { .. } => {
                 let (held, _) = self.begin(shard).await?;
                 let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;

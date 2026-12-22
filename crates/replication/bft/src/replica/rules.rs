@@ -17,6 +17,7 @@ use oleaph_storage::{Collect, Command, Deadline, Encoded, KvState};
 use super::terms::Terms;
 
 pub(crate) mod bodies;
+pub(crate) mod calls;
 
 /// How long past the deadline of its transaction a decision is kept, in
 /// milliseconds, whoever asks to forget it: that long, whoever runs into a
@@ -86,10 +87,14 @@ impl Commands {
                 .map_err(|_| Unread::Garbled)
                 .and_then(|encoded| {
                     let asked = encoded.into_command();
-                    if matches!(asked, Command::Install(_)) && terms.controls(sender) {
-                        return Ok(asked);
+                    match asked {
+                        Command::Install(install) if terms.controls(sender) => {
+                            calls::install(install)
+                        }
+                        Command::Call(call) => calls::call(call, sender),
+                        other @ (Command::Kv(_) | _) => ordinary(other, now),
                     }
-                    ordinary(asked, now).map_err(Unread::Disallowed)
+                    .map_err(Unread::Disallowed)
                 }),
             Self::Ruled(rules) => rules.read(kv, sender, &command).map_err(Unread::Disallowed),
         }
@@ -98,19 +103,21 @@ impl Commands {
 
 /// `command`, if any writer may ask it of the shard at `now`.
 ///
-/// What is installed is for the shard's controllers to change, and the
-/// answer to an outcall is not one writer's to give: both are refused, as is a call, which runs what is installed or a body
-/// that a replica may lack. Decisions on transactions across shards are
+/// What is installed is for the shard's controllers to change, the answer
+/// to an outcall is not one writer's to give, and the shard has no word
+/// but the writer's that an app wrote a part of a transaction: all are
+/// refused. Decisions on transactions across shards are
 /// forgotten only once they were kept [`DECISIONS_KEPT`] long.
 fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
     let refused = match &command {
         Command::Kv(_)
         | Command::Txn(_)
-        | Command::Prepare(_)
         | Command::Decide(_)
         | Command::Script(_)
         | Command::Graph(_)
         | Command::Tick => return Ok(command),
+        Command::Prepare(prepare) if prepare.part().writer().is_none() => return Ok(command),
+        Command::Prepare(_) => "a writer may not write as an app",
         Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
             if horizon.millis().saturating_add(DECISIONS_KEPT) <= now.millis() {
                 return Ok(command);
@@ -119,8 +126,7 @@ fn ordinary(command: Command, now: Deadline) -> Result<Command, Disallowed> {
         }
         Command::Install(_) => "only a controller may change what the shard has installed",
         Command::Outcalled(_) => "a writer may not answer an outcall",
-        Command::Call(_) => "procedures run on crash fault tolerant shards",
-        Command::Collect(_) | _ => "the shard takes no such command",
+        Command::Call(_) | Command::Collect(_) | _ => "the shard takes no such command",
     };
     Err(Disallowed::new(refused))
 }
@@ -144,8 +150,8 @@ impl Eq for Commands {}
 mod tests {
     use oleaph_crypto::Principal;
     use oleaph_storage::{
-        Call, Collect, Command, Deadline, Digest, Install, KvState, OutcallId, Outcalled, Version,
-        WriteBatch, Writers,
+        Collect, Command, Deadline, Digest, Draft, Install, KvState, NamespaceId, OutcallId,
+        Outcalled, Outline, Part, Prepare, Primary, TxnId, Version, WriteBatch, Writers,
     };
 
     use super::{Commands, DECISIONS_KEPT, Unread};
@@ -178,22 +184,36 @@ mod tests {
     }
 
     #[test]
-    fn a_writer_writes_but_neither_installs_nor_calls() {
+    fn a_writer_writes_but_neither_installs_nor_answers() {
         let batch = WriteBatch::new().put("a", "1");
         for command in [Command::Kv(batch), Command::Tick] {
             assert_eq!(refusal(&command, 0), "");
         }
-        let call = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
         let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
         let cases = [
             (Command::Install(Install::Writers(Writers::Apps)), "install"),
             (Command::Outcalled(fired), "outcall"),
-            (Command::Call(call), "procedures"),
         ];
         for (command, word) in cases {
             let refused = refusal(&command, u64::MAX);
             assert!(refused.contains(word), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_writer_prepares_a_part_as_itself_and_not_as_an_app() {
+        let mut draft = Draft::new(Version::new(1));
+        draft.put("app/shop/a", "1");
+        let own = draft.into_part(NamespaceId::DEFAULT);
+        let prepare = |part: Part| {
+            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let outline = Outline::alone(&part).unwrap();
+            let (id, deadline) = (TxnId::new(1), Deadline::new(9));
+            Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
+        };
+        assert_eq!(refusal(&prepare(own.clone()), 0), "");
+        let app = own.by("shop".parse().unwrap(), Digest::component(b"shop"));
+        assert!(refusal(&prepare(app), 0).contains("as an app"));
     }
 
     #[test]

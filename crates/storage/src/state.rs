@@ -73,6 +73,8 @@ pub enum Noted<'key> {
     /// the state does not keep it. A replica that applies the call again,
     /// as from its log, tells it again.
     Published(&'key AppName, &'key Published),
+    /// The fuel a call burned as it ran, whatever came of it.
+    Burned(u64),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at

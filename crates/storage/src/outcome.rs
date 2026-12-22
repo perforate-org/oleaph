@@ -16,7 +16,7 @@
 //!         | 9 expiring bytes(key)
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
-//!         | 28 graph graph-refusal
+//!         | 28 graph graph-refusal | 29 crowded
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -84,6 +84,8 @@ const UNRECALLED: u8 = 26;
 const SKEWED: u8 = 27;
 /// The tag of [`Abort::Graph`].
 const GRAPH: u8 = 28;
+/// The tag of [`Abort::Crowded`].
+const CROWDED: u8 = 29;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -455,6 +457,10 @@ pub enum Abort {
     /// Deciding it again once the clock is closer may succeed.
     #[error("{0} commits too far past the shard's clock")]
     Skewed(TxnId),
+    /// The calls before it on a Byzantine fault tolerant shard burned the
+    /// fuel one height may: it ran nothing. Making it again may succeed.
+    #[error("the shard ran as many calls as it may at once")]
+    Crowded,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -539,6 +545,7 @@ impl Abort {
                 out.push(SKEWED);
                 id.encode(out);
             }
+            Self::Crowded => out.push(CROWDED),
             Self::Graph(refusal) => {
                 out.push(GRAPH);
                 refusal.encode(out);
@@ -620,6 +627,7 @@ impl Abort {
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
+            CROWDED => Self::Crowded,
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
@@ -906,6 +914,7 @@ mod tests {
             Just(Abort::Early),
             Just(Abort::Full),
             Just(Abort::Exhausted),
+            Just(Abort::Crowded),
             Just(Abort::Unrecalled),
         ]
     }

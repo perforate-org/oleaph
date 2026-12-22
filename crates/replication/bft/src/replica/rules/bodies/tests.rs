@@ -6,7 +6,7 @@ use oleaph_shard::ShardState;
 use oleaph_storage::{AppName, Command, Digest, Install, Outcome, Version};
 
 use super::{Bodies, LOOSE_FOR, PART};
-use crate::fixture::{Tick, caller, ingress, order, vouchers};
+use crate::fixture::{caller, tick, vouchers};
 use crate::replica::annals::Annals;
 use crate::replica::ledger::{Ledger, Parted, Settled};
 use crate::replica::pieces::Piece;
@@ -223,19 +223,6 @@ fn a_checkpoint_hands_each_piece_over_once() {
     assert_eq!(right.kept, bodies.kept, "every body does");
     let pieces = right.cut(&mut Vec::new()).unwrap();
     assert_eq!(pieces, [Piece::fresh(b"body".to_vec())], "to a new store");
-}
-
-/// `commands`, each signed by the tests' client under a nonce of its own
-/// from `nonce`.
-fn tick(nonce: u8, commands: Vec<Command>) -> Tick {
-    let orders = (nonce..)
-        .zip(commands)
-        .map(|(nonce, command)| {
-            let bytes = command.encode().unwrap().payload().to_vec();
-            order(&ingress(2, nonce, bytes))
-        })
-        .collect();
-    Tick::untimed(orders)
 }
 
 #[test]
