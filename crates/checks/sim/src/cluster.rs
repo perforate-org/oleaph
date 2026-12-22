@@ -127,6 +127,7 @@ impl Redirect for MetaError {
 }
 
 /// A replica that named the leader to try instead, if it knows one.
+#[derive(Debug)]
 struct Redirected(Option<NodeId>);
 
 impl Redirect for Redirected {
@@ -1503,14 +1504,18 @@ impl Shards for Cluster {
     }
 }
 
-/// The reply of `replica` to `call`, or where to make it instead. One
-/// that may have been carried out is made again only when that does no
-/// harm, as a client on a network has it.
+/// The reply of `replica` to `call`, or where to make it instead.
 async fn led(replica: Arc<Replica<Sim>>, call: Call) -> Result<Reply, Redirected> {
-    let once = !call.is_repeatable();
-    let reply = answer(&replica, call).await;
+    let made = call.clone();
+    heard(&made, answer(&replica, call).await)
+}
+
+/// What a client makes of `reply` to `call`: where to make it instead, if
+/// it says so. One that may have been carried out is made again only when
+/// that does no harm, as a client on a network has it.
+fn heard(call: &Call, reply: Reply) -> Result<Reply, Redirected> {
     match reply.redirect() {
-        Some(_) if once && matches!(reply, Reply::Discarded(_)) => Ok(reply),
+        Some(_) if !call.is_repeatable() && matches!(reply, Reply::Discarded(_)) => Ok(reply),
         Some(leader) => Err(Redirected(leader)),
         None => Ok(reply),
     }
@@ -1524,7 +1529,9 @@ mod tests {
     use oleaph_raft::rt::AsyncRuntime as _;
     use oleaph_raft::{Error, NodeId};
 
-    use super::{Cluster, Faults, Redirect as _, SimRuntime, next};
+    use super::{
+        Call, Cluster, Command, Faults, Redirect as _, Reply, SimRuntime, WriteBatch, heard, next,
+    };
 
     // A fast check, so that a `heal` that does nothing fails here instead
     // of leaving every settle in the slower tests to time out.
@@ -1540,6 +1547,21 @@ mod tests {
             assert!(!cluster.network.is_cut(two, one), "in");
             cluster.shutdown().unwrap();
         });
+    }
+
+    #[test]
+    fn a_write_that_may_have_applied_is_not_made_again() {
+        let leader = Some(NodeId::new(2));
+        let write = Call::Propose(Command::Kv(WriteBatch::new().put("k", "v")));
+        let discarded = || Reply::Discarded(leader);
+        let made = heard(&write, discarded());
+        assert!(matches!(made, Ok(Reply::Discarded(_))), "{made:?}");
+        let refused = heard(&write, Reply::NotLeader(leader));
+        assert!(refused.is_err(), "nothing was carried out: {refused:?}");
+        let read = heard(&Call::Begin, discarded());
+        assert!(read.is_err(), "a read does no harm: {read:?}");
+        let answered = heard(&write, Reply::Value(None));
+        assert!(matches!(answered, Ok(Reply::Value(None))), "{answered:?}");
     }
 
     #[test]
