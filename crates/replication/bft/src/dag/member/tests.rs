@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
-use oleaph_storage::{Command as Write, WriteBatch};
+use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
@@ -20,7 +20,7 @@ use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, 
 use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Ledger, Settled};
+use crate::replica::{Claim, Ledger, Settled};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -726,6 +726,38 @@ fn the_members_say_they_applied_the_first_height_of_each_window() {
     table.carry();
     assert_eq!(table.pins[1], [0, 5]);
     assert_eq!(table.pins[0], [0, 1, 3, 5]);
+}
+
+#[test]
+fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pins() {
+    let mut table = Table::new();
+    let window = u64::try_from(Attesting::WINDOW.as_nanos()).unwrap();
+    for (nonce, key) in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
+        if nonce == 3 {
+            table.clock = table.clock.saturating_add(window);
+        }
+        table.submit(0, put(nonce, key, b"1"));
+        table.carry();
+    }
+    let reached = table.ledger(0);
+    assert_eq!(reached.0, Height::new(5));
+    let provable = |held: &Table, seat: usize| -> Vec<u64> {
+        let claim = Claim::Keys(Span::FULL);
+        let proves = |height: &u64| {
+            let proof = held.members[seat].prove(Height::new(*height), &claim);
+            proof.is_some()
+        };
+        (1..=5).filter(proves).collect()
+    };
+    assert_eq!(provable(&table, 0), [1, 2, 3, 4, 5], "one at a time");
+    // One that starts again with no ledger applies them all at once: the
+    // third is the first of its window.
+    table.restart(2, |_| unwritten());
+    assert_eq!(table.ledger(2), reached);
+    assert_eq!(provable(&table, 2), [3, 5]);
+    table.submit(2, put(6, "f", b"1"));
+    table.carry();
+    assert_eq!(table.pins[2].last(), Some(&3), "as its next block says");
 }
 
 #[test]

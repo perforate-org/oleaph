@@ -843,6 +843,7 @@ impl Member {
                 self.eras.entered(handover, certificate)?;
             }
         }
+        let named = self.named(step.committed());
         let mut applied = Vec::new();
         for subdag in step.committed() {
             let members = self.vouchers.committee().members();
@@ -855,7 +856,7 @@ impl Member {
             if height <= self.ledger.height() {
                 continue;
             }
-            let (settled, ended) = self.run(subdag, time)?;
+            let (settled, ended) = self.run(subdag, time, &named)?;
             done.settled.push((height, settled));
             // The heights the committee commits after the one that ends
             // its epoch are no heights: the next committee goes on.
@@ -863,11 +864,38 @@ impl Member {
                 self.succeed(handover, done)?;
                 return Ok(Vec::new());
             }
+            if !named.contains(&height) {
+                continue;
+            }
             self.transfer.applied(height, self.ledger.outline());
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
         Ok(applied)
+    }
+
+    /// Which of the heights that `subdags`, committed together, are the
+    /// member names the state at: the last, and the last it pins. To
+    /// hash what the others changed apart would name states no block of
+    /// its says it applied. A member that catches up commits hundreds
+    /// together.
+    fn named(&self, subdags: &[Subdag]) -> BTreeSet<Height> {
+        let reached = self.ledger.height();
+        let heights = subdags
+            .iter()
+            .filter_map(|subdag| subdag.height().zip(subdag.time()))
+            .filter(|(height, _)| height.gt(&reached));
+        let mut prior = self.ledger.now();
+        let mut last = None;
+        let mut pinned = None;
+        for (height, time) in heights {
+            if Attesting::after(prior, time) == Attesting::Now {
+                pinned = Some(height);
+            }
+            prior = time;
+            last = Some(height);
+        }
+        last.into_iter().chain(pinned).collect()
     }
 
     /// Goes on to the epoch of `handover`, which starts at the height
@@ -924,17 +952,23 @@ impl Member {
     }
 
     /// Applies the commands of `subdag`, the ledger's next height, whose
-    /// time is `time`, and returns each with what became of it. The first
-    /// height of a window it says it applied until the next.
+    /// time is `time`, and returns each with what became of it. The state
+    /// there it names if the height is one of `named`, or ends the epoch.
+    /// The first height of a window it says it applied until the next.
     ///
     /// The first change among them that the committee made ends its
     /// epoch at this height: the state there is kept, whenever the
     /// last was, for the next committee starts from it.
-    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<(Vec<Ran>, Option<Handover>)> {
+    fn run(
+        &mut self,
+        subdag: &Subdag,
+        time: Time,
+        named: &BTreeSet<Height>,
+    ) -> io::Result<(Vec<Ran>, Option<Handover>)> {
         let prior = self.ledger.now();
         let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
         let advanced = commands.iter().copied();
-        let mut settled = self.ledger.advance(time, advanced, &self.vouchers);
+        let mut settled = self.ledger.pass(time, advanced, &self.vouchers);
         let mut ended = None;
         let changes = commands.iter().zip(&mut settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
@@ -965,7 +999,11 @@ impl Member {
             settled: became,
         });
         let ran: Vec<Ran> = ran.collect();
-        if Attesting::after(prior, time) == Attesting::Now {
+        let named = named.contains(&self.ledger.height());
+        if named || ended.is_some() {
+            self.ledger.name();
+        }
+        if named && Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
         let saved = if self.ledger.falls() || ended.is_some() {
