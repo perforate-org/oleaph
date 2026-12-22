@@ -936,10 +936,8 @@ impl<H: Host> Replica<H> {
     /// up applies them, which are news to no one.
     fn post(&self, namespace: NamespaceId, done: &Done) {
         for (time, posted) in done.posted() {
-            if posted.is_empty() || time.after(NEWS) < self.host.now() {
-                continue;
-            }
-            for each in posted {
+            let is_news = is_news(*time, self.host.now());
+            for each in posted.iter().filter(|_| is_news) {
                 self.host.post(namespace, each);
             }
         }
@@ -954,6 +952,11 @@ impl<H: Host> Replica<H> {
             drop(inner.peers.insert(node, peer));
         }
     }
+}
+
+/// Whether what a height at `time` published is news still at `now`.
+fn is_news(time: Time, now: Time) -> bool {
+    now <= time.after(NEWS)
 }
 
 impl<H: Host> Replicated for Replica<H> {

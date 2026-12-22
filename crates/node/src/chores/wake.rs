@@ -40,14 +40,19 @@ impl Waking {
                 .committee()
                 .members()
                 .position(|member| member == replica.node());
-            if place.is_some_and(|place| is_turn(due, now, place)) && self.begins(*shard) {
+            let place = place.filter(|place| is_turn(due, now, *place));
+            if self.begins(*shard, place) {
                 drop(tokio::spawn(self.clone().wake(*shard, Arc::clone(replica))));
             }
         }
     }
 
-    /// Marks `shard` as being woken: whether it was not already.
-    fn begins(&self, shard: ShardId) -> bool {
+    /// Marks `shard` as being woken if it is the turn of a member at some
+    /// `place`: whether it was not already.
+    fn begins(&self, shard: ShardId, place: Option<usize>) -> bool {
+        if place.is_none() {
+            return false;
+        }
         let mut waking = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         waking.insert(shard)
     }
@@ -89,8 +94,9 @@ mod tests {
     #[test]
     fn a_shard_is_woken_once_at_a_time() {
         let waking = Waking::default();
-        assert!(waking.begins(ShardId::new(1)));
-        assert!(!waking.begins(ShardId::new(1)), "already");
-        assert!(waking.begins(ShardId::new(2)), "another");
+        assert!(!waking.begins(ShardId::new(1), None), "another's turn");
+        assert!(waking.begins(ShardId::new(1), Some(0)));
+        assert!(!waking.begins(ShardId::new(1), Some(0)), "already");
+        assert!(waking.begins(ShardId::new(2), Some(3)), "another");
     }
 }

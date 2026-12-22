@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use oleaph_bft::Turn;
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
@@ -110,8 +111,8 @@ impl Sending {
         let mut awaited = BTreeSet::new();
         for (shard, replica, id, request, turn) in asked {
             let _new = awaited.insert((shard, id));
-            let sends = self.late.sends((shard, id), turn, now);
-            if !sends || !self.flying.take_off(shard, id) {
+            let has = (&mut self.late, &self.flying);
+            if !begins(has, (shard, id), turn, now) {
                 continue;
             }
             let flying = self.flying.clone();
@@ -189,6 +190,17 @@ impl Flying {
     }
 }
 
+/// Marks `asked` as in flight if a member whose turn is `turn` sends it at
+/// `now`: whether it does, and was not sending it already.
+fn begins(
+    (late, flying): (&mut shared::Late, &Flying),
+    asked: (ShardId, OutcallId),
+    turn: Turn,
+    now: Deadline,
+) -> bool {
+    late.sends(asked, turn, now) && flying.take_off(asked.0, asked.1)
+}
+
 /// Delivers `message`, kept by a shard of `namespace`, through `client`:
 /// what it came to, or `None` when it is to be delivered again.
 async fn deliver(
@@ -236,7 +248,19 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Flying, replied, sends};
+    use super::{Deadline, Flying, Turn, begins, replied, sends, shared};
+
+    #[test]
+    fn a_member_sends_a_request_on_its_turn_once_at_a_time() {
+        let mut late = shared::Late::default();
+        let flying = Flying::default();
+        let asked = (ShardId::new(1), OutcallId::new(Version::new(2), 0));
+        let now = Deadline::new(10);
+        let mut starts = |turn| begins((&mut late, &flying), asked, turn, now);
+        assert!(!starts(Turn::Later), "others go first");
+        assert!(starts(Turn::Now), "not in flight before");
+        assert!(!starts(Turn::Now), "in flight");
+    }
 
     #[test]
     fn a_delivery_tells_its_sender_what_it_came_to_or_is_made_again() {

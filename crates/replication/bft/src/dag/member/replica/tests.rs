@@ -1031,6 +1031,15 @@ fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
     assert_eq!(given(4), []);
 }
 
+#[test]
+fn what_was_published_is_news_for_so_long() {
+    let time = Time::new(5);
+    let last = time.after(super::NEWS);
+    assert!(super::is_news(time, last));
+    let past = last.after(Duration::from_nanos(1));
+    assert!(!super::is_news(time, past));
+}
+
 /// The split of the fixture's shard at `at`.
 fn division(at: &[u8]) -> Division {
     Division::new(shard().id(), shard().epoch(), at)
@@ -1272,9 +1281,11 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
     for (node, made) in &parted {
         assert_eq!(made.shard(), ShardId::new(8), "{node}");
         assert_eq!(made.vouchers(), Some(&vouchers()), "as listed");
-        let born = Ledger::born(made.clone());
+        let mut born = Ledger::born(made.clone());
         let kept = born.kv().get(b"z").sure();
         assert_eq!(kept.as_deref(), Some(b"2".as_slice()), "its keys");
+        let _none = born.apply(&crate::fixture::tick(1, Vec::new()), &vouchers());
+        assert!(born.falls(), "a checkpoint at its first height");
     }
     assert_eq!(
         follower.replica(4).terms().following(),
