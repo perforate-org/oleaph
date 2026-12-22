@@ -70,6 +70,10 @@ const STATES: &str = "states";
 /// Where it keeps how the epochs it sat in began.
 const ERAS: &str = "eras";
 
+/// How many times as long as a beat the time since the last one is at
+/// most, for a member whose node ran all that time.
+const STILL: u32 = 2;
+
 /// What a member is told of.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -186,6 +190,8 @@ pub struct Member {
     pinned: Applied,
     /// How long an answer takes to come at most, as far as it knows.
     beat: Duration,
+    /// When the last beat was, unless it came long after the one before.
+    beaten: Option<Time>,
     /// Which of the others it asks next for what any of them holds.
     turn: usize,
     /// What it asked each of the others for since its last beat.
@@ -280,6 +286,7 @@ impl Member {
             waits: Waits::default(),
             pinned: Applied::NONE,
             beat,
+            beaten: None,
             turn: 0,
             asked: Asked::default(),
             due: due.into_iter().collect(),
@@ -722,7 +729,12 @@ impl Member {
 
     /// What the member asks for again at `now`, having waited a beat
     /// for what did not come: the blocks it lacks, of the others in
-    /// turn, and what only one member can show it, of that member.
+    /// turn, and what only one member can show it, of that member. Then
+    /// it says how far it holds blocks ([`Member::says`]).
+    ///
+    /// A beat that comes long after the one before finds a member whose
+    /// node stood still. What it lacks waits to be read then, or is on
+    /// its way: it asks for nothing until the next beat.
     ///
     /// # Errors
     ///
@@ -733,9 +745,16 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        let stood = self.beaten.replace(now);
+        if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
+            // The next beat asks, however late it is.
+            self.beaten = None;
+            return Ok(done);
+        }
         if self.ledger.awaits() {
             let parts = self.transfer.beat(self.ledger.height());
             done.sends.extend(parts);
+            done.sends.extend(self.says());
             return Ok(done);
         }
         // Starting is looking at all that waits: it names what lacks.
@@ -757,6 +776,7 @@ impl Member {
         for event in applied {
             self.tell(event, None, &mut done)?;
         }
+        done.sends.extend(self.says());
         Ok(done)
     }
 
@@ -992,8 +1012,8 @@ impl Member {
     }
 
     /// Adds to `done` the messages that show `block`, its own, to each
-    /// of the others: the block with what it reaches that the other is
-    /// not known to hold, after the parcel it names.
+    /// of the others: the block with those it made before that the other
+    /// is not known to hold, after the parcel it names.
     fn show(&mut self, block: &Block, done: &mut Done) {
         let name = block.header().id();
         let apart = Message::parcel(&self.core, block);
