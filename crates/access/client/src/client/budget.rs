@@ -17,8 +17,10 @@ const HAND: u64 = 1_000;
 const SETTLED: u64 = 100;
 
 /// The most the budget holds, in thousandths: as many hands more as a
-/// client may spend at once before writes settle again.
-const MOST: u64 = 10 * HAND;
+/// client may spend at once before writes settle again. That is as many
+/// as one of four members holds of a gateway's writes on their way
+/// (`FLYING`): when it stands still, they all go to the others.
+const MOST: u64 = 32 * HAND;
 
 /// The hands more a client may still spend, in thousandths.
 #[derive(Debug)]
@@ -69,7 +71,7 @@ mod tests {
     #[test]
     fn hands_more_run_out_and_ten_writes_settled_earn_one() {
         let budget = Budget::default();
-        assert_eq!((0..10).filter(|_| budget.spend()).count(), 10, "full");
+        assert_eq!((0..32).filter(|_| budget.spend()).count(), 32, "full");
         assert!(!budget.spend(), "spent");
         for _ in 0..9 {
             budget.earn();
@@ -83,10 +85,10 @@ mod tests {
     #[test]
     fn the_budget_holds_no_more_than_its_most() {
         let budget = Budget::default();
-        for _ in 0..100 {
+        for _ in 0..400 {
             budget.earn();
         }
         let spent = (0..100).filter(|_| budget.spend()).count();
-        assert_eq!(spent, 10, "capped");
+        assert_eq!(spent, 32, "capped");
     }
 }

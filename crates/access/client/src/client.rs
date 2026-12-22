@@ -69,11 +69,23 @@ pub use self::carry::{Carriage, Carried, Uncarried};
 #[cfg(feature = "bft")]
 mod hand;
 
-/// Every how many rounds of asking after a write that did not settle the
-/// client hands it to one more member: some seconds apart, as each round
-/// takes a pause at least.
+/// How many members more than the first a write that did not settle has
+/// been handed to once the client hands it on in the `round`-th round of
+/// asking after it, if it does then: in rounds 2, 4, 8 and so on.
+///
+/// The first is some two seconds in, as a member that stands still for a
+/// while leaves the blocks it made too old to commit, and the writes in
+/// them settle only by way of another. Each after waits twice as long as
+/// the one before: members slow for their load are not helped by more of
+/// it.
 #[cfg(feature = "bft")]
-const HAND_AGAIN: u128 = 16;
+fn handed_on(round: u128) -> Option<usize> {
+    round
+        .is_power_of_two()
+        .then(|| round.ilog2())
+        .filter(|more| *more > 0)
+        .and_then(|more| usize::try_from(more).ok())
+}
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1108,8 +1120,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         // it, as enough members agree once a height they apply settles it,
         // until it settled, or until it expired on every member's clock. A
         // watch that ends unsettled sooner than a pause is not asked again
-        // before the pause is over. Every so many rounds the write is handed
-        // to one more member too, in case the one that took it did not pass
+        // before the pause is over. In some rounds the write is handed to
+        // one more member too, in case the one that took it did not pass
         // it on.
         for round in 0..STATUS_POLLS {
             if hearing.heard() {
@@ -1140,8 +1152,8 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// One round, the `round`-th, of asking after `write` once it was
     /// handed in: as many members as must agree, from the one after the
-    /// first by `round`, watch for the ingresses in `unheard`; every
-    /// [`HAND_AGAIN`] rounds, one more member is handed the write too.
+    /// first by `round`, watch for the ingresses in `unheard`; in some
+    /// rounds ([`handed_on`]) one more member is handed the write too.
     #[cfg(feature = "bft")]
     async fn ask_round(
         &self,
@@ -1173,17 +1185,14 @@ impl<R: Reach, T: Time> Client<R, T> {
             .unwrap_or_default();
         // A member busy with many writes takes long to settle each, and
         // handing them to more members only adds to its load: the write
-        // goes to one more member only every so many rounds, and only as
-        // often as the client's writes settle.
-        let handed =
-            usize::try_from(round.checked_div(HAND_AGAIN).unwrap_or_default()).unwrap_or_default();
-        let again = committee
-            .iter()
-            .cycle()
-            .skip(write.first().saturating_add(handed))
-            .take(committee.len())
-            .filter(|_| round > 0 && round.checked_rem(HAND_AGAIN) == Some(0))
-            .find(|id| present(id))
+        // goes to more members ever more seldom, and only as often as the
+        // client's writes settle.
+        let again = handed_on(round)
+            .and_then(|more| {
+                let others = committee.iter().cycle();
+                let others = others.skip(write.first().saturating_add(more));
+                others.take(committee.len()).find(|id| present(id))
+            })
             .filter(|_| self.hands.spend())
             .and_then(|id| self.keeper(write.shard(), *id));
         if let Some((id, peer)) = again {

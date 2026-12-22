@@ -1264,7 +1264,7 @@ fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
 
 #[cfg(feature = "bft")]
 #[test]
-fn a_write_that_does_not_settle_goes_to_one_more_member_every_so_many_rounds() {
+fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
     let client = signing(&[
         (1, Node::Stalls),
         (2, Node::Applies),
@@ -1285,12 +1285,15 @@ fn a_write_that_does_not_settle_goes_to_one_more_member_every_so_many_rounds() {
         .map(|(id, _)| id.get())
         .collect();
     assert_eq!(handed, [1, 2, 3], "one more member at a time");
-    let rounds = u32::try_from(2 * super::HAND_AGAIN).unwrap();
     assert_eq!(
         *client.time.pauses.lock(),
-        rounds,
+        4,
         "a pause each round until the second member more"
     );
+    let rounds: Vec<_> = (0..20)
+        .filter_map(|round| Some((round, super::handed_on(round)?)))
+        .collect();
+    assert_eq!(rounds, [(2, 1), (4, 2), (8, 3), (16, 4)]);
 }
 
 #[cfg(feature = "bft")]
@@ -1342,11 +1345,10 @@ fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
         .map(|(id, _)| id.get())
         .collect();
     assert_eq!(handed, [1, 3, 2], "the next at once, one more later");
-    let rounds = u32::try_from(super::HAND_AGAIN).unwrap();
     assert_eq!(
         *client.time.pauses.lock(),
-        rounds,
-        "a round saved: the one it was handed to first did not count"
+        2,
+        "no longer than had the first one held a replica"
     );
 }
 
