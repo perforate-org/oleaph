@@ -7,8 +7,8 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, EdgeIntent, EdgeIntents, Neighboring, Neighbors, Partitions, Past, StoredError,
-    Vgp,
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError,
+    Neighboring, Neighbors, Partitions, Past, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slots, holds_partition};
 use oleaph_storage::{
@@ -420,14 +420,41 @@ impl<M: Keys> ShardStateOn<M> {
         }
         let edges = prepare.part().edges();
         self.kv.blocks_edges(edges).or_else(|| {
-            let refusal = edges.iter().find_map(|edge| self.graph.check(edge).err())?;
+            let mut beside: Vec<&EdgeIntent> = self.promised().collect();
+            let refusal = edges.iter().find_map(|edge| {
+                let checked = self.graph.check(edge);
+                let checked = checked.and_then(|()| self.graph.check_room(edge, &beside));
+                beside.push(edge);
+                checked.err()
+            })?;
             Some(Abort::Graph(refusal.into()))
         })
     }
 
+    /// The changes to edges of the parts prepared here.
+    fn promised(&self) -> impl Iterator<Item = &EdgeIntent> {
+        self.kv
+            .pending()
+            .flat_map(|prepare| prepare.part().edges().iter())
+    }
+
+    /// Makes `change` to the graph, unless it is of an edge that takes the
+    /// room of one promised.
+    fn change_graph(&mut self, change: &Change) -> Result<GraphApplied, GraphError> {
+        if let Some(edge) = change.intent()
+            && self.graph.check(&edge).is_ok()
+        {
+            let promised: Vec<&EdgeIntent> = self.promised().collect();
+            if !promised.is_empty() {
+                self.graph.check_room(&edge, &promised)?;
+            }
+        }
+        self.graph.apply(change)
+    }
+
     /// Applies `change` to the graph at `version`: what it answers.
     fn change(&mut self, version: Version, change: &Change) -> Answer {
-        let answer = Answer::from(self.graph.apply(change));
+        let answer = Answer::from(self.change_graph(change));
         if let Answer::Applied(applied) = answer {
             self.past.note(version.get(), change, applied);
         }
@@ -438,9 +465,9 @@ impl<M: Keys> ShardStateOn<M> {
     /// Carries out `edges`, of a part that committed, at `version`.
     fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
         for edge in edges.iter() {
-            // Checked as the part was prepared, and nothing in its way since:
-            // only a partition with no room left refuses it now, as every
-            // replica's does alike.
+            // Checked as the part was prepared, with room for it beside every
+            // edge promised, and nothing in its way since: only a graph that
+            // is damaged refuses it now.
             if let Ok(applied) = self.graph.carry_out(edge) {
                 self.past.note_edge(version.get(), edge, applied);
             }

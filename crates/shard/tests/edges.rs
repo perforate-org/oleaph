@@ -14,8 +14,8 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
-    Neighbors, Refusal, Vgp,
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Failure,
+    GlobalVertexId, Neighbors, Refusal, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::group::Slot;
@@ -48,6 +48,21 @@ impl Side {
             panic!("the shard holds what it is told of");
         };
         outcome
+    }
+
+    /// What the graph answers to a change on this shard alone.
+    fn change(&mut self, change: Change) -> Answer {
+        let outcome = self.apply(Command::Graph(change));
+        let Outcome::Graphed { answer, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        answer
+    }
+
+    /// How many labels more `vertex` takes for certain.
+    fn room(&self, vertex: GlobalVertexId) -> u32 {
+        let graph = self.state.graph().graph(vertex.vgp()).unwrap();
+        graph.label_room(vertex.node())
     }
 
     /// What `vertex` is next to as of `moment`, sorted.
@@ -488,4 +503,91 @@ fn an_app_changes_no_edge() {
     assert_eq!(linking, Outcome::Aborted(Abort::Guarded));
     let nothing = left.apply(by(EdgeIntents::NONE));
     assert_ne!(nothing, Outcome::Aborted(Abort::Guarded), "for its edges");
+}
+
+/// The part of an edge of `label` from the first vertex to the third, on
+/// the first one's shard, as transaction `txn`.
+fn labelled(two: &Two, txn: usize, label: usize) -> Command {
+    let label = EdgeLabel::new(u16::try_from(label).unwrap());
+    let ends = Ends::new(two.vertices[0], label, two.vertices[2]);
+    let [leaving, _] = EdgeIntent::link(ends).halves();
+    let part = Draft::new(two.sides[0].state.kv().version()).into_part(SPACE);
+    let part = part.changing(EdgeIntents::from(leaving));
+    let primary = Primary::new(SPACE, Vec::new());
+    Command::Prepare(Prepare::alone(id(txn), primary, EXPIRES, part).unwrap())
+}
+
+#[test]
+fn every_edge_prepared_has_room_when_it_commits() {
+    let mut two = Two::new();
+    let [from, to, far, _] = two.vertices;
+    let link = |label: u16, ends: [GlobalVertexId; 2]| {
+        let ends = Ends::new(ends[0], EdgeLabel::new(label), ends[1]);
+        Change::AddEdge(ends)
+    };
+    let linked = Answer::Applied(GraphApplied::Linked);
+    let failed = |vertex: GlobalVertexId, failure| Refusal::Failed {
+        vgp: vertex.vgp(),
+        failure,
+    };
+    // Labels downwards split a full leaf of them in half each time, so that
+    // few of them fill the first vertex, but for a few.
+    let mut labels = (0..=u16::MAX).rev();
+    while two.sides[0].room(from) > 3 {
+        let label = labels.next().unwrap();
+        for ends in [[from, to], [to, from]] {
+            assert_eq!(two.sides[0].change(link(label, ends)), linked);
+        }
+    }
+    for txn in 0..3 {
+        let command = labelled(&two, txn, txn);
+        let prepared = two.sides[0].apply(command);
+        assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    }
+    let command = labelled(&two, 3, 3);
+    let full = failed(from, Failure::Full);
+    let refused = two.sides[0].apply(command);
+    assert_eq!(refused, Outcome::Aborted(Abort::Graph(full)));
+    // An edge changed on the shard alone leaves them their room too.
+    assert_eq!(
+        two.sides[0].change(link(4, [from, to])),
+        Answer::Refused(full)
+    );
+    assert_eq!(
+        two.sides[0].change(link(0, [from, to])),
+        linked,
+        "a label promised"
+    );
+    let missing = GlobalVertexId::new(to.vgp(), lara_graph::NodeId::new(77));
+    let absent = Answer::Refused(failed(to, Failure::Missing));
+    assert_eq!(two.sides[0].change(link(0, [missing, to])), absent);
+    for txn in 0..3 {
+        let moment = Deadline::new(two.sides[0].clock).next();
+        let primary = Primary::new(SPACE, Vec::new());
+        let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
+        let decided = two.sides[0].apply(Command::Decide(decide));
+        assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+        let label = EdgeLabel::new(u16::try_from(txn).unwrap());
+        let graph = two.sides[0].state.graph();
+        let next = graph.neighbors(from, label, Direction::Outgoing).unwrap();
+        assert!(next.contains(&far), "edge {txn}");
+    }
+    // None promised, the shard's own edges take what is left.
+    assert_eq!(two.sides[0].change(link(4, [from, to])), linked);
+}
+
+#[test]
+fn a_part_leaves_room_for_its_own_edges() {
+    let mut two = Two::new();
+    let edges = (0..600).map(|label| {
+        let ends = Ends::new(two.vertices[0], EdgeLabel::new(label), two.vertices[1]);
+        EdgeIntent::link(ends)
+    });
+    let part = Draft::new(two.sides[0].state.kv().version()).into_part(SPACE);
+    let part = part.changing(EdgeIntents::of(edges).unwrap());
+    let refused = two.sides[0].apply(alone(part));
+    assert!(
+        matches!(refused, Outcome::Aborted(Abort::Graph(_))),
+        "{refused:?}"
+    );
 }

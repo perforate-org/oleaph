@@ -268,8 +268,8 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             .map(status)
             .collect(),
         ),
-        Call::Certified(call) => certified(replica, &call),
-        Call::Txn(_) => certified(replica, &call),
+        Call::Certified(call) => certified(replica, &call).await,
+        Call::Txn(..) => certified(replica, &call).await,
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Divided => divided(replica),
@@ -354,15 +354,55 @@ fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
 
 /// `call`, as `replica` answers it with a proof that its committee
 /// vouches for, if it can.
-fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
-    claim(call)
-        .and_then(|claim| replica.certify(&claim))
+///
+/// It proves a [`Call::Txn`] once its committee vouches for a state that
+/// shows the transaction as far as the call asks: until then it waits, as
+/// long as the caller lets it ([`patience`]).
+async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
+    let Some(claim) = claim(call) else {
+        return Reply::Uncertified;
+    };
+    let certified = if let Call::Txn(id, progress) = call {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = replica.moves();
+            let certified = replica.certify(&claim);
+            let shows = certified.as_ref().and_then(|shown| shown.claimed_txn(*id));
+            if shows.is_some_and(|standing| progress.is_reached_at(standing.stage())) {
+                break certified;
+            }
+            if moved.await.is_err() {
+                break None;
+            }
+        }
+    } else {
+        replica.certify(&claim)
+    };
+    certified
         .and_then(|certified| {
             let mut bytes = Vec::new();
             certified.encode(&mut bytes).ok()?;
             Some(Reply::Certified(bytes))
         })
         .unwrap_or(Reply::Uncertified)
+}
+
+/// How long at most a member keeps the caller of `call` waiting for its
+/// answer, with what it answers once that is over: `None` for a call it
+/// answers as things stand.
+#[must_use]
+pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
+    if let Call::Watch { ingresses, within } = call {
+        // The ingresses have not all settled yet.
+        let pending = vec![Status::Pending; ingresses.len()];
+        return Some((*within, Reply::Statuses(pending)));
+    }
+    let asked = if let Call::Certified(asked) = call {
+        asked
+    } else {
+        call
+    };
+    matches!(asked, Call::Txn(..)).then_some((WATCH, Reply::Uncertified))
 }
 
 /// The call that waits for what each of `asks`, each a [`Call::Status`],

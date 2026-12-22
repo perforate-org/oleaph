@@ -154,7 +154,11 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
     ];
     for (refusal, answer) in cases {
         let refused = applied(Outcome::Aborted(Abort::Graph(refusal)));
-        let shards = two([refused, rolled_back.clone()]);
+        let prepared = applied(Outcome::Prepared(Stamp::new(
+            Version::new(5),
+            Deadline::new(6),
+        )));
+        let shards = two([refused, prepared, rolled_back.clone(), rolled_back.clone()]);
         assert_eq!(change_graph(&shards, Change::RemoveEdge(ends)), Ok(answer));
     }
 }
@@ -169,9 +173,12 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
         deadline: Deadline::new(1_000),
     };
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let first = [
         applied(Outcome::Aborted(held)),
-        applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1)))),
+        applied(Outcome::Prepared(stamp)),
+        rolled_back.clone(),
+        rolled_back,
     ];
     let shards = two(first);
     let again = two([

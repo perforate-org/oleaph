@@ -17,7 +17,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Status { ingress, expiry } => {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
-        Call::Txn(id) => Claim::Txn(*id),
+        Call::Txn(id, _) => Claim::Txn(*id),
         Call::LatestNeighbors(neighbors) => Claim::Neighbors(*neighbors),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
@@ -114,7 +114,7 @@ mod tests {
     use oleaph_storage::{Command, End, Outcome, PartDigest, Span, TxnId, Version, WriteBatch};
 
     use super::{claim, one, status, told};
-    use crate::remote::{Call, Status};
+    use crate::remote::{Call, Progress, Status};
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::Ed25519, [seed; 32])
@@ -146,7 +146,11 @@ mod tests {
             "status"
         );
         let id = TxnId::new(5);
-        assert_eq!(claim(&Call::Txn(id)), Some(Claim::Txn(id)), "txn");
+        assert_eq!(
+            claim(&Call::Txn(id, Progress::Prepared)),
+            Some(Claim::Txn(id)),
+            "txn"
+        );
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
         for call in [
             write,

@@ -403,11 +403,14 @@ impl<M: Keys> KvStateOn<M> {
     /// Decides `decide` at `version`: the writes to apply when it commits
     /// a part this state prepared, and the moment it commits at, otherwise
     /// how the transaction came out.
-    /// A transaction behind the fence that this state does not know of is
-    /// not decided: it may have been, and been forgotten. Nor is one that
-    /// told to commit too far past `moment`, by a coordinator or a primary
-    /// whose clock is wrong: past the command's own stamp, not the state's
-    /// clock, which such commits would move on one after another.
+    /// A transaction this state does not know of is not decided once it may
+    /// have been, and been forgotten. Behind the fence but not forgotten
+    /// yet, it was never decided here, and never will be committed: it
+    /// aborts, for the shards that prepared their parts to be told. Nor is
+    /// one decided that is told to commit too far past `moment`, by a
+    /// coordinator or a primary whose clock is wrong: past the command's own
+    /// stamp, not the state's clock, which such commits would move on one
+    /// after another.
     fn decide(
         &mut self,
         (version, moment): (Version, Deadline),
@@ -418,7 +421,7 @@ impl<M: Keys> KvStateOn<M> {
             return Err(outcome);
         }
         let held = self.locks.prepared_at(id);
-        if held.is_none() && self.locks.is_fenced(decide.deadline()) {
+        if held.is_none() && self.locks.is_forgotten(decide.deadline()) {
             return Err(Outcome::Aborted(Abort::Fenced(id)));
         }
         let told = match decide.decision() {

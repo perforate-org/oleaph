@@ -48,10 +48,13 @@
 //! the others are told the moment it did.
 //!
 //! Decisions are kept until a [`Collect`] forgets them, in two steps over
-//! every shard: first a fence, after which a shard holds no lock and
-//! takes no part in any transaction whose deadline is before the fence,
-//! then forgetting the decisions of those transactions. Once every shard
-//! is fenced, no one can come to ask how they were decided.
+//! every shard (`specs/collect/collect.qnt`): first a fence, after which a
+//! shard holds no lock of any transaction whose deadline is before the
+//! fence, and prepares no part of one, then forgetting the decisions of
+//! those transactions. Once every shard is fenced, no one can come to ask
+//! how they were decided. Until then someone may, and a fenced primary that
+//! never prepared its part says it aborted: the parts are prepared all at
+//! once, so another shard may hold one when the primary's never came.
 //!
 //! Every shard held all the locks of the transaction at its commit point,
 //! so its reads on every shard were still current then: committed
@@ -627,12 +630,15 @@ impl Decide {
 /// told every shard before the next step is told any.
 ///
 /// 1. [`Collect::Fence`] makes a shard refuse, from then on, every prepare
-///    and every decision it does not know yet of a transaction whose
-///    deadline is before the horizon. It fails with
+///    of a transaction whose deadline is before the horizon. It still
+///    decides one it does not know, as aborted: another shard may hold a
+///    part of it prepared, and ask the primary, fenced before its own part
+///    came, how it was decided. The fence fails with
 ///    [`Abort::Held`](crate::Abort::Held) while the shard holds such a
 ///    transaction prepared: decide it first, at its primary.
 /// 2. [`Collect::Forget`] drops the decisions of the transactions whose
-///    deadline is before the horizon, and before the shard's fence.
+///    deadline is before the horizon, and before the shard's fence. From
+///    then on the shard refuses to decide one it does not know.
 ///
 /// Once every shard is fenced, none holds a lock of those transactions
 /// or ever will, so no one comes to ask their primaries how they were

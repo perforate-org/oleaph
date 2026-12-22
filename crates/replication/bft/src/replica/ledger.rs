@@ -641,8 +641,9 @@ impl Ledger {
     }
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
-    /// of the last few it applied: unless `claim` is of more than keys,
-    /// or the ledger no longer keeps that state.
+    /// of the last few it applied: unless `claim` is of more than keys or
+    /// a transaction, the ledger no longer keeps that state, or the
+    /// transaction came further since.
     #[must_use]
     pub fn prove_back(&self, height: Height, claim: &Claim) -> Option<Proof> {
         if height == self.height {
@@ -658,7 +659,8 @@ impl Ledger {
                 let span = first.unwrap_or(Span::FULL);
                 self.tree.prove_keys_back(height, kv, &span, None)
             }
-            Claim::Receipt(..) | Claim::Txn(_) | Claim::Neighbors(_) => None,
+            Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
+            Claim::Receipt(..) | Claim::Neighbors(_) => None,
         }
     }
 

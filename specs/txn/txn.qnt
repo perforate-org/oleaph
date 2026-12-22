@@ -398,19 +398,20 @@ module txn {
   /// `Command::Prepare` of `t`'s part on `s`, with outline `o`. A shard
   /// that decided `t` already, whose part `o` does not name
   /// (`Abort::Unlisted`), or that finds a conflict, locks nothing, and the
-  /// coordinator will abort.
+  /// coordinator will abort. It prepares every part at once, so a part may
+  /// reach its shard after another was refused, or, when the coordinator
+  /// stopped waiting for it, after it aborted.
   action prepareWith(t: str, s: str, o: Set[str]): bool = {
     val prepared = prepareOn(s, t, o)
     val after = shards.set(s, prepared.shard)
     all {
       Across.contains(t),
       shardsOf(t).contains(s),
-      coords.get(t).phase == Running,
       coords.get(t).readAt.get(s) != NotBegun,
       readAll(t),
       not(coords.get(t).prepared.contains(s)),
       not(sent.contains((t, s, o))),
-      if (prepared.refused) coords' = coords.setBy(t, c => { ...c, phase: Refusing })
+      if (prepared.refused) coords' = coords.setBy(t, c => { ...c, phase: if (c.phase == Running) Refusing else c.phase })
       else coords' = coords.setBy(t, c => { ...c, prepared: c.prepared.union(Set(s)) }),
       shards' = after,
       proved' = proving(after, Set(s), t),
@@ -829,6 +830,22 @@ module two {
       .then(resolve("T1", "B"))
       .then(decidePrimary("T1"))
       .expect(coords.get("T1").phase == Aborted and Shards.forall(s => shards.get(s).decided.get("T1") == Abort) and safety)
+
+  /// T1 prepares both parts at once: A refuses its part, as T3 holds its
+  /// lock, and B locks the other after that. T1 aborts, and B is told so.
+  run aPartPreparedBesideARefusedOneAbortsTest =
+    init
+      .then(begin("T3", "A"))
+      .then(read("T3", "x"))
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T3", "A"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .expect(coords.get("T1").phase == Refusing and shards.get("B").locks == Set("T1"))
+      .then(decidePrimary("T1"))
+      .then(tell("T1", "B"))
+      .expect(coords.get("T1").phase == Aborted and shards.get("B").locks == Set() and safety)
 
   /// A copy of T1's prepare reaches B again after B was told T1
   /// committed: B takes no new lock, and nothing changes.

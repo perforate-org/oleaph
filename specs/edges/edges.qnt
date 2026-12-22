@@ -17,13 +17,18 @@
 /// - Parts that add an edge never wait for each other. One that removes
 ///   an edge waits for every other part of an edge alike, and they for it
 ///   (`EdgeIntent::contends`).
+/// - A vertex has room for only so many edges. A part that adds one is
+///   refused unless there is room for it beside all those promised by
+///   parts prepared before (`Partitions::check_room` in
+///   `crates/disk/graph/src/partitions.rs`): once told of the commit, a
+///   shard can no longer say no.
 /// - A removal finds the edge there as it prepares, or answers that there
 ///   is none, which ends its transaction.
 /// - Readers count the edges at each end as of a moment, on the closed
 ///   clock of `specs/snapshot`.
 ///
 /// The properties are that a removal always has an edge to take, at both
-/// ends and at every moment, that one told there is no edge was told the
+/// ends and at every moment, that an edge always has room, that one told there is no edge was told the
 /// truth, and that a reader sees as many edges leave as arrive.
 module edges {
   // ------------------------------------------------------------------
@@ -38,6 +43,8 @@ module edges {
   const Readers: Set[str]
   /// The last moment a clock ticks to.
   const Latest: int
+  /// The most edges an end has room for.
+  const Room: int
 
   /// The shard the edge leaves from and the one it enters.
   pure val Shards: Set[str] = Set("A", "B")
@@ -109,6 +116,13 @@ module edges {
   def blocked(s: str, t: str): bool =
     shards.get(s).prepared.keys().exists(u => contends(t, u))
 
+  /// How many edges `s` has promised to add.
+  def promised(s: str): int =
+    shards.get(s).prepared.keys().filter(t => not(removes(t))).size()
+
+  /// Whether `s` has room for one edge more beside those promised.
+  def roomy(s: str): bool = count(shards.get(s).applied) + promised(s) < Room
+
   def momentOf(t: str): int =
     commits.foldl(Never, (at, c) => if (c.by == t) c.at else at)
 
@@ -135,13 +149,14 @@ module edges {
   }
 
   /// `s` prepares its part of `t`: nothing is in its way, and there is an
-  /// edge to remove. A part in the way of another is refused, and the
+  /// edge to remove, or room for the one it adds. A part in the way of another is refused, and the
   /// coordinator starts over with another transaction, so nothing changes.
   action prepare(t: str, s: str): bool = all {
     fate.get(t) == "open",
     heard.get((t, s)) == Never,
     not(blocked(s, t)),
     removes(t) implies count(shards.get(s).applied) > 0,
+    removes(t) or roomy(s),
     val at = shards.get(s).clock
     all {
       shards' = shards.setBy(s, held => { ...held, prepared: held.prepared.put(t, at) }),
@@ -254,6 +269,12 @@ module edges {
     applied.indices().forall(i => count(applied.slice(0, i + 1)) >= 0)
   })
 
+  /// A shard always has room for an edge when it carries it out.
+  val neverFull: bool = Shards.forall(s => {
+    val applied = shards.get(s).applied
+    applied.indices().forall(i => count(applied.slice(0, i + 1)) <= Room)
+  })
+
   /// Nor do the removals committed by any moment outnumber the edges.
   val neverShortAsOf: bool =
     commits.indices().forall(i => countAt(commits, commits[i].at) >= 0)
@@ -265,7 +286,7 @@ module edges {
     saw.get((r, "A")) == saw.get((r, "B")),
   })
 
-  val safety: bool = and { neverShort, neverShortAsOf, truthful, bothEnds }
+  val safety: bool = and { neverShort, neverFull, neverShortAsOf, truthful, bothEnds }
 
   // Witnesses: a simulation finds a state where each is false.
 
@@ -292,6 +313,7 @@ module two {
     Primary = Map("L1" -> "A", "L2" -> "B", "U1" -> "B", "U2" -> "A"),
     Readers = Set("R"),
     Latest = 5,
+    Room = 2,
   ).*
 
   /// `t` prepares on both shards and commits; its other shard is not told.
@@ -364,4 +386,44 @@ module two {
       .then(look("R", "A"))
       .then(look("R", "B"))
       .expect(saw.get(("R", "A")) == 1 and saw.get(("R", "B")) == 1 and count(commits) == 0 and safety)
+}
+
+/// Two transactions that each add an edge, with room for one, and one that
+/// removes it.
+module tight {
+  import edges(
+    Acts = Map("L1" -> "link", "L2" -> "link", "U1" -> "unlink"),
+    Primary = Map("L1" -> "A", "L2" -> "B", "U1" -> "A"),
+    Readers = Set("R"),
+    Latest = 5,
+    Room = 1,
+  ).*
+
+  /// The room promised to one edge is not promised to another.
+  run roomIsPromisedOnceTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(prepare("L2", "A"))
+      .fail()
+
+  /// Nor is the room an edge takes.
+  run aFullEndTakesNoEdgeTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(prepare("L1", "B"))
+      .then(commit("L1"))
+      .then(prepare("L2", "A"))
+      .fail()
+
+  /// An aborted part gives its room back.
+  run anAbortedEdgeGivesItsRoomBackTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(abort("L1"))
+      .then(tell("L1", "A"))
+      .then(prepare("L2", "A"))
+      .then(prepare("L2", "B"))
+      .then(commit("L2"))
+      .then(tell("L2", "A"))
+      .expect(count(shards.get("A").applied) == 1 and safety)
 }

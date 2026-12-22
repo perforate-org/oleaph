@@ -515,6 +515,53 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
     );
 }
 
+/// A primary fenced before its part came never committed the transaction,
+/// and says so until it forgets: another shard that holds a part prepared
+/// asks it, and is fenced itself only once told.
+#[test]
+fn behind_the_fence_a_transaction_never_prepared_is_aborted_until_it_is_forgotten() {
+    let mut state = state();
+    let _fenced = state.apply(Version::new(2), fence(2_000)).sure();
+    let rolled_back = Outcome::Aborted(Abort::RolledBack(TxnId::new(7)));
+    assert_eq!(
+        state
+            .apply(Version::new(3), decide(7, Decision::Abort))
+            .sure(),
+        rolled_back,
+        "never decided, so aborted"
+    );
+    assert_eq!(
+        state
+            .apply(Version::new(4), decide(7, Decision::Commit(START)))
+            .sure(),
+        rolled_back,
+        "for good"
+    );
+    let _forgotten = state.apply(Version::new(5), forget(2_000)).sure();
+    let fenced = Outcome::Aborted(Abort::Fenced(TxnId::new(7)));
+    assert_eq!(
+        state
+            .apply(Version::new(6), decide(7, Decision::Abort))
+            .sure(),
+        fenced,
+        "it may have been decided"
+    );
+    let mut out = Vec::new();
+    state.encode(&mut out).unwrap();
+    let mut decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
+    let mut right = state
+        .split_off(b"b", oleaph_storage::Memory::default())
+        .sure();
+    for (copy, what) in [(&mut decoded, "read back"), (&mut right, "split off")] {
+        assert_eq!(
+            copy.apply(Version::new(7), decide(7, Decision::Abort))
+                .sure(),
+            fenced,
+            "{what}"
+        );
+    }
+}
+
 #[test]
 fn the_fence_and_what_it_kept_survive_encoding() {
     let mut state = state();

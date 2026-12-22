@@ -874,6 +874,8 @@ impl Replay {
             (Answer::Heard, Outcome::Prepared(_)) => {
                 let _: bool = self.prepared.get_mut(&t).unwrap().insert(s);
             }
+            // A part refused after the coordinator gave up changes nothing.
+            (Answer::Heard, _) if self.phase[&t] != Phase::Running => {}
             (Answer::Heard, _) => {
                 let _: Option<Phase> = self.phase.insert(t, Phase::Refusing);
             }

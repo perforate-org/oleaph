@@ -59,15 +59,11 @@ async fn read_a_write_z(cluster: &Cluster) -> Transacted {
     txn.commit().await
 }
 
-/// Starts a transaction that writes `a` and `z` and gives up on it as
-/// soon as it prepared its first part, on the first shard.
+/// Starts a transaction that writes `a` and `z`, whose coordinator stops
+/// once it prepared the part of the first shard alone.
 async fn abandon(cluster: &Cluster) {
-    let mut txn = Coordinator::new(cluster).begin(NamespaceId::DEFAULT);
-    txn.put(b"a", "2").await.expect("a");
-    txn.put(b"z", "2").await.expect("z");
-    let abandoned = SimRuntime::timeout(Duration::from_millis(1), txn.commit()).await;
-    assert!(abandoned.is_err(), "the coordinator gave up");
-    SimRuntime::sleep(Duration::from_secs(1)).await;
+    let (shard, prepare) = prepares(cluster).await.remove(0);
+    let _at: Deadline = prepare_on(cluster, shard, prepare).await;
     assert!(!cluster.unlocked(), "its first part stays prepared");
 }
 
@@ -253,10 +249,10 @@ async fn propose(cluster: &Cluster, shard: ShardId, command: Command) -> Applied
     }
 }
 
-/// Writes `a = 2` and `z = 2` in a transaction across both shards whose
-/// coordinator stops right after the commit point: the primary, the first
-/// shard, committed it, and the second shard still holds its part locked.
-async fn commit_on_the_primary_only(cluster: &Cluster) {
+/// The parts of a transaction that writes `a = 2` and `z = 2`, decided on
+/// the first shard, each with the shard to prepare it on, the first
+/// shard's first.
+async fn prepares(cluster: &Cluster) -> Vec<(ShardId, Prepare)> {
     let shards = [ShardId::FIRST, second(cluster)];
     let id = cluster.next_txn();
     let deadline = Deadline::new(cluster.now().millis().saturating_add(5000));
@@ -275,15 +271,37 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
             .map(|(_, part)| part.digest().expect("a small part")),
     )
     .expect("some parts");
-    let mut past = Deadline::new(0);
-    for (shard, part) in parts {
+    let prepare = |part| {
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let prepare = Prepare::new(id, primary, deadline, outline.clone(), part);
-        let prepared = propose(cluster, shard, Command::Prepare(prepare)).await;
-        let Applied::Prepared(at) = prepared else {
-            panic!("{shard}: {prepared:?}");
-        };
-        past = past.max(at.moment().next());
+        Prepare::new(id, primary, deadline, outline.clone(), part)
+    };
+    parts
+        .into_iter()
+        .map(|(shard, part)| (shard, prepare(part)))
+        .collect()
+}
+
+/// Prepares a part on `shard`: the moment it prepared at.
+async fn prepare_on(cluster: &Cluster, shard: ShardId, prepare: Prepare) -> Deadline {
+    let prepared = propose(cluster, shard, Command::Prepare(prepare)).await;
+    let Applied::Prepared(at) = prepared else {
+        panic!("{shard}: {prepared:?}");
+    };
+    at.moment()
+}
+
+/// Writes `a = 2` and `z = 2` in a transaction across both shards whose
+/// coordinator stops right after the commit point: the primary, the first
+/// shard, committed it, and the second shard still holds its part locked.
+async fn commit_on_the_primary_only(cluster: &Cluster) {
+    let parts = prepares(cluster).await;
+    let (id, deadline) = parts
+        .first()
+        .map(|(_, prepare)| (prepare.id(), prepare.deadline()))
+        .expect("some parts");
+    let mut past = Deadline::new(0);
+    for (shard, prepare) in parts {
+        past = past.max(prepare_on(cluster, shard, prepare).await.next());
     }
     let decide = Decide::new(
         id,

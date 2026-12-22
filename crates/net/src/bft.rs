@@ -340,26 +340,17 @@ impl Replicas {
         if replica.standing() == Standing::Behind {
             return Ok(Reply::NoReplica);
         }
-        let Call::Watch {
-            within,
-            ref ingresses,
-        } = call
-        else {
+        let Some((within, late)) = oleaph_client::patience(&call) else {
             return Ok(oleaph_client::answer_bft(&replica, call).await);
         };
-        let within = within.min(MOST_WATCH);
-        // A watch that runs out answers what it would have: the ingresses
-        // have not all settled yet.
-        let pending = vec![oleaph_client::Status::Pending; ingresses.len()];
-        Ok(
-            tokio::time::timeout(within, oleaph_client::answer_bft(&replica, call))
-                .await
-                .unwrap_or(Reply::Statuses(pending)),
-        )
+        let answer = oleaph_client::answer_bft(&replica, call);
+        Ok(tokio::time::timeout(within.min(MOST_WATCH), answer)
+            .await
+            .unwrap_or(late))
     }
 }
 
-/// The longest a node keeps a caller of [`Call::Watch`] waiting: one
+/// The longest a node keeps a caller waiting, as one of [`Call::Watch`]: one
 /// that waits longer asks again.
 const MOST_WATCH: Duration = Duration::from_secs(1);
 

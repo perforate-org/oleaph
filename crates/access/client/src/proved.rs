@@ -85,7 +85,7 @@ pub(crate) fn answer(
             (fresh || !matches!(lookup, Lookup::Pending)).then(|| Reply::Status(status(lookup)))
         }
         // The proof itself answers where a transaction stands.
-        Call::Txn(_)
+        Call::Txn(..)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -267,6 +267,11 @@ pub(crate) mod fixture {
     /// `shard`'s ledger, which keeps one version behind its newest: `a`
     /// was put at versions 1 and 3, and `b` at version 2.
     pub(crate) fn ledger(shard: Shard) -> Ledger {
+        ledger_after(shard, None)
+    }
+
+    /// [`ledger`], which then applied `last` at version 4, if there is one.
+    pub(crate) fn ledger_after(shard: Shard, last: Option<Command>) -> Ledger {
         let mut kv = KvState::new(Retention::new(NonZeroU64::MIN));
         for (at, key, value) in [(1, "a", "1"), (2, "b", "2"), (3, "a", "3")] {
             let _applied = kv
@@ -275,6 +280,9 @@ pub(crate) mod fixture {
                     Command::Kv(WriteBatch::new().put(key, value)),
                 )
                 .sure();
+        }
+        if let Some(last) = last {
+            let _applied = kv.apply(Version::new(4), last).sure();
         }
         Ledger::new(ShardState::new(shard, kv))
     }

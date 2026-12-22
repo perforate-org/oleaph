@@ -11,21 +11,25 @@ if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
-  step "scenarios of two"
-  quint test "${backend[@]}" --main two "$spec"
+  for instance in two tight; do
+    step "scenarios of $instance"
+    quint test "${backend[@]}" --main "$instance" "$spec"
+  done
 
   mutants=(
     "removals that do not wait for each other|s/removes\(t\) or removes\(u\)\n/removes(t) != removes(u)\n/"
     "a removal that does not wait for an edge on its way|s/removes\(t\) or removes\(u\)\n/removes(t) and removes(u)\n/"
     "a removal prepared with no edge there|s/    removes\(t\) implies count\(shards.get\(s\).applied\) > 0,\n//"
+    "room promised twice|s/ \+ promised\(s\) < Room/ < Room/"
+    "an edge added to a full end|s/    removes\(t\) or roomy\(s\),\n//"
     "a late commit carried out as of when the shard is told|s/carrying\(held, t, momentOf\(t\)\)/carrying(held, t, held.clock)/"
     "an aborted part carried out|s/if \(fate.get\(t\) == .committed.\) carrying/if (fate.get(t) != \"open\") carrying/"
   )
-  check_mutants "$spec" two
+  check_mutants "$spec" two tight
 fi
 
 if runs simulate; then
-  simulate "$spec" two
+  simulate "$spec" two tight
 
   # Witnesses: each state worth checking is reached at random, the rarest
   # once in some thousands of runs.
@@ -40,6 +44,8 @@ if runs simulate; then
 fi
 
 if runs verify; then
-  step "model checking of two: safety in every run of $depth steps"
-  quint verify --main two --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  for instance in two tight; do
+    step "model checking of $instance: safety in every run of $depth steps"
+    quint verify --main "$instance" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  done
 fi
