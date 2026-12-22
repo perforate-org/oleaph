@@ -32,6 +32,7 @@
 //! # Ok::<(), oleaph_crypto::merkle::Invalid>(())
 //! ```
 
+mod arena;
 mod bits;
 mod dense;
 mod tree;
