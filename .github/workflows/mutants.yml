@@ -71,6 +71,8 @@ jobs:
       # since this run's merge commit was made.
       - name: Mutants in the diff (pull requests)
         if: github.event_name == 'pull_request'
+        # From where the merge under test left the base, not from the base
+        # as it is now: what the base gained since is not this change's.
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
           cargo mutants --workspace --in-diff pr.diff --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}

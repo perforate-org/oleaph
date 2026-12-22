@@ -12,6 +12,8 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::collections::BTreeSet;
+
 use oleaph_bft::Epoch;
 use oleaph_bft::dag::{Batch, Command, Decision, Depth, Parcel, Quota, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
@@ -113,8 +115,8 @@ fn command(count: u64) -> Command {
 
 /// Checks that the heights of `assembly` are counted from 1, none left
 /// out, each a sub-DAG with commands, or the first of an epoch after
-/// the first, at a time after the one before, and that no command runs
-/// twice: then the commands, sorted.
+/// the first, at a time after the one before, and that no command of a
+/// member that follows the rules runs twice: then the commands, sorted.
 fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
     let entries: Vec<_> = assembly
         .committed()
@@ -137,13 +139,9 @@ fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
         "seed {seed}"
     );
     commands.sort();
-    let mut once = commands.clone();
-    once.dedup();
-    assert_eq!(
-        once.len(),
-        commands.len(),
-        "seed {seed}: a command runs twice"
-    );
+    let told = assembly.commands_told_once();
+    let once: BTreeSet<&[u8]> = told.iter().map(Command::as_bytes).collect();
+    assert_eq!(once.len(), told.len(), "seed {seed}: a command runs twice");
     commands
 }
 
@@ -192,6 +190,8 @@ mod dag {
             }
             run_all(&mut assembly, given.len());
             assert_eq!(assembly.commands(), given, "seed {seed}");
+            // No member has two faces here: each was told its own once.
+            assert_eq!(assembly.commands_told_once(), given, "seed {seed}");
         })
         .unwrap();
     }
@@ -360,8 +360,8 @@ mod dag {
             for phase in 0..PHASES {
                 fault(&mut assembly, &mut rng, members);
                 // A member that loses power forgets the commands it was
-                // given, and the liar may leave its out: the others run,
-                // none twice.
+                // given, and the liar may leave its out, or run it twice:
+                // the others run, none twice.
                 let member = NodeId::new(rng.between(1, members));
                 assembly.submit(member, command(phase)).unwrap();
                 assembly.run(rng.between(1, PHASE)).unwrap();

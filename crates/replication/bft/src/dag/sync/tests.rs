@@ -191,47 +191,34 @@ fn members_that_hear_each_other_ask_for_nothing() {
     assert!(table.carried <= made * 3, "{} of {made}", table.carried);
 }
 
+/// The authors of the blocks `message` carries, each once.
+fn authors(message: &Message) -> BTreeSet<NodeId> {
+    let Message::Blocks(blocks) = message else {
+        return BTreeSet::new();
+    };
+    blocks.iter().map(|block| block.header().author()).collect()
+}
+
 #[test]
-fn a_member_that_missed_blocks_is_shown_them_with_the_next() {
+fn a_member_that_missed_blocks_is_shown_the_authors_own_with_the_next() {
     let mut table = Table::new();
     table.run(&[0, 1, 2], 9);
     table.sent.clear();
-    let last = table.cores[0]
-        .made(node(0), table.cores[0].round())
-        .next()
-        .unwrap()
-        .header()
-        .id();
+    let own = table.cores[0].round();
+    let last = table.cores[0].made(node(0), own).next().unwrap();
+    let last = last.header().id();
     // The fourth member holds nothing. The first shows it its last
-    // block: the blocks that one reaches come with it, the earliest
-    // first, but for the others' of the last rounds, which are
-    // theirs to show.
+    // block, after all it made before, the earliest first: the others'
+    // blocks are theirs to show.
     let mut fresh = Reach::default();
     let shown = fresh.show(&table.cores[0], node(3), last).unwrap();
-    let came = rounds(&shown);
-    assert!(came.len() > 9, "{} blocks", came.len());
-    assert!(came.is_sorted(), "{came:?}");
-    assert_eq!(came.last().copied(), Some(table.cores[0].round().get()));
-    let Message::Blocks(blocks) = &shown else {
-        panic!("blocks");
-    };
-    let recent = |block: &&Block| block.header().round().get() + 4 > came[came.len() - 1];
-    assert!(blocks.iter().filter(recent).count() >= 4);
-    assert!(
-        blocks
-            .iter()
-            .filter(recent)
-            .all(|block| block.header().author() == node(0))
-    );
-    // The member takes them in, asks for the few that did not come,
-    // and holds the block.
+    assert_eq!(rounds(&shown), (1..=own.get()).collect::<Vec<_>>());
+    assert_eq!(authors(&shown), BTreeSet::from([node(0)]));
+    // The member takes them in, asks for the others' it lacks, and
+    // holds the block.
     table.take(0, 3, shown, &[3]);
     table.settle(&[3]);
-    assert!(
-        (1..=9).contains(&table.wanted),
-        "{} asked for",
-        table.wanted
-    );
+    assert!(table.wanted > 0);
     assert!(table.cores[3].block(last).is_some());
     // It is taken to hold what it was shown: nothing is shown again.
     assert_eq!(fresh.show(&table.cores[0], node(3), last), None);
@@ -243,29 +230,83 @@ fn a_member_that_missed_blocks_is_shown_them_with_the_next() {
 #[test]
 fn a_long_way_behind_comes_a_burst_at_a_time() {
     let mut table = Table::new();
-    table.run(&[0, 1, 2], 40);
+    let burst = u64::try_from(BURST).unwrap();
+    table.run(&[0, 1, 2], burst + 6);
     table.sent.clear();
     let own = table.cores[0].round();
-    let last = table.cores[0]
-        .made(node(0), own)
-        .next()
-        .unwrap()
-        .header()
-        .id();
+    let last = table.cores[0].made(node(0), own).next().unwrap();
+    let last = last.header().id();
     let mut fresh = Reach::default();
-    let mut bursts = 0;
-    while let Some(shown) = fresh.show(&table.cores[0], node(3), last) {
-        let came = rounds(&shown).len();
-        assert!(came <= BURST, "{came} blocks at once");
-        bursts += 1;
-        table.take(0, 3, shown, &[3]);
+    let first = fresh.show(&table.cores[0], node(3), last).unwrap();
+    assert_eq!(rounds(&first), (1..=burst).collect::<Vec<_>>());
+    let rest = fresh.show(&table.cores[0], node(3), last).unwrap();
+    assert_eq!(rounds(&rest), (burst + 1..=own.get()).collect::<Vec<_>>());
+    assert_eq!(fresh.show(&table.cores[0], node(3), last), None);
+}
+
+#[test]
+fn an_author_whose_blocks_still_come_has_none_sent_again() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 9);
+    let core = &table.cores[0];
+    let upto = |rounds: [u64; 3]| {
+        let seats = (0..3).map(node);
+        seats
+            .zip(rounds.map(Round::new))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut reach = Reach::default();
+    assert_eq!(reach.told(core, node(3), &upto([2, 2, 2])), None);
+    // The first's and the second's came further since: the third's did
+    // not, and are lost.
+    let sent = reach.told(core, node(3), &upto([3, 4, 2])).unwrap();
+    assert_eq!(authors(&sent), BTreeSet::from([node(2)]));
+    assert_eq!(rounds(&sent).first(), Some(&3));
+    // What it was sent may be what brought it further now: what it
+    // lacks of all three comes.
+    let after = reach.told(core, node(3), &upto([4, 5, 5])).unwrap();
+    assert_eq!(authors(&after), (0..3).map(node).collect());
+    // Of an author it did not name before, nothing says they come.
+    let mut other = Reach::default();
+    let mut two = upto([2, 2, 2]);
+    let _third = two.remove(&node(2));
+    assert_eq!(other.told(core, node(3), &two), None);
+    let third = other.told(core, node(3), &upto([3, 3, 1])).unwrap();
+    assert_eq!(authors(&third), BTreeSet::from([node(2)]));
+}
+
+#[test]
+fn a_member_asks_no_author_whose_blocks_still_come() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 4);
+    let ahead = table.cores[0].round().next().unwrap().next().unwrap();
+    let at = Time::new;
+    let mut waits = Waits::default();
+    waits.heard(ahead, at(10));
+    // Nothing is due: it notes how far it holds each author's blocks.
+    assert_eq!(waits.late(&table.cores[0], at(1), at(11)), []);
+    // The second's next block comes, and none of the third's.
+    let next = Round::new(table.cores[1].round().get() + 1);
+    while table.cores[1].round() < next {
+        table.turn(&[1, 2]);
     }
-    // Three members made a block a round, or nearly: more than one
-    // burst and fewer than three.
-    assert_eq!(bursts, 2);
-    table.settle(&[3]);
-    assert!(table.wanted <= 9, "{} asked for", table.wanted);
-    assert!(table.cores[3].block(last).is_some());
+    let blocks: Vec<Block> = table.cores[1]
+        .since(Round::FIRST)
+        .filter(|block| block.header().author() == node(1))
+        .cloned()
+        .collect();
+    for block in blocks {
+        let _step = table.cores[0].handle(Event::Received(Box::new(block)));
+    }
+    let asked: Vec<NodeId> = waits
+        .late(&table.cores[0], at(10), at(20))
+        .into_iter()
+        .map(|(whom, _)| whom)
+        .collect();
+    assert_eq!(asked, [node(2), node(3)]);
+    // It did not come after all: it is asked at the next beat.
+    let again = waits.late(&table.cores[0], at(20), at(30));
+    assert_eq!(again.len(), 3, "{again:?}");
 }
 
 #[test]

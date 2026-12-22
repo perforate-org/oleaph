@@ -343,11 +343,7 @@ impl<H: Host> Replica<H> {
             return;
         }
         let done = inner.member.beat(self.host.now());
-        if self.act(inner, done).is_some() {
-            for (to, message) in inner.member.says() {
-                self.host.send(to, &message);
-            }
-        }
+        let _acted = self.act(inner, done);
     }
 
     /// Whether the replica keeps up with the rounds the others make

@@ -408,7 +408,7 @@ fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
     let mut again = Vec::new();
     let mut late = 0_usize;
     for _ in 0..4 {
-        table.clock = table.clock.saturating_add(16);
+        table.clock = table.clock.saturating_add(8);
         let later = table.now();
         let beaten = table.members[3].beat(later).unwrap();
         again.extend(asked(beaten.sends()));
@@ -831,6 +831,27 @@ fn a_member_the_next_committee_leaves_out_retires() {
     assert!(beat.sends().is_empty(), "nor asks for anything");
     table.carry();
     assert_eq!(read(&table, 0, "b"), None);
+}
+
+#[test]
+fn a_member_whose_node_stood_still_asks_for_nothing_at_the_first_beat_after() {
+    let mut table = Table::new();
+    let beat = u64::try_from(BEAT.as_nanos()).unwrap();
+    let mut sends = |at: u64| {
+        let done = table.members[0].beat(Time::new(at)).unwrap();
+        done.sends().to_vec()
+    };
+    let start = 1_000;
+    assert!(!sends(start).is_empty(), "the first");
+    let late = start + beat * 2;
+    assert!(!sends(late).is_empty(), "a beat late");
+    // It stood still: what it lacks may wait to be read.
+    let after = late + beat * 2 + 1;
+    assert_eq!(sends(after), []);
+    // The beat after asks, however late it is itself.
+    let slow = after + beat * 9;
+    assert!(!sends(slow).is_empty(), "the next");
+    assert_eq!(sends(slow + beat * 9), [], "and it stood still again");
 }
 
 /// The members after the first three went on to the next epoch and
