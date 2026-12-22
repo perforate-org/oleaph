@@ -341,7 +341,7 @@ fn held(reader: &mut Reader<'_>) -> Result<Held, DecodeError> {
 /// block's author.
 ///
 /// A step says so each time, answered or not: the member asks again no
-/// sooner than an answer could have come ([`Asked`]).
+/// sooner than an answer could have come.
 #[must_use]
 pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
     let rounds = step.unshown().iter();

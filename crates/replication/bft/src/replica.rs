@@ -32,7 +32,6 @@ mod ledger;
 mod listing;
 mod pieces;
 mod receipts;
-mod recut;
 mod rules;
 mod states;
 mod terms;

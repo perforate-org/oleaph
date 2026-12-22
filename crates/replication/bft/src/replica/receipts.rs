@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::ops::RangeInclusive;
+use std::ops::{RangeBounds, RangeInclusive};
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -305,6 +305,22 @@ impl Filed {
         let _before = self.by_id.insert(id, (expiry, receipt));
     }
 
+    /// The receipt of the ingress `id`, if it holds one.
+    fn get(&self, id: IngressId) -> Option<&Receipt> {
+        self.by_id.get(&id).map(|(_, receipt)| receipt)
+    }
+
+    /// Its receipts whose ids are in `ids`, with their ingresses and
+    /// expiries, in order of id.
+    fn within(
+        &self,
+        ids: impl RangeBounds<IngressId>,
+    ) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
+        self.by_id
+            .range(ids)
+            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+    }
+
     /// Its chunks, for a checkpoint.
     ///
     /// # Errors
@@ -371,11 +387,10 @@ impl Receipts {
             if slot.kept_at(self.now) {
                 break;
             }
-            let mut pages: Vec<Page> = entry
-                .remove()
-                .by_id
-                .into_keys()
-                .map(|id| Page::of_slot(slot, id))
+            let filed = entry.remove();
+            let mut pages: Vec<Page> = filed
+                .within(..)
+                .map(|(id, ..)| Page::of_slot(slot, id))
                 .collect();
             pages.dedup();
             pages.into_iter().for_each(&mut forgot);
@@ -393,27 +408,19 @@ impl Receipts {
         self.slots
             .get(&page.slot())
             .into_iter()
-            .flat_map(move |kept| kept.by_id.range(page.ids()))
-            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+            .flat_map(move |filed| filed.within(page.ids()))
     }
 
     /// Every receipt kept, with its ingress and expiry, in order of slot
     /// and then of id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
-        self.slots
-            .values()
-            .flat_map(|kept| &kept.by_id)
-            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
+        self.slots.values().flat_map(|filed| filed.within(..))
     }
 
     /// The receipt of ingress `id`, which expires at `expiry`, if it is
     /// kept.
     fn get(&self, id: IngressId, expiry: Time) -> Option<&Receipt> {
-        self.slots
-            .get(&Slot::of(expiry))?
-            .by_id
-            .get(&id)
-            .map(|(_, receipt)| receipt)
+        self.slots.get(&Slot::of(expiry))?.get(id)
     }
 
     /// Whether the ingress `id`, which expires at `expiry`, applies now.
