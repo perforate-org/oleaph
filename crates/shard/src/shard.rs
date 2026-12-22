@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::Span;
+use oleaph_storage::{Span, Spans};
 
 use crate::id::{Epoch, NamespaceId, ShardId};
 
@@ -17,26 +17,37 @@ use crate::id::{Epoch, NamespaceId, ShardId};
 pub struct Shard {
     namespace: NamespaceId,
     id: ShardId,
-    span: Span,
+    keys: Spans,
     epoch: Epoch,
 }
 
 impl Shard {
     /// The shard `id` of `namespace` holding `span` at `epoch`.
     #[must_use]
-    pub const fn new(namespace: NamespaceId, id: ShardId, span: Span, epoch: Epoch) -> Self {
+    pub fn new(namespace: NamespaceId, id: ShardId, span: Span, epoch: Epoch) -> Self {
         Self {
             namespace,
             id,
-            span,
+            keys: Spans::from(span),
             epoch,
         }
+    }
+
+    /// This shard as it is at its next epoch, holding `keys` instead;
+    /// `None` when they are none.
+    fn next(&self, keys: Spans) -> Option<Self> {
+        let epoch = self.epoch.next()?;
+        (!keys.is_empty()).then_some(Self {
+            keys,
+            epoch,
+            ..*self
+        })
     }
 
     /// The shard a new cluster starts with: [`ShardId::FIRST`], holding
     /// every key of [`NamespaceId::DEFAULT`], at [`Epoch::ZERO`].
     #[must_use]
-    pub const fn first() -> Self {
+    pub fn first() -> Self {
         Self::whole(NamespaceId::DEFAULT, ShardId::FIRST)
     }
 
@@ -44,7 +55,7 @@ impl Shard {
     /// the first shard of a namespace and the meta shard start, and how a
     /// replica that holds no state yet describes its shard.
     #[must_use]
-    pub const fn whole(namespace: NamespaceId, id: ShardId) -> Self {
+    pub fn whole(namespace: NamespaceId, id: ShardId) -> Self {
         Self::new(namespace, id, Span::FULL, Epoch::ZERO)
     }
 
@@ -60,10 +71,17 @@ impl Shard {
         self.id
     }
 
-    /// The keys it holds.
+    /// The keys it holds, at least one: a span of them, or several with
+    /// other shards' keys between.
     #[must_use]
-    pub const fn span(&self) -> &Span {
-        &self.span
+    pub const fn keys(&self) -> &Spans {
+        &self.keys
+    }
+
+    /// The smallest key it holds.
+    #[must_use]
+    pub fn start(&self) -> &[u8] {
+        self.keys.start().unwrap_or_default()
     }
 
     /// Its epoch.
@@ -73,8 +91,8 @@ impl Shard {
     }
 
     /// The two shards `split` makes of this one, or `None` when it does not
-    /// apply: it names another epoch, or a key not strictly inside the
-    /// span, or this shard's own id or [`ShardId::META`] for the new shard.
+    /// apply: it names another epoch, or a key it does not hold
+    /// or none before which it holds, or this shard's own id or [`ShardId::META`] for the new shard.
     /// The meta shard never splits.
     #[must_use]
     pub fn split(&self, split: &Split) -> Option<Halves> {
@@ -83,16 +101,41 @@ impl Shard {
         if renames_itself || meta || split.epoch != self.epoch {
             return None;
         }
-        let epoch = self.epoch.next()?;
-        let (left, right) = self.span.split_at(&split.at)?;
+        let (left, right) = self.keys.split_at(&split.at)?;
+        let right = self.next(right)?;
         Some(Halves {
-            left: Self::new(self.namespace, self.id, left, epoch),
-            right: Self::new(self.namespace, split.right, right, epoch),
+            left: self.next(left)?,
+            right: Self {
+                id: split.right,
+                ..right
+            },
         })
     }
 
-    /// Writes the shard as `namespace u32 | id u64 | epoch u64 | span`,
-    /// the span as [`Span::encode`] writes it.
+    /// This shard and `to` once it hands the keys of `span` over to `to`,
+    /// both at their next epochs; or `None` when it cannot: it does not hold
+    /// them all or holds nothing else, or `to` is itself, a shard of another
+    /// namespace, or the meta shard, as it may not be either.
+    #[must_use]
+    pub fn hand_over(&self, span: &Span, to: &Self) -> Option<Handover> {
+        let meta = [self.id, to.id].contains(&ShardId::META);
+        let given = Spans::from(span);
+        if meta || to.id == self.id || to.namespace != self.namespace {
+            return None;
+        }
+        if !given.without(&self.keys).is_empty() {
+            return None;
+        }
+        let mut taken = to.keys.clone();
+        taken.insert(span);
+        Some(Handover {
+            from: self.next(self.keys.without(&given))?,
+            to: to.next(taken)?,
+        })
+    }
+
+    /// Writes the shard as `namespace u32 | id u64 | epoch u64 | keys`,
+    /// the keys as [`Spans::encode`] writes them.
     ///
     /// # Errors
     ///
@@ -101,7 +144,7 @@ impl Shard {
         out.write_all(&self.namespace.get().to_le_bytes())?;
         out.write_all(&self.id.get().to_le_bytes())?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
-        self.span.encode(out)
+        self.keys.encode(out)
     }
 
     /// Reads a shard written by [`Shard::encode`] off the front of
@@ -114,7 +157,16 @@ impl Shard {
         let namespace = NamespaceId::new(reader.read()?);
         let id = ShardId::new(reader.read()?);
         let epoch = Epoch::new(reader.read()?);
-        Ok(Self::new(namespace, id, Span::decode(reader)?, epoch))
+        let keys = Spans::decode(reader)?;
+        if keys.is_empty() {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self {
+            namespace,
+            id,
+            keys,
+            epoch,
+        })
     }
 }
 
@@ -123,7 +175,7 @@ impl fmt::Display for Shard {
         write!(
             f,
             "{} {} at {} in {}",
-            self.id, self.span, self.epoch, self.namespace
+            self.id, self.keys, self.epoch, self.namespace
         )
     }
 }
@@ -218,6 +270,28 @@ impl Halves {
     }
 }
 
+/// Two shards once one handed keys over to the other: see
+/// [`Shard::hand_over`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handover {
+    from: Shard,
+    to: Shard,
+}
+
+impl Handover {
+    /// The shard that gave the keys away.
+    #[must_use]
+    pub const fn from(&self) -> &Shard {
+        &self.from
+    }
+
+    /// The shard that took them.
+    #[must_use]
+    pub const fn to(&self) -> &Shard {
+        &self.to
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
@@ -287,6 +361,17 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_without_keys_does_not_decode() {
+        let mut out = Vec::new();
+        Shard::first().encode(&mut out).unwrap();
+        // The count of its spans and all after it.
+        out.truncate(20);
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        let decoded = Shard::decode(&mut Reader::new(&out));
+        assert_eq!(decoded, Err(DecodeError::Invalid));
+    }
+
+    #[test]
     fn truncated_shards_are_rejected() {
         let mut out = Vec::new();
         Shard::first().encode(&mut out).unwrap();
@@ -330,8 +415,8 @@ mod tests {
                 prop_assert_eq!(left.epoch(), right.epoch(), "same epoch");
                 prop_assert!(left.epoch() > shard.epoch(), "a later epoch");
                 prop_assert_eq!(
-                    shard.span().contains(&probe),
-                    left.span().contains(&probe) || right.span().contains(&probe),
+                    shard.keys().contains(&probe),
+                    left.keys().contains(&probe) || right.keys().contains(&probe),
                     "covered"
                 );
             }

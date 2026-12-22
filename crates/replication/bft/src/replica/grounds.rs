@@ -216,7 +216,7 @@ fn prove(
 
 /// Whether `shard` holds the primary key of `primary`.
 fn holds(shard: &Shard, primary: &Primary) -> bool {
-    shard.namespace() == primary.namespace() && shard.span().contains(primary.key())
+    shard.namespace() == primary.namespace() && shard.keys().contains(primary.key())
 }
 
 #[cfg(test)]

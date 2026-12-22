@@ -127,7 +127,7 @@ pub fn leading(replicas: Vec<Arc<Replica>>) -> Vec<Leading> {
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine)
         .map(|replica| {
             let busy = replica.busy();
-            let even = busy.even(replica.shard().span()).map(<[u8]>::to_vec);
+            let even = busy.even(replica.shard().keys()).map(<[u8]>::to_vec);
             Leading::new(replica.shard_id(), busy.rate(), even)
         })
         .collect()

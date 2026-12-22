@@ -538,16 +538,19 @@ fn indexes_count_from_either_end() {
 
 #[test]
 fn a_move_fits_only_a_span_holding_both_lists() {
-    use crate::span::{End, Span};
+    use crate::span::{End, Span, Spans};
     let moving = script([edit(Edit::Move {
         from: Side::Back,
         to: Members::new("m"),
         side: Side::Front,
     })]);
     let both = Span::new("l", End::Before(b"n".to_vec())).unwrap();
-    assert!(moving.fits(&both));
+    assert!(moving.fits(&Spans::from(&both)));
     let one = Span::new("l", End::Before(b"m".to_vec())).unwrap();
-    assert!(!moving.fits(&one), "the other list lies past the span");
+    assert!(
+        !moving.fits(&Spans::from(&one)),
+        "the other list lies past the span"
+    );
 }
 
 #[test]

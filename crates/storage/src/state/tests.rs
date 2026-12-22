@@ -733,15 +733,17 @@ fn keys_include_the_removed_ones() {
 
 #[test]
 fn commands_fit_a_span_by_every_key_they_touch() {
-    use crate::span::{End, Span};
+    use crate::span::{End, Span, Spans};
 
     let span = Span::new("b", End::Before(b"m".to_vec())).unwrap();
     assert!(
-        Command::Kv(WriteBatch::new().put("b", "1").delete("l")).fits(NamespaceId::DEFAULT, &span),
+        Command::Kv(WriteBatch::new().put("b", "1").delete("l"))
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "inside"
     );
     assert!(
-        !Command::Kv(WriteBatch::new().put("b", "1").delete("m")).fits(NamespaceId::DEFAULT, &span),
+        !Command::Kv(WriteBatch::new().put("b", "1").delete("m"))
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a write outside"
     );
     let txn = |keys: &[&[u8]], ranges: Vec<KeyRange>, writes: WriteBatch| {
@@ -750,31 +752,33 @@ fn commands_fit_a_span_by_every_key_they_touch() {
     let inside = || KeyRange::new(Included(b"c"), Excluded(b"m"));
     assert!(
         txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &span),
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a transaction inside"
     );
     assert!(
         !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &span),
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a read outside"
     );
     let beyond = KeyRange::new(Included(b"c"), Unbounded);
     assert!(
         !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1"))
-            .fits(NamespaceId::DEFAULT, &span),
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a scan outside"
     );
     assert!(
         !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1"))
-            .fits(NamespaceId::DEFAULT, &span),
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a write outside"
     );
     assert!(
-        Command::Script(Script::new().get("b").add("l", 1)).fits(NamespaceId::DEFAULT, &span),
+        Command::Script(Script::new().get("b").add("l", 1))
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a script inside"
     );
     assert!(
-        !Command::Script(Script::new().get("b").add("m", 1)).fits(NamespaceId::DEFAULT, &span),
+        !Command::Script(Script::new().get("b").add("m", 1))
+            .fits(NamespaceId::DEFAULT, &Spans::from(&span)),
         "a script outside"
     );
 }
@@ -1241,7 +1245,7 @@ fn a_state_on_pages_sweeps_and_splits_many_keys() {
 /// A state fits a span only when every key it keeps is in it.
 #[test]
 fn a_state_fits_a_span_only_with_every_key_in_it() {
-    use crate::span::{End, Span};
+    use crate::span::{End, Span, Spans};
     let mut state = KvState::default();
     let _put = state
         .apply(
@@ -1251,7 +1255,7 @@ fn a_state_fits_a_span_only_with_every_key_in_it() {
         .sure();
     let fits = |start: &str| {
         state
-            .fits(&Span::new(start, End::Unbounded).unwrap())
+            .fits(&Spans::from(&Span::new(start, End::Unbounded).unwrap()))
             .sure()
     };
     assert!(fits("a"), "b is after a");

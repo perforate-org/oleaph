@@ -970,7 +970,7 @@ fn held_in(store: &Store, namespace: NamespaceId, key: &[u8]) -> Option<Arc<Repl
         let shard = replica.shard();
         replica.shard_id() != ShardId::META
             && shard.namespace() == namespace
-            && shard.span().contains(key)
+            && shard.keys().contains(key)
     })
 }
 

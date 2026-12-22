@@ -40,6 +40,11 @@ impl Target {
     pub(super) const fn new(shard: Shard, committee: BTreeSet<NodeId>) -> Self {
         Self { shard, committee }
     }
+
+    /// Whether it is the shard `other` is.
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        self.shard.id() == other.shard.id()
+    }
 }
 
 /// An import sealed: which, at what version of the shard it wrote, and

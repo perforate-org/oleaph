@@ -351,7 +351,7 @@ async fn split(cluster: &mut Cluster) -> [ShardId; 2] {
     let second = cluster
         .shards()
         .into_iter()
-        .find(|shard| shard.span().contains(&key(SPLIT_AT)))
+        .find(|shard| shard.keys().contains(&key(SPLIT_AT)))
         .expect("the second shard")
         .id();
     [ShardId::FIRST, second]

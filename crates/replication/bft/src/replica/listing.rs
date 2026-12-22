@@ -636,7 +636,8 @@ mod tests {
             (vec![b"a".to_vec()], ledger.shard().to_string()),
             "the keys before both splits stay"
         );
-        assert_eq!(ledger.shard().span().end(), &End::Before(b"g".to_vec()));
+        assert!(ledger.shard().keys().contains(b"f"), "what is left");
+        assert!(!ledger.shard().keys().contains(b"g"), "no longer its");
         assert_eq!(ledger.shard().epoch(), Epoch::new(2), "split twice");
         assert_eq!(ledger.attested(), ledger.afresh(), "the tree follows");
         for each in &parted {

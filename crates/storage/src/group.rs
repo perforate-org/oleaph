@@ -47,7 +47,7 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
-use crate::Span;
+use crate::{Span, Spans};
 
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
@@ -122,11 +122,11 @@ impl Slot {
     }
 }
 
-/// Whether a shard of `span` holds graph partition `vgp`: the slot of
+/// Whether a shard of `held` holds graph partition `vgp`: the slot of
 /// the same number, if the slot's keys begin in the span.
 #[must_use]
-pub fn holds_partition(span: &Span, vgp: oleaph_graph::Vgp) -> bool {
-    Slot::new(vgp.get()).is_some_and(|slot| span.contains(&slot.start()))
+pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
+    Slot::new(vgp.get()).is_some_and(|slot| held.contains(&slot.start()))
 }
 
 /// The slots a span of keys holds whole: those whose keys begin in it, as

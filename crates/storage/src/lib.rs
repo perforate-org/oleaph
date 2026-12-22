@@ -44,6 +44,7 @@ mod db;
 mod draft;
 mod error;
 pub mod group;
+
 mod lifetime;
 mod outcome;
 mod span;
@@ -87,19 +88,19 @@ pub use command::{Command, Encoded};
 pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
-pub use lifetime::{Lifetime, Stored};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale};
 
-pub use span::{End, NamespaceId, Reach, Span};
+pub use lifetime::{Lifetime, Stored};
+pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired, Export,
     Footprint, Freezing, Held, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
     MemoryRange, Merged, Merging, Noted, Paged, PagedCheckpoint, PagedError, PagedRange,
-    PagedState, Parcel, ParcelDigest, Record, Restrata, Spans, Stage, Standing, Strata,
-    StrataRange, Stratified, Sure, Swept, Uncut, Versions, View, Written,
+    PagedState, Parcel, ParcelDigest, Record, Restrata, Stage, Standing, Strata, StrataRange,
+    Stratified, Sure, Swept, Uncut, Versions, View, Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

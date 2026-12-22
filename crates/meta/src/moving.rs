@@ -817,7 +817,7 @@ impl Moves {
         {
             match medium {
                 Medium::Pages => paged.insert(span),
-                Medium::Memory => paged.remove(span),
+                Medium::Memory => paged = paged.without(&Spans::from(span)),
             }
         }
         paged

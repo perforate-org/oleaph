@@ -629,15 +629,14 @@ impl Ledger {
                 self.tree
                     .prove_neighbors(self.summary(), self.state.graph(), neighbors)
             }
-            Claim::State => {
-                let start = self.shard().span().start();
-                let first = Span::new(start, End::Before([start, &[0]].concat()));
-                first.map_or_else(
-                    || self.prove_keys(&Span::FULL),
-                    |span| self.prove_keys(&span),
-                )
-            }
+            Claim::State => self.prove_keys(&self.first_key()),
         }
+    }
+
+    /// The first key its shard holds, alone.
+    fn first_key(&self) -> Span {
+        let start = self.shard().start();
+        Span::new(start, End::Before([start, &[0]].concat())).unwrap_or(Span::FULL)
     }
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
@@ -653,12 +652,9 @@ impl Ledger {
         match claim {
             Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None),
             Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at)),
-            Claim::State => {
-                let start = self.shard().span().start();
-                let first = Span::new(start, End::Before([start, &[0]].concat()));
-                let span = first.unwrap_or(Span::FULL);
-                self.tree.prove_keys_back(height, kv, &span, None)
-            }
+            Claim::State => self
+                .tree
+                .prove_keys_back(height, kv, &self.first_key(), None),
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
             Claim::Receipt(..) | Claim::Neighbors(_) => None,
         }
@@ -861,7 +857,7 @@ impl Ledger {
         let (here, kv) = (self.state.shard(), self.state.kv());
         let primary = decide.primary();
         let at_primary =
-            here.namespace() == primary.namespace() && here.span().contains(primary.key());
+            here.namespace() == primary.namespace() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
         let expired = kv
             .prepared(decide.id())
@@ -1029,7 +1025,7 @@ impl Ledger {
     #[must_use]
     pub fn asked(&self) -> Option<&[u8]> {
         let at = self.imports.asked()?;
-        self.shard().span().split_at(at).is_some().then_some(at)
+        self.shard().keys().split_at(at).is_some().then_some(at)
     }
 }
 

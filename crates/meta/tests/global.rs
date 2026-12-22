@@ -39,7 +39,7 @@ mod fixture;
 mod namespaces;
 
 /// The meta shard, which holds every key.
-const fn meta_shard() -> Shard {
+fn meta_shard() -> Shard {
     Shard::whole(NamespaceId::DEFAULT, ShardId::META)
 }
 

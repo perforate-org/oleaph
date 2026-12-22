@@ -1,17 +1,17 @@
 //! Shard maps: which shard holds which key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use oleaph_storage::End;
+use oleaph_storage::Span;
 
 use crate::id::{NamespaceId, ShardId};
-use crate::shard::{Halves, Shard};
+use crate::shard::{Halves, Handover, Shard};
 
 /// Shards that hold every key of one namespace exactly once, ordered by
-/// their spans.
+/// the spans of keys they hold.
 ///
-/// A map changes only by whole splits, so it never has a gap or an
+/// A map changes only by whole splits and handovers, so it never has a gap or an
 /// overlap: [`ShardMap::locate`] always finds a shard. Each namespace has
 /// a map of its own.
 ///
@@ -28,16 +28,16 @@ use crate::shard::{Halves, Shard};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShardMap {
-    /// The shard that holds the empty key, and so starts every span.
+    /// The shard that holds the empty key.
     first: Shard,
-    /// Every other shard, by the first key it holds.
+    /// The shard of every other span, by where the span starts.
     rest: BTreeMap<Vec<u8>, Shard>,
 }
 
-/// A split the map cannot take: the shard it splits is not in the map as
-/// it was before the split, or the new shard's id is taken.
+/// A split or a handover the map cannot take: a shard it changes is not in
+/// the map as it was before, or the new shard's id is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the map does not hold {0} as it was before the split")]
+#[error("the map does not hold {0} as it was before the change")]
 pub struct Stale(ShardId);
 
 impl Default for ShardMap {
@@ -50,7 +50,7 @@ impl ShardMap {
     /// The map of a new cluster: [`Shard::first`] holds every key of
     /// [`NamespaceId::DEFAULT`].
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             first: Shard::first(),
             rest: BTreeMap::new(),
@@ -66,33 +66,28 @@ impl ShardMap {
         namespace: NamespaceId,
         shards: impl IntoIterator<Item = Shard>,
     ) -> Option<Self> {
-        let mut by_start: BTreeMap<Vec<u8>, Shard> = BTreeMap::new();
-        let own = shards
+        let own: Vec<Shard> = shards
             .into_iter()
-            .filter(|shard| shard.namespace() == namespace);
-        for shard in own {
-            let start = shard.span().start().to_vec();
-            if by_start.insert(start, shard).is_some() {
-                return None;
-            }
-        }
-        let (_, first) = by_start.pop_first()?;
-        if !first.span().start().is_empty() || first.id() == ShardId::META {
+            .filter(|shard| shard.namespace() == namespace)
+            .collect();
+        let ids: BTreeSet<ShardId> = own.iter().map(Shard::id).collect();
+        let mut spans: Vec<(Span, &Shard)> = own.iter().flat_map(spans).collect();
+        spans.sort_by(|(one, _), (other, _)| one.start().cmp(other.start()));
+        // Each span ends where the next starts.
+        let starts = spans.iter().skip(1).map(|(span, _)| Some(span.start()));
+        let tiles = spans
+            .iter()
+            .zip(starts.chain([None]))
+            .all(|((span, _), next)| span.end().bound() == bound_before(next));
+        if !tiles || ids.len() != own.len() || ids.contains(&ShardId::META) {
             return None;
         }
-        let mut end = first.span().end().clone();
-        let mut ids = vec![ShardId::META, first.id()];
-        for shard in by_start.values() {
-            if end != End::Before(shard.span().start().to_vec()) || ids.contains(&shard.id()) {
-                return None;
-            }
-            ids.push(shard.id());
-            end = shard.span().end().clone();
-        }
-        (end == End::Unbounded).then_some(Self {
-            first,
-            rest: by_start,
-        })
+        let mut rest: BTreeMap<_, _> = spans
+            .into_iter()
+            .map(|(span, shard)| (span.start().to_vec(), shard.clone()))
+            .collect();
+        let (start, first) = rest.pop_first()?;
+        start.is_empty().then_some(Self { first, rest })
     }
 
     /// The namespace whose keys the map tiles.
@@ -116,35 +111,26 @@ impl ShardMap {
         self.iter().find(|shard| shard.id() == id)
     }
 
-    /// The shards that hold some key between `start` and `end`, in key
-    /// order.
-    pub fn overlapping<'a>(
-        &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&'a [u8]>,
-    ) -> impl Iterator<Item = &'a Shard> + 'a {
-        let first_key = match start {
-            Bound::Unbounded => Vec::new(),
-            Bound::Included(key) => key.to_vec(),
-            Bound::Excluded(key) => [key, &[0]].concat(),
-        };
-        let from = self.locate(&first_key).span().start().to_vec();
-        let before_end = move |key: &[u8]| match end {
-            Bound::Unbounded => true,
-            Bound::Included(end) => key <= end,
-            Bound::Excluded(end) => key < end,
-        };
-        let nonempty = before_end(&first_key);
-        self.iter()
-            .skip_while(move |shard| shard.span().start() < from.as_slice())
-            .take_while(move |shard| {
-                nonempty && before_end(shard.span().start().max(first_key.as_slice()))
-            })
+    /// The parts of `span` that one shard after another holds, in key
+    /// order: a shard comes once for each span of its keys that meets it.
+    pub fn parts<'a>(&'a self, span: &Span) -> impl Iterator<Item = (Span, &'a Shard)> + use<'a> {
+        let mut rest = Some(span.clone());
+        std::iter::from_fn(move || {
+            let left = rest.take()?;
+            let shard = self.locate(left.start());
+            let (part, after) = shard.keys().head(&left)?;
+            rest = after;
+            Some((part, shard))
+        })
     }
 
-    /// Every shard, in key order.
+    /// Every shard once, in the order of the first keys they hold.
     pub fn iter(&self) -> impl Iterator<Item = &Shard> {
-        std::iter::once(&self.first).chain(self.rest.values())
+        let rest = self
+            .rest
+            .iter()
+            .filter(|(start, shard)| shard.start() == start.as_slice());
+        std::iter::once(&self.first).chain(rest.map(|(_, shard)| shard))
     }
 
     /// Replaces the shard `halves` split with its two halves.
@@ -152,42 +138,79 @@ impl ShardMap {
     /// # Errors
     ///
     /// [`Stale`] when the map does not hold that shard as it was before the
-    /// split: of its namespace, at an earlier epoch, with the span of both
+    /// split: of its namespace, at an earlier epoch, with the keys of both
     /// halves.
     pub fn split(&mut self, halves: &Halves) -> Result<(), Stale> {
         let (left, right) = (halves.left(), halves.right());
-        let stale = || Stale(left.id());
-        let before = self.get(left.id()).ok_or_else(stale)?;
-        let whole = before.namespace() == left.namespace()
-            && before.span().start() == left.span().start()
-            && before.span().end() == right.span().end()
-            && before.epoch() < left.epoch();
+        let before = self.before(left)?;
+        let whole = before.keys().without(right.keys()) == *left.keys()
+            && right.keys().without(before.keys()).is_empty();
         if !whole || self.get(right.id()).is_some() {
-            return Err(stale());
+            return Err(Stale(left.id()));
         }
-        if left.span().start().is_empty() {
-            self.first = left.clone();
-        } else {
-            drop(self.rest.insert(left.span().start().to_vec(), left.clone()));
-        }
-        drop(
-            self.rest
-                .insert(right.span().start().to_vec(), right.clone()),
-        );
+        self.replace([left, right]);
         Ok(())
     }
+
+    /// Replaces the two shards of `handover` with what they became.
+    ///
+    /// # Errors
+    ///
+    /// [`Stale`] when the map does not hold one of them as it was before:
+    /// of its namespace, at an earlier epoch, or, for the two together,
+    /// with the same keys.
+    pub fn hand_over(&mut self, handover: &Handover) -> Result<(), Stale> {
+        let (from, to) = (handover.from(), handover.to());
+        let (losing, gaining) = (self.before(from)?, self.before(to)?);
+        let given = losing.keys().without(from.keys());
+        let kept = gaining.keys().without(to.keys()).is_empty();
+        if given.is_empty() || !kept || to.keys().without(gaining.keys()) != given {
+            return Err(Stale(from.id()));
+        }
+        self.replace([from, to]);
+        Ok(())
+    }
+
+    /// The shard `after` was before its latest change.
+    fn before(&self, after: &Shard) -> Result<&Shard, Stale> {
+        self.get(after.id())
+            .filter(|before| before.namespace() == after.namespace())
+            .filter(|before| before.epoch() < after.epoch())
+            .ok_or_else(|| Stale(after.id()))
+    }
+
+    /// Puts `shards` in place of the ones that hold their keys now.
+    fn replace(&mut self, shards: [&Shard; 2]) {
+        let ids = shards.map(Shard::id);
+        self.rest.retain(|_, shard| !ids.contains(&shard.id()));
+        for (span, shard) in shards.into_iter().flat_map(spans) {
+            if span.start().is_empty() {
+                self.first = shard.clone();
+            } else {
+                drop(self.rest.insert(span.start().to_vec(), shard.clone()));
+            }
+        }
+    }
+}
+
+/// Each span of `shard`'s keys, with it.
+fn spans(shard: &Shard) -> impl Iterator<Item = (Span, &Shard)> {
+    shard.keys().iter().map(move |span| (span, shard))
+}
+
+/// The end of a span before one that starts at `start`, or of the last.
+fn bound_before(start: Option<&[u8]>) -> Bound<&[u8]> {
+    start.map_or(Bound::Unbounded, Bound::Excluded)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Bound::{self, Excluded, Included, Unbounded};
-
     use proptest::prelude::*;
 
     use super::ShardMap;
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
-    use oleaph_storage::Span;
+    use oleaph_storage::{End, Span};
 
     /// A map split at each of `keys` in turn, where it can be.
     fn split_at(keys: &[Vec<u8>]) -> ShardMap {
@@ -209,18 +232,6 @@ mod tests {
         proptest::collection::vec(0_u8..4, 0..3)
     }
 
-    fn borrowed(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
-        bound.as_ref().map(Vec::as_slice)
-    }
-
-    fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
-        prop_oneof![
-            Just(Unbounded),
-            key().prop_map(Included),
-            key().prop_map(Excluded),
-        ]
-    }
-
     #[test]
     fn stale_splits_are_refused() {
         let mut map = ShardMap::new();
@@ -237,7 +248,7 @@ mod tests {
         let error = map.split(&again).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "the map does not hold s1 as it was before the split",
+            "the map does not hold s1 as it was before the change",
             "display"
         );
         let reused = halves
@@ -249,7 +260,7 @@ mod tests {
         let same_epoch = Shard::new(
             NamespaceId::DEFAULT,
             ShardId::FIRST,
-            left.span().clone(),
+            left.keys().iter().next().unwrap(),
             Epoch::ZERO,
         )
         .split(&Split::new("f", ShardId::new(5), Epoch::ZERO))
@@ -274,7 +285,7 @@ mod tests {
         let unknown = Shard::new(
             NamespaceId::DEFAULT,
             ShardId::new(9),
-            halves.right().span().clone(),
+            halves.right().keys().iter().next().unwrap(),
             Epoch::ZERO,
         )
         .split(&Split::new("x", ShardId::new(10), Epoch::ZERO))
@@ -283,7 +294,7 @@ mod tests {
         let elsewhere = Shard::new(
             NamespaceId::new(4),
             ShardId::new(2),
-            halves.right().span().clone(),
+            halves.right().keys().iter().next().unwrap(),
             halves.right().epoch(),
         )
         .split(&Split::new("x", ShardId::new(11), halves.right().epoch()))
@@ -337,7 +348,7 @@ mod tests {
         let renamed = Shard::new(
             NamespaceId::DEFAULT,
             shards[0].id(),
-            shards[2].span().clone(),
+            shards[2].keys().iter().next().unwrap(),
             shards[2].epoch(),
         );
         let same_id = vec![shards[0].clone(), shards[1].clone(), renamed];
@@ -356,7 +367,7 @@ mod tests {
         with_meta[1] = Shard::new(
             NamespaceId::DEFAULT,
             ShardId::META,
-            shards[1].span().clone(),
+            shards[1].keys().iter().next().unwrap(),
             shards[1].epoch(),
         );
         assert_eq!(
@@ -369,7 +380,7 @@ mod tests {
         mixed[2] = Shard::new(
             other,
             shards[2].id(),
-            shards[2].span().clone(),
+            shards[2].keys().iter().next().unwrap(),
             shards[2].epoch(),
         );
         assert_eq!(
@@ -391,62 +402,126 @@ mod tests {
         assert_eq!(map.namespace(), NamespaceId::DEFAULT, "the default's");
     }
 
+    /// The ids and parts of the shards `span` meets.
+    fn parts(map: &ShardMap, span: &Span) -> Vec<(u64, String)> {
+        map.parts(span)
+            .map(|(part, shard)| (shard.id().get(), part.to_string()))
+            .collect()
+    }
+
+    fn span(start: &str, end: Option<&str>) -> Span {
+        let end = end.map_or(End::Unbounded, |end| End::Before(end.into()));
+        Span::new(start, end).unwrap()
+    }
+
+    fn owned(parts: &[(u64, &str)]) -> Vec<(u64, String)> {
+        parts
+            .iter()
+            .map(|(id, part)| (*id, (*part).to_owned()))
+            .collect()
+    }
+
     #[test]
-    fn overlapping_follows_the_bounds() {
-        let map = split_at(&[b"f".to_vec(), b"m".to_vec()]);
-        let ids = |start: Bound<&[u8]>, end: Bound<&[u8]>| -> Vec<u64> {
-            map.overlapping(start, end)
-                .map(|shard| shard.id().get())
-                .collect()
+    fn a_handover_moves_keys_between_shards_the_map_holds() {
+        let mut map = split_at(&[b"f".to_vec(), b"m".to_vec()]);
+        let ids = [1, 2, 3].map(ShardId::new);
+        let hand = |within: &ShardMap, from, keys: &Span, to| {
+            let to = within.get(to).unwrap();
+            within.get(from).unwrap().hand_over(keys, to)
         };
-        assert_eq!(ids(Unbounded, Unbounded), [1, 2, 3], "all");
-        assert_eq!(ids(Included(b"f"), Excluded(b"m")), [2], "exactly one");
-        assert_eq!(ids(Excluded(b"e"), Included(b"m")), [1, 2, 3], "edges");
+        let given = hand(&map, ids[0], &span("c", Some("d")), ids[2]).unwrap();
+        map.hand_over(&given).unwrap();
+        assert_eq!(map.iter().count(), 3, "each shard once");
+        assert_eq!(map.locate(b"cc").id(), ids[2], "handed over");
+        assert_eq!(map.locate(b"d").id(), ids[0], "past it");
         assert_eq!(
-            ids(Included(b"m"), Excluded(b"m")),
-            Vec::<u64>::new(),
-            "empty"
+            parts(&map, &Span::FULL),
+            owned(&[
+                (1, "[, c)"),
+                (3, "[c, d)"),
+                (1, "[d, f)"),
+                (2, "[f, m)"),
+                (3, "[m, ..)"),
+            ]),
+            "a shard once for each span"
         );
-        assert_eq!(ids(Included(b"z"), Unbounded), [3], "last");
+        assert_eq!(
+            parts(&map, &span("cc", Some("e"))),
+            owned(&[(3, "[cc, d)"), (1, "[d, e)")]),
+            "the parts inside"
+        );
+        assert!(map.hand_over(&given).is_err(), "twice");
+        // One that touches keys its taker holds makes one span with them.
+        let all = hand(&map, ids[2], &span("c", Some("d")), ids[0]).unwrap();
+        map.hand_over(&all).unwrap();
+        assert_eq!(parts(&map, &Span::FULL).len(), 3, "back as they were");
+        let first = hand(&map, ids[0], &span("", Some("a")), ids[1]).unwrap();
+        map.hand_over(&first).unwrap();
+        assert_eq!(map.locate(b"").id(), ids[1], "the first key");
+        assert_eq!(map.iter().count(), 3, "each shard once still");
+        let shards: Vec<Shard> = map.iter().cloned().collect();
+        assert_eq!(
+            ShardMap::from_shards(NamespaceId::DEFAULT, shards),
+            Some(map.clone()),
+            "as from its shards"
+        );
+        let far = split_at(&[b"b".to_vec(), b"m".to_vec()]);
+        let elsewhere = hand(&far, ids[0], &span("a", Some("b")), ids[2]).unwrap();
+        assert!(map.hand_over(&elsewhere).is_err(), "of other keys");
+    }
+
+    #[test]
+    fn a_shard_hands_over_only_some_of_its_own_keys_to_another() {
+        let map = split_at(&[b"f".to_vec()]);
+        let (one, two) = (map.locate(b"a"), map.locate(b"f"));
+        let keys = span("b", Some("c"));
+        assert!(one.hand_over(&keys, two).is_some(), "its keys");
+        assert_eq!(two.hand_over(&keys, one), None, "another's");
+        let past = span("e", Some("g"));
+        assert_eq!(one.hand_over(&past, two), None, "partly another's");
+        assert_eq!(one.hand_over(&span("", Some("f")), two), None, "all");
+        assert_eq!(one.hand_over(&keys, one), None, "to itself");
+        let other = Shard::whole(NamespaceId::new(4), ShardId::new(2));
+        assert_eq!(one.hand_over(&keys, &other), None, "another namespace");
+        let meta = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
+        assert_eq!(one.hand_over(&keys, &meta), None, "to the meta shard");
+        assert_eq!(meta.hand_over(&keys, two), None, "from the meta shard");
     }
 
     proptest! {
+        /// However shards split and hand keys over, each key has one
+        /// shard, and the parts of a span are its keys, each with the
+        /// shard that holds them.
         #[test]
-        fn every_key_has_one_shard(keys in proptest::collection::vec(key(), 0..8), probe in key()) {
-            let map = split_at(&keys);
-            let holders: Vec<&Shard> = map.iter().filter(|shard| shard.span().contains(&probe)).collect();
+        fn every_key_has_one_shard(
+            keys in proptest::collection::vec(key(), 0..8),
+            moves in proptest::collection::vec((key(), key(), key()), 0..8),
+            asked in (key(), proptest::option::of(key())),
+            probe in key(),
+        ) {
+            let mut map = split_at(&keys);
+            for (start, end, to) in moves {
+                let Some(given) = Span::new(start, End::Before(end)) else {
+                    continue;
+                };
+                let (from, to) = (map.locate(given.start()), map.locate(&to));
+                if let Some(handover) = from.hand_over(&given, to) {
+                    map.hand_over(&handover).unwrap();
+                }
+            }
+            let holders: Vec<&Shard> = map.iter().filter(|shard| shard.keys().contains(&probe)).collect();
             prop_assert_eq!(holders.len(), 1, "exactly one holder");
             prop_assert_eq!(map.locate(&probe), holders[0], "located");
             let shards: Vec<Shard> = map.iter().cloned().collect();
             prop_assert_eq!(ShardMap::from_shards(NamespaceId::DEFAULT, shards), Some(map.clone()), "tiled");
-        }
-
-        #[test]
-        fn overlapping_finds_every_holder(
-            keys in proptest::collection::vec(key(), 0..8),
-            start in bound(),
-            end in bound(),
-            probes in proptest::collection::vec(key(), 0..16),
-        ) {
-            let map = split_at(&keys);
-            let found: Vec<ShardId> = map
-                .overlapping(borrowed(&start), borrowed(&end))
-                .map(Shard::id)
-                .collect();
-            let range = (borrowed(&start), borrowed(&end));
-            for probe in &probes {
-                if std::ops::RangeBounds::contains(&range, &probe.as_slice()) {
-                    prop_assert!(found.contains(&map.locate(probe).id()), "holder of {:?}", probe);
-                }
-            }
-            for shard in map.overlapping(borrowed(&start), borrowed(&end)) {
-                let (from, to) = shard.span().clip(borrowed(&start), borrowed(&end));
-                let first = match from {
-                    Unbounded => Vec::new(),
-                    Included(key) => key.to_vec(),
-                    Excluded(key) => [key, &[0]].concat(),
-                };
-                prop_assert!(std::ops::RangeBounds::contains(&(from, to), &first.as_slice()), "{} holds a key", shard);
+            if let Some(span) = Span::new(asked.0, asked.1.map_or(End::Unbounded, End::Before)) {
+                let found: Vec<&Shard> = map
+                    .parts(&span)
+                    .filter(|(part, _)| part.contains(&probe))
+                    .map(|(_, shard)| shard)
+                    .collect();
+                let expected: Vec<&Shard> = holders.into_iter().filter(|_| span.contains(&probe)).collect();
+                prop_assert_eq!(found, expected, "the part that holds it");
             }
         }
     }

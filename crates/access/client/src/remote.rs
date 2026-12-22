@@ -52,8 +52,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
-    Outcome, Parcel, ParcelDigest, Script, Span, Stage, TxnId, Unreadable, Unsettled, Version,
-    WriteBatch,
+    Outcome, Parcel, ParcelDigest, Script, Span, Spans, Stage, TxnId, Unreadable, Unsettled,
+    Version, WriteBatch,
 };
 
 mod as_of;
@@ -1614,7 +1614,7 @@ async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
         .read(|state| unwritten(state.kv(), &script, moment))
         .await;
     match read {
-        Ok(Ok(Some(outcome))) if holds_all(replica.shard().span(), &script) => {
+        Ok(Ok(Some(outcome))) if holds_all(replica.shard().keys(), &script) => {
             Reply::Applied(outcome)
         }
         Ok(Ok(_)) => propose(replica, Command::Script(script)).await,
@@ -1623,9 +1623,9 @@ async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
     }
 }
 
-/// Whether `span` holds every key `script` touches.
-fn holds_all(span: &Span, script: &Script) -> bool {
-    script.keys().all(|key| span.contains(key))
+/// Whether `held` holds every key `script` touches.
+fn holds_all(held: &Spans, script: &Script) -> bool {
+    script.keys().all(|key| held.contains(key))
 }
 
 /// What `script` comes to on `kv`'s newest values, judged at `moment` or
@@ -1661,15 +1661,15 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         return propose(replica, Command::Call(call)).await;
     }
     let moment = Deadline::of(SystemTime::now());
-    let span = replica.shard().span().clone();
+    let held = replica.shard().keys().clone();
     let read = replica
         .read(|state| {
             let kv = state.kv();
-            unwritten_call(kv, &kv.opened(&call, &span), moment)
+            unwritten_call(kv, &kv.opened(&call, &held), moment)
         })
         .await;
     match read {
-        Ok(Ok(Some(outcome))) if call.fits(replica.shard().span()) => Reply::Applied(outcome),
+        Ok(Ok(Some(outcome))) if call.fits(replica.shard().keys()) => Reply::Applied(outcome),
         Ok(Ok(None)) => {
             // A call that carries its body writes the body, whatever the
             // script does.
@@ -1738,7 +1738,7 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
             Ok(Ok::<_, Unreadable>((kv.version(), values)))
         })
         .await;
-    let holds = |span: &Span| keys.iter().all(|key| span.contains(key));
+    let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
     held(replica, holds, read, |(at, values)| {
         Reply::Values(at, values)
     })
@@ -1818,7 +1818,7 @@ async fn latest_neighbors(replica: &impl Replicated, neighbors: &Neighbors) -> R
     match replica.read(|state| neighbors.read(state.graph())).await {
         Ok(found) => {
             let shard = replica.shard();
-            if holds_partition(shard.span(), neighbors.vgp()) {
+            if holds_partition(shard.keys(), neighbors.vgp()) {
                 Reply::Neighbors(found)
             } else {
                 Reply::Misrouted(shard)
@@ -1832,7 +1832,7 @@ async fn latest_neighbors(replica: &impl Replicated, neighbors: &Neighbors) -> R
 /// `holds` what it read.
 fn held<R: Replicated, T>(
     replica: &R,
-    holds: impl FnOnce(&Span) -> bool,
+    holds: impl FnOnce(&Spans) -> bool,
     read: oleaph_consensus::Result<Unread<T, R>>,
     reply: impl FnOnce(T) -> Reply,
 ) -> Reply {
@@ -1841,7 +1841,7 @@ fn held<R: Replicated, T>(
     match read {
         Ok(Ok(value)) => {
             let shard = replica.shard();
-            if holds(shard.span()) {
+            if holds(shard.keys()) {
                 reply(value)
             } else {
                 Reply::Misrouted(shard)

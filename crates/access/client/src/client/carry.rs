@@ -62,7 +62,7 @@ pub(crate) use self::land::Lands;
 use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 #[cfg(doc)]
 use super::Client;
-use crate::remote::{Call, Progress, Reply, bounds};
+use crate::remote::{Call, Progress, Reply};
 use crate::signed::Signer;
 
 /// The most parcels a client carries in one import: four times as many
@@ -363,11 +363,9 @@ fn holder(client: &impl Carries, namespace: NamespaceId, span: &Span) -> Result<
 /// its span, as `client` knows them, each with the part it holds.
 fn targets(client: &impl Carries, carriage: &Carriage) -> Result<Vec<(Target, Span)>, Uncarried> {
     let into = carriage.into;
-    let (start, end) = bounds(&carriage.span);
     let map = client.map(into).ok_or(Uncarried::Unknown(into))?;
-    map.overlapping(start, end)
-        .filter_map(|shard| Some((shard, meet(&carriage.span, shard.span())?)))
-        .map(|(shard, span)| {
+    map.parts(&carriage.span)
+        .map(|(span, shard)| {
             let committee = client.committee_of(shard.id());
             let committee = committee.ok_or(Uncarried::Unvouched(into))?;
             Ok((Target::new(shard.clone(), committee), span))
@@ -624,17 +622,6 @@ struct Lot {
     parcels: Vec<Parcel>,
 }
 
-/// The keys `a` and `b` both hold, if any.
-fn meet(a: &Span, b: &Span) -> Option<Span> {
-    let start = a.start().max(b.start());
-    let end = match (a.end(), b.end()) {
-        (End::Before(x), End::Before(y)) => End::Before(x.min(y).clone()),
-        (End::Before(end), _) | (_, End::Before(end)) => End::Before(end.clone()),
-        (End::Unbounded | _, End::Unbounded | _) => End::Unbounded,
-    };
-    Span::new(start, end)
-}
-
 /// The lots of the first piece of `carriage`'s span, one for each of
 /// `targets` that holds some key of it, as the crash fault tolerant
 /// shard `source` held them at `at`, in key order, and the span after
@@ -650,6 +637,11 @@ async fn lots(
     let mut weight = 0_u64;
     let mut count = 0_usize;
     for (target, span) in targets {
+        // A shard takes one span of an import at a time: the rest waits when
+        // it would come to one it took a part of already.
+        if lots.iter().any(|lot| lot.target.is_same(&target)) {
+            return Ok((lots, Span::new(span.start(), carriage.span.end().clone())));
+        }
         let mut lot = Lot {
             target,
             span: span.clone(),
@@ -703,7 +695,7 @@ mod tests {
     use oleaph_bft::{ImportId, STAGED_BYTES, Unimported};
     use oleaph_storage::{End, Span, Version};
 
-    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, meet, next};
+    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, next};
 
     #[test]
     fn an_import_holds_as_many_bytes_and_parcels_as_the_shard_stages() {
@@ -770,33 +762,5 @@ mod tests {
             next(Err(Uncarried::Unanswered), Routes::AsKnown, Some(&two)),
             Next::Stop(Uncarried::Unanswered)
         );
-    }
-
-    #[test]
-    fn a_span_meets_a_shard_where_both_hold_keys() {
-        let span = |start: &str, end: Option<&str>| {
-            let end = end.map_or(End::Unbounded, |end| End::Before(end.as_bytes().to_vec()));
-            Span::new(start, end).unwrap()
-        };
-        assert_eq!(
-            meet(&span("b", Some("m")), &span("a", Some("f"))),
-            Some(span("b", Some("f"))),
-            "the later start and the earlier end"
-        );
-        assert_eq!(
-            meet(&span("g", None), &span("a", Some("k"))),
-            Some(span("g", Some("k"))),
-            "an end before none"
-        );
-        assert_eq!(
-            meet(&span("a", Some("k")), &span("g", None)),
-            Some(span("g", Some("k"))),
-            "either way"
-        );
-        assert_eq!(
-            meet(&span("a", None), &span("c", None)),
-            Some(span("c", None))
-        );
-        assert_eq!(meet(&span("a", Some("c")), &span("c", None)), None, "apart");
     }
 }

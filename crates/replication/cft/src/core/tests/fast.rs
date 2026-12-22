@@ -417,7 +417,7 @@ impl Writers {
             if let Payload::Fast(fast) = entry.payload()
                 && !committed.iter().any(|(id, _)| *id == fast.id())
             {
-                committed.push((fast.id(), fast.keys().first().unwrap().clone()));
+                committed.push((fast.id(), fast.keys().iter().next().unwrap().clone()));
             }
         }
         committed

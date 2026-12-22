@@ -35,7 +35,7 @@ impl Holdings {
             .values()
             .find(|state| {
                 let shard = state.shard();
-                shard.namespace() == namespace && shard.span().contains(key)
+                shard.namespace() == namespace && shard.keys().contains(key)
             })?
             .kv()
             .get(key)
