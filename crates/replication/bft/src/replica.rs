@@ -10,6 +10,7 @@ pub(crate) use self::receipts::{Page, Receipts};
 pub use self::annals::Annals;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
+pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };

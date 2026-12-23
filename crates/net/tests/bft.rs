@@ -18,18 +18,18 @@ use oleaph_bft::{
     Epoch, Granted, Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting,
     SignedIngress, Terms, Vouchers,
 };
-use oleaph_client::{Call, Progress, Reach as _, Reply, Request, Status};
+use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Status, Time as _};
 use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_net::{
-    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wiring,
+    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wall, Wiring,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, KvState, Outcome, Prepare, Primary, Span, Stage,
-    TxnId, Version, WriteBatch,
+    Command, Deadline, Decide, Decision, Draft, Face, KvState, Outcome, Prepare, Primary,
+    RequestHead, Span, Stage, TxnId, Version, WriteBatch,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -149,7 +149,10 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let terms = Terms::first()
         .with(Setting::Peer(SHARD, vouchers))
         .with(Setting::Follow(SHARD));
-    let ledger = Ledger::new(state).on(terms).listed(Arc::new(Itself));
+    let ledger = Ledger::new(state)
+        .named("ledger")
+        .on(terms)
+        .listed(Arc::new(Itself));
     let options = oleaph_wal::Options::default();
     let member = Member::open(home.join("bft"), options, config, ledger, PACE.rank()).unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
@@ -191,6 +194,20 @@ fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
         drop(nodes.insert(id, start(dir, id, endpoint, &peers)));
     }
     nodes
+}
+
+/// A read of an app of `namespace` that its caller signed the request for.
+fn signed_query(namespace: &str) -> Query {
+    let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
+    let now = Wall::default().now();
+    let expiry = Deadline::new(now.millis().checked_add(60_000).unwrap());
+    let target = format!("/{namespace}/shop/caller");
+    let request = RequestHead::new(("GET", "node", &target), Vec::new(), expiry)
+        .sign(b"", Chain::direct(key.verifying_key()), &key)
+        .unwrap();
+    let on = (namespace, &"shop".parse().unwrap());
+    let call = oleaph_web::proven(request, b"", on, Face::Procedures).unwrap();
+    Query::new(Version::ZERO, now, call).unwrap()
 }
 
 fn client() -> Quic {
@@ -334,6 +351,13 @@ async fn signed() {
             "member {id} tells alike"
         );
     }
+    for (namespace, refused) in [("ledger", false), ("bank", true)] {
+        let query = Call::Query(Box::new(signed_query(namespace)));
+        let told = ask(&client, &nodes, 2, query).await;
+        let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
+        assert_eq!(unproven, refused, "{namespace}: {told:?}");
+    }
+
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
 }
