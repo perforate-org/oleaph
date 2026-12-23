@@ -2,7 +2,7 @@
 //! interpreter that tells who called.
 
 use oleaph_crypto::{Chain, Principal};
-use oleaph_shard::Applied;
+use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Install,
     Interpreted, MessageId, NamespaceId, Outcome, Primary, RequestHead, Scout, Span, TxnId,
@@ -164,12 +164,17 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
 /// The call that the client of `seed` signed a request of `method` for, to
 /// the app of the namespace `games`, telling the app to burn `fuel`.
 fn requested(seed: u64, method: &str, fuel: u64) -> Call {
+    requested_of(Face::Procedures, (seed, method, fuel))
+}
+
+/// As [`requested`], of an app that meets the web as `face`.
+fn requested_of(face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
     let key = client(seed);
     let target = format!("/games/shop/tells?arg={fuel}");
     let request = RequestHead::new((method, "node", &target), Vec::new(), Deadline::new(60_000))
         .sign(b"", Chain::direct(key.verifying_key()), &key)
         .unwrap();
-    oleaph_web::proven(request, b"", ("games", &shop()), Face::Procedures).unwrap()
+    oleaph_web::proven(request, b"", ("games", &shop()), face).unwrap()
 }
 
 #[test]
@@ -212,4 +217,21 @@ fn a_request_for_another_call_or_namespace_proves_nothing() {
     let whole = || vec![Command::Call(requested(5, "POST", 1))];
     refused(&mut installed().named("bank"), whole(), "another call");
     refused(&mut installed(), whole(), "no name");
+}
+
+#[test]
+fn a_request_to_an_app_that_is_not_installed_is_still_its_signer_s() {
+    let mut ledger = Ledger::new(ShardState::default()).named("games");
+    for face in [Face::Procedures, Face::Handler] {
+        let call = Command::Call(requested_of(face, (5, "POST", 1)));
+        let ended = settled(&mut ledger, 1, vec![call]).remove(0);
+        // It comes to why it cannot run, not to a doubt of who made it.
+        assert!(
+            matches!(
+                ended,
+                Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Uninstalled)))
+            ),
+            "{face:?}: {ended:?}"
+        );
+    }
 }
