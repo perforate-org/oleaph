@@ -77,6 +77,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/crypto` | 署名鍵と署名。どれもアルゴリズム(`Algorithm`: Ed25519・ECDSA・ML-DSA-65/87・ML-DSA-65 と Ed25519 の合成・SLH-DSA)の識別子を持ち、用途ごとに耐量子の方式へ移す。`NodeSecret` から用途(`KeyPurpose`)ごとの鍵を導出 |
 | `crates/disk/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
+| `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |

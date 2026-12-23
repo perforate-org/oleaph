@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
-use oleaph_crypto::merkle::{Batch, Content, Digest, Sealed, Tree};
+use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::ShardState;
 use oleaph_storage::{
@@ -43,7 +43,7 @@ impl Known {
         match versions {
             None => Self::Gone,
             Some(versions) if versions.count() <= Self::FEW => {
-                Self::Digest(versions_digest(&versions.into()))
+                Self::Digest(History::from(versions).digest())
             }
             Some(_) => Self::Unread,
         }
@@ -123,14 +123,6 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
     );
 }
 
-/// The digest of the leaf of a key that holds `versions`.
-pub(super) fn versions_digest(versions: &History<'_>) -> Digest {
-    let mut content = Content::new();
-    // Versions that do not encode could not have been written.
-    let _encoded = versions.encode(&mut content);
-    content.digest()
-}
-
 /// How many of the last heights a ledger keeps the tree of, to prove
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
@@ -169,7 +161,7 @@ impl StateTree {
         let mut tree = Tree::new();
         let mut batch = tree.batch();
         for (key, versions) in kv.all_versions().map(Sure::sure) {
-            let _new = batch.insert(&key_label(&key), versions_digest(&versions));
+            let _new = batch.insert(&key_label(&key), versions.digest());
         }
         for page in receipts.pages() {
             put(&mut batch, &page_label(page), receipts.digest(page));
@@ -358,7 +350,7 @@ impl StateTree {
             let digest = match known {
                 Known::Digest(digest) => Some(digest),
                 Known::Gone => None,
-                Known::Unread => kv.versions(&key).sure().as_ref().map(versions_digest),
+                Known::Unread => kv.versions(&key).sure().as_ref().map(History::digest),
             };
             put(&mut batch, &key_label(&key), digest);
         }

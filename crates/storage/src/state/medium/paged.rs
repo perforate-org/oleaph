@@ -6,10 +6,12 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
 use oleaph_tree::{Checkpointed, Removed, Stored, Tally, Tree, TreeError};
 
+use super::sweeping::sweep_in_batches;
 use super::{Checkpoints, History, Keeping, Keys, Medium, Record, Swept, split};
 use crate::state::{Footprint, Version, Versions};
 
@@ -30,10 +32,6 @@ pub struct Paged {
 /// The directory, in that of the keys' pages, of the graph's.
 const GRAPH: &str = "graph";
 
-/// How many keys a sweep reads before it writes what it changed: what it
-/// holds in memory at once.
-const SWEEP_BATCH: usize = 1024;
-
 impl Paged {
     /// The keys kept in the pages in `dir`, and their graph, as of their
     /// newest checkpoint; none in a new `dir`.
@@ -50,15 +48,6 @@ impl Paged {
         };
         let graph = StoredGraph::open_at(&dir.join(GRAPH), seq)?;
         Ok(Self { tree, graph })
-    }
-
-    /// How many batches of [`SWEEP_BATCH`] keys a walk over every key
-    /// takes at most, the last one finding none left: what bounds the walk
-    /// even if the tree's count of its keys were wrong.
-    fn batches(&self) -> u64 {
-        self.count()
-            .div_ceil(u64::try_from(SWEEP_BATCH).unwrap_or(u64::MAX))
-            .saturating_add(1)
     }
 
     /// Keeps `versions` as the versions of `key`.
@@ -85,40 +74,6 @@ impl Paged {
             },
         })
     }
-
-    /// Sweeps the keys after `after`, at most [`SWEEP_BATCH`] of them, and
-    /// says the last one, or `None` once none is left.
-    fn sweep_batch(
-        &mut self,
-        after: Bound<&[u8]>,
-        newest: Version,
-        sweep: &mut impl FnMut(&[u8], &mut Versions) -> Swept,
-    ) -> Result<Option<Vec<u8>>, PagedError> {
-        let mut changes = Vec::new();
-        let mut last = None;
-        for record in self
-            .range(after, Bound::Unbounded, newest)
-            .take(SWEEP_BATCH)
-        {
-            let (key, versions) = record?;
-            let mut versions = versions.into_owned();
-            match sweep(&key, &mut versions) {
-                Swept::Same => {}
-                Swept::Changed => changes.push((key.to_vec(), Some(versions))),
-                Swept::Gone => changes.push((key.to_vec(), None)),
-            }
-            last = Some(key.into_owned());
-        }
-        for (key, versions) in changes {
-            match versions {
-                Some(versions) => self.put(&key, &versions)?,
-                None => {
-                    let _removed = self.tree.remove(&key)?;
-                }
-            }
-        }
-        Ok(last)
-    }
 }
 
 /// What [`Paged::set`] did to a key.
@@ -139,6 +94,9 @@ pub enum PagedError {
     /// The tree failed.
     #[error(transparent)]
     Tree(#[from] TreeError),
+    /// The fields failed.
+    #[error(transparent)]
+    Fields(#[from] FieldError),
     /// A key's versions do not decode.
     #[error("a key's versions do not decode: {0}")]
     Damaged(DecodeError),
@@ -154,14 +112,14 @@ pub enum PagedError {
 }
 
 /// `versions` as [`Versions::encode`] writes them.
-fn encode(versions: &Versions) -> Result<Vec<u8>, PagedError> {
+pub(super) fn encode(versions: &Versions) -> Result<Vec<u8>, PagedError> {
     let mut bytes = Vec::new();
     versions.encode(&mut bytes).map_err(PagedError::Encode)?;
     Ok(bytes)
 }
 
 /// The versions in `bytes`, none newer than `newest`.
-fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedError> {
+pub(super) fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedError> {
     let mut reader = Reader::new(bytes);
     let versions = Versions::decode(&mut reader, newest).map_err(PagedError::Damaged)?;
     reader.finish().map_err(PagedError::Damaged)?;
@@ -290,15 +248,10 @@ impl Medium for Paged {
         newest: Version,
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
-        let mut after = None;
-        for _ in 0..self.batches() {
-            let bound = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-            match self.sweep_batch(bound, newest, &mut sweep)? {
-                Some(last) => after = Some(last),
-                None => return Ok(()),
-            }
-        }
-        Ok(())
+        sweep_in_batches(self, newest, &mut sweep, |pages, key, versions| {
+            let _shift = pages.set(key, versions.as_ref())?;
+            Ok(())
+        })
     }
 
     fn sweep_key<R>(
