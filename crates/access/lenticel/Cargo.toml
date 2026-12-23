@@ -1,0 +1,32 @@
+[package]
+name = "oleaph-lenticel"
+description = "Keeps the Plot of a Lenticel worker in OleaphDB, so that a resident program goes on where another node's stopped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+blake3.workspace = true
+lenticel-core.workspace = true
+oleaph-client.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+lenticel-conformance.workspace = true
+oleaph-meta.workspace = true
+parking_lot.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

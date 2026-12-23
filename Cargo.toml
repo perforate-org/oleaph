@@ -53,6 +53,7 @@ oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/resp" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-mcp = { path = "crates/access/mcp" }
+oleaph-lenticel = { path = "crates/access/lenticel" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-objects = { path = "crates/access/objects" }
 oleaph-lua = { path = "crates/procedures/lua" }
@@ -80,6 +81,10 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "0c706fbfab0dc13a84d2c46cc4a58dece5c419df", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
+# Lenticel runs resident programs, such as a Discord bot, and keeps what they
+# need to go on after a crash in a store: `oleaph-lenticel` is that store.
+lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3" }
+lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3", features = ["serde"] }
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
@@ -133,6 +138,7 @@ thiserror = "2.0.17"
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
 criterion = "0.8"
 tempfile = "3.20"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.7"
 serde = "1"
 serde_json = "1"

@@ -165,6 +165,11 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("lenticel") {
+    title = "Store of resident programs"
+    statement = "Keeps a Lenticel worker's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
+}
+
 ael.Component("objects") {
     title = "Oleaph Storage"
     statement = "Buckets of objects whose catalog lies under a namespace's objects/ prefix, as fault tolerant as the namespace; a short body lies in its entry, a longer one apart in chunks named by their hash."
@@ -276,6 +281,7 @@ impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")]
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
+impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }

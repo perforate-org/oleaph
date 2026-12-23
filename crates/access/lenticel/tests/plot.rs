@@ -1,0 +1,321 @@
+//! A Plot on one shard, reached through the client.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::collections::BTreeSet;
+use std::ops::Bound;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use lenticel_conformance::{answers_like_memory, calls};
+use lenticel_core::{
+    Arrival, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord, EffectSlot,
+    FencedCommand, Generation, InputPos, KeyExpiry, PlotError, PlotStore as _, ReceivedEvent,
+    SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
+};
+use oleaph_client::{Call, Reply, Shards};
+use oleaph_lenticel::{OleaphPlot, WorkerName};
+use oleaph_meta::Assurance;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{
+    Command, Deadline, KvState, Outcome, Retention, Script, TxnId, Version, When,
+};
+use parking_lot::Mutex;
+use proptest::prelude::*;
+use tokio::runtime::Runtime;
+
+/// What becomes of the next write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Answered,
+    /// It applies, but its answer is lost.
+    Unanswered,
+}
+
+/// One shard that applies each write at once, as its leader does once a
+/// majority holds it.
+#[derive(Debug)]
+struct OneShard {
+    state: Mutex<(KvState, Fate)>,
+    now: AtomicU64,
+}
+
+impl OneShard {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((KvState::new(Retention::DEFAULT), Fate::Answered)),
+            // Before any deadline of the random calls.
+            now: AtomicU64::new(1),
+        }
+    }
+
+    fn lose_next_answer(&self) {
+        self.state.lock().1 = Fate::Unanswered;
+    }
+
+    fn apply(&self, command: Command) -> Option<Outcome> {
+        let now = self.now();
+        let (state, fate) = &mut *self.state.lock();
+        let next = Version::new(state.version().get().checked_add(1)?);
+        let outcome = state.apply_at(next, now, command).unwrap();
+        let answered = std::mem::replace(fate, Fate::Answered) == Fate::Answered;
+        answered.then_some(outcome)
+    }
+
+    /// How many keys hold a value.
+    fn len(&self) -> usize {
+        let state = &self.state.lock().0;
+        let latest = state.latest_by(self.now());
+        latest.range(Bound::Unbounded, Bound::Unbounded).count()
+    }
+}
+
+impl Shards for OneShard {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        Some(ShardId::FIRST)
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        Some(Assurance::Cft)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        vec![Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)]
+    }
+
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the store makes no other call"
+    )]
+    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        let now = self.now();
+        match call {
+            Call::Propose(command) => self.apply(command).map(Reply::Applied),
+            Call::Latest(keys) => {
+                let state = &self.state.lock().0;
+                let latest = state.latest_by(now);
+                let held = keys.iter().map(|key| latest.get(key).unwrap());
+                let values = held.map(|value| value.map(std::borrow::Cow::into_owned));
+                Some(Reply::Values(state.version(), values.collect()))
+            }
+            Call::LatestRange(span) => {
+                let state = &self.state.lock().0;
+                let latest = state.latest_by(now);
+                let held = latest.range(Bound::Included(span.start()), span.end().bound());
+                let entries = held.map(|entry| {
+                    let (key, value) = entry.unwrap();
+                    (key.into_owned(), value.into_owned())
+                });
+                Some(Reply::Entries(entries.collect()))
+            }
+            _ => None,
+        }
+    }
+
+    fn now(&self) -> Deadline {
+        Deadline::new(self.now.load(Ordering::Relaxed))
+    }
+
+    fn next_txn(&self) -> TxnId {
+        TxnId::new(1)
+    }
+}
+
+/// A shard, and a runtime for the tasks that reach it.
+struct Cluster {
+    shard: Arc<OneShard>,
+    runtime: Runtime,
+}
+
+impl Cluster {
+    fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        Self {
+            shard: Arc::new(OneShard::new()),
+            runtime,
+        }
+    }
+
+    fn plot(&self, worker: &str) -> OleaphPlot<OneShard> {
+        OleaphPlot::new(
+            Arc::clone(&self.shard),
+            NamespaceId::DEFAULT,
+            &worker.parse::<WorkerName>().unwrap(),
+            self.runtime.handle().clone(),
+        )
+    }
+}
+
+proptest! {
+    #[test]
+    fn answers_like_a_memory_plot(calls in prop::collection::vec(calls(), 1..60)) {
+        answers_like_memory(&mut Cluster::new().plot("bot"), &calls);
+    }
+}
+
+fn event(at: u16) -> UpstreamCursor {
+    UpstreamCursor::new(1, at.to_be_bytes().to_vec())
+}
+
+fn arrival(at: u16) -> Arrival {
+    Arrival::Event(ReceivedEvent::new(event(at), vec![7]))
+}
+
+fn request() -> EffectSlot {
+    let key = EffectKey::new("GET", format!("/{}", "long".repeat(5_000)), [0; 32]);
+    EffectSlot::new(TurnId::FIRST, key, EffectOccurrence::FIRST)
+}
+
+/// Ends the first turn, of event 1, which sent [`request`].
+fn end_first_turn(
+    plot: &mut OleaphPlot<OneShard>,
+    generation: Generation,
+    draft: &Draft,
+) -> Result<(), PlotError> {
+    let advance = CursorAdvance::try_new(InputPos::ZERO, InputPos::new(1))?;
+    let consumed = BTreeSet::from([(request().key().clone(), request().occurrence())]);
+    let cursor = event(1);
+    let origin = TurnOrigin::Upstream(&cursor);
+    let commit = TurnCommit::new(generation, TurnId::FIRST, advance, origin, draft);
+    plot.commit_turn(&commit.with_consumed(&consumed))
+}
+
+#[test]
+fn an_older_owner_can_write_nothing() {
+    let cluster = Cluster::new();
+    let (mut old, mut new) = (cluster.plot("bot"), cluster.plot("bot"));
+    let g1 = old.claim().unwrap().generation();
+    let first = TurnTrigger::Upstream(event(1));
+    let _opened = old.open_turn(g1, InputPos::ZERO, first.clone()).unwrap();
+    let _new = old.record_intent(g1, request()).unwrap();
+
+    let g2 = new.claim().unwrap().generation();
+    let stale = PlotError::StaleGeneration {
+        attempted: g1,
+        current: Some(g2),
+    };
+    assert_eq!(old.verify_generation(g1), Err(stale.clone()), "check");
+    assert_eq!(
+        old.record_intent(g1, request()),
+        Err(stale.clone()),
+        "an answer from memory needs the fence too"
+    );
+    let mut draft = Draft::new();
+    draft.put(b"k".to_vec(), b"old".to_vec());
+    assert_eq!(end_first_turn(&mut old, g1, &draft), Err(stale), "commit");
+    assert_eq!(new.read(b"k").unwrap(), None, "nor the program's data");
+
+    let opened = new.open_turn(g2, InputPos::ZERO, first).unwrap();
+    assert_eq!(opened.attempts(), 2, "the turn is still there");
+    let records: Vec<_> = opened.prior_effects().values().collect();
+    assert_eq!(records, [&EffectRecord::InFlight], "journal handed over");
+}
+
+#[test]
+fn a_write_whose_answer_is_lost_ends_the_ownership() {
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g1 = plot.claim().unwrap().generation();
+    cluster.shard.lose_next_answer();
+    let session = SessionBootstrap::new(1, vec![1], vec![1], vec![1]);
+    let lost = plot.save_session_bootstrap(g1, &session);
+    assert!(matches!(lost, Err(PlotError::Backend(_))), "{lost:?}");
+    let after = plot.verify_generation(g1);
+    assert!(matches!(after, Err(PlotError::Backend(_))), "{after:?}");
+
+    let again = plot.claim().unwrap();
+    assert_eq!(Some(again.generation()), Generation::from_raw(2), "fenced");
+    assert_eq!(again.session_bootstrap(), Some(&session), "it had applied");
+}
+
+#[test]
+fn a_turn_that_ends_leaves_no_keys_of_its_own() {
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g = plot.claim().unwrap().generation();
+    plot.receive(g, &Arrival::Passed(event(0))).unwrap();
+    let before = cluster.shard.len();
+    plot.receive(g, &arrival(1)).unwrap();
+    let trigger = TurnTrigger::Upstream(event(1));
+    let _opened = plot.open_turn(g, InputPos::ZERO, trigger).unwrap();
+    let _new = plot.record_intent(g, request()).unwrap();
+    assert_eq!(
+        cluster.shard.len(),
+        before + 4,
+        "position, turn, event, request"
+    );
+    end_first_turn(&mut plot, g, &Draft::new()).unwrap();
+    assert_eq!(cluster.shard.len(), before + 1, "the position stays");
+}
+
+#[test]
+fn many_events_wait_in_the_order_they_came() {
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g1 = plot.claim().unwrap().generation();
+    for at in 1..=300 {
+        plot.receive(g1, &arrival(at)).unwrap();
+    }
+    let g2 = plot.claim().unwrap().generation();
+    plot.receive(g2, &arrival(301)).unwrap();
+    let last = plot.claim().unwrap();
+    let waiting: Vec<_> = last.inbox().iter().map(|e| e.cursor().clone()).collect();
+    assert_eq!(waiting, (1..=301).map(event).collect::<Vec<_>>());
+}
+
+#[test]
+fn what_the_program_stores_expires_as_it_asked() {
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g = plot.claim().unwrap().generation();
+    let mut put = |value: &[u8], expiry| {
+        let write = WriteOp::put_with_expiry(b"k".to_vec(), value.to_vec(), expiry);
+        let _applied = plot
+            .execute_fenced(g, &FencedCommand::Write(write))
+            .unwrap();
+    };
+    put(b"1", KeyExpiry::AfterMs(10));
+    put(b"2", KeyExpiry::PreserveExisting);
+    let read = |now| {
+        cluster.shard.now.store(now, Ordering::Relaxed);
+        cluster.plot("bot").read(b"k").unwrap()
+    };
+    assert_eq!(read(10).as_deref(), Some(b"2".as_slice()), "lives on");
+    assert_eq!(read(11), None, "10 ms after the first write");
+    put(b"3", KeyExpiry::Persistent);
+    assert_eq!(read(u64::MAX).as_deref(), Some(b"3".as_slice()), "for good");
+}
+
+#[test]
+fn workers_do_not_see_each_other() {
+    let cluster = Cluster::new();
+    let (mut one, mut other) = (cluster.plot("one"), cluster.plot("other"));
+    let g = one.claim().unwrap().generation();
+    one.receive(g, &arrival(1)).unwrap();
+    let write = WriteOp::put(b"k".to_vec(), b"v".to_vec());
+    let _applied = one.execute_fenced(g, &FencedCommand::Write(write)).unwrap();
+    let claimed = other.claim().unwrap();
+    assert_eq!(claimed.generation(), Generation::INITIAL, "its own fence");
+    assert!(claimed.inbox().is_empty(), "its own events");
+    assert_eq!(other.read(b"k").unwrap(), None, "its own data");
+    assert_eq!(one.verify_generation(g), Ok(()), "still the owner");
+}
+
+#[test]
+fn a_plot_of_another_version_is_not_claimed() {
+    let cluster = Cluster::new();
+    let format = oleaph_storage::group::key(b"{bot}:__lenticel:format", b"s");
+    let written = Script::new().put(format, "2", When::Always);
+    let _outcome = cluster.shard.apply(Command::Script(written));
+    let refused = cluster.plot("bot").claim();
+    assert!(
+        matches!(&refused, Err(PlotError::Backend(why)) if why.contains("format 2")),
+        "{refused:?}"
+    );
+}
