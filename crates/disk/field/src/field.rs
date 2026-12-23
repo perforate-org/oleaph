@@ -146,6 +146,11 @@ impl Index {
         Ok((index, bounds, plots))
     }
 
+    /// How many plots there are.
+    const fn count(&self) -> usize {
+        self.spots.len()
+    }
+
     /// Where the page of plot `plot` is, unless there are fewer.
     fn spot(&self, plot: usize) -> Option<Spot> {
         self.spots.get(plot).copied()
@@ -304,7 +309,7 @@ impl Field {
 
     /// How many plots it has.
     pub(crate) const fn count(&self) -> usize {
-        self.index.spots.len()
+        self.index.count()
     }
 
     /// The leaves of its plot `plot`, counted from 0, each a key with what
