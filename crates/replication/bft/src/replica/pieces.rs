@@ -103,24 +103,12 @@ impl Roll {
     /// How many bytes fill a chunk.
     pub(crate) const FULL: usize = 1_048_576;
 
-    /// Adds the entry `write` writes.
-    ///
-    /// # Errors
-    ///
-    /// When `write` fails: nothing is added then.
-    pub(crate) fn push(
-        &mut self,
-        write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let before = self.open.len();
-        let written = write(&mut self.open);
-        if written.is_err() {
-            self.open.truncate(before);
-        }
+    /// Adds `entry`.
+    pub(crate) fn push(&mut self, entry: &[u8]) {
+        self.open.extend_from_slice(entry);
         if self.open.len() >= Self::FULL {
             self.full.push(Piece::fresh(std::mem::take(&mut self.open)));
         }
-        written
     }
 
     /// Its chunks, in order, for a checkpoint: from now on the store has
@@ -255,7 +243,6 @@ impl Recut {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::num::NonZeroU64;
 
     use oleaph_storage::{Command, Cut, KvState, Noted, Retention, Sure as _, Version, WriteBatch};
@@ -399,19 +386,11 @@ mod tests {
         }
     }
 
-    fn push(roll: &mut Roll, fill: u8, len: usize) {
-        roll.push(|out| {
-            out.extend(std::iter::repeat_n(fill, len));
-            Ok(())
-        })
-        .unwrap();
-    }
-
     #[test]
     fn a_checkpoint_hands_a_full_chunk_over_once_and_the_open_one_each_time() {
         let mut roll = Roll::default();
         assert_eq!(roll.cut(), [], "none of nothing");
-        push(&mut roll, 1, Roll::FULL - 1);
+        roll.push(&vec![1; Roll::FULL - 1]);
         for _ in 0..2 {
             let pieces = roll.cut();
             assert_eq!(
@@ -420,23 +399,11 @@ mod tests {
                 "it may grow"
             );
         }
-        push(&mut roll, 1, 1);
-        push(&mut roll, 2, 3);
+        roll.push(&[1]);
+        roll.push(&[2; 3]);
         let full = Piece::fresh(vec![1; Roll::FULL]);
         let open = Piece::fresh(vec![2; 3]);
         assert_eq!(roll.cut(), [full.clone(), open.clone()]);
         assert_eq!(roll.cut(), [Piece::Kept(full.hash()), open]);
-    }
-
-    #[test]
-    fn an_entry_that_does_not_encode_leaves_nothing() {
-        let mut roll = Roll::default();
-        push(&mut roll, 1, 2);
-        let failed = roll.push(|out| {
-            out.push(9);
-            Err(io::Error::other("no"))
-        });
-        assert!(failed.is_err());
-        assert_eq!(roll.cut(), [Piece::fresh(vec![1; 2])]);
     }
 }

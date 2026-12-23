@@ -930,7 +930,7 @@ impl Ledger {
     fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
         let forbidden = self.writers.admit(ingress.sender()) == Admit::Forbidden;
         if forbidden && !self.resolves(&ingress) && !self.installs(&ingress) {
-            self.keep(ingress.id(), ingress.expiry(), Receipt::Forbidden);
+            self.keep(ingress.id(), ingress.expiry(), &Receipt::Forbidden);
             return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
         Ok(ingress)
@@ -974,11 +974,11 @@ impl Ledger {
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Garbled;
             }
             Err(Unread::Disallowed(disallowed)) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Disallowed(disallowed);
             }
         };
@@ -989,7 +989,7 @@ impl Ledger {
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Disallowed(disallowed);
             }
         };
@@ -1003,7 +1003,7 @@ impl Ledger {
         if installs {
             self.apps.installed(self.state.kv());
         }
-        self.keep(id, expiry, Receipt::of(&applied));
+        self.keep(id, expiry, &Receipt::of(&applied));
         Settled::Applied(applied)
     }
 
@@ -1048,7 +1048,7 @@ impl Ledger {
     fn import(&mut self, ingress: &Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let Ok(step) = ImportStep::decode(ingress.command()) else {
-            self.keep(id, expiry, Receipt::Unapplied);
+            self.keep(id, expiry, &Receipt::Unapplied);
             return Settled::Garbled;
         };
         let taken = match self.commands {
@@ -1061,21 +1061,21 @@ impl Ledger {
         let (import, command, then) = match taken {
             Ok(Taken::Kept(import)) => {
                 self.touched.import(import);
-                self.keep(id, expiry, Receipt::Imported);
+                self.keep(id, expiry, &Receipt::Imported);
                 return Settled::Imported(import);
             }
             Ok(Taken::Asked(at)) => {
-                self.keep(id, expiry, Receipt::Imported);
+                self.keep(id, expiry, &Receipt::Imported);
                 return Settled::Asked(at);
             }
             Ok(Taken::Drafted(import, digest)) => {
                 self.touched.import(import);
-                self.keep(id, expiry, Receipt::Drafted(digest));
+                self.keep(id, expiry, &Receipt::Drafted(digest));
                 return Settled::Drafted(import, digest);
             }
             Ok(Taken::Write(import, command, then)) => (import, command, then),
             Err(unimported) => {
-                self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
+                self.keep(id, expiry, &Receipt::Unimported(unimported.clone()));
                 return Settled::Unimported(unimported);
             }
         };
@@ -1093,7 +1093,7 @@ impl Ledger {
         };
         self.imports.wrote(sender, import, then, outcome);
         self.touched.import(import);
-        self.keep(id, expiry, Receipt::of(&applied));
+        self.keep(id, expiry, &Receipt::of(&applied));
         Settled::Applied(applied)
     }
 
@@ -1132,7 +1132,7 @@ impl Ledger {
 
     /// Keeps the receipt of ingress `id`, and its page's leaf in the
     /// tree.
-    fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
+    fn keep(&mut self, id: IngressId, expiry: Time, receipt: &Receipt) {
         let page = self.receipts.keep(id, expiry, receipt);
         self.touched.page(page);
     }

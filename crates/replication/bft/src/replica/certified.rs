@@ -438,9 +438,9 @@ impl Touched {
 }
 
 /// Sets `label`'s leaf to the digest of `content`, or takes it out.
-fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
+fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
     let _old = match content {
-        Some(content) => batch.insert(label, Digest::of(&content)),
+        Some(content) => batch.insert(label, Digest::of(content.as_ref())),
         None => batch.remove(label),
     };
 }
@@ -486,11 +486,7 @@ impl StateTree {
         for (key, versions) in kv.all_versions().map(Sure::sure) {
             let _new = batch.insert(&key_label(&key), versions_digest(&versions));
         }
-        let pages: BTreeSet<Page> = receipts
-            .iter()
-            .map(|(id, expiry, _)| Page::of(id, expiry))
-            .collect();
-        for page in pages {
+        for page in receipts.pages() {
             set(&mut batch, &page_label(page), receipts.content(page));
         }
         for (id, standing) in kv.standings() {
@@ -794,7 +790,7 @@ impl StateTree {
     ) -> Proof {
         let page = Page::of(id, expiry);
         let label = page_label(page);
-        let content = |_: &[u8]| receipts.content(page);
+        let content = |_: &[u8]| receipts.content(page).map(<[u8]>::to_vec);
         self.prove(
             summary,
             (
@@ -1643,10 +1639,10 @@ mod tests {
         let id = |first: u8| IngressId::new([first; 32]);
         let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
         let mut both = Receipts::new();
-        let _first = both.keep(id(4), Time::new(5), Receipt::Unapplied);
-        let _second = both.keep(id(4), later, Receipt::Forbidden);
+        let _first = both.keep(id(4), Time::new(5), &Receipt::Unapplied);
+        let _second = both.keep(id(4), later, &Receipt::Forbidden);
         let mut one = Receipts::new();
-        let _only = one.keep(id(4), later, Receipt::Forbidden);
+        let _only = one.keep(id(4), later, &Receipt::Forbidden);
         let root = |receipts: &Receipts| {
             StateTree::of(&kv, receipts, &Imports::default())
                 .tree
