@@ -324,7 +324,7 @@ jobs:
           any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
           {
             # Mutants come from Rust code.
-            echo "mutants=$(any '\.rs$|(^|/)Cargo\.toml$|^Cargo\.lock$|^\.cargo/|^\.github/workflows/mutants\.yml$')"
+            echo "mutants=$(any '\.rs$|(^|/)Cargo\.toml$|^Cargo\.lock$|^\.cargo/|^\.github/(mutants\.sh|workflows/mutants\.yml)$')"
             # The crates with proofs, the proofs' setup, the dependencies.
             echo "verus=$(any '^crates/(consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
