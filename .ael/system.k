@@ -130,6 +130,11 @@ ael.Component("wasm") {
     statement = "Components of the oleaph:db world, run in a new instance per call as a shard applies it, metered by fuel, alike on every replica."
 }
 
+ael.Component("web") {
+    title = "Requests to apps"
+    statement = "Which call of an app a request over HTTP asks for, told alike to the node that takes it in and to every member that checks its caller's signature."
+}
+
 ael.Component("infer") {
     title = "Models a node holds"
     statement = "A model is a file named by the SHA-256 of its bytes, read only when the digest matches: the text embedder and its late-interaction reranking."
@@ -274,6 +279,7 @@ impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
+impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }

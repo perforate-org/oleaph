@@ -71,6 +71,7 @@ pub use command::kept::modules::{
 pub use command::kept::usage::Spent;
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
+pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
     Sent, Unanswered, Unmethodical,

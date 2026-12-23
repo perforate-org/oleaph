@@ -33,7 +33,7 @@ use std::time::Duration;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
-use oleaph_storage::{Deadline, Memory, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Memory, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::sync::{Asked, Namer, Transfer};
@@ -49,7 +49,7 @@ use crate::order::{IngressId, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
     Claim as Shown, Depot, Disallowed, Ledger, Letter, Listed, Lookup, Posted, Proof, Settled,
-    Terms, Turn, Unlisted, start,
+    Terms, Turn, Unlisted, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -409,6 +409,13 @@ impl Member {
     /// The members of the committee of its epoch.
     pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.vouchers.committee().members()
+    }
+
+    /// Checks at `now` that whoever `call` names as its caller signed the
+    /// request it carries.
+    pub(crate) fn vouches(&self, call: &Call, now: Time) -> Result<(), Disallowed> {
+        let kv = self.ledger.kv();
+        self.ledger.credence().vouches(kv, call, moment(now))
     }
 
     /// What it checks its callers' chains of delegations with.

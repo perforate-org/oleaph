@@ -19,6 +19,9 @@ struct Echo {
     objects: Kept,
     /// Where it serves each app at an origin of its own, once a test says.
     hosting: std::sync::OnceLock<super::Hosting>,
+    /// Whom the namespace believes, once a test says: the server until
+    /// then.
+    witness: std::sync::OnceLock<super::Witness>,
 }
 
 /// Keys in memory, as a namespace holds them, reached by `app`'s calls
@@ -104,6 +107,10 @@ impl Apps for Echo {
 
     fn hosting(&self) -> Option<&super::Hosting> {
         self.hosting.get()
+    }
+
+    fn witness(&self, _namespace: NamespaceId) -> super::Witness {
+        *self.witness.get().unwrap_or(&super::Witness::Node)
     }
 
     fn now(&self) -> std::time::SystemTime {
@@ -640,4 +647,5 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
 
 mod hosted;
 mod objects;
+mod proven;
 mod socket;

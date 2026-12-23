@@ -2405,6 +2405,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
+ "oleaph-web",
  "parking_lot",
  "proptest",
  "tempfile",
@@ -2442,6 +2443,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-web",
  "parking_lot",
  "proptest",
  "serde_json",
@@ -2547,11 +2549,11 @@ dependencies = [
  "oleaph-objects",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-web",
  "parking_lot",
  "serde",
  "serde_json",
  "sha1_smol",
- "sha2 0.11.2",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -2698,6 +2700,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
+ "oleaph-web",
  "openraft-rt-tokio",
  "parking_lot",
  "proptest",
@@ -2920,6 +2923,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "sha1_smol",
+ "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "verus_builtin_macros",
@@ -2972,6 +2976,15 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+]
+
+[[package]]
+name = "oleaph-web"
+version = "0.0.1"
+dependencies = [
+ "oleaph-crypto",
+ "oleaph-storage",
+ "thiserror",
 ]
 
 [[package]]

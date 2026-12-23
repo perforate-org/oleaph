@@ -610,6 +610,14 @@ impl oleaph_http::Apps for Apps {
         face
     }
 
+    fn witness(&self, namespace: NamespaceId) -> oleaph_http::Witness {
+        if self.client.assurance(namespace) == Some(oleaph_meta::Assurance::Cft) {
+            oleaph_http::Witness::Node
+        } else {
+            oleaph_http::Witness::Caller
+        }
+    }
+
     async fn call(
         &self,
         namespace: NamespaceId,
