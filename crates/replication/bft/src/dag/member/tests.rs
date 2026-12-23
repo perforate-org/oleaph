@@ -243,7 +243,7 @@ impl Table {
     }
 
     fn submit(&mut self, seat: usize, bytes: Vec<u8>) {
-        self.tell(seat, Told::Submitted(Command::new(bytes).unwrap()));
+        self.tell(seat, Told::given(Command::new(bytes).unwrap()));
     }
 
     /// The height and the root of the ledger of the member at `seat`.
@@ -303,7 +303,7 @@ fn commands_too_long_for_a_block_run_as_one() {
     let mut table = Table::new();
     let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
     let parcel = Parcel::new(put(1, "long", &long)).unwrap();
-    table.tell(1, Told::Consigned(parcel));
+    table.tell(1, Told::given(parcel));
     table.submit(1, put(2, "a", b"1"));
     table.carry();
     for seat in 0..4 {

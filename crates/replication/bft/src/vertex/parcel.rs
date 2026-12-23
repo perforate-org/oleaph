@@ -49,6 +49,18 @@ impl Given {
     }
 }
 
+impl From<Command> for Given {
+    fn from(command: Command) -> Self {
+        Self::Short(command)
+    }
+}
+
+impl From<Parcel> for Given {
+    fn from(parcel: Parcel) -> Self {
+        Self::Long(parcel)
+    }
+}
+
 /// Commands that travel apart from the block that names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parcel {

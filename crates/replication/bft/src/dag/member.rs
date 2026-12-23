@@ -37,9 +37,8 @@ use oleaph_wal::Options;
 
 use super::sync::{Asked, Namer, Transfer};
 use super::{
-    Applied, Attested, Base, Block, BlockId, Certificate, Command, Config, Core, Event, Handover,
-    Journal, Message, Parcel, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits,
-    asks,
+    Applied, Attested, Base, Block, BlockId, Certificate, Config, Core, Event, Given, Handover,
+    Journal, Message, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
 use crate::checkpoint::{Height, Milestone, Part, Succession};
@@ -85,10 +84,16 @@ pub enum Told {
     Heard(NodeId, Message),
     /// It has waited for the leaders of a round as long as it was to.
     Expired(Round),
-    /// A client gives it a command.
-    Submitted(Command),
-    /// A client gives it commands too long to travel with a block.
-    Consigned(Parcel),
+    /// Clients give it these commands, in this order.
+    Given(Vec<Given>),
+}
+
+impl Told {
+    /// A client gives it `command`.
+    #[must_use]
+    pub fn given(command: impl Into<Given>) -> Self {
+        Self::Given(vec![command.into()])
+    }
 }
 
 /// A command a height ran, and what became of it.
@@ -570,8 +575,7 @@ impl Member {
         match told {
             Told::Start => self.tell(Event::Start, None, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
-            Told::Submitted(command) => self.tell(Event::Submitted(command), None, &mut done)?,
-            Told::Consigned(parcel) => self.tell(Event::Consigned(parcel), None, &mut done)?,
+            Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
                 for block in blocks {
                     self.hear(from, &block, &mut done)?;

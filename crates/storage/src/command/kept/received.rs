@@ -9,7 +9,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::across::Deadline;
-use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::Span;
 use crate::version::Version;
@@ -71,8 +71,8 @@ impl Received {
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
         self.0
             .retain(|_, taken| !remembered(taken.until).has_passed(now));
-        if let Some(taken) = self.0.get(&delivery.id()) {
-            return Ok(Some((taken.at, taken.reply.clone())));
+        if let Some(recalled) = self.recall(delivery) {
+            return Ok(Some(recalled));
         }
         if remembered(delivery.until()).has_passed(now) {
             return Err(Abort::Unrecalled);
@@ -83,14 +83,17 @@ impl Received {
         Ok(None)
     }
 
-    /// Notes that the call whose first key is `home`, applied at `at`,
-    /// took the message of `delivery`, and replied `reply`.
-    pub(crate) fn took(
-        &mut self,
-        delivery: Delivery,
-        (home, at): (Vec<u8>, Version),
-        reply: Interpreted,
-    ) {
+    /// The version and reply of the call that took the message of
+    /// `delivery`, if one did and the shard remembers it.
+    pub(crate) fn recall(&self, delivery: Delivery) -> Option<(Version, Interpreted)> {
+        let taken = self.0.get(&delivery.id())?;
+        Some((taken.at, taken.reply.clone()))
+    }
+
+    /// Notes that a call applied at `at` took a message, as `took` says.
+    pub(crate) fn took(&mut self, took: Took, at: Version) {
+        let delivery = took.delivery();
+        let (home, reply) = took.into_parts();
         let _new = self.0.insert(
             delivery.id(),
             Taken {
@@ -161,7 +164,7 @@ mod tests {
 
     use super::Received;
     use crate::across::Deadline;
-    use crate::command::outcall::message::{Delivery, MessageId};
+    use crate::command::outcall::message::{Delivery, MessageId, Took};
     use crate::outcome::{Abort, Interpreted};
     use crate::version::Version;
 
@@ -170,14 +173,20 @@ mod tests {
         let mut received = Received::EMPTY;
         let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
         received.took(
-            delivery(2),
-            (b"z".to_vec(), Version::new(4)),
-            Interpreted::Failed(b"no".to_vec()),
+            Took::new(
+                delivery(2),
+                b"z".to_vec(),
+                Interpreted::Failed(b"no".to_vec()),
+            ),
+            Version::new(4),
         );
         received.took(
-            delivery(1),
-            (b"a".to_vec(), Version::new(3)),
-            Interpreted::Replied(b"ok".to_vec()),
+            Took::new(
+                delivery(1),
+                b"a".to_vec(),
+                Interpreted::Replied(b"ok".to_vec()),
+            ),
+            Version::new(3),
         );
         let mut out = Vec::new();
         received.encode(&mut out).unwrap();
@@ -187,9 +196,12 @@ mod tests {
         );
         let mut one = Received::EMPTY;
         one.took(
-            delivery(1),
-            (b"a".to_vec(), Version::new(3)),
-            Interpreted::Replied(b"ok".to_vec()),
+            Took::new(
+                delivery(1),
+                b"a".to_vec(),
+                Interpreted::Replied(b"ok".to_vec()),
+            ),
+            Version::new(3),
         );
         let mut single = Vec::new();
         one.encode(&mut single).unwrap();

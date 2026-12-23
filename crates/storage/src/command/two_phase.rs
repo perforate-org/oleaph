@@ -78,6 +78,7 @@ use oleaph_graph::EdgeIntents;
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Digest;
 use crate::command::install::AppName;
+use crate::command::outcall::message::Took;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -178,6 +179,10 @@ impl Prepare {
         decided
             || self.transaction().touches(span)
             || vgps.any(|vgp| holds_partition(&spans, vgp))
+            || self
+                .part
+                .took()
+                .is_some_and(|took| span.contains(took.home()))
             || self.part.gives().is_some_and(|given| given.overlaps(span))
     }
 
@@ -316,12 +321,14 @@ impl Part {
     }
 
     /// Whether `held` holds every key it touches, and the partitions of
-    /// every vertex it read or changes an edge of.
+    /// every vertex it read or changes an edge of, and the first key of the
+    /// call whose message it takes.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
         let mut vgps = self.edges.reached();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
+        let takes = self.took().is_none_or(|took| held.contains(took.home()));
+        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands && takes
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -333,6 +340,7 @@ impl Part {
             app,
             digest,
             claim: None,
+            took: None,
         })
     }
 
@@ -344,7 +352,25 @@ impl Part {
             app,
             digest,
             claim: Some(claim),
+            took: None,
         })
+    }
+
+    /// The part, of a call of an app that took the message it delivers, as
+    /// the shard of the call's first key holds it: it notes `took` as the
+    /// part commits, whatever else the call did there. A part of no app's
+    /// call takes none.
+    #[must_use]
+    pub fn taking(mut self, took: Took) -> Self {
+        if let Some(author) = &mut self.by {
+            author.took = Some(took);
+        }
+        self
+    }
+
+    /// The message it takes, if it takes one.
+    pub(crate) fn took(&self) -> Option<&Took> {
+        self.writer()?.took.as_ref()
     }
 
     fn written_by(self, author: Author) -> Self {
@@ -390,7 +416,8 @@ impl Part {
     /// Appends `namespace u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its digest, or a 2, the same
-    /// and the digest of the claim the shard found it from,
+    /// and the digest of the claim the shard found it from, each followed
+    /// by a 0, or a 1 and the message it takes, as [`Took`] encodes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -398,13 +425,19 @@ impl Part {
         self.transaction.encode(out)?;
         match self.by.as_deref() {
             None => out.push(0),
-            Some(Author { app, digest, claim }) => {
+            Some(Author {
+                app,
+                digest,
+                claim,
+                took,
+            }) => {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 digest.encode(out);
                 if let Some(ClaimDigest(claim)) = claim {
                     out.extend_from_slice(claim);
                 }
+                Took::put(took.as_ref(), out)?;
             }
         }
         let edges = self.edges.encode(out).map_err(io::Error::other);
@@ -424,12 +457,13 @@ impl Part {
             0 => part,
             1 => {
                 let app = AppName::decode(reader)?;
-                part.by(app, Digest::decode(reader)?)
+                part.by(app, Digest::decode(reader)?).read_taking(reader)?
             }
             2 => {
                 let app = AppName::decode(reader)?;
                 let digest = Digest::decode(reader)?;
                 part.claimed(app, digest, ClaimDigest(reader.read()?))
+                    .read_taking(reader)?
             }
             _ => return Err(DecodeError::Invalid),
         };
@@ -439,15 +473,26 @@ impl Part {
             way => Ok(part.handing(Handing::decode(way, reader)?)),
         }
     }
+
+    /// The part with the message it takes, if `reader` has one next.
+    fn read_taking(self, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let took = Took::read(reader)?;
+        Ok(match took {
+            Some(took) => self.taking(took),
+            None => self,
+        })
+    }
 }
 
-/// The app whose call wrote a part, at the version it ran, and the claim a
-/// shard found that from, if it did.
+/// The app whose call wrote a part, at the version it ran, the claim a
+/// shard found that from, if it did, and the message the part takes, if it
+/// takes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     app: AppName,
     digest: Digest,
     claim: Option<ClaimDigest>,
+    took: Option<Took>,
 }
 
 impl Author {
