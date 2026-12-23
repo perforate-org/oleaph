@@ -13,12 +13,16 @@ export type Fetch = (request: Request) => Response | Promise<Response>;
 /**
  * A response with a body: one with none (a 204, a 304, a redirect) as
  * empty, as the adapter writes only a body it can read and fails the call
- * on one that is missing.
+ * on one that is missing. It loses its `content-length`: that of an answer
+ * to `HEAD` is the length `GET` would have, and the host fails a call whose
+ * body is not as long as it says.
  */
 function bodied(response: Response): Response {
   if (response.body !== null) return response;
   const empty = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
-  return { status: response.status, headers: response.headers, body: empty } as Response;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return { status: response.status, headers, body: empty } as Response;
 }
 
 /** Answers each call with what `fetch` responds. */
