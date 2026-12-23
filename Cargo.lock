@@ -2725,6 +2725,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-gql"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "lara-graph",
+ "leaph-gql",
+ "leaph-gql-eval",
+ "leaph-gql-planner",
+ "oleaph-codec",
+ "oleaph-data",
+ "oleaph-graph",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
@@ -3067,12 +3085,10 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "lara-graph",
- "leaph-gql",
- "leaph-gql-eval",
- "leaph-gql-planner",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-data",
+ "oleaph-gql",
  "oleaph-graph",
  "oleaph-raft",
  "oleaph-sdk",
@@ -3080,9 +3096,6 @@ dependencies = [
  "oleaph-sim",
  "oleaph-storage",
  "openraft-rt-sim",
- "proptest",
- "serde",
- "serde_json",
  "thiserror",
 ]
 

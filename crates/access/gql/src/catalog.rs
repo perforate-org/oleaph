@@ -190,7 +190,11 @@ impl Catalog {
     }
 
     /// Its bytes: `version u64 | node labels | edge labels | properties`.
-    pub(crate) fn encode(&self) -> std::io::Result<Vec<u8>> {
+    ///
+    /// # Errors
+    ///
+    /// When it has more names than a length can say.
+    pub fn encode(&self) -> std::io::Result<Vec<u8>> {
         let mut out = self.version.to_le_bytes().to_vec();
         self.node_labels.encode(&mut out)?;
         self.edge_labels.encode(&mut out)?;
@@ -199,7 +203,11 @@ impl Catalog {
     }
 
     /// The catalog `bytes` keep.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError`] when `bytes` are no catalog.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let catalog = Self {
             version: reader.read()?,

@@ -191,6 +191,11 @@ ael.Component("napi") {
     statement = "Reads and writes a namespace from Node, over the Rust client: JavaScript lays out keys and values, so only bytes cross between the two, one buffer each way a call."
 }
 
+ael.Component("gql") {
+    title = "GQL"
+    statement = "A query from its text to its answer, over any graph that its caller can read: it depends on no shard and no client."
+}
+
 ael.Component("query") {
     title = "Query layer"
     statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
@@ -313,6 +318,7 @@ impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
+impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }

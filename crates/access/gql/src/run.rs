@@ -1,7 +1,7 @@
 //! Carrying out a plan: its rows go through its steps, all of them through
 //! one before any goes through the next.
 //!
-//! The caller reads the graph itself, a round trip or more for each hop.
+//! The caller reads the graph itself, a read or more for each hop.
 //! It is the plainest way to a right answer, and so what a faster one is
 //! held against.
 
@@ -17,13 +17,13 @@ use std::collections::BTreeSet;
 
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
-use oleaph_client::{Shards, Snapshot};
 
 use self::branch::Marked;
 use self::eval::Sight;
 use self::facts::Facts;
 use self::fault::Fault;
 use crate::element::Element;
+use crate::graph::Graph;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Listed, Repeats, Slot, Step, Unmatched};
 use crate::run::group::Groups;
@@ -34,10 +34,10 @@ const MOST_ROWS: usize = 1 << 20;
 /// Why a query could not be carried out.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Broken {
-    /// What the client said.
+pub enum Broken<E> {
+    /// Why the graph could not be read.
     #[error(transparent)]
-    Client(#[from] oleaph_client::Error),
+    Unread(E),
     /// Why the graph read nothing of a vertex.
     #[error("the graph refused: {0}")]
     Graph(#[from] oleaph_graph::Refusal),
@@ -104,7 +104,7 @@ impl Row {
 }
 
 /// `rows`, or what is to become them, unless they are too many.
-fn within_bounds<T>(rows: Vec<T>) -> Result<Vec<T>, Broken> {
+fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
     if rows.len() > MOST_ROWS {
         Err(Broken::TooMany)
     } else {
@@ -114,14 +114,15 @@ fn within_bounds<T>(rows: Vec<T>) -> Result<Vec<T>, Broken> {
 
 /// One query as it runs: the graph as of its moment, and what it has read
 /// of it.
-pub(crate) struct Run<'run, S> {
-    graph: &'run Snapshot<'run, S>,
+#[derive(Debug)]
+pub(crate) struct Run<'run, G> {
+    graph: &'run G,
     facts: Facts,
 }
 
-impl<'run, S: Shards> Run<'run, S> {
+impl<'run, G: Graph> Run<'run, G> {
     /// A query of `graph` that has read nothing.
-    pub(crate) fn new(graph: &'run Snapshot<'run, S>) -> Self {
+    pub(crate) fn new(graph: &'run G) -> Self {
         Self {
             graph,
             facts: Facts::default(),
@@ -133,7 +134,7 @@ impl<'run, S: Shards> Run<'run, S> {
         &'a mut self,
         steps: &'a [Step],
         began: Vec<Row>,
-    ) -> BoxFuture<'a, Result<Vec<Row>, Broken>> {
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         Box::pin(async move {
             let mut rows = began.clone();
             for step in steps {
@@ -150,7 +151,7 @@ impl<'run, S: Shards> Run<'run, S> {
         step: &Step,
         rows: Vec<Row>,
         began: &[Row],
-    ) -> Result<Vec<Row>, Broken> {
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Hop(hop) => walk::hop(self.graph, hop, &rows).await,
@@ -210,7 +211,7 @@ impl<'run, S: Shards> Run<'run, S> {
     }
 
     /// What `branch` finds for `rows`.
-    async fn branch(&mut self, branch: &Branch, rows: &[Row]) -> Result<Marked, Broken> {
+    async fn branch(&mut self, branch: &Branch, rows: &[Row]) -> Result<Marked, Broken<G::Error>> {
         let marked = branch::mark(branch.mark, rows);
         let found = self.steps(&branch.steps, marked).await?;
         Ok(Marked::new(branch.mark, found))
@@ -223,7 +224,7 @@ impl<'run, S: Shards> Run<'run, S> {
         fills: &[Slot],
         unmatched: Unmatched,
         rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Broken> {
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         let mut out = Vec::new();
         for row in rows {
             let found = self.steps(steps, vec![row.clone()]).await?;
@@ -242,7 +243,7 @@ impl<'run, S: Shards> Run<'run, S> {
     pub(crate) async fn settle<T: Send>(
         &mut self,
         work: impl Fn(&Sight<'_>) -> Result<T, Fault> + Send + Sync,
-    ) -> Result<T, Broken> {
+    ) -> Result<T, Broken<G::Error>> {
         let mut asked = BTreeSet::new();
         loop {
             let (done, missing) = {
@@ -264,13 +265,22 @@ impl<'run, S: Shards> Run<'run, S> {
     }
 
     /// What `expr` is for each of `rows`.
-    async fn each_value(&mut self, expr: &Expr, rows: &[Row]) -> Result<Vec<Value>, Broken> {
+    async fn each_value(
+        &mut self,
+        expr: &Expr,
+        rows: &[Row],
+    ) -> Result<Vec<Value>, Broken<G::Error>> {
         self.settle(|sight| rows.iter().map(|row| sight.eval(expr, row)).collect())
             .await
     }
 
     /// A row for each vertex `listed`, for each of `rows`.
-    async fn scan(&self, slot: Slot, listed: Listed, rows: &[Row]) -> Result<Vec<Row>, Broken> {
+    async fn scan(
+        &self,
+        slot: Slot,
+        listed: Listed,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         let label = match listed {
             Listed::Every => None,
             Listed::With(label) => Some(label),
@@ -279,7 +289,7 @@ impl<'run, S: Shards> Run<'run, S> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let vertices = self.graph.vertices(label).await?;
+        let vertices = self.graph.vertices(label).await.map_err(Broken::Unread)?;
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
@@ -291,7 +301,11 @@ impl<'run, S: Shards> Run<'run, S> {
     }
 
     /// Those of `rows` for which each of `conditions` is true.
-    async fn filter(&mut self, conditions: &[Expr], rows: Vec<Row>) -> Result<Vec<Row>, Broken> {
+    async fn filter(
+        &mut self,
+        conditions: &[Expr],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         let kept = self
             .settle(|sight| {
                 rows.iter()
@@ -311,7 +325,7 @@ impl<'run, S: Shards> Run<'run, S> {
         columns: &[(Slot, Expr)],
         repeats: Repeats,
         rows: &[Row],
-    ) -> Result<Vec<Row>, Broken> {
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         let projected = self
             .settle(|sight| {
                 let project = |row: &Row| {
@@ -332,7 +346,11 @@ impl<'run, S: Shards> Run<'run, S> {
     }
 
     /// `rows` in the order of `keys`, those alike as they were.
-    async fn sort(&mut self, keys: &[(Expr, Order)], rows: Vec<Row>) -> Result<Vec<Row>, Broken> {
+    async fn sort(
+        &mut self,
+        keys: &[(Expr, Order)],
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
         let values = self
             .settle(|sight| {
                 let of = |row| keys.iter().map(|(key, _)| sight.eval(key, row)).collect();
@@ -351,7 +369,7 @@ impl<'run, S: Shards> Run<'run, S> {
     }
 
     /// The number of rows that `expr` is, if it is there.
-    async fn number(&mut self, expr: Option<&Expr>) -> Result<Option<usize>, Broken> {
+    async fn number(&mut self, expr: Option<&Expr>) -> Result<Option<usize>, Broken<G::Error>> {
         let Some(expr) = expr else {
             return Ok(None);
         };
@@ -372,12 +390,12 @@ const fn entries(value: &Value) -> Option<&[Value]> {
 }
 
 /// A row for each entry of the list of each of `rows`.
-fn unnest(
+fn unnest<E>(
     entry: Slot,
     number: Option<(Slot, i64)>,
     rows: &[Row],
     lists: &[Value],
-) -> Result<Vec<Row>, Broken> {
+) -> Result<Vec<Row>, Broken<E>> {
     let mut out = Vec::new();
     for (row, list) in rows.iter().zip(lists) {
         let entries = match entries(list) {
@@ -408,12 +426,15 @@ fn is_trail(row: &Row, slots: &[Slot]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
+
     use super::{Broken, MOST_ROWS, within_bounds};
 
     #[test]
     fn a_query_holds_so_many_rows_and_no_more() {
-        let mut rows = within_bounds(vec![(); MOST_ROWS]).unwrap();
+        let mut rows = within_bounds::<_, Infallible>(vec![(); MOST_ROWS]).unwrap();
         rows.push(());
-        assert!(matches!(within_bounds(rows), Err(Broken::TooMany)));
+        let bounded = within_bounds::<_, Infallible>(rows);
+        assert!(matches!(bounded, Err(Broken::TooMany)));
     }
 }

@@ -88,7 +88,8 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/charter` | charter の読み書き: BFT シャードの始まり方を書いたファイル。ノードもクライアントも同じ読み方をする |
 | `crates/access/join` | クライアントがクラスタに加わる手順: 秘密鍵、最初に聞くノード、信じる charter から、今の委員会までたどる。ノードのコマンドと他の言語のドライバが同じコードを使う |
 | `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): Rust のクライアントを Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
-| `crates/access/query` | GQL の問い合わせ層(`oleaph-query`)。`Queries::gql` は、構文解析と計画を [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かして、1 つの時点の答えを返す。読むだけで、書き込み・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
+| `crates/access/gql` | GQL の解析から答えまで(`oleaph-gql`)。構文解析と計画は [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かす。グラフの読み方は trait `Graph` で受け取るので、シャードにもクライアントにも依存しない。読むだけで、書き込み・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` もここにある。配る番号は 32768 以上で、一度付いた番号は変わらない |
+| `crates/access/query` | 名前空間への問い合わせ(`oleaph-query`)。`Queries::gql` は、どのシャードにあるグラフにも、1 つの時点の答えを返す。`Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |

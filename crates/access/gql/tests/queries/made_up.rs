@@ -3,14 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_query::{Named, Queries, Value};
-use oleaph_raft::rt::AsyncRuntime as _;
-use openraft_rt_sim::SimRuntime;
+use oleaph_gql::{Named, Value};
 use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
 
-use crate::graph::{HERE, Link, Node, add, cluster, learn, name};
+use crate::graph::{Held, Link, Node, name};
 use crate::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
 
 const NODE_LABELS: [&str; 2] = ["A", "B"];
@@ -118,7 +116,7 @@ fn number(value: &Value) -> Option<i64> {
     Some(i64::try_from(number).unwrap())
 }
 
-/// Asks `asked` of `drawing` in a cluster of its own, one after another.
+/// Asks `asked` of `drawing`, one after another.
 fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let nodes: Vec<_> = (0_i64..)
         .zip(&drawing.spots)
@@ -139,34 +137,29 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
             to: *to,
         })
         .collect();
-    SimRuntime::with_seed(1).block_on(async {
-        let cluster = cluster(1).await;
-        let labels = NODE_LABELS.map(|label| Named::NodeLabel(name(label)));
-        let edges = EDGE_LABELS.map(|label| Named::EdgeLabel(name(label)));
-        let properties = ["id", "x"].map(|property| Named::Property(name(property)));
-        let names: Vec<_> = labels.into_iter().chain(edges).chain(properties).collect();
-        let catalog = learn(&cluster, &names).await;
-        let _added = add(&cluster, &catalog, &nodes, &links).await;
-        let queries = Queries::new(&cluster);
-        for asked in all {
-            let text = asked.to_string();
-            let answer = queries.gql(HERE, &text, &BTreeMap::new()).await;
-            let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
-            let rows = answer.rows().iter();
-            let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
-            let mut wanted = asked.answer(drawing);
-            if !asked.is_ordered() {
-                rows.sort();
-                wanted.sort();
-            }
-            prop_assert_eq!(rows, wanted, "{}", text);
+    let labels = NODE_LABELS.map(|label| Named::NodeLabel(name(label)));
+    let edges = EDGE_LABELS.map(|label| Named::EdgeLabel(name(label)));
+    let properties = ["id", "x"].map(|property| Named::Property(name(property)));
+    let names: Vec<_> = labels.into_iter().chain(edges).chain(properties).collect();
+    let held = Held::new(&names, &nodes, &links);
+    for asked in all {
+        let text = asked.to_string();
+        let answer = held.gql(&text, &BTreeMap::new());
+        let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+        let rows = answer.rows().iter();
+        let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
+        let mut wanted = asked.answer(drawing);
+        if !asked.is_ordered() {
+            rows.sort();
+            wanted.sort();
         }
-        Ok(())
-    })
+        prop_assert_eq!(rows, wanted, "{}", text);
+    }
+    Ok(())
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
     fn made_up_queries_are_answered_as_the_model_answers_them(

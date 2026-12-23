@@ -3,12 +3,12 @@
 use std::cell::Cell;
 
 use leaph_gql::Value;
-use oleaph_client::Shards;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::element::{Edge, Element, Walk};
+use crate::graph::Graph;
 use crate::plan::Slot;
 use crate::run::eval::Sight;
 use crate::run::fault::Fault;
@@ -135,22 +135,27 @@ fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
     )
 }
 
-/// An answer, and whether `catalog` lacked a name that it wants.
-pub(crate) enum Named {
+/// An answer, and whether the catalog lacked a name that it wants.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "either it lacked a name or it did not"
+)]
+pub enum Answered {
     /// It had them all.
-    All(Answer),
-    /// It lacked one, for which a number stands.
-    Some(Answer),
+    Named(Answer),
+    /// It lacked one, for which a number stands: a newer one has it.
+    Numbered(Answer),
 }
 
 /// The answer of `rows`, whose `columns` are in these places, by the
 /// names in `catalog`.
-pub(crate) async fn answer<S: Shards>(
-    run: &mut Run<'_, S>,
+pub(crate) async fn answer<G: Graph>(
+    run: &mut Run<'_, G>,
     columns: &[(String, Slot)],
     rows: &[Row],
     catalog: &Catalog,
-) -> Result<Named, Broken> {
+) -> Result<Answered, Broken<G::Error>> {
     let (shown, is_strange) = run
         .settle(|sight| {
             let shown = Shown {
@@ -172,8 +177,8 @@ pub(crate) async fn answer<S: Shards>(
         rows: shown,
     };
     Ok(if is_strange {
-        Named::Some(answer)
+        Answered::Numbered(answer)
     } else {
-        Named::All(answer)
+        Answered::Named(answer)
     })
 }

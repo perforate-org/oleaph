@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_client::{Shards, Snapshot};
 use oleaph_data::{Beside, NodeId, Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
 
 use super::Broken;
 use crate::element::Edge;
+use crate::graph::Graph;
 use crate::plan::{Along, Taken};
 
 /// Something to know of a vertex.
@@ -47,11 +47,11 @@ impl Facts {
     }
 
     /// Reads `missing` from `graph`, all at once.
-    pub(super) async fn read<S: Shards>(
+    pub(super) async fn read<G: Graph>(
         &mut self,
-        graph: &Snapshot<'_, S>,
+        graph: &G,
         missing: BTreeSet<Want>,
-    ) -> Result<(), Broken> {
+    ) -> Result<(), Broken<G::Error>> {
         let (mut labels, mut records) = (Vec::new(), Vec::new());
         for want in missing {
             match want {
@@ -65,7 +65,9 @@ impl Facts {
             .iter()
             .map(|vertex| beside.key(node(*vertex)))
             .collect();
-        let (found, held) = try_join(graph.read(&asks), graph.values(keys)).await?;
+        let (found, held) = try_join(graph.read(&asks), graph.values(keys))
+            .await
+            .map_err(Broken::Unread)?;
         for (vertex, carried) in labels.into_iter().zip(found) {
             let _none = self.labels.insert(vertex, carried?);
         }
@@ -110,12 +112,12 @@ pub(super) type Edges = BTreeMap<GlobalVertexId, Vec<Edge>>;
 
 /// The edges that a hop `along` takes, of those `taken`, from each of
 /// `vertices`.
-pub(super) async fn edges<S: Shards>(
-    graph: &Snapshot<'_, S>,
+pub(super) async fn edges<G: Graph>(
+    graph: &G,
     vertices: &BTreeSet<GlobalVertexId>,
     along: Along,
     taken: &Taken,
-) -> Result<Edges, Broken> {
+) -> Result<Edges, Broken<G::Error>> {
     let ways: &[Way] = match along {
         Along::Out => &[Way::Out],
         Along::In => &[Way::In],
@@ -134,7 +136,10 @@ pub(super) async fn edges<S: Shards>(
                 .iter()
                 .map(|(vertex, way)| Neighbors::new(*vertex, *label, way.direction()))
                 .collect();
-            for ((vertex, way), others) in sides.into_iter().zip(graph.read(&asks).await?) {
+            for ((vertex, way), others) in sides
+                .into_iter()
+                .zip(graph.read(&asks).await.map_err(Broken::Unread)?)
+            {
                 let others = others?.into_iter();
                 found.extend(
                     others.filter_map(|other| Some((vertex, way.edge(vertex, *label, other)?))),
@@ -146,7 +151,10 @@ pub(super) async fn edges<S: Shards>(
                 .iter()
                 .map(|vertex| Incident::new(*vertex, u32::MAX))
                 .collect();
-            for (vertex, all) in vertices.iter().zip(graph.read(&asks).await?) {
+            for (vertex, all) in vertices
+                .iter()
+                .zip(graph.read(&asks).await.map_err(Broken::Unread)?)
+            {
                 let fits = |ends: &Ends| {
                     let is_taken = |way: &Way| match way {
                         Way::In | Way::Back => ends.to() == *vertex,

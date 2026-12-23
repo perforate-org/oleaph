@@ -55,7 +55,7 @@ impl Marked {
 
     /// Each row of this with each of `right` that came of the same row,
     /// whose `fills` it takes.
-    pub(super) fn pair(self, right: &Self, fills: &[Slot]) -> Result<Vec<Row>, Broken> {
+    pub(super) fn pair<E>(self, right: &Self, fills: &[Slot]) -> Result<Vec<Row>, Broken<E>> {
         let mut others: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for row in &right.rows {
             others.entry(right.origin(row)).or_default().push(row);

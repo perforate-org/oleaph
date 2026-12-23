@@ -2,13 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use oleaph_gql::{Answered, Catalog, Named, Parsed, Refused, Unfit, Value};
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Named, Queries, Refused, Unanswered, Value};
-use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_sim::Cluster;
-use openraft_rt_sim::SimRuntime;
 
-use crate::graph::{HERE, Link, Node, add, cluster, learn, name};
+use crate::graph::{Failed, Held, Link, Node, name};
 
 /// Who is in the graph, with their ages.
 const PEOPLE: [(&str, Option<i64>); 4] = [
@@ -455,14 +452,12 @@ const REFUSED: &[(&str, &str)] = &[
     ),
 ];
 
-/// A cluster that holds the graph, and the names of its nodes.
-async fn people() -> (Cluster, BTreeMap<u64, &'static str>) {
-    let cluster = cluster(11).await;
+/// The graph, and the names of its nodes.
+fn people() -> (Held, BTreeMap<u64, &'static str>) {
     let labels = ["Person", "Admin", "City"].map(|label| Named::NodeLabel(name(label)));
     let edges = ["KNOWS", "LIVES"].map(|label| Named::EdgeLabel(name(label)));
     let properties = ["name", "age"].map(|property| Named::Property(name(property)));
     let names: Vec<_> = labels.into_iter().chain(edges).chain(properties).collect();
-    let catalog = learn(&cluster, &names).await;
     let mut nodes = Vec::new();
     for (who, age) in PEOPLE {
         let mut node = Node::default();
@@ -478,11 +473,16 @@ async fn people() -> (Cluster, BTreeMap<u64, &'static str>) {
         properties: BTreeMap::from([("name", Value::Text(city.to_owned()))]),
     }));
     let links = EDGES.map(|(from, label, to)| Link { from, label, to });
-    let added = add(&cluster, &catalog, &nodes, &links).await;
+    let held = Held::new(&names, &nodes, &links);
     let who = PEOPLE.iter().map(|(who, _)| *who).chain(CITIES);
-    let known = added.into_iter().map(GlobalVertexId::to_bits).zip(who);
+    let known = held
+        .nodes()
+        .iter()
+        .copied()
+        .map(GlobalVertexId::to_bits)
+        .zip(who);
     let known = known.collect();
-    (cluster, known)
+    (held, known)
 }
 
 /// `value` in few characters, its nodes by their names.
@@ -526,140 +526,118 @@ fn shown(value: &Value, known: &BTreeMap<u64, &str>) -> String {
 
 #[test]
 fn queries_are_answered_as_written() {
-    SimRuntime::with_seed(11).block_on(async {
-        let (cluster, known) = people().await;
-        let queries = Queries::new(&cluster);
-        let parameters = BTreeMap::from([
-            ("least".to_owned(), Value::Int64(31)),
-            ("nothing".to_owned(), Value::Null),
-        ]);
-        let mut wrong = Vec::new();
-        let sorted = ANSWERS.iter().map(|asked| (asked, true));
-        for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false)))
-        {
-            let answer = match queries.gql(HERE, text, &parameters).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    wrong.push(format!("{text}\n  failed: {error}"));
-                    continue;
-                }
-            };
-            let rows = answer.rows().iter().map(|row| {
-                let row: Vec<_> = row.iter().map(|value| shown(value, &known)).collect();
-                row.join(", ")
-            });
-            let mut rows: Vec<_> = rows.collect();
-            if is_sorted {
-                rows.sort();
+    let (held, known) = people();
+    let parameters = BTreeMap::from([
+        ("least".to_owned(), Value::Int64(31)),
+        ("nothing".to_owned(), Value::Null),
+    ]);
+    let mut wrong = Vec::new();
+    let sorted = ANSWERS.iter().map(|asked| (asked, true));
+    for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false))) {
+        let answer = match held.gql(text, &parameters) {
+            Ok(answer) => answer,
+            Err(error) => {
+                wrong.push(format!("{text}\n  failed: {error}"));
+                continue;
             }
-            let rows = rows.join("; ");
-            if rows != *wanted {
-                wrong.push(format!("{text}\n  wanted: {wanted}\n  found:  {rows}"));
-            }
+        };
+        let rows = answer.rows().iter().map(|row| {
+            let row: Vec<_> = row.iter().map(|value| shown(value, &known)).collect();
+            row.join(", ")
+        });
+        let mut rows: Vec<_> = rows.collect();
+        if is_sorted {
+            rows.sort();
         }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    });
+        let rows = rows.join("; ");
+        if rows != *wanted {
+            wrong.push(format!("{text}\n  wanted: {wanted}\n  found:  {rows}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
 fn expressions_are_computed_as_written() {
-    SimRuntime::with_seed(14).block_on(async {
-        let (cluster, _known) = people().await;
-        let queries = Queries::new(&cluster);
-        let mut wrong = Vec::new();
-        for (text, wanted) in VALUES {
-            let query = format!("RETURN {text} AS value");
-            let found = match queries.gql(HERE, &query, &BTreeMap::new()).await {
-                Ok(answer) => answer.rows()[0][0].to_string(),
-                Err(error) => error.to_string(),
-            };
-            if found != *wanted {
-                wrong.push(format!("{text}\n  wanted: {wanted}\n  found:  {found}"));
-            }
+    let (held, _known) = people();
+    let mut wrong = Vec::new();
+    for (text, wanted) in VALUES {
+        let query = format!("RETURN {text} AS value");
+        let found = match held.gql(&query, &BTreeMap::new()) {
+            Ok(answer) => answer.rows()[0][0].to_string(),
+            Err(error) => error.to_string(),
+        };
+        if found != *wanted {
+            wrong.push(format!("{text}\n  wanted: {wanted}\n  found:  {found}"));
         }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
 fn columns_are_named_as_the_query_says() {
-    SimRuntime::with_seed(13).block_on(async {
-        let (cluster, _known) = people().await;
-        let queries = Queries::new(&cluster);
-        let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
-        let answer = queries.gql(HERE, text, &BTreeMap::new()).await.unwrap();
-        assert_eq!(answer.columns(), ["n.name", "age"]);
-    });
+    let (held, _known) = people();
+    let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
+    let answer = held.gql(text, &BTreeMap::new()).unwrap();
+    assert_eq!(answer.columns(), ["n.name", "age"]);
 }
 
 #[test]
 fn a_query_that_cannot_go_on_says_why() {
-    SimRuntime::with_seed(15).block_on(async {
-        let (cluster, _known) = people().await;
-        let queries = Queries::new(&cluster);
-        let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
-        for (text, why) in FAILING {
-            let answer = queries.gql(HERE, text, &parameters).await;
-            let said = answer.map_err(|error| error.to_string());
-            assert_eq!(said, Err((*why).to_owned()), "{text}");
-        }
-    });
+    let (held, _known) = people();
+    let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
+    for (text, why) in FAILING {
+        let answer = held.gql(text, &parameters);
+        let said = answer.map_err(|error| error.to_string());
+        assert_eq!(said, Err((*why).to_owned()), "{text}");
+    }
 }
 
 #[test]
 fn what_is_not_supported_is_refused() {
-    SimRuntime::with_seed(12).block_on(async {
-        let (cluster, _known) = people().await;
-        let queries = Queries::new(&cluster);
-        for (text, what) in REFUSED {
-            let answer = queries.gql(HERE, text, &BTreeMap::new()).await;
-            let refused = match &answer {
-                Err(Unanswered::Refused(Refused::Unsupported(refused))) => refused,
-                other => panic!("{text}: {other:?}"),
-            };
-            assert_eq!(refused, what, "{text}");
-        }
-        let answer = queries.gql(HERE, "RETURN $x AS x", &BTreeMap::new()).await;
-        assert!(
-            matches!(answer, Err(Unanswered::Refused(Refused::Parameter(_)))),
-            "a parameter that has no value: {answer:?}"
-        );
-    });
+    let (held, _known) = people();
+    for (text, what) in REFUSED {
+        let answer = held.gql(text, &BTreeMap::new());
+        let refused = match &answer {
+            Err(Failed::Unfit(Unfit::Refused(Refused::Unsupported(refused)))) => refused,
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(refused, what, "{text}");
+    }
+    let answer = held.gql("RETURN $x AS x", &BTreeMap::new());
+    assert!(
+        matches!(
+            answer,
+            Err(Failed::Unfit(Unfit::Refused(Refused::Parameter(_))))
+        ),
+        "a parameter that has no value: {answer:?}"
+    );
 }
 
 #[test]
-fn a_node_is_shown_with_what_it_keeps_by_names_learned_since() {
-    SimRuntime::with_seed(15).block_on(async {
-        let cluster = cluster(15).await;
-        let queries = Queries::new(&cluster);
-        let late = || async {
-            let parameters = BTreeMap::new();
-            let answer = queries.gql(HERE, "MATCH (n:Late) RETURN n", &parameters);
-            answer.await.unwrap().rows().to_vec()
-        };
-        assert!(late().await.is_empty(), "nobody has the label yet");
-        let names = [
-            Named::NodeLabel(name("Late")),
-            Named::Property(name("name")),
-        ];
-        let catalog = learn(&cluster, &names).await;
-        let node = Node {
-            labels: vec!["Late"],
-            properties: BTreeMap::from([("name", Value::Text("Eve".to_owned()))]),
-        };
-        let added = add(&cluster, &catalog, &[node], &[]).await;
-        let record = |fields: Vec<(&str, Value)>| {
-            let fields = fields.into_iter();
-            Value::Record(fields.map(|(name, held)| (name.to_owned(), held)).collect())
-        };
-        let shown = record(vec![
-            ("id", Value::Uint64(added[0].to_bits())),
-            ("labels", Value::List(vec![Value::Text("Late".to_owned())])),
-            (
-                "properties",
-                record(vec![("name", Value::Text("Eve".to_owned()))]),
-            ),
-        ]);
-        assert_eq!(late().await, [vec![shown]]);
-    });
+fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
+    let (held, _known) = people();
+    let old = Catalog::default();
+    let query = Parsed::of("MATCH (n)-[e {}]->() RETURN n, e LIMIT 1").unwrap();
+    let query = query.resolve(&old, &BTreeMap::new()).unwrap();
+    assert_eq!(query.unknown(), [""; 0]);
+    let answered = held.shown_by(&old, &query).unwrap();
+    let Answered::Numbered(answer) = answered else {
+        panic!("it has no names: {answered:?}")
+    };
+    let row = answer.rows()[0].iter().map(ToString::to_string);
+    let row = row.collect::<Vec<_>>().join(" ");
+    assert!(row.contains("#32768"), "{row}");
+}
+
+#[test]
+fn a_query_says_which_names_the_catalog_lacks() {
+    let query = Parsed::of("MATCH (n:Ghost)-[:HAUNTS]->() RETURN n.since").unwrap();
+    let query = query
+        .resolve(&Catalog::default(), &BTreeMap::new())
+        .unwrap();
+    let mut unknown = query.unknown().to_vec();
+    unknown.sort();
+    unknown.dedup();
+    assert_eq!(unknown, ["Ghost", "HAUNTS", "since"]);
 }

@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use leaph_gql::Value;
-use oleaph_client::{Shards, Snapshot};
 
 use super::{Broken, Row, facts, within_bounds};
 use crate::element::{Element, Walk};
+use crate::graph::Graph;
 use crate::plan::{Hop, Landing, Reach, Repeats, Walks};
 
 /// A walk that a row takes.
@@ -18,11 +18,11 @@ struct Taking {
 }
 
 /// A row for each place that `hop` leads each of `rows` to.
-pub(super) async fn hop<S: Shards>(
-    graph: &Snapshot<'_, S>,
+pub(super) async fn hop<G: Graph>(
+    graph: &G,
     hop: &Hop,
     rows: &[Row],
-) -> Result<Vec<Row>, Broken> {
+) -> Result<Vec<Row>, Broken<G::Error>> {
     // A row whose vertex is NULL leads nowhere.
     let starts = rows.iter().enumerate().filter_map(|(row, held)| {
         let walk = Walk::at(Element::node(held.get(hop.from))?);
@@ -41,12 +41,12 @@ pub(super) async fn hop<S: Shards>(
 }
 
 /// The walks of `many` that go on from `starts`.
-async fn walks<S: Shards>(
-    graph: &Snapshot<'_, S>,
+async fn walks<G: Graph>(
+    graph: &G,
     hop: &Hop,
     many: &Walks,
     starts: Vec<Taking>,
-) -> Result<Vec<Taking>, Broken> {
+) -> Result<Vec<Taking>, Broken<G::Error>> {
     let mut found = Vec::new();
     let mut ahead = starts;
     let mut length = 0;
@@ -68,12 +68,12 @@ async fn walks<S: Shards>(
 
 /// `walks`, each longer by every edge that `hop` takes from its end, but
 /// for those it took if they are not to come again.
-async fn longer<S: Shards>(
-    graph: &Snapshot<'_, S>,
+async fn longer<G: Graph>(
+    graph: &G,
     hop: &Hop,
     repeats: Repeats,
     walks: &[Taking],
-) -> Result<Vec<Taking>, Broken> {
+) -> Result<Vec<Taking>, Broken<G::Error>> {
     let ends: BTreeSet<_> = walks.iter().map(|taking| taking.walk.end()).collect();
     let edges = facts::edges(graph, &ends, hop.along, &hop.taken).await?;
     let mut longer = Vec::new();

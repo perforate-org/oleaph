@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
-use oleaph_query::{Answer, Broken, Fault, Refused, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Fault, Refused, Unanswered, Unfit, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -213,11 +213,11 @@ impl Apps for Echo {
     /// The query and its parameters, or why there is no answer.
     async fn gql(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
         match query.query() {
-            "down" => Err(Broken::Client(Error::Unanswered).into()),
+            "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
-            "refused" => Err(Refused::Unsupported("a change".to_owned()).into()),
+            "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
                 let (names, mut values): (Vec<_>, Vec<_>) = query.parameters().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));

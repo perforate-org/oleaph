@@ -57,6 +57,7 @@ oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
 oleaph-lenticel = { path = "crates/access/lenticel" }
 oleaph-sdk = { path = "crates/access/sdk" }
+oleaph-gql = { path = "crates/access/gql" }
 oleaph-query = { path = "crates/access/query" }
 oleaph-objects = { path = "crates/access/objects" }
 oleaph-lua = { path = "crates/procedures/lua" }
@@ -83,7 +84,7 @@ glev-judge = { git = "https://github.com/perforate-org/glev", rev = "5b830552e2f
 concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 # sextant's distance kernels, the same on every target.
-# GQL's syntax, planner and value-level evaluation (crates/access/query).
+# GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float.
 leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "4a4c17c7ba125967d2e94e68bd6d51ef60bf8d88", default-features = false }
 leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "4a4c17c7ba125967d2e94e68bd6d51ef60bf8d88", default-features = false }
