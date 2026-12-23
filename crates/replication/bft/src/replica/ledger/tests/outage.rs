@@ -81,8 +81,9 @@ fn heights(blocks: &[Tick]) -> Vec<Ledger> {
 }
 
 fn blocks() -> impl Strategy<Value = Vec<Tick>> {
-    let keys = |most| prop::collection::vec(0..512_u16, 0..most);
-    let blocks = prop::collection::vec((keys(120), keys(40)), 6..16);
+    // A block changes a key at least.
+    let keys = |count| prop::collection::vec(0..512_u16, count);
+    let blocks = prop::collection::vec((keys(1..120), keys(0..40)), 6..16);
     blocks.prop_map(|blocks| {
         let numbered = (1_u8..).zip(&blocks);
         let made = numbered.map(|(nonce, (puts, deletes))| block(nonce, puts, deletes));

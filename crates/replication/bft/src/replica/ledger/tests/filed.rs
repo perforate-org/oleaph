@@ -107,8 +107,8 @@ fn assert_alike_before(filed: &Ledger, memory: &Ledger) {
 type Step = (Vec<u16>, Vec<u16>, usize);
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let keys = |most| prop::collection::vec(0..2048_u16, 0..most);
-    prop::collection::vec((keys(400), keys(100), 0..3_usize), 1..9)
+    let keys = |count| prop::collection::vec(0..2048_u16, count);
+    prop::collection::vec((keys(1..400), keys(0..100), 0..3_usize), 1..9)
 }
 
 proptest! {
