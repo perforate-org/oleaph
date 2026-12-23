@@ -85,6 +85,9 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
 | `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。グラフの頂点ごとの中身は、頂点と同じシャードに乗る `Beside<V>` と、プロパティを 1 つの値にまとめる `Record`。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
 | `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復) |
+| `crates/access/charter` | charter の読み書き: BFT シャードの始まり方を書いたファイル。ノードもクライアントも同じ読み方をする |
+| `crates/access/join` | クライアントがクラスタに加わる手順: 秘密鍵、最初に聞くノード、信じる charter から、今の委員会までたどる。ノードのコマンドと他の言語のドライバが同じコードを使う |
+| `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): Rust のクライアントを Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
 | `crates/access/query` | GQL の問い合わせ層(`oleaph-query`)。`Queries::gql` は、構文解析と計画を [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かして、1 つの時点の答えを返す。読むだけで、書き込み・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |

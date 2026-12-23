@@ -1,31 +1,28 @@
 //! The node binary as a client of a cluster.
 //!
-//! It joins with [`join`], then runs a session, one transaction across
+//! It joins as an [`Entry`](oleaph_join::Entry) says, then runs a session, one transaction across
 //! every shard its operations touch, from the command line ([`session`]),
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use lenticel_core::AmbiguousPolicy;
 use lenticel_runner::{DiscordWorker, Hooks, Program, Stopped, keep};
 use oleaph_bft::Posted;
-use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Reach, Shards as _, Signer, Transacted,
-    Unresolved,
-};
+use oleaph_client::{Across, Client, Controller, Coordinator, Direct, Shards as _, Transacted};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::KeyPurpose;
 use oleaph_http::Channels;
+use oleaph_join::resolve;
 use oleaph_lenticel::{OleaphLease, OleaphPlot};
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, NamespaceName};
 use oleaph_net::{
-    Endpoint, Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Verdict, Vouching, Wall,
+    Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Verdict, Vouching, Wall,
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
@@ -47,8 +44,6 @@ use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session, Working};
-use crate::charter::anchors::Anchors;
-use crate::secret;
 
 /// How long after a worker's last sign of life another may take its place.
 const LEASE: Duration = Duration::from_secs(6);
@@ -62,11 +57,11 @@ const LEASE: Duration = Duration::from_secs(6);
 /// tells where the shards are, or an operation fails.
 pub async fn session(session: &Session) -> Result<String, NodeError> {
     let joining = session.joining();
-    let (_endpoint, client) = join(joining).await?;
-    let mut txn = Coordinator::new(&client).begin(id(&client, joining.namespace()).await?);
+    let (_endpoint, client) = joining.entry().join().await?;
+    let mut txn = Coordinator::new(&client).begin(resolve(&client, joining.namespace()).await?);
     let mut steps = Vec::new();
     for (namespace, op) in session.ops() {
-        steps.push((id(&client, namespace).await?, op));
+        steps.push((resolve(&client, namespace).await?, op));
     }
     // Leave the registry gives to mix the namespaces the steps name.
     let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
@@ -88,34 +83,6 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Joins the cluster as `joining` says: the endpoint the client reaches
-/// it through, which must outlive it, and the client, which knows where
-/// the shards are.
-///
-/// # Errors
-///
-/// When the secret cannot be read or the endpoint cannot start, a
-/// charter cannot be read, or no node tells where the shards are.
-pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), NodeError> {
-    let (secret, _) = secret::load_or_create(joining.dir())?;
-    let first = joining.peers().first().map(|(_, peer)| peer.addr());
-    let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
-    let entry = joining.peers().iter().cloned().collect();
-    // Writes to a Byzantine fault tolerant shard are signed with the
-    // caller key, so that no node can change them or write as this
-    // client.
-    let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-    let anchors = Anchors::read(joining.dir(), joining.charters())?;
-    let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
-    let client = anchors.give(client.signing(caller));
-    // A client that starts from a charter needs no node to map the shards.
-    if !client.learn().await && anchors.is_empty() {
-        return Err(NodeError::Unreached);
-    }
-    anchors.follow(&client).await?;
-    Ok((endpoint, client))
-}
-
 /// Has a BFT namespace install what `installing` names, as one of its
 /// controllers, and says so.
 ///
@@ -128,15 +95,15 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
     if let Install::App { body, .. } = &install {
-        crate::speak_wasm(joining.dir())?;
+        crate::speak_wasm(joining.entry().dir())?;
         match oleaph_storage::admit(Language::Wasm, body, &Sizes::DEFAULT) {
             // Built without Wasm, it measures only the body.
             Ok(()) | Err(Unadmitted::Uninterpreted) => {}
             Err(unadmitted) => return Err(unadmitted.into()),
         }
     }
-    let (_endpoint, client) = join(&joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     Controller::new(&client)
         .install(namespace, &install)
         .await?;
@@ -151,8 +118,8 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// or standard input or output fails.
 pub async fn mcp(joining: &Joining) -> Result<(), NodeError> {
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let served = oleaph_mcp::Served::new(Direct::new(&client), namespace);
     oleaph_mcp::serve(served, input, tokio::io::stdout()).await?;
@@ -173,7 +140,7 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
         .with_writer(std::io::stderr)
         .init();
     let joining = working.joining();
-    let hooks = Hooks::unpack(&joining.dir().join("lenticel"))?;
+    let hooks = Hooks::unpack(&joining.entry().dir().join("lenticel"))?;
     let (command, args) = working.program();
     let mut program = args.iter().fold(Program::new(command), Program::arg);
     let redis = working
@@ -194,8 +161,8 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
         bot = bot.at(discord.gateway(), discord.api());
     }
 
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     if client.assurance(namespace) != Some(Assurance::Cft) {
         return Err(NodeError::Untrusting(joining.namespace().clone()));
     }
@@ -231,8 +198,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     // It reads the libraries `FUNCTION LOAD` loads.
     crate::speak_lua();
     let joining = gateway.joining();
-    let (_endpoint, client) = join(joining).await?;
-    let namespace = id(&client, joining.namespace()).await?;
+    let (_endpoint, client) = joining.entry().join().await?;
+    let namespace = resolve(&client, joining.namespace()).await?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
@@ -584,7 +551,6 @@ async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
     if let Some(id) = believed() {
         return Some(id);
     }
-    let _learned = client.learn().await;
     client.resolve(&name).await.ok()
 }
 
@@ -791,7 +757,9 @@ async fn inside(
         .chain(numbered.iter().map(|(_, name)| name))
         .collect();
     let mut found = found(&client, &names).await?.into_iter();
-    let namespace = found.next().ok_or(NodeError::NoNamespace(first.clone()))?;
+    let namespace = found
+        .next()
+        .ok_or(oleaph_join::Error::NoNamespace(first.clone()))?;
     publishing.aim(&client);
     let server = publishing.server();
     let topology = clustering
@@ -835,7 +803,7 @@ async fn found(
     client: &Client<Near, Wall>,
     names: &[&NamespaceName],
 ) -> Result<Vec<NamespaceId>, NodeError> {
-    let mut missed = NodeError::Unreached;
+    let mut missed = NodeError::from(oleaph_join::Error::Unreached);
     for _ in 0..FINDS {
         if client.learn().await {
             match ids(client, names).await {
@@ -855,26 +823,9 @@ async fn ids(
 ) -> Result<Vec<NamespaceId>, NodeError> {
     let mut ids = Vec::new();
     for name in names {
-        ids.push(id(client, name).await?);
+        ids.push(resolve(client, name).await?);
     }
     Ok(ids)
-}
-
-/// The namespace named `name`, as [`Client::resolve`] finds it.
-///
-/// # Errors
-///
-/// When the cluster has no namespace of that name, or `client` has no
-/// charter of a BFT one.
-pub async fn id(
-    client: &Client<impl Reach, Wall>,
-    name: &NamespaceName,
-) -> Result<NamespaceId, NodeError> {
-    client.resolve(name).await.map_err(|error| match error {
-        Unresolved::Unanchored => NodeError::Unanchored(name.clone()),
-        Unresolved::Unanswered => NodeError::Unreached,
-        Unresolved::Unnamed | _ => NodeError::NoNamespace(name.clone()),
-    })
 }
 
 /// Applies `steps`, each an operation on a key of a namespace, to `txn`,
@@ -915,23 +866,6 @@ async fn apply(
 
 /// How many passages a client's `search` shows.
 const SEARCHED: u16 = 10;
-
-/// Where a client binds to reach `peer`: any port, on any address of the
-/// peer's family.
-fn local(peer: Option<SocketAddr>) -> SocketAddr {
-    let any = match peer {
-        Some(SocketAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
-        Some(SocketAddr::V4(_)) | None => Ipv4Addr::UNSPECIFIED.into(),
-    };
-    SocketAddr::new(any, 0)
-}
-
-/// A number no other client of the cluster picks, but by chance.
-pub(crate) fn origin() -> Result<u64, NodeError> {
-    let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
-    Ok(u64::from_le_bytes(bytes))
-}
 
 // Spreading what Redis clients publish at a node to the other nodes that
 // serve Redis clients, so that a client hears a message whichever node it
@@ -1242,7 +1176,7 @@ mod tests {
 
     use super::{
         Aiming, Broadcasting, Buckets, Channels, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Tidying, Web, local, mpsc, origin, seen, stays,
+        Published, Spread, Tidying, Web, mpsc, seen, stays,
     };
 
     #[test]
@@ -1387,15 +1321,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_client_binds_in_the_family_of_its_peer() {
-        let v6: SocketAddr = "[::1]:7000".parse().unwrap();
-        let v4: SocketAddr = "127.0.0.1:7000".parse().unwrap();
-        assert_eq!(local(Some(v6)), "[::]:0".parse().unwrap(), "v6");
-        assert_eq!(local(Some(v4)), "0.0.0.0:0".parse().unwrap(), "v4");
-        assert_eq!(local(None), "0.0.0.0:0".parse().unwrap(), "none");
-    }
-
     /// A task that holds `listener`, as serving does, until it is
     /// stopped, and what hears once it let go of it.
     fn holding(
@@ -1489,10 +1414,5 @@ mod tests {
                 .is_ok_and(|ended| ended.is_err()),
             "stopped"
         );
-    }
-
-    #[test]
-    fn origins_differ() {
-        assert_ne!(origin().unwrap(), origin().unwrap(), "random");
     }
 }

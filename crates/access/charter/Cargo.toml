@@ -1,0 +1,23 @@
+[package]
+name = "oleaph-charter"
+description = "Charters: the files that say how Byzantine fault tolerant shards start, which the nodes they seat and the clients that believe them read"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-bft.workspace = true
+oleaph-consensus.workspace = true
+# The `ic-root-key` line reads the Internet Computer's root key.
+oleaph-crypto = { workspace = true, features = ["ic"] }
+oleaph-meta = { workspace = true, features = ["bft"] }
+oleaph-shard.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
