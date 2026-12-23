@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use lara_graph::low_level::LowLevel;
 
 use crate::id::Vgp;
-use crate::memory::{PAGE, SharedMemory};
 use crate::partitions::Partitions;
+use crate::partitions::memory::{PAGE, SharedMemory};
 
 /// The partitions as a tree over them last saw them: a copy of each
 /// one's memory, which shares the pages of the graph it was taken from,

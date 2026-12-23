@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
 
-use crate::change::intent::Ends;
 use crate::id::GlobalVertexId;
+use crate::intent::Ends;
 
 /// What a node with no edges takes for certain: less than lara-graph says
 /// of one, so that a ghost not made yet has room for as much.
@@ -115,8 +115,8 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
 
     use super::{Adding, BARE, exceeds};
-    use crate::change::intent::Ends;
     use crate::id::{GlobalVertexId, Vgp};
+    use crate::intent::Ends;
 
     #[test]
     fn a_ghost_not_made_yet_has_the_room_counted_on() {

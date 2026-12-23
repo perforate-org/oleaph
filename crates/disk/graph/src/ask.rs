@@ -3,8 +3,8 @@
 
 use lara_graph::NodeLabel;
 
-use crate::change::intent::Ends;
 use crate::id::GlobalVertexId;
+use crate::intent::Ends;
 use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
@@ -69,6 +69,12 @@ asks!(
     Labels(Vec<NodeLabel>)
 );
 
+asks!(
+    Incident,
+    |self| GraphRead::Incident(self.0, self.1),
+    Incident(Vec<Ends>)
+);
+
 /// The vertices [`Neighbors`] finds, each with what its edge carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgesDirected(Neighbors);
@@ -127,5 +133,18 @@ impl NodeLabels {
     #[must_use]
     pub const fn new(vertex: GlobalVertexId) -> Self {
         Self(vertex)
+    }
+}
+
+/// A vertex's edges, whichever way they go and of every label, each once and
+/// in no order: all of them, or as many as asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Incident(GlobalVertexId, u32);
+
+impl Incident {
+    /// `most` of the edges of `vertex`, or all it has.
+    #[must_use]
+    pub const fn new(vertex: GlobalVertexId, most: u32) -> Self {
+        Self(vertex, most)
     }
 }

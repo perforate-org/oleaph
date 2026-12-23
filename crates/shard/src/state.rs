@@ -8,7 +8,7 @@ use std::ops::DerefMut;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Change, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding, GraphRead,
-    Keeping, Partitions, Past, StoredError, Vgp,
+    Keeping, Partitions, Past, Removal, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
@@ -447,18 +447,18 @@ impl<M: Keys> ShardStateOn<M> {
             // It was dropped, and what was staged with it.
             self.graph.turn_back();
         }
-        let touched = |vgp| noted(Noted::Partition(vgp));
+        let mut touched = |vgp| noted(Noted::Partition(vgp));
         Ok(Applied::Data(match (work, outcome) {
             (Work::Change(change), Outcome::Committed(at)) => {
-                let answer = self.change(at, &change);
                 // A change that failed took back what it made, but may have
                 // left a bare ghost: its partitions are noted either way.
-                change.vgps().for_each(touched);
+                change.vgps().for_each(&mut touched);
+                let answer = self.change(at, &change, touched);
                 Outcome::Graphed { at, answer }
             }
             (Work::Edges(edges), Outcome::Decided(at)) => {
                 self.carry_out(at.version(), &edges);
-                edges.iter().flat_map(EdgeIntent::vgps).for_each(touched);
+                edges.vgps().for_each(touched);
                 Outcome::Decided(at)
             }
             (Work::Stage(pages), Outcome::Committed(at)) => {
@@ -523,10 +523,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// none is on its way.
     fn refuses(&self, command: &Command) -> Result<Option<Abort>, M::Error> {
         if let Command::Graph(change) = command {
-            let mut starts = change.vgps().filter_map(|vgp| Slot::new(vgp.get()));
-            return Ok(starts
-                .find_map(|slot| self.kv.shuts(&slot.start()))
-                .or_else(|| self.kv.blocks_edges(&change.intent()?.into())));
+            return Ok(self.blocks(change));
         }
         if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = command {
             let vgp = self.graph.can_stage(pages);
@@ -548,16 +545,47 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Some(why.into()));
         }
         let edges = prepare.part().edges();
-        Ok(self.kv.blocks_edges(edges).or_else(|| {
-            let mut beside: Vec<&EdgeIntent> = self.promised().collect();
-            let refusal = edges.iter().find_map(|edge| {
+        let blocked = self.kv.blocks_edges(edges);
+        Ok(blocked.or_else(|| Some(Abort::Graph(self.unable(edges)?.into()))))
+    }
+
+    /// Why the graph could not carry out `edges`, beside what the parts
+    /// prepared here do.
+    fn unable(&self, edges: &EdgeIntents) -> Option<GraphError> {
+        let unremoved = edges
+            .removals()
+            .find_map(|removal| self.graph.check_removal(removal).err());
+        let mut beside: Vec<&EdgeIntent> = self.promised().collect();
+        unremoved.or_else(|| {
+            edges.iter().find_map(|edge| {
                 let checked = self.graph.check(edge);
                 let checked = checked.and_then(|()| self.graph.check_room(edge, &beside));
                 beside.push(edge);
                 checked.err()
-            })?;
-            Some(Abort::Graph(refusal.into()))
-        }))
+            })
+        })
+    }
+
+    /// What a part prepared here has in the way of `change`.
+    fn blocks(&self, change: &Change) -> Option<Abort> {
+        // One the graph refuses to remove changes nothing.
+        let removal = if let Change::RemoveNode(vertex) = change {
+            self.graph.removal_of(*vertex).ok()
+        } else {
+            None
+        };
+        let beyond = removal.iter().flat_map(Removal::vgps);
+        let shut = change
+            .vgps()
+            .chain(beyond)
+            .filter_map(|vgp| Slot::new(vgp.get()))
+            .find_map(|slot| self.kv.shuts(&slot.start()));
+        shut.or_else(|| self.kv.blocks_vertex(change.vertex()?))
+            .or_else(|| {
+                let edges = change.intent().map(EdgeIntents::from);
+                let edges = edges.or_else(|| removal.map(EdgeIntents::from))?;
+                self.kv.blocks_edges(&edges)
+            })
     }
 
     /// The changes to edges of the parts prepared here.
@@ -581,25 +609,33 @@ impl<M: Keys> ShardStateOn<M> {
         self.graph.make(change)
     }
 
-    /// Applies `change` to the graph at `version`: what it answers.
-    fn change(&mut self, version: Version, change: &Change) -> Answer {
+    /// Applies `change` to the graph at `version`, telling `touched` each
+    /// partition it changed that it does not name: what it answers.
+    fn change(&mut self, version: Version, change: &Change, touched: impl FnMut(Vgp)) -> Answer {
         let changed = self.change_graph(change);
-        if let Ok(effect) = changed {
+        if let Ok(effect) = &changed {
             self.past.note(version.get(), change, effect);
+            effect.vgps().for_each(touched);
         }
-        let answer = Answer::from(changed.map(Effect::applied));
+        let answer = Answer::from(changed.map(|effect| effect.applied()));
         self.past.forget(self.kv.horizon().get());
         answer
     }
 
     /// Carries out `edges`, of a part that committed, at `version`.
     fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+        for removal in edges.removals() {
+            // Checked as the part was prepared too.
+            if let Ok(effect) = self.graph.remove(removal) {
+                self.past.note_removal(version.get(), &effect);
+            }
+        }
         for edge in edges.iter() {
             // Checked as the part was prepared, with room for it beside every
             // edge promised, and nothing in its way since: only a graph that
             // is damaged refuses it now.
             if let Ok(effect) = self.graph.carry_out(edge) {
-                self.past.note_edge(version.get(), edge, effect);
+                self.past.note_edge(version.get(), edge, &effect);
             }
         }
         self.past.forget(self.kv.horizon().get());

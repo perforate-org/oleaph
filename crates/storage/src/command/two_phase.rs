@@ -71,7 +71,7 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{EdgeIntent, EdgeIntents};
+use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Digest;
@@ -171,7 +171,7 @@ impl Prepare {
     pub(crate) fn touches(&self, span: &Span) -> bool {
         let decided =
             self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
-        let mut vgps = self.part.edges().iter().flat_map(EdgeIntent::vgps);
+        let mut vgps = self.part.edges().vgps();
         let spans = Spans::from(span);
         decided
             || self.transaction().touches(span)
@@ -250,7 +250,7 @@ pub struct Part {
     /// write it, if one did: boxed, as parts travel inside futures that
     /// grow with them.
     by: Option<Box<(AppName, Digest)>>,
-    /// What it does to edges of the shard's graph.
+    /// What it does to edges and vertices of the shard's graph.
     edges: EdgeIntents,
     /// The span it hands to another shard, or takes from one, if it does:
     /// boxed, as `by` is.
@@ -277,7 +277,7 @@ impl Part {
         Self { edges, ..self }
     }
 
-    /// What it does to edges of the shard's graph.
+    /// What it does to edges and vertices of the shard's graph.
     #[must_use]
     pub const fn edges(&self) -> &EdgeIntents {
         &self.edges
@@ -306,10 +306,10 @@ impl Part {
     }
 
     /// Whether `held` holds every key it touches, and the partitions of
-    /// every end of an edge it changes.
+    /// every end of an edge it changes or vertex it removes.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
-        let mut vgps = self.edges.iter().flat_map(EdgeIntent::vgps);
+        let mut vgps = self.edges.vgps();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
         self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
     }
@@ -1213,9 +1213,9 @@ mod tests {
         }
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
-        // Before the count of the edges it changes, none, and what it
-        // hands over, nothing.
-        if let Some(tag) = bad.iter_mut().nth_back(5) {
+        // Before the counts of the edges it changes and of the vertices it
+        // removes, none, and what it hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(9) {
             *tag = 2;
         }
         assert_eq!(
@@ -1229,15 +1229,20 @@ mod tests {
     fn the_edges_a_part_changes_are_part_of_it() {
         let vertex = |vgp| oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), 1.into());
         let ends = oleaph_graph::Ends::new(vertex(1), lara_graph::EdgeLabel::new(0), vertex(2));
-        let edges = EdgeIntents::from(EdgeIntent::link(ends));
-        let changing = part(1, "a").changing(edges.clone());
-        assert_eq!(changing.edges(), &edges);
-        assert_ne!(changing.digest().unwrap(), part(1, "a").digest().unwrap());
-        let mut encoded = Vec::new();
-        changing.encode(&mut encoded).unwrap();
-        let mut reader = Reader::new(&encoded);
-        assert_eq!(Part::decode(&mut reader), Ok(changing));
-        assert!(reader.finish().is_ok(), "all of it");
+        let removal = oleaph_graph::Removal::new(vertex(1), [ends.to().vgp()]);
+        for edges in [
+            EdgeIntents::from(EdgeIntent::link(ends)),
+            EdgeIntents::from(removal),
+        ] {
+            let changing = part(1, "a").changing(edges.clone());
+            assert_eq!(changing.edges(), &edges);
+            assert_ne!(changing.digest().unwrap(), part(1, "a").digest().unwrap());
+            let mut encoded = Vec::new();
+            changing.encode(&mut encoded).unwrap();
+            let mut reader = Reader::new(&encoded);
+            assert_eq!(Part::decode(&mut reader), Ok(changing));
+            assert!(reader.finish().is_ok(), "all of it");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! As of the moment a traversal reads at, both ends of every edge agree
 //! on it, and the traversal reaches what the edges at that moment lead
 //! to. In the end every edge is there as often as its clients were told.
+//! Vertices go too, with all of their edges, at both ends at once.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -22,7 +23,9 @@ use std::time::Duration;
 use futures_util::future::{join, join_all, join3};
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_client::{Coordinator, Direct, Error, Shards as _, Snapshot, Step};
-use oleaph_graph::{Answer, Applied, Change, Ends, GlobalVertexId, Neighbors, Removed, Vgp};
+use oleaph_graph::{
+    Answer, Applied, Change, Ends, Failure, GlobalVertexId, Neighbors, Refusal, Removed, Vgp,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
@@ -82,8 +85,20 @@ struct Worked {
 struct Run {
     cluster: Cluster,
     vertices: Vec<GlobalVertexId>,
+    /// Every vertex there ever was, as far as was told.
+    known: BTreeSet<GlobalVertexId>,
+    /// The vertices a client asked to remove, and whether it was told one
+    /// went.
+    removed: BTreeMap<GlobalVertexId, Went>,
     told: BTreeMap<Edge, Told>,
     seen: Seen,
+}
+
+/// What a client was told of a vertex it asked to remove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Went {
+    Surely,
+    Perhaps,
 }
 
 /// What a run saw, over all its steps.
@@ -96,13 +111,18 @@ struct Seen {
     /// How many changes and checked traversals came out while one was
     /// handed over.
     meanwhile: u64,
+    /// How many vertices went with edges at them.
+    vanished: u64,
 }
 
-/// Whether partitions go from shard to shard while clients are at work.
+/// What goes on while clients change edges and follow them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Partitions {
-    Stay,
-    Move,
+enum Besides {
+    Nothing,
+    /// Partitions go from shard to shard.
+    Moves,
+    /// Vertices are removed, and others added in their place.
+    Removals,
 }
 
 impl Run {
@@ -126,7 +146,9 @@ impl Run {
         }
         Self {
             cluster,
+            known: vertices.iter().copied().collect(),
             vertices,
+            removed: BTreeMap::new(),
             told: BTreeMap::new(),
             seen: Seen::default(),
         }
@@ -184,6 +206,10 @@ impl Run {
     /// Hears what came of `worked`: how much of it came out.
     fn hear(&mut self, worked: &Worked) -> u64 {
         for ((edge, by), answer) in &worked.changes {
+            if let Ok(Answer::Refused(refusal)) = answer {
+                assert!(self.explains(*edge, *refusal), "{edge:?}: {refusal:?}");
+                continue;
+            }
             self.told.entry(*edge).or_default().hear(*by, answer);
         }
         self.seen.checked += worked.checked;
@@ -195,6 +221,51 @@ impl Run {
     async fn work(&mut self, rng: &mut Rng) {
         let changes = self.changes(rng);
         let worked = self.at_once(changes).await;
+        let _much = self.hear(&worked);
+    }
+
+    /// Whether `refusal` of a change to `edge` is for an end of it that a
+    /// client asked to remove.
+    fn explains(&self, edge: Edge, refusal: Refusal) -> bool {
+        <[GlobalVertexId; 2]>::from(edge).into_iter().any(|end| {
+            let missing = Refusal::Failed {
+                vgp: end.vgp(),
+                failure: Failure::Missing,
+            };
+            refusal == missing && self.removed.contains_key(&end)
+        })
+    }
+
+    /// Removes a vertex while two changes and two traversals go on, and adds
+    /// another to its partition.
+    async fn replace_vertex(&mut self, rng: &mut Rng) {
+        let vertex = *rng.pick(&self.vertices).unwrap();
+        let at = self.vertices.iter().position(|each| *each == vertex);
+        let (at, vgp) = (at.unwrap(), vertex.vgp());
+        let had = self.told.iter().any(|(edge, told)| {
+            told.least > 0 && (edge.0 == vertex || edge.1 == vertex) && edge.0.vgp() != edge.1.vgp()
+        });
+        let changes = self.changes(rng);
+        let change = |change| Direct::new(&self.cluster).change_graph(NamespaceId::DEFAULT, change);
+        let removing = change(Change::RemoveNode(vertex));
+        let (worked, answer) = join(self.at_once(changes), removing).await;
+        let labels = Vec::new();
+        let added = change(Change::AddNode { vgp, labels }).await;
+        let went = match answer {
+            Ok(Answer::Applied(Applied::Removed)) => Some(Went::Surely),
+            Ok(other) => panic!("the vertex was there: {other:?}"),
+            Err(Error::Uncertain) => Some(Went::Perhaps),
+            Err(_) => None,
+        };
+        if let Some(went) = went {
+            let _none = self.removed.insert(vertex, went);
+            self.seen.vanished += u64::from(had && went == Went::Surely);
+        }
+        if let Ok(Answer::Applied(Applied::Added(another))) = added {
+            // The one it stands for may be there still, with its edges.
+            self.vertices[at] = another;
+            let _new = self.known.insert(another);
+        }
         let _much = self.hear(&worked);
     }
 
@@ -238,7 +309,7 @@ impl Run {
     async fn edges(&self, snapshot: &Snapshot<'_, Cluster>) -> Result<BTreeMap<Edge, i64>, Error> {
         let read = |way| {
             let reads = self
-                .vertices
+                .known
                 .iter()
                 .map(move |vertex| Neighbors::new(*vertex, FOLLOWS, way));
             reads.collect::<Vec<_>>()
@@ -247,11 +318,23 @@ impl Run {
         let (out, into) = join(snapshot.read(&out), snapshot.read(&into)).await;
         let mut leaving = BTreeMap::new();
         let mut entering = BTreeMap::new();
-        for (at, found) in self.vertices.iter().zip(out?.into_iter().zip(into?)) {
-            for to in found.0.unwrap() {
+        for (at, found) in self.known.iter().zip(out?.into_iter().zip(into?)) {
+            let (next, before) = match found {
+                (Ok(next), Ok(before)) => (next, before),
+                // Gone, or not there yet: no other vertex has an edge to it.
+                (
+                    Err(Refusal::Failed {
+                        failure: Failure::Missing,
+                        ..
+                    }),
+                    Err(_),
+                ) => continue,
+                torn => panic!("{at:?} as of {:?}: {torn:?}", snapshot.moment()),
+            };
+            for to in next {
                 *leaving.entry((*at, to)).or_default() += 1;
             }
-            for from in found.1.unwrap() {
+            for from in before {
                 *entering.entry((from, *at)).or_default() += 1;
             }
         }
@@ -286,6 +369,16 @@ impl Run {
                 .map(|(_, to)| to)
                 .collect()
         };
+        if let Err(refusal) = reached {
+            // The start was just removed: `edges` found it gone too.
+            assert!(
+                matches!(refusal, Refusal::Failed { failure, .. } if failure == Failure::Missing),
+                "{refusal:?}"
+            );
+            let its = |edge: &Edge| Some(edge.0) == start || Some(edge.1) == start;
+            assert!(!edges.keys().any(its), "none of a vertex that is gone");
+            return 0;
+        }
         let first = hop(&start.into_iter().collect(), Direction::Outgoing);
         let expected = hop(&hop(&first, Direction::Incoming), Direction::Outgoing);
         assert_eq!(reached, Ok(expected), "as of {:?}", snapshot.moment());
@@ -305,14 +398,15 @@ fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
     }
 }
 
-fn run(seed: u64, partitions: Partitions) -> Seen {
+fn run(seed: u64, besides: Besides) -> Seen {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut run = Run::start(seed).await;
         for _ in 0..STEPS {
             let cluster = &mut run.cluster;
             match rng.below(100) {
-                0..20 if partitions == Partitions::Move => run.work_past(&mut rng).await,
+                0..20 if besides == Besides::Moves => run.work_past(&mut rng).await,
+                0..20 if besides == Besides::Removals => run.replace_vertex(&mut rng).await,
                 0..70 => run.work(&mut rng).await,
                 70..78 => crash_one(cluster, &mut rng),
                 78..90 => restart_one(cluster, &mut rng),
@@ -332,6 +426,14 @@ fn run(seed: u64, partitions: Partitions) -> Seen {
         let edges = run.edges(&snapshot).await.expect("the last read");
         for (edge, told) in &run.told {
             let held = edges.get(edge).copied().unwrap_or_default();
+            let went = [edge.0, edge.1].map(|end| run.removed.get(&end).copied());
+            if went.contains(&Some(Went::Surely)) {
+                assert_eq!(held, 0, "seed {seed}: {edge:?} has an end that is gone");
+                continue;
+            }
+            if went.contains(&Some(Went::Perhaps)) && held == 0 {
+                continue;
+            }
             assert!(
                 (told.least..=told.most).contains(&held),
                 "seed {seed}: {edge:?} is there {held} times, told {told:?}"
@@ -345,7 +447,7 @@ fn run(seed: u64, partitions: Partitions) -> Seen {
 #[test]
 fn a_traversal_sees_every_edge_across_shards_whole() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
-    let checked = each_seed(&seeds, |seed| run(seed, Partitions::Stay)).expect("every seed's run");
+    let checked = each_seed(&seeds, |seed| run(seed, Besides::Nothing)).expect("every seed's run");
     let total: u64 = checked.iter().map(|seen| seen.checked).sum();
     assert!(total > 0, "traversals were read: {checked:?}");
 }
@@ -356,10 +458,24 @@ fn a_traversal_sees_every_edge_across_shards_whole() {
 #[test]
 fn partitions_change_hands_under_traversals_and_edges_across_shards() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
-    let seen = each_seed(&seeds, |seed| run(seed, Partitions::Move)).expect("every seed's run");
+    let seen = each_seed(&seeds, |seed| run(seed, Besides::Moves)).expect("every seed's run");
     let sum = |of: fn(&Seen) -> u64| seen.iter().map(of).sum::<u64>();
     assert!(sum(|each| each.moved) > 0, "partitions went: {seen:?}");
     assert!(sum(|each| each.meanwhile) > 0, "work went on: {seen:?}");
+}
+
+/// Vertices go with their edges on both shards at once: no reader finds an
+/// edge to one that is gone, nor does any stay behind.
+#[test]
+fn a_vertex_goes_with_its_edges_on_every_shard() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let seen = each_seed(&seeds, |seed| run(seed, Besides::Removals)).expect("every seed's run");
+    let sum = |of: fn(&Seen) -> u64| seen.iter().map(of).sum::<u64>();
+    assert!(sum(|each| each.vanished) > 0, "some had edges: {seen:?}");
+    assert!(
+        sum(|each| each.checked) > 0,
+        "traversals were read: {seen:?}"
+    );
 }
 
 /// Adds vertices with two neighbors in partition 9 and one in partition 1
