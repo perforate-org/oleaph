@@ -2,7 +2,8 @@
  * Pages in a real browser that sign what they send a real node.
  *
  * `npx playwright-core install chromium` fetches the browser, whose
- * version Playwright's names.
+ * version Playwright's names, unless `CHROME_BIN` names one that is here.
+ * It has to make ML-DSA keys itself: Chromium 153 does not yet, 158 does.
  */
 
 import assert from "node:assert/strict";
@@ -28,7 +29,8 @@ before(async () => {
   const bundle = await rolldown({ input, platform: "browser" });
   const { output } = await bundle.generate({ format: "iife", name: "signing" });
   script = output[0].code;
-  browser = await chromium.launch();
+  const executablePath = process.env["CHROME_BIN"];
+  browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
   node = await Node.start();
 });
 
