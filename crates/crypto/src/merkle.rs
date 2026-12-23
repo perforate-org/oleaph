@@ -47,7 +47,7 @@ use std::sync::LazyLock;
 
 pub use dense::{Branches, Dense};
 pub use plot::Plot;
-pub use stand::{Stand, parting};
+pub use stand::{Reach, Stand, between, parting};
 pub use tree::{Batch, Sealed, Tree};
 pub use witness::{Invalid, Witness};
 

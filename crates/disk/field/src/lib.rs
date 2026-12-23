@@ -14,16 +14,21 @@
 //! elsewhere, until a new field takes the place of the old one with all
 //! the changes to it since.
 //!
+//! [`Fields`] are those of a whole state, side by side. Taking changes in
+//! [merges](Fields::merging) some of them at a time, away from the thread
+//! that applies writes, so that what is kept elsewhere stays small.
+//!
 //! How leaves are cut into plots and fields shows in no hash: replicas
 //! that write theirs at different times name the same state alike.
 //!
 //! ```
 //! use oleaph_crypto::merkle::{Digest, Stand, Tree};
-//! use oleaph_field::{Field, FieldId};
+//! use oleaph_field::{Bounds, Field, FieldId};
 //!
 //! let dir = tempfile::tempdir()?;
 //! let leaves = [("apple", "red"), ("grape", "blue"), ("lemon", "yellow")];
-//! let (field, plots) = Field::write(&dir.path().join("0"), FieldId::new(0), &leaves)?;
+//! let path = dir.path().join("0");
+//! let (field, plots) = Field::write(&path, FieldId::new(0), &Bounds::ALL, &leaves)?;
 //!
 //! // The tree over the field is the tree over its leaves.
 //! let mut tree = Tree::new();
@@ -51,11 +56,21 @@
 //!
 //! [`Plot`]: oleaph_crypto::merkle::Plot
 
+mod bounds;
 mod error;
 mod field;
+mod fields;
+mod leaves;
 mod len;
+mod merge;
+mod nursery;
 mod page;
+mod tending;
 
+pub use bounds::Bounds;
 pub use error::FieldError;
-pub use field::{Field, FieldId};
+pub use field::{Field, FieldId, Leaf};
+pub use fields::Fields;
+pub use merge::{Merged, Merging};
 pub use page::{Held, Long, Page};
+pub use tending::{Changes, leaves, replant, tend};

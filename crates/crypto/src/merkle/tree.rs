@@ -480,6 +480,18 @@ impl Batch<'_> {
         Some(was)
     }
 
+    /// Takes every key from `start` on to before `end`, if there is one, and
+    /// every plot whose smallest key is there, out.
+    pub fn clear(&mut self, start: &[u8], end: Option<&[u8]>) {
+        self.leave(0);
+        let names = Reading::new(self.tree, self.tree.now(), |_: &Plot| None).names(start, end);
+        for name in names {
+            if self.uproot(&name).is_none() {
+                let _held = self.remove(&name);
+            }
+        }
+    }
+
     /// Puts `bed`, which holds `key`, below a new branch at `at`, where
     /// `key` parts from those its path leads to. The branch goes above the
     /// first one on the path that splits a later bit: every key under that
@@ -993,14 +1005,21 @@ mod tests {
             let early = self.tree.batch().plant(plot.clone());
             assert!(!early, "its leaves are there still");
             let root = self.tree.root();
+            // The plots it is of go, and their leaves go back to the tree.
             for (gone, _) in &stowed {
                 let _plot = self.tree.batch().uproot(gone);
-                let _old = self.tree.remove(gone);
             }
-            // What a plot taken out held besides goes back.
-            for (left, held) in all.iter().filter(|leaf| !stowed.contains(leaf)) {
-                let _old = self.tree.insert(left, *held);
+            let mut batch = self.tree.batch();
+            for (name, held) in &all {
+                let _old = batch.insert(name, *held);
             }
+            let start = &stowed[0].0;
+            let after = all.iter().skip_while(|leaf| !stowed.contains(leaf));
+            let end = after.map(|(name, _)| name.as_slice()).nth(stowed.len());
+            batch.clear(start, end);
+            drop(batch);
+            let left = all.len().checked_sub(stowed.len());
+            assert_eq!(Some(self.tree.len()), left, "the rest");
             assert!(self.tree.batch().plant(plot), "room for it");
             assert_eq!(self.tree.root(), root, "holds the same");
         }

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use oleaph_codec as _;
 use oleaph_crypto::merkle::{Digest, Leaves, Plot, Tree};
-use oleaph_field::{Field, FieldError, FieldId};
+use oleaph_field::{Bounds, Field, FieldError, FieldId};
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
 
@@ -59,7 +59,7 @@ proptest! {
     fn a_field_holds_what_was_written(model in leaves(300), other in leaves(10)) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f");
-        let (_, written) = Field::write(&path, FieldId::new(7), &listed(&model)).unwrap();
+        let (_, written) = Field::write(&path, FieldId::new(7), &Bounds::ALL, &listed(&model)).unwrap();
         let (field, plots) = Field::open(&path, FieldId::new(7)).unwrap();
         prop_assert_eq!(&plots, &written);
         let mut tree = over(&plots);
@@ -89,7 +89,7 @@ proptest! {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let (field, plots) =
-            Field::write(&dir.path().join("f"), FieldId::new(0), &listed(&model)).unwrap();
+            Field::write(&dir.path().join("f"), FieldId::new(0), &Bounds::ALL, &listed(&model)).unwrap();
         let keys: Vec<&Vec<u8>> = model.keys().collect();
         for plot in plots {
             let page = field.read(plot.place()).unwrap();
@@ -140,7 +140,7 @@ fn a_page_is_a_few_kib() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f");
     let model = spread(20_000);
-    let (_, plots) = Field::write(&path, FieldId::new(0), &listed(&model)).unwrap();
+    let (_, plots) = Field::write(&path, FieldId::new(0), &Bounds::ALL, &listed(&model)).unwrap();
     let len = std::fs::metadata(&path).unwrap().len();
     let mean = len
         .checked_div(u64::try_from(plots.len()).unwrap())
@@ -153,7 +153,12 @@ fn a_page_is_a_few_kib() {
 fn leaves_out_of_order_are_not_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f");
-    let unordered = Field::write(&path, FieldId::new(0), &[("b", ""), ("a", "")]);
+    let unordered = Field::write(
+        &path,
+        FieldId::new(0),
+        &Bounds::ALL,
+        &[("b", ""), ("a", "")],
+    );
     assert!(matches!(unordered, Err(FieldError::Order)), "{unordered:?}");
     assert!(!path.exists(), "nothing written");
 }
@@ -163,10 +168,10 @@ fn a_field_without_leaves_has_no_plot() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f");
     let none: [(&str, &str); 0] = [];
-    let (field, plots) = Field::write(&path, FieldId::new(3), &none).unwrap();
+    let (field, plots) = Field::write(&path, FieldId::new(3), &Bounds::ALL, &none).unwrap();
     assert_eq!(field.id(), FieldId::new(3));
     assert_eq!(plots, []);
-    let again = Field::write(&path, FieldId::new(3), &none);
+    let again = Field::write(&path, FieldId::new(3), &Bounds::ALL, &none);
     assert!(
         matches!(again, Err(FieldError::Io(_))),
         "it is there: {again:?}"
@@ -192,7 +197,7 @@ fn damage_is_noticed() {
     let path = dir.path().join("f");
     let long = vec![9; 600];
     let model = Model::from([(vec![1], vec![2]), (vec![3], long)]);
-    let (_, plots) = Field::write(&path, FieldId::new(0), &listed(&model)).unwrap();
+    let (_, plots) = Field::write(&path, FieldId::new(0), &Bounds::ALL, &listed(&model)).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     for at in 0..bytes.len() {
         let mut damaged = bytes.clone();

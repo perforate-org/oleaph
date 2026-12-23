@@ -1,0 +1,240 @@
+//! Fields, the changes since, and the tree over both, against a map of all
+//! that was written and the tree over that.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::ops::Bound;
+use std::path::Path;
+
+use oleaph_codec as _;
+use oleaph_crypto::merkle::{Digest, Tree};
+use oleaph_field::{Changes, FieldError, FieldId, Fields, Merged, leaves, replant, tend};
+use proptest::prelude::*;
+use {crc32c as _, thiserror as _};
+
+type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+
+const HANDS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+
+/// What changed since it was merged into a field.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Delta(BTreeMap<Vec<u8>, Option<Vec<u8>>>);
+
+impl Changes for Delta {
+    fn since(&self, start: &[u8]) -> impl Iterator<Item = (Vec<u8>, Option<Digest>)> {
+        self.0
+            .range::<[u8], _>((Bound::Included(start), Bound::Unbounded))
+            .map(|(key, held)| (key.clone(), held.as_ref().map(|held| Digest::of(held))))
+    }
+
+    fn of(&self, key: &[u8]) -> Option<Digest> {
+        self.0.get(key)?.as_ref().map(|held| Digest::of(held))
+    }
+}
+
+/// A state whose keys are in fields but for the changes since.
+struct State {
+    fields: Fields,
+    delta: Delta,
+    tree: Tree,
+    model: Model,
+}
+
+impl State {
+    fn new(dir: &Path) -> Self {
+        let (fields, plots) = Fields::open(dir, &[]).unwrap();
+        assert_eq!(plots, []);
+        Self {
+            fields,
+            delta: Delta::default(),
+            tree: Tree::new(),
+            model: Model::new(),
+        }
+    }
+
+    /// Writes some keys, each what it holds or none to take it out.
+    fn write(&mut self, writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
+        let written: Vec<Vec<u8>> = writes.keys().cloned().collect();
+        for (key, held) in writes {
+            let _was = match &held {
+                Some(held) => self.model.insert(key.clone(), held.clone()),
+                None => self.model.remove(&key),
+            };
+            let _was = self.delta.0.insert(key, held);
+        }
+        tend(&mut self.tree, (&written, &self.delta), &self.fields, HANDS).unwrap();
+    }
+
+    /// Merges the fields at `which` with the changes, while `writes` are
+    /// made.
+    fn merge(
+        &mut self,
+        which: std::ops::Range<usize>,
+        writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    ) -> Merged {
+        let merging = self.fields.merging(which);
+        let bounds = merging.bounds().clone();
+        let taken: BTreeMap<_, _> = self
+            .delta
+            .0
+            .iter()
+            .filter(|(key, _)| {
+                key.as_slice() >= bounds.start()
+                    && bounds.end().is_none_or(|end| key.as_slice() < end)
+            })
+            .map(|(key, held)| (key.clone(), held.clone()))
+            .collect();
+        self.write(writes);
+        let merged = merging.write(taken.clone()).unwrap();
+        self.fields.install(&merged).unwrap();
+        self.delta
+            .0
+            .retain(|key, held| taken.get(key) != Some(held));
+        replant(&mut self.tree, &merged, (&self.fields, &self.delta), HANDS).unwrap();
+        merged
+    }
+
+    /// Whether it reads as all that was written, and its tree is the tree
+    /// over that.
+    fn check(&mut self) {
+        let mut whole = Tree::new();
+        for (key, held) in &self.model {
+            let _new = whole.insert(key, Digest::of(held));
+        }
+        assert_eq!(self.tree.root(), whole.root(), "the root");
+        assert_eq!(self.tree.len(), whole.len(), "the count");
+        let everything = (Bound::Unbounded, Bound::Unbounded);
+        let sealed = self.tree.seal();
+        let witness = self.tree.witness_open(&sealed, everything, |plot| {
+            leaves(plot, &self.fields, &self.delta).ok()
+        });
+        assert_eq!(witness, Some(whole.witness(everything)), "the leaves");
+        for (key, held) in &self.model {
+            let read = match self.delta.0.get(key) {
+                Some(changed) => changed.clone(),
+                None => self.fields.get(key).unwrap(),
+            };
+            assert_eq!(read.as_ref(), Some(held), "{key:?}");
+        }
+        let mut merged: Model = self
+            .fields
+            .leaves(Bound::Unbounded)
+            .map(Result::unwrap)
+            .collect();
+        for (key, held) in &self.delta.0 {
+            let _was = match held {
+                Some(held) => merged.insert(key.clone(), held.clone()),
+                None => merged.remove(key),
+            };
+        }
+        assert_eq!(merged, self.model, "in order");
+    }
+}
+
+/// Writes to keys often close to one another.
+fn writes() -> impl Strategy<Value = BTreeMap<Vec<u8>, Option<Vec<u8>>>> {
+    let key = proptest::collection::vec(0u8..4, 0..6);
+    let held = prop_oneof![
+        2 => Just(None),
+        5 => proptest::collection::vec(any::<u8>(), 0..200).prop_map(Some),
+        1 => (0usize..5_000, any::<u8>()).prop_map(|(len, byte)| Some(vec![byte; len])),
+    ];
+    proptest::collection::btree_map(key, held, 0..60)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Whatever is written and merged, the state reads as what was written
+    /// and its tree is the tree over that; so it does opened again.
+    #[test]
+    fn a_state_in_fields_is_the_state(
+        steps in proptest::collection::vec((writes(), proptest::option::of(writes())), 1..8),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(dir.path());
+        for (writes, merged) in steps {
+            state.write(writes);
+            state.check();
+            if let Some(meanwhile) = merged {
+                let _merged = state.merge(0..1, meanwhile);
+                state.check();
+            }
+        }
+        let ids: Vec<FieldId> = state.fields.ids().collect();
+        state.fields.sweep(&[]).unwrap();
+        prop_assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), ids.len());
+        let (fields, plots) = Fields::open(dir.path(), &ids).unwrap();
+        let mut tree = Tree::new();
+        for plot in plots {
+            prop_assert!(tree.batch().plant(plot), "side by side");
+        }
+        let written: Vec<Vec<u8>> = state.delta.0.keys().cloned().collect();
+        tend(&mut tree, (&written, &state.delta), &fields, HANDS).unwrap();
+        prop_assert_eq!(tree.root(), state.tree.root());
+    }
+}
+
+/// Key `at` of many spread over the key space.
+fn spread(at: u64) -> Vec<u8> {
+    at.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .to_be_bytes()
+        .to_vec()
+}
+
+/// Keys `range`, each with `byte` some hundred times.
+fn some(range: std::ops::Range<u64>, byte: u8) -> BTreeMap<Vec<u8>, Option<Vec<u8>>> {
+    range
+        .map(|at| (spread(at), Some(vec![byte; 400])))
+        .collect()
+}
+
+/// A state larger than a field is cut into several, and each is merged on
+/// its own.
+#[test]
+fn fields_are_merged_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path());
+    state.write(some(0..25_000, 1));
+    let first = state.merge(0..0, some(25_000..25_100, 2));
+    let ids: Vec<FieldId> = state.fields.ids().collect();
+    assert_eq!(ids.len(), 4, "about 10 MB");
+    assert_eq!(state.delta.0.len(), 100, "those written meanwhile");
+    state.write(some(0..300, 3));
+    let before = state.fields.clone();
+    let middle = state.merge(1..2, some(300..400, 4));
+    let now: Vec<FieldId> = state.fields.ids().collect();
+    assert_eq!(
+        (now[0], &now[2..]),
+        (ids[0], &ids[2..]),
+        "left as they were"
+    );
+    assert_ne!(now[1], ids[1], "written anew");
+    assert_eq!(middle.bounds(), before.bounds().nth(1).unwrap());
+    state.check();
+    let again = state.fields.install(&first);
+    assert!(matches!(again, Err(FieldError::Stale)), "merged long ago");
+    let again = state.fields.install(&middle);
+    assert!(matches!(again, Err(FieldError::Stale)), "merged already");
+    // The one before the merge stays while asked to, and reads as it was.
+    state.fields.sweep(&ids).unwrap();
+    assert_eq!(Fields::open(dir.path(), &ids).unwrap().0.ids().count(), 4);
+    state.fields.sweep(&[]).unwrap();
+    assert!(Fields::open(dir.path(), &ids).is_err(), "taken out");
+    let key = spread(7);
+    assert_eq!(before.get(&key).unwrap(), Some(vec![1; 400]), "still open");
+    let partial = Fields::open(dir.path(), &now[..2]);
+    assert!(matches!(partial, Err(FieldError::Order)), "not all");
+    let from: Vec<_> = state
+        .fields
+        .leaves(Bound::Excluded(&key))
+        .take(2)
+        .map(|leaf| leaf.unwrap().0)
+        .collect();
+    let model = state
+        .fields
+        .leaves(Bound::Unbounded)
+        .map(|leaf| leaf.unwrap().0);
+    let expected: Vec<_> = model.skip_while(|held| *held <= key).take(2).collect();
+    assert_eq!(from, expected);
+}

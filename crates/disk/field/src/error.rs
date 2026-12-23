@@ -12,9 +12,13 @@ pub enum FieldError {
     /// The file could not be read or written.
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Leaves to write that are not in the order of their keys.
-    #[error("leaves out of the order of their keys")]
+    /// Leaves to write that are not in the order of their keys or outside
+    /// of the field's bounds, or fields that do not lie side by side.
+    #[error("leaves or fields out of the order of their keys")]
     Order,
+    /// The fields a merge was of are no longer all there.
+    #[error("the fields merged are no longer there")]
+    Stale,
     /// The file, or a part of it, is not what was written.
     #[error("{path} is damaged: {error}")]
     Damaged {

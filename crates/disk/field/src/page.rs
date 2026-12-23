@@ -20,6 +20,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Leaves, Stand, parting};
 
 use crate::FieldError;
+use crate::bounds::Bounds;
 use crate::len::{put_len, read_len, width};
 
 /// About how many bytes a page takes at most, unless it is of one leaf.
@@ -77,8 +78,9 @@ fn cut<T>(leaves: &[T], key: impl Fn(&T) -> &[u8], fits: impl Fn(&[T]) -> bool) 
     parts
 }
 
-/// Cuts `leaves`, in the order of their keys, into plots.
-pub(crate) fn plots<'l>(leaves: &[Leaf<'l>]) -> Vec<Vec<Leaf<'l>>> {
+/// Cuts `leaves`, all those within `bounds` in the order of their keys,
+/// into plots: no key outside of the bounds belongs in one.
+pub(crate) fn plots<'l>(leaves: &[Leaf<'l>], bounds: &Bounds) -> Vec<Vec<Leaf<'l>>> {
     // Each leaf with how many bytes all up to it take.
     let mut before: Leaf<'_> = (&[], &[]);
     let mut all = 0_usize;
@@ -94,7 +96,9 @@ pub(crate) fn plots<'l>(leaves: &[Leaf<'l>]) -> Vec<Vec<Leaf<'l>>> {
         .collect();
     let fits = |run: &[(usize, Leaf<'_>)]| {
         let ends = run.first().zip(run.last());
-        ends.is_none_or(|((first, _), (last, _))| last.saturating_sub(*first) <= PAGE)
+        ends.is_none_or(|((first, (start, _)), (last, (end, _)))| {
+            last.saturating_sub(*first) <= PAGE && bounds.hold(start, end)
+        })
     };
     cut(&sized, |(_, (key, _))| key, fits)
         .into_iter()

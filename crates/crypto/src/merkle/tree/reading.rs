@@ -7,7 +7,7 @@ use super::{Fork, Place, Sealed, Tree};
 use crate::merkle::Leaves;
 use crate::merkle::arena::At;
 use crate::merkle::bits::Side;
-use crate::merkle::bunch::{cut_down, furthest};
+use crate::merkle::bunch::{Bunch, cut_down, furthest};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::witness::{Item, Span, Witness};
 
@@ -88,6 +88,36 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
             }
         }
         Ok(Witness::new(items))
+    }
+
+    /// The keys it holds from `start` on to before `end`, if there is one,
+    /// and for each plot there its smallest key alone.
+    pub(super) fn names(&self, start: &[u8], end: Option<&[u8]>) -> Vec<Vec<u8>> {
+        let is_within = |key: &[u8]| key >= start && end.is_none_or(|end| key < end);
+        let mut names = Vec::new();
+        let mut pending: Vec<_> = self.sealed.root.into_iter().collect();
+        while let Some(place) = pending.pop() {
+            let ends = self.ends(place);
+            if ends.is_none_or(|(first, last)| last < start || end.is_some_and(|end| first >= end))
+            {
+                continue;
+            }
+            match place {
+                Place::Fork(at) => pending.extend(
+                    self.fork(at)
+                        .into_iter()
+                        .flat_map(|fork| [fork.right.node.place(), fork.left.node.place()]),
+                ),
+                Place::Bed(at) => {
+                    let bed = self.tree.beds.get(at);
+                    let bunch = bed.and_then(Bed::bunch).into_iter().flat_map(Bunch::names);
+                    let plot = bed.and_then(Bed::plot).map(|plot| plot.stand().first());
+                    let held = bunch.chain(plot).filter(|key| is_within(key));
+                    names.extend(held.map(<[u8]>::to_vec));
+                }
+            }
+        }
+        names
     }
 
     /// The part of a witness that shows what is `shown` of the bed at `at`.

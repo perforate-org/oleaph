@@ -4,6 +4,77 @@
 use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::{Digest, fork, leaf};
 
+/// The keys that belong in a subtree: those a tree that holds them keeps
+/// below the branch at the subtree's top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reach<'a> {
+    first: &'a [u8],
+    /// The bit the branch at the top splits, unless the subtree is one
+    /// leaf.
+    top: Option<Position>,
+}
+
+impl<'a> Reach<'a> {
+    /// That of the subtree whose keys run from `first` to `last`.
+    #[must_use]
+    pub fn new(first: &'a [u8], last: &'a [u8]) -> Self {
+        Self {
+            first,
+            top: split(first, last),
+        }
+    }
+
+    /// Whether `key` belongs in it.
+    #[must_use]
+    pub fn takes(&self, key: &[u8]) -> bool {
+        match (split(self.first, key), self.top) {
+            (None, _) => true,
+            (Some(at), Some(top)) => at >= top,
+            (Some(_), None) => false,
+        }
+    }
+
+    /// The smallest key that belongs in it, held or not. Those that do are
+    /// side by side: from this one on to before the first that does not.
+    #[must_use]
+    pub fn smallest(&self) -> Vec<u8> {
+        self.top.map_or_else(
+            || self.first.to_vec(),
+            |top| cut_off(self.first, top.byte(), top.bit().checked_sub(1)),
+        )
+    }
+
+    /// Whether every key that belongs in it, held or not, is `start` or
+    /// after it, and before `end` if there is one: `first` is.
+    #[must_use]
+    pub fn is_within(&self, start: &[u8], end: Option<&[u8]>) -> bool {
+        start <= self.smallest().as_slice() && end.is_none_or(|end| !self.takes(end))
+    }
+}
+
+/// The smallest key that starts as `key` does up to byte `whole`, and there
+/// has the same first `bits` bits of a byte, or no byte with none.
+fn cut_off(key: &[u8], whole: u32, bits: Option<u8>) -> Vec<u8> {
+    let whole = usize::try_from(whole).unwrap_or(usize::MAX);
+    let mut cut = key.get(..whole).unwrap_or(key).to_vec();
+    if let Some(bits) = bits {
+        let low = u8::MAX.checked_shr(u32::from(bits)).unwrap_or(0);
+        cut.extend(key.get(whole).map(|byte| byte & !low));
+    }
+    cut
+}
+
+/// The smallest key on the right of the branch that parts `left` from
+/// `right`, a larger key: after the one, and no larger than the other.
+#[must_use]
+pub fn between(left: &[u8], right: &[u8]) -> Vec<u8> {
+    split(left, right).map_or_else(
+        || right.to_vec(),
+        // The first bit of a byte's group says that there is a byte.
+        |at| cut_off(right, at.byte(), Some(at.bit())),
+    )
+}
+
 /// A subtree of a [`Tree`](super::Tree), or a whole one, without its
 /// inside: the keys it holds are all of those the tree holds from its
 /// first to its last.
@@ -56,28 +127,25 @@ impl<'a> Stand<'a> {
         Some(Self::known((first, last), leaves, grow(hashes, fork)?))
     }
 
+    /// The keys that belong in it.
+    #[must_use]
+    pub fn reach(&self) -> Reach<'a> {
+        Reach::new(self.first, self.last)
+    }
+
     /// Whether `key` belongs in it: a tree that holds it keeps `key` below
     /// the branch at its top, or would.
     #[must_use]
     pub fn takes(&self, key: &[u8]) -> bool {
-        match (split(self.first, key), self.top()) {
-            (None, _) => true,
-            (Some(at), Some(top)) => at >= top,
-            (Some(_), None) => false,
-        }
+        self.reach().takes(key)
     }
 
     /// Whether it and `after`, whose keys all come after its own, are two
     /// subtrees of one tree.
     fn is_beside(&self, after: &Self) -> bool {
-        let Some(at) = split(self.last, after.first) else {
-            return false;
-        };
-        self.last < after.first
-            && [self.top(), after.top()]
-                .into_iter()
-                .flatten()
-                .all(|top| at < top)
+        let ordered =
+            split(self.last, after.first).is_some_and(|at| side(after.first, at) == Side::Right);
+        ordered && !self.takes(after.first) && !after.takes(self.last)
     }
 
     /// The bit the branch at its top splits, unless it is one leaf.
@@ -142,7 +210,7 @@ pub(super) fn grow<'a, T>(
     let mut open: Vec<(Position, T)> = Vec::with_capacity(8);
     for ((first, end), part) in parts {
         let at = split(last, first)?;
-        while let Some((above, left)) = open.pop_if(|(above, _)| *above > at) {
+        while let Some((above, left)) = open.pop_if(|(above, _)| (*above).cmp(&at).is_gt()) {
             right = fork(above, left, right);
         }
         open.push((at, std::mem::replace(&mut right, part)));
@@ -160,7 +228,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Stand, parting};
+    use super::{Reach, Stand, between, parting};
     use crate::merkle::{Digest, Tree};
 
     fn digest(content: u8) -> Digest {
@@ -199,7 +267,50 @@ mod tests {
         assert!(!one.takes(b"aa"), "another");
     }
 
+    /// Every key of up to two bytes.
+    fn short() -> impl Iterator<Item = Vec<u8>> {
+        let one = (0..=u8::MAX).map(|a| vec![a]);
+        let two = (0..=u16::MAX).map(|both| both.to_be_bytes().to_vec());
+        std::iter::once(Vec::new()).chain(one).chain(two)
+    }
+
+    /// Keys of up to two bytes, often close to one another.
+    fn near() -> impl Strategy<Value = Vec<u8>> {
+        let byte = prop_oneof![0u8..4, Just(0x7f), Just(0x80), 0xfeu8..=0xff, any::<u8>()];
+        proptest::collection::vec(byte, 0..3)
+    }
+
     proptest! {
+        /// What belongs in a subtree is within bounds when each key that
+        /// does is.
+        #[test]
+        fn a_reach_is_within_what_its_keys_are_in(
+            [first, last] in [near(), near()],
+            bound in near(),
+        ) {
+            prop_assume!(first <= last);
+            let reach = Reach::new(&first, &last);
+            let taken: Vec<_> = short().filter(|key| reach.takes(key)).collect();
+            let from = taken.iter().all(|key| *key >= bound);
+            prop_assert_eq!(reach.is_within(&bound, None), from);
+            if bound > last {
+                let below = taken.iter().all(|key| *key < bound);
+                prop_assert_eq!(reach.is_within(&[], Some(&bound)), below);
+            }
+        }
+
+        /// The keys from the one between two on are those on the right of
+        /// the branch that parts the two.
+        #[test]
+        fn a_key_between_is_where_the_right_side_starts([left, right] in [near(), near()]) {
+            prop_assume!(left < right);
+            let between = between(&left, &right);
+            for key in short().filter(|key| (&left..=&right).contains(&key)) {
+                let parted = Reach::new(&left, &key).takes(&right);
+                prop_assert_eq!(parted, key >= between, "{:?} {:?}", key, between);
+            }
+        }
+
         /// However the leaves of a tree are cut into subtrees, those make
         /// its root.
         #[test]
