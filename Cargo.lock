@@ -3035,7 +3035,9 @@ dependencies = [
  "oleaph-client",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-join",
  "oleaph-meta",
+ "oleaph-net",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",
@@ -3043,6 +3045,7 @@ dependencies = [
  "openraft-rt-sim",
  "proptest",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
