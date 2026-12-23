@@ -44,6 +44,8 @@ mod stand;
 mod tree;
 mod witness;
 
+use hash::{empty, fork, leaf};
+
 pub use dense::{Branches, Dense};
 pub use hash::{Content, Digest};
 pub use plot::Plot;
@@ -54,5 +56,3 @@ pub use witness::{Invalid, Witness};
 /// Leaves of a tree, in the order of their keys: each with its key and the
 /// digest of its content.
 pub type Leaves = Vec<(Vec<u8>, Digest)>;
-
-use hash::{empty, fork, leaf};
