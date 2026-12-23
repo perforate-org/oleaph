@@ -247,7 +247,7 @@ fn the_headers_covered_are_signed() {
     let request = signed_by(1, typed(b"text/plain"), b"");
     assert_eq!(request.verify(b"", Clock::Node(NOW), &TRUST), Ok(signer()));
     for changed in [typed(b"text/html"), head(Vec::new())] {
-        let (chain, signature) = (request.chain().clone(), request.signature().clone());
+        let (chain, signature) = request.clone().into_proof();
         let moved = SignedRequest::new(changed, chain, signature);
         assert_eq!(
             moved.verify(b"", Clock::Node(NOW), &TRUST),

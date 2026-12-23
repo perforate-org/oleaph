@@ -1925,7 +1925,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=389525587018fce825a6465782564887da008ee0#389525587018fce825a6465782564887da008ee0"
+source = "git+https://github.com/perforate-org/lara?rev=7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da#7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da"
 dependencies = [
  "vstd",
 ]
@@ -2586,6 +2586,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-field"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
@@ -3019,6 +3031,7 @@ dependencies = [
  "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-field",
  "oleaph-graph",
  "oleaph-itf",
  "oleaph-pages",
