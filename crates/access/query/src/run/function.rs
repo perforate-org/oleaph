@@ -1,0 +1,233 @@
+//! Functions of values alone.
+
+use leaph_gql::Value;
+use leaph_gql::ast::{CmpOp, TrimSpec, TruthValue, ValueType};
+use leaph_gql_eval::scalar::{self, ExprEvaluationError};
+
+use super::fault::Fault;
+use crate::element::Element;
+use crate::plan::expr::Function;
+
+/// An operand of a kind that the function does not take.
+const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
+
+/// What `function` makes of `arguments`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here take one operand or two"
+)]
+pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
+    match function {
+        Function::List => return Ok(Value::List(arguments)),
+        Function::AllDifferent => return all_different(&arguments),
+        Function::Same => return same(&arguments),
+        Function::Trim(spec) => return trim(spec, &arguments),
+        _ => {}
+    }
+    let mut arguments = arguments.into_iter();
+    match (arguments.next(), arguments.next()) {
+        (Some(one), None) => unary(function, one),
+        (Some(one), Some(other)) => binary(function, one, other),
+        (None, _) => Err(INVALID),
+    }
+}
+
+/// What `function` makes of `value`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here are looked up further on"
+)]
+fn unary(function: Function, value: Value) -> Result<Value, Fault> {
+    match function {
+        Function::IsNull => return Ok(Value::Bool(value == Value::Null)),
+        Function::IsTruth(wanted) => {
+            let is = match scalar::truthy(value)? {
+                Some(true) => TruthValue::True,
+                Some(false) => TruthValue::False,
+                None => TruthValue::Unknown,
+            };
+            return Ok(Value::Bool(is == wanted));
+        }
+        _ if value == Value::Null => return Ok(Value::Null),
+        _ => {}
+    }
+    Ok(match function {
+        Function::Not => scalar::eval_not_expr(value)?,
+        Function::Unary(op) => scalar::eval_unary_expr(op, value)?,
+        Function::Abs => scalar::eval_abs_expr(value)?,
+        Function::Floor => scalar::eval_floor_expr(value)?,
+        Function::Ceil => scalar::eval_ceil_expr(value)?,
+        Function::Sqrt => scalar::eval_sqrt_expr(value)?,
+        Function::Exp => scalar::eval_exp_expr(value)?,
+        Function::Ln => scalar::eval_ln_expr(value)?,
+        Function::Log10 => scalar::eval_log10_expr(value)?,
+        Function::Sin => scalar::eval_sin_expr(value)?,
+        Function::Cos => scalar::eval_cos_expr(value)?,
+        Function::Tan => scalar::eval_tan_expr(value)?,
+        Function::Asin => scalar::eval_asin_expr(value)?,
+        Function::Acos => scalar::eval_acos_expr(value)?,
+        Function::Atan => scalar::eval_atan_expr(value)?,
+        Function::Sinh => scalar::eval_sinh_expr(value)?,
+        Function::Cosh => scalar::eval_cosh_expr(value)?,
+        Function::Tanh => scalar::eval_tanh_expr(value)?,
+        Function::Cot => scalar::eval_cot_expr(value)?,
+        Function::Degrees => scalar::eval_degrees_expr(value)?,
+        Function::Radians => scalar::eval_radians_expr(value)?,
+        _ => return of_one(function, &value),
+    })
+}
+
+/// What `function`, of a text, a list or a part of the graph, makes of
+/// `value`, which is not NULL.
+fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
+    match (function, value, Element::of(value)) {
+        (Function::Upper, Value::Text(text), _) => Ok(Value::Text(text.to_uppercase())),
+        (Function::Lower, Value::Text(text), _) => Ok(Value::Text(text.to_lowercase())),
+        (Function::CharLength, Value::Text(text), _) => count(text.chars().count()),
+        (Function::ByteLength, Value::Text(text), _) => count(text.len()),
+        (Function::ByteLength, Value::Bytes(bytes), _) => count(bytes.len()),
+        (Function::Cardinality, Value::List(entries), _) => count(entries.len()),
+        (Function::Cardinality, Value::Record(fields), _) => count(fields.len()),
+        (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
+        (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
+        (Function::ElementId, _, Some(Element::Node(vertex))) => {
+            Ok(Value::Uint64(vertex.to_bits()))
+        }
+        (Function::IsDirected, _, Some(Element::Edge(_))) => Ok(Value::Bool(true)),
+        _ => Err(INVALID),
+    }
+}
+
+/// What `function` makes of `one` and `other`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here do not take two operands"
+)]
+fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> {
+    Ok(match function {
+        Function::Binary(op) => scalar::eval_binary_expr(one, op, other)?,
+        Function::Compare(op) => scalar::eval_compare_expr(one, op, other)?,
+        Function::Xor => scalar::eval_xor_expr(one, other)?,
+        Function::Concat => scalar::eval_concat_expr(one, other)?,
+        Function::Log => scalar::eval_log_expr(one, other)?,
+        Function::Mod => scalar::eval_mod_expr(one, other)?,
+        Function::Power => scalar::eval_power_expr(one, other)?,
+        Function::Matches => {
+            let is = scalar::eval_compare_expr(one, CmpOp::Eq, other);
+            Value::Bool(is == Ok(Value::Bool(true)))
+        }
+        Function::NullIf => {
+            let is = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other)?;
+            if is == Value::Bool(true) {
+                Value::Null
+            } else {
+                one
+            }
+        }
+        _ if one == Value::Null || other == Value::Null => Value::Null,
+        Function::IsSource | Function::IsDestination => {
+            let (Some(node), Some(Element::Edge(edge))) =
+                (Element::node(&one), Element::of(&other))
+            else {
+                return Err(INVALID);
+            };
+            let end = if function == Function::IsSource {
+                edge.from()
+            } else {
+                edge.to()
+            };
+            Value::Bool(node == end)
+        }
+        Function::Left | Function::Right => part(function, &one, &other)?,
+        _ => return Err(INVALID),
+    })
+}
+
+/// `value` as a number of `target`, or as the text of one.
+pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
+    if let (Value::Text(_), ValueType::String { .. }) = (&value, target) {
+        return Ok(value);
+    }
+    Ok(scalar::eval_cast_expr(value, target)?)
+}
+
+/// `length`, as a value.
+fn count(length: usize) -> Result<Value, Fault> {
+    let length = i64::try_from(length).map_err(|_| ExprEvaluationError::NumericOverflow)?;
+    Ok(Value::Int64(length))
+}
+
+/// Whether `one` equals `other`.
+fn is_equal(one: &Value, other: &Value) -> Result<bool, Fault> {
+    let is = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other.clone())?;
+    Ok(is == Value::Bool(true))
+}
+
+/// Whether no two of `values` are equal.
+fn all_different(values: &[Value]) -> Result<Value, Fault> {
+    if values.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let mut rest = values;
+    while let Some((first, after)) = rest.split_first() {
+        for other in after {
+            if is_equal(first, other)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        rest = after;
+    }
+    Ok(Value::Bool(true))
+}
+
+/// Whether `values` are all equal.
+fn same(values: &[Value]) -> Result<Value, Fault> {
+    if values.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let mut pairs = values.iter().zip(values.iter().skip(1));
+    let first = pairs.find_map(|(one, next)| match is_equal(one, next) {
+        Ok(true) => None,
+        Ok(false) => Some(Ok(Value::Bool(false))),
+        Err(fault) => Some(Err(fault)),
+    });
+    first.unwrap_or(Ok(Value::Bool(true)))
+}
+
+/// The first or the last characters of `text`, `length` of them.
+fn part(function: Function, text: &Value, length: &Value) -> Result<Value, Fault> {
+    let length = length
+        .as_i128()
+        .and_then(|length| usize::try_from(length).ok());
+    let (Value::Text(text), Some(length)) = (text, length) else {
+        return Err(INVALID);
+    };
+    let skipped = if function == Function::Left {
+        0
+    } else {
+        text.chars().count().saturating_sub(length)
+    };
+    Ok(Value::Text(
+        text.chars().skip(skipped).take(length).collect(),
+    ))
+}
+
+/// The first of `arguments` without the characters of the second, or
+/// spaces, at the ends that `spec` names.
+fn trim(spec: TrimSpec, arguments: &[Value]) -> Result<Value, Fault> {
+    if arguments.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let (text, characters) = match arguments {
+        [Value::Text(text)] => (text, " "),
+        [Value::Text(text), Value::Text(characters)] => (text, characters.as_str()),
+        _ => return Err(INVALID),
+    };
+    let is_trimmed = |character: char| characters.contains(character);
+    let trimmed = match spec {
+        TrimSpec::Leading => text.trim_start_matches(is_trimmed),
+        TrimSpec::Trailing => text.trim_end_matches(is_trimmed),
+        TrimSpec::Both => text.trim_matches(is_trimmed),
+    };
+    Ok(Value::Text(trimmed.to_owned()))
+}

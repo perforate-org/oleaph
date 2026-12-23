@@ -1,0 +1,238 @@
+//! What a query computes of one row, and of a group of them.
+
+use std::sync::Arc;
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql::ast::{AggregateFunc, BinaryOp, CmpOp, TrimSpec, TruthValue, UnaryOp, ValueType};
+use oleaph_data::PropertyId;
+
+use super::Slot;
+
+/// The name of a property, and its number if the namespace has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Property {
+    /// As the query writes it: the field of a record.
+    pub name: Arc<str>,
+    /// What a vertex keeps it under; `None` when none has any.
+    pub number: Option<PropertyId>,
+}
+
+/// What labels an element must have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Labels {
+    /// This one, whose number depends on what it is a label of; `None`
+    /// when the namespace has none of the name.
+    Is(Option<NodeLabel>, Option<EdgeLabel>),
+    /// Any.
+    Any,
+    /// What both want.
+    Both(Box<[Self; 2]>),
+    /// What one of them wants.
+    One(Box<[Self; 2]>),
+    /// Not what it wants.
+    Not(Box<Self>),
+}
+
+impl Labels {
+    /// Whether a vertex with `labels` fits.
+    pub(crate) fn fit_node(&self, labels: &[NodeLabel]) -> bool {
+        match self {
+            Self::Is(label, _) => label.is_some_and(|label| labels.contains(&label)),
+            Self::Any => !labels.is_empty(),
+            Self::Both(both) => both.iter().all(|one| one.fit_node(labels)),
+            Self::One(either) => either.iter().any(|one| one.fit_node(labels)),
+            Self::Not(not) => !not.fit_node(labels),
+        }
+    }
+
+    /// Whether an edge of `label` fits.
+    pub(crate) fn fit_edge(&self, label: EdgeLabel) -> bool {
+        match self {
+            Self::Is(_, wanted) => *wanted == Some(label),
+            Self::Any => true,
+            Self::Both(both) => both.iter().all(|one| one.fit_edge(label)),
+            Self::One(either) => either.iter().any(|one| one.fit_edge(label)),
+            Self::Not(not) => !not.fit_edge(label),
+        }
+    }
+}
+
+/// A function of values alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Function {
+    /// `+`, `-`, `*`, `/`.
+    Binary(BinaryOp),
+    /// A sign.
+    Unary(UnaryOp),
+    /// `=`, `<` and so on.
+    Compare(CmpOp),
+    /// `NOT`.
+    Not,
+    /// `XOR`.
+    Xor,
+    /// `IS NULL`.
+    IsNull,
+    /// `IS TRUE` and so on.
+    IsTruth(TruthValue),
+    /// Whether two are equal, where a simple `CASE` asks: never unknown.
+    Matches,
+    /// `ALL_DIFFERENT`.
+    AllDifferent,
+    /// `SAME`.
+    Same,
+    /// `IS SOURCE OF`.
+    IsSource,
+    /// `IS DESTINATION OF`.
+    IsDestination,
+    /// `IS DIRECTED`.
+    IsDirected,
+    /// `NULLIF`.
+    NullIf,
+    /// The list of its arguments.
+    List,
+    /// `||`.
+    Concat,
+    /// `UPPER`.
+    Upper,
+    /// `LOWER`.
+    Lower,
+    /// `LEFT`.
+    Left,
+    /// `RIGHT`.
+    Right,
+    /// `TRIM` of a text, of spaces or of the characters of another.
+    Trim(TrimSpec),
+    /// `CHAR_LENGTH`.
+    CharLength,
+    /// `BYTE_LENGTH`.
+    ByteLength,
+    /// `CARDINALITY`.
+    Cardinality,
+    /// `PATH_LENGTH`.
+    PathLength,
+    /// `ELEMENTS`.
+    Elements,
+    /// `ELEMENT_ID`.
+    ElementId,
+    /// `ABS`.
+    Abs,
+    /// `FLOOR`.
+    Floor,
+    /// `CEIL`.
+    Ceil,
+    /// `SQRT`.
+    Sqrt,
+    /// `EXP`.
+    Exp,
+    /// `LN`.
+    Ln,
+    /// `LOG10`.
+    Log10,
+    /// `LOG`.
+    Log,
+    /// `MOD`.
+    Mod,
+    /// `POWER`.
+    Power,
+    /// `SIN`.
+    Sin,
+    /// `COS`.
+    Cos,
+    /// `TAN`.
+    Tan,
+    /// `ASIN`.
+    Asin,
+    /// `ACOS`.
+    Acos,
+    /// `ATAN`.
+    Atan,
+    /// `SINH`.
+    Sinh,
+    /// `COSH`.
+    Cosh,
+    /// `TANH`.
+    Tanh,
+    /// `COT`.
+    Cot,
+    /// `DEGREES`.
+    Degrees,
+    /// `RADIANS`.
+    Radians,
+}
+
+/// What is computed of a row.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Expr {
+    /// The same of each.
+    Constant(Value),
+    /// What a variable is.
+    Bound(Slot),
+    /// What a vertex or a record has under a property.
+    Property(Box<Self>, Property),
+    /// Whether an element has these labels.
+    Labeled(Box<Self>, Labels),
+    /// Whether both are true, the second only looked at when it matters.
+    And(Box<[Self; 2]>),
+    /// Whether one is true, likewise.
+    Or(Box<[Self; 2]>),
+    /// A function of values.
+    Apply(Function, Vec<Self>),
+    /// `CAST`.
+    Cast(Box<Self>, ValueType),
+    /// What goes with the first condition that is true, or the last.
+    Case(Vec<(Self, Self)>, Box<Self>),
+    /// The first that is not NULL.
+    Coalesce(Vec<Self>),
+    /// A record.
+    Record(Vec<(String, Self)>),
+    /// The third, where the variable is the second.
+    Let(Slot, Box<[Self; 2]>),
+}
+
+/// How the rows go that a key orders.
+pub(crate) type Order = leaph_gql_eval::sort_order::SortKey;
+
+/// What is made of a group of rows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fold {
+    /// The aggregate.
+    pub function: AggregateFunc,
+    /// Its operand; none for a count of rows.
+    pub value: Option<Expr>,
+    /// The fraction of a percentile.
+    pub fraction: Option<Expr>,
+    /// Whether an operand counts twice.
+    pub repeats: super::Repeats,
+    /// The rows that count.
+    pub filter: Option<Expr>,
+    /// The order it takes the operands in.
+    pub order: Vec<(Expr, Order)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeLabel};
+
+    use super::Labels;
+
+    #[test]
+    fn labels_are_wanted_together_apart_or_not_at_all() {
+        let [person, admin] = [1, 2].map(NodeLabel::new);
+        let is = |label| Labels::Is(Some(label), Some(EdgeLabel::new(7)));
+        let both = Labels::Both(Box::new([is(person), is(admin)]));
+        let one = Labels::One(Box::new([is(person), is(admin)]));
+        let not = Labels::Not(Box::new(is(person)));
+        let fit = |labels: &[NodeLabel]| {
+            [&is(person), &both, &one, &not, &Labels::Any].map(|wanted| wanted.fit_node(labels))
+        };
+        assert_eq!(fit(&[]), [false, false, false, true, false]);
+        assert_eq!(fit(&[person]), [true, false, true, false, true]);
+        assert_eq!(fit(&[admin]), [false, false, true, true, true]);
+        assert_eq!(fit(&[person, admin]), [true, true, true, false, true]);
+        let fit_edge = |label| [&is(person), &not].map(|wanted| wanted.fit_edge(label));
+        assert_eq!(fit_edge(EdgeLabel::new(7)), [true, false]);
+        assert_eq!(fit_edge(EdgeLabel::new(8)), [false, true]);
+        assert!(Labels::Any.fit_edge(EdgeLabel::new(8)), "an edge has one");
+    }
+}
