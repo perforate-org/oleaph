@@ -202,7 +202,7 @@ fn moment_content(moment: Deadline) -> Vec<u8> {
 }
 
 /// The content of a key's leaf.
-fn versions_content(versions: &History<'_>) -> Vec<u8> {
+pub(super) fn versions_content(versions: &History<'_>) -> Vec<u8> {
     let mut content = Vec::new();
     // Versions that do not encode could not have been written.
     let _encoded = versions.encode(&mut content);

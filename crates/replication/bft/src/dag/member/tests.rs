@@ -481,7 +481,7 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
         .collect();
     assert_eq!(ran, [5], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
-    assert_eq!(kept(&mut table, 2), [2, 4], "that at four may not be whole");
+    assert_eq!(kept(&mut table, 2), [4], "it found that at four whole");
     // Its ledgers say the same of the states kept as the others'.
     for nonce in 6..=7 {
         table.submit(2, put(nonce, &nonce.to_string(), b"1"));
@@ -499,6 +499,20 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     assert_eq!(base.height(), Height::new(6));
     assert!(base.slot().round() > Round::FIRST);
     assert_eq!(starts, vec![starts[0].clone(); 4]);
+}
+
+#[test]
+fn a_member_lets_the_files_of_states_before_go() {
+    let mut table = Table::of(keeping);
+    for nonce in 1..=30 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    assert_eq!(table.ledger(0).0, Height::new(30));
+    table.members[0].depot.wait();
+    let keys = table.dirs[0].path().join("states").join("keys");
+    let files = std::fs::read_dir(keys).unwrap().count();
+    assert!(files <= 12, "{files} for the last states");
 }
 
 /// Where the consensus starts again at the newest state the member
@@ -693,7 +707,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     let mut transfer = Transfer::default();
     let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
         let heard = Message::State(Box::new(stated));
-        taking.hear(heard, (own, &namers), |_| None)
+        taking.hear(heard, (own, &namers), (|_: &_| None, |_: &_| false))
     };
     let none = Height::ZERO;
     let refused = hear(&mut transfer, (*shown).clone(), written);
@@ -713,7 +727,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     assert_eq!(hear(&mut transfer, (*shown).clone(), before), ask);
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
-    assert_eq!(transfer.taken(), None, "no part yet");
+    assert_eq!(transfer.taken(|_| false), None, "no part yet");
     assert_eq!(transfer.beat(before), ask, "it goes on");
     // Its own blocks bring it as far: it takes the state no more.
     assert!(transfer.beat(written).is_empty());
@@ -838,9 +852,8 @@ fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
         // The state at the height that ended the epoch is kept,
         // though no checkpoint falls there. The next committee
         // made the height after it, with no command.
-        let kept = table.members[seat].depot.newest().unwrap();
-        let last = Height::new(ended.0.get().saturating_sub(1));
-        assert_eq!(kept.map(|(height, _)| height), Some(last));
+        let last = ended.0.get().saturating_sub(1);
+        assert_eq!(kept(&mut table, seat).last(), Some(&last));
         assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
     }
     let member = &table.members[0];

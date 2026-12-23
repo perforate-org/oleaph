@@ -12,7 +12,10 @@ pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
-pub use self::fielded::{Fielded, FieldedRange, Gathered, Gathering};
+pub use self::fielded::{
+    Fielded, FieldedRange, Gathered, Gathering, Housing, Mend, Shelf, Shelved, Shelving,
+    StateLeaves, Stock,
+};
 pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};

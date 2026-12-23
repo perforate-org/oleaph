@@ -57,6 +57,8 @@ impl Foresight {
             | Message::Part(..)
             | Message::Manifest(..)
             | Message::Chunk(..)
+            | Message::Twigs(..)
+            | Message::Leaves(..)
             | Message::Sits(_)
             | Message::Succeeded(_)
             | Message::Awaits => None,

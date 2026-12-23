@@ -16,13 +16,14 @@ use super::{Admit, Ledger, Settled, Writers};
 use crate::order::{Forgery, SignedBatch, SignedIngress};
 use crate::order::{Ingress, Nonce, Order};
 
-use crate::checkpoint::Manifest;
 use crate::checkpoint::{Height, Interval, Milestone};
 use crate::fixture::{Tick, caller, change_to, ingress, key, order, shard, vouchers};
 use crate::replica::Annals;
+use crate::replica::Haul;
 use crate::replica::terms::{Setting, Terms};
 use crate::view::Epoch;
 use crate::view::Time;
+use oleaph_crypto::merkle::Digest;
 
 use std::num::NonZeroU64;
 
@@ -535,19 +536,20 @@ fn a_ledger_starts_again_from_the_state_it_kept() {
     let _kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     assert_eq!(
         Ledger::new(ShardState::default())
-            .resume(ledger.height(), &ledger.encoded())
+            .resume(ledger.encoded().stored(ledger.height()))
             .unwrap(),
         ledger,
         "its state, receipts, terms and height"
     );
     // One that awaited the state holds it once it starts from it.
     let awaited = Ledger::awaiting(oleaph_shard::ShardId::new(1))
-        .resume(ledger.height(), &ledger.encoded())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert!(!awaited.awaits(), "it holds the state");
+    let garbage = Haul::new(b"garbage".to_vec(), Digest::new([0; 32]), Vec::new());
     assert!(
         Ledger::new(ShardState::default())
-            .resume(ledger.height(), b"garbage")
+            .resume(garbage.stored(ledger.height()))
             .is_err(),
         "undecodable"
     );
@@ -570,7 +572,7 @@ fn a_checkpoint_falls_every_interval() {
     assert_eq!(checkpoint.height(), Height::new(2), "at two");
     assert_eq!(
         checkpoint.root(),
-        Manifest::of_framed(&ledger.encoded()).unwrap().root(),
+        ledger.encoded().manifest().unwrap().root(),
         "of the state"
     );
 }
@@ -608,7 +610,7 @@ fn the_root_says_the_state_last_kept_before_its_height() {
     // state says, of the state kept before it.
     let resumed = Ledger::new(ShardState::default())
         .every(every)
-        .resume(Height::new(4), &taken)
+        .resume(taken.clone().stored(Height::new(4)))
         .unwrap();
     assert_eq!(resumed.summary().kept(), second);
     assert_eq!(resumed.attested(), ledger.attested());
@@ -644,31 +646,19 @@ fn a_checkpoint_keeps_the_chunks_no_block_wrote() {
         let snapshot = deciding.checkpoint_from(&annals, &[]).unwrap();
         assert_eq!(
             snapshot.milestone().root(),
-            Manifest::of_framed(&deciding.encoded()).unwrap().root(),
+            deciding.encoded().manifest().unwrap().root(),
             "as the whole state cut afresh, at {view}"
         );
         snapshot
     };
     let first = decide(&mut ledger, 1, Vec::new());
-    assert!(first.fresh().len() > 3, "several chunks, all fresh");
+    let heads = first.fresh().len();
+    assert_eq!(heads, 2, "its own and the shard's head, and no keys");
     let second = decide(&mut ledger, 2, Vec::new());
     assert_eq!(second.fresh().len(), 2, "its own and the shard's head");
     let third = decide(&mut ledger, 3, vec![put("a", "1")]);
-    assert_eq!(
-        third.fresh().len(),
-        4,
-        "and the chunk written and the receipt"
-    );
-    let mut restarted = ledger.clone();
-    restarted.recut = super::Recut::default();
+    assert_eq!(third.fresh().len(), 3, "and the receipt");
     let _fourth = decide(&mut ledger, 4, Vec::new());
-    let again = decide(&mut restarted, 4, Vec::new());
-    let all = first.fresh().len().checked_add(1);
-    assert_eq!(
-        Some(again.fresh().len()),
-        all,
-        "all afresh, and the receipt"
-    );
 }
 
 /// Writes to keys, each a put or a removal.

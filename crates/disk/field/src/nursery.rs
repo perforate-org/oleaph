@@ -78,7 +78,13 @@ impl Nursery {
     /// Takes the files out of the directory of every field but `kept`.
     pub(crate) fn sweep(&self, kept: &[FieldId]) -> io::Result<()> {
         let listed = listed(&self.dir)?.into_iter();
-        let mut gone = listed.filter(|id| !kept.contains(id));
-        gone.try_for_each(|id| fs::remove_file(self.path(id)))
+        let gone: Vec<FieldId> = listed.filter(|id| !kept.contains(id)).collect();
+        self.remove(&gone)
+    }
+
+    /// Takes the files of the fields `gone` out of the directory.
+    pub(crate) fn remove(&self, gone: &[FieldId]) -> io::Result<()> {
+        gone.iter()
+            .try_for_each(|&id| fs::remove_file(self.path(id)))
     }
 }

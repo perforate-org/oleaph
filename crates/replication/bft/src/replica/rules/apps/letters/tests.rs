@@ -439,7 +439,7 @@ fn a_ledger_resumes_with_what_messages_came_to() {
         assert_eq!(carry(&mut there, &message), Settled::Carried);
     }
     let resumed = Ledger::new(ShardState::default())
-        .resume(there.height(), &there.encoded())
+        .resume(there.encoded().stored(there.height()))
         .unwrap();
     assert_eq!(resumed.attested(), there.attested());
     for letter in letters(&here) {
