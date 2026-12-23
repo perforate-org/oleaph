@@ -418,7 +418,7 @@ pub struct Manifest {
 
 impl Manifest {
     /// The manifest of `state` alone, in its chunks as
-    /// [`ShardState::chunks_after`] cuts them from its head,
+    /// [`FieldedShard::chunks_after`] cuts them from its head,
     /// each hashed as it is cut.
     ///
     /// # Errors
