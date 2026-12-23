@@ -78,16 +78,12 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page `parcel` holds of `span`, which one shard holds: a page
-    /// with nothing when nothing is left of it, after which another
-    /// shard's keys start.
-    fn of(span: &Span, parcel: Option<Parcel>) -> Self {
+    /// The page `parcel` holds of what one shard holds of a span, whose
+    /// `tail` other shards hold: a page with nothing when nothing is left
+    /// on that shard, after which the tail starts.
+    fn of(tail: Option<&Span>, parcel: Option<Parcel>) -> Self {
         let Some(parcel) = parcel else {
-            let next = match span.end() {
-                End::Before(end) => Some(end.clone()),
-                End::Unbounded | _ => None,
-            };
-            return Self::new(Vec::new(), next);
+            return Self::new(Vec::new(), tail.map(|tail| tail.start().to_vec()));
         };
         let entries: Vec<KeyValue> = parcel
             .entries()
@@ -96,6 +92,12 @@ impl Page {
         // The smallest key after the parcel's last.
         let next = [parcel.last(), &[0]].concat();
         Self::new(entries, Some(next))
+    }
+
+    /// The page, after which the next starts in `span` or not at all.
+    fn within(self, span: &Span) -> Self {
+        let next = self.next.filter(|next| span.contains(next));
+        Self { next, ..self }
     }
 
     /// A page of `entries`, in key order, after which the next starts at
@@ -305,21 +307,30 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// As [`Direct::get`].
     pub async fn page(self, namespace: NamespaceId, start: &[u8]) -> Result<Page, Error> {
+        let rest = Span::new(start, End::Unbounded).unwrap_or(Span::FULL);
+        self.page_of(namespace, &rest).await
+    }
+
+    /// [`Direct::page`] of the entries of `span` alone: the first, about a
+    /// megabyte of them. The next page, if there is one, starts within the
+    /// span.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn page_of(self, namespace: NamespaceId, span: &Span) -> Result<Page, Error> {
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, start)?;
+            let shard = self.locate(namespace, span.start())?;
             let (held, at) = self.begin(shard).await?;
-            let rest = Span::new(start, End::Unbounded).unwrap_or(Span::FULL);
-            let Some((span, _)) = held.keys().head(&rest) else {
+            let Some((front, tail)) = held.keys().head(span) else {
                 return Err(Error::Misrouted(Box::new(held)));
             };
-            let call = Call::Parcel {
-                at,
-                span: span.clone(),
-            };
-            let reply = self.call(held.id(), call).await?;
+            let reply = self
+                .call(held.id(), Call::Parcel { at, span: front })
+                .await?;
             let error = if let Reply::Parcel(parcel) = reply {
-                return Ok(Page::of(&span, parcel));
+                return Ok(Page::of(tail.as_ref(), parcel).within(span));
             } else {
                 misrouted(Error::of(reply))?
             };
@@ -548,11 +559,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 }
                 None => return Err(Error::Unmapped(namespace)),
             };
-            let error = if let Reply::Entries(entries) = reply {
+            if let Reply::Entries(entries) = reply {
                 return Ok(entries);
-            } else {
-                misrouted(Error::of(reply))?
-            };
+            }
+            let error = misrouted(Error::of(reply))?;
+            if let Error::Misrouted(held) = &error
+                && matches!(held.keys().head(span), Some((_, Some(_))))
+            {
+                // It holds the start of the span and not the rest: asking
+                // again gives no other answer.
+                return Err(error);
+            }
             let Some(pause) = pauses.next() else {
                 return Err(error);
             };
@@ -832,6 +849,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// The value `key` of `namespace` holds, and the key watched as it was
+    /// read, for a script to run while that value stands
+    /// ([`Direct::run_watching`]): [`Direct::watch`] and [`Direct::get`] in
+    /// one, so that a caller decides on the value in its own time. One
+    /// round trip on a crash fault tolerant shard, two on another.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn look(
+        self,
+        namespace: NamespaceId,
+        key: &[u8],
+    ) -> Result<(Option<Vec<u8>>, Watched), Error> {
+        let ((shard, at), value) = self.read(namespace, key).await?;
+        Ok((value, Watched::new(shard, at, [key.to_vec()])))
     }
 
     /// The version `keys` are watched at on `shard`, or the error to try
@@ -1303,7 +1338,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<T, Error> {
         let mut pauses = pauses();
         loop {
-            let ((held, at), now) = self.read(namespace, key).await?;
+            let ((shard, at), now) = self.read(namespace, key).await?;
             let (next, answer) = change(now.as_deref());
             let mut draft = Draft::new(at);
             draft.note_read(key);
@@ -1316,11 +1351,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Ok(answer);
             };
             let error = match self
-                .propose(held.id(), Command::Txn(transaction), committed)
+                .propose(shard, Command::Txn(transaction), committed)
                 .await
             {
                 Ok(Ok(_)) => return Ok(answer),
-                Ok(Err(abort)) => self.refused(held.id(), abort).await?,
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
@@ -1342,19 +1377,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         <[Option<Vec<u8>>; 1]>::try_from(read).ok()
     }
 
-    /// The shard `key` of `namespace` is on, its newest version, and the
-    /// key's value there.
-    async fn read(
-        self,
-        namespace: NamespaceId,
-        key: &[u8],
-    ) -> Result<((Shard, Version), Option<Vec<u8>>), Error> {
+    /// The shard `key` of `namespace` is on, the newest version it applied,
+    /// and the key's value there.
+    async fn read(self, namespace: NamespaceId, key: &[u8]) -> Result<Read, Error> {
+        let Some(assurance) = self.shards.assurance(namespace) else {
+            return Err(Error::Unmapped(namespace));
+        };
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, key)?;
-            let (held, at) = self.begin(shard).await?;
-            let error = match self.value(&held, at, key).await {
-                Ok(value) => return Ok(((held, at), value)),
+            let error = match self.read_on(shard, key, assurance).await {
+                Ok(read) => return Ok(read),
                 Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
@@ -1362,6 +1395,29 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// [`Direct::read`] on `shard`: one round trip on a crash fault
+    /// tolerant shard, whose leader says at which version it read, and two
+    /// on another.
+    async fn read_on(
+        self,
+        shard: ShardId,
+        key: &[u8],
+        assurance: Assurance,
+    ) -> Result<Read, Error> {
+        if assurance == Assurance::Cft {
+            let reply = self.call(shard, Call::Latest(vec![key.to_vec()])).await?;
+            let Reply::Values(at, values) = reply else {
+                return Err(Error::of(reply));
+            };
+            let [value] = <[Option<Vec<u8>>; 1]>::try_from(values)
+                .map_err(|_| Error::Failed("a value for each key".to_owned()))?;
+            return Ok(((shard, at), value));
+        }
+        let (held, at) = self.begin(shard).await?;
+        let value = self.value(&held, at, key).await?;
+        Ok(((held.id(), at), value))
     }
 
     /// Whether a write to `shard` that it refused for `abort` could pass
@@ -1569,6 +1625,9 @@ fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
         }
     }
 }
+
+/// Where a key was read, at which version, and the value it held.
+type Read = ((ShardId, Version), Option<Vec<u8>>);
 
 /// The pauses between the tries of one command, each twice the last up
 /// to [`MOST_PAUSE`]: one fewer than the tries. A command stops trying when they run out,

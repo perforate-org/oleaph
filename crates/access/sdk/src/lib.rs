@@ -17,6 +17,8 @@
 //! - [`Db::change`] reads a value, lets the caller decide, and writes
 //!   back: two round trips, and again when another write came between.
 //!   What only needs the shard to decide belongs in a [`Guarded`] batch.
+//!   [`Db::look`] and [`Db::run_while`] are its two halves, for a caller
+//!   that takes its time between them.
 //! - [`Db::search`] finds the passages of a searchable namespace that
 //!   best match a query, in words or in meaning: one round trip to each
 //!   shard, whose leader answers from the index its node keeps.
@@ -62,5 +64,5 @@ pub use error::Error;
 pub use graph::{Graph, Snapshot};
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue};
 pub use map::Map;
-pub use oleaph_client::{Answered, Hit, Quality, Step};
+pub use oleaph_client::{Answered, Hit, Quality, Step, Watched};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, NodeId, Raw, Value};

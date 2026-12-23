@@ -515,7 +515,6 @@ async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
     if let Some(id) = believed() {
         return Some(id);
     }
-    let _learned = client.learn().await;
     client.resolve(&name).await.ok()
 }
 

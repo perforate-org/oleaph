@@ -322,8 +322,9 @@ pub enum Unresolved {
     /// committee.
     #[error("no charter vouches for the namespace's committee")]
     Unanchored,
-    /// The global meta shard's members did not answer.
-    #[error("the global registry did not answer")]
+    /// The global meta shard's members, or the nodes of the region meta,
+    /// did not answer.
+    #[error("no registry that may name it answered")]
     Unanswered,
 }
 
@@ -636,14 +637,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// The namespace named `name`, by what this client believes most: the
     /// charter it was given of it, or the global meta shard, if it finds in
     /// one, or, of a crash fault tolerant one neither names, the region
-    /// meta it learned the shards from.
+    /// meta it learned the shards from. That one it asks again about a
+    /// name it does not know, as of a namespace made since.
     ///
     /// # Errors
     ///
     /// [`Unresolved`].
     #[cfg(feature = "bft")]
     pub async fn resolve(&self, name: &NamespaceName) -> Result<NamespaceId, Unresolved> {
-        let known = self.known.lock().namespaces.get(name).copied();
+        let mut known = self.known.lock().namespaces.get(name).copied();
         if let Some(namespace) = known
             && self.known.lock().vouched.contains(&namespace.id())
         {
@@ -657,6 +659,12 @@ impl<R: Reach, T: Time> Client<R, T> {
                 let taken = self.take_up(name, found).await;
                 return taken.ok_or(Unresolved::Unnamed);
             }
+        }
+        if known.is_none() {
+            if !self.learn().await {
+                return Err(Unresolved::Unanswered);
+            }
+            known = self.known.lock().namespaces.get(name).copied();
         }
         let namespace = known.ok_or(Unresolved::Unnamed)?;
         match namespace.assurance() {
