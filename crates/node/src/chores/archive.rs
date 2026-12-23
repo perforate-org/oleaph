@@ -228,12 +228,14 @@ async fn ticked(idle: Vec<Arc<Replica>>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::io;
     use std::path::PathBuf;
 
-    use oleaph_raft::{Archive, Broken, Sent};
+    use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
+    use oleaph_shard::ShardId;
 
-    use super::Archiving;
+    use super::{Archiving, Checks};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
@@ -250,5 +252,44 @@ mod tests {
         let again = archiving.heard(Ok(Ok(Sent::default())));
         assert_eq!(again.as_deref(), Some("archive: sending again"));
         assert_eq!(archiving.heard(Ok(Ok(Sent::default()))), None);
+    }
+
+    #[test]
+    fn a_check_tells_what_is_wrong_and_is_made_again_while_there_may_be_more() {
+        let checked = |verdict| {
+            let (from, to) = (Deadline::new(1_000), Deadline::new(2_000));
+            Ok(Checkup::Checked(Check::new(
+                ShardId::FIRST,
+                from,
+                to,
+                verdict,
+            )))
+        };
+        let unread = Err(Broken::Io(io::Error::other("gone")));
+        let cases = [
+            (Ok(Checkup::Clear), None, false),
+            (Ok(Checkup::Pending), None, true),
+            (checked(Verdict::Sound), None, true),
+            (
+                checked(Verdict::Unsound("astray".into())),
+                Some("astray"),
+                true,
+            ),
+            (unread, Some("gone"), false),
+        ];
+        for (ended, says, again) in cases {
+            let case = format!("{ended:?}");
+            let mut checks = Checks {
+                due: BTreeSet::new(),
+                going: None,
+            };
+            let told = checks.heard(ShardId::FIRST, Ok(ended));
+            assert_eq!(told.is_some(), says.is_some(), "{case}: {told:?}");
+            assert!(
+                told.unwrap_or_default().contains(says.unwrap_or_default()),
+                "{case}"
+            );
+            assert_eq!(checks.due.contains(&ShardId::FIRST), again, "{case}");
+        }
     }
 }

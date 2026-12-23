@@ -290,6 +290,16 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
         let day = 24 * 60 * 60 * 1_000;
         assert_eq!(round(&stores, &archive, 4_000).await, 1, "the new shard's");
         assert_eq!(round(&stores, &archive, 4_000 + day).await, 3);
+        let none = round(&stores, &archive, 5_000 + day).await;
+        assert_eq!(none, 0, "only entries after the bases");
+        let again = |store: &Store<Test, Posts>| {
+            let now = Deadline::new(5_000 + day);
+            archive.round(store.id(), &store.replicas(), now).unwrap()
+        };
+        assert!(
+            stores.iter().map(again).all(|sent| sent.entries == 0),
+            "nothing applied since"
+        );
         for shard in [ShardId::META, ShardId::FIRST, right] {
             assert_eq!(checks(&archive, shard), [Verdict::Sound], "{shard}");
         }
