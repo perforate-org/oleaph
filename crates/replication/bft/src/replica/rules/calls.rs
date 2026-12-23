@@ -75,7 +75,7 @@ pub(super) fn call(
     } else if call.proof().is_some() {
         return vouched(&call).map(|()| Command::Call(call));
     } else if call.delivery().is_some() {
-        "a writer may not deliver a message"
+        NOT_ITS_TO_DELIVER
     } else if !is_made_by(&call, sender) {
         ANOTHER_S
     } else {
@@ -86,7 +86,8 @@ pub(super) fn call(
 
 /// The first phase of a call across shards, if `sender` may ask it of the
 /// shard: a call it may ask of one shard alone, as [`call`] says. What it
-/// writes the shard finds itself.
+/// writes, and that it takes the message it delivers, the shard finds
+/// itself.
 pub(super) fn ahead(
     ahead: Box<Ahead>,
     sender: Principal,
@@ -96,12 +97,17 @@ pub(super) fn ahead(
         Err(Disallowed::new(NOT_OWNED))
     } else if ahead.call().proof().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
+    } else if ahead.call().delivery().is_some() {
+        Err(Disallowed::new(NOT_ITS_TO_DELIVER))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
     } else {
         Err(Disallowed::new(ANOTHER_S))
     }
 }
+
+/// Why a call that delivers a message no request proves is refused.
+const NOT_ITS_TO_DELIVER: &str = "a writer may not deliver a message";
 
 /// Why a call that names another caller than its sender is refused.
 const ANOTHER_S: &str = "a call is made by its sender or by no one";

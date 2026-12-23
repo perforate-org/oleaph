@@ -502,6 +502,14 @@ impl<M: Keys> ShardStateOn<M> {
         self.apply_noting(version, self.kv.now(), command, |_| {})
     }
 
+    /// What `command`, which touches keys outside the shard's span, comes
+    /// to: a call may deliver a message the shard took before, across
+    /// shards or before it split.
+    fn misrouted(&self, command: &Command) -> Applied {
+        let recalled = self.kv.recalled(command).map(Applied::Data);
+        recalled.unwrap_or_else(|| Applied::Misrouted(self.shard.clone()))
+    }
+
     /// Applies `command` as [`ShardState::apply`] does, at `moment` on
     /// the clock the shard's commands carry, telling `noted` of every key
     /// whose versions it changes, as
@@ -521,7 +529,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         if !command.fits(self.shard.namespace(), self.shard.keys()) {
-            return Ok(Applied::Misrouted(self.shard.clone()));
+            return Ok(self.misrouted(&command));
         }
         // A call of an app's HTTP handler reaches what its grants open here.
         let command = if let Command::Call(call) = &command
