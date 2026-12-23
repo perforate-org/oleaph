@@ -31,12 +31,13 @@ jobs:
   mutants:
     name: mutation testing (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     # Round robin, so that the slow crates' mutants do not all land on the
     # last runners. Pull requests take ten, which leaves room for the other
-    # jobs inside the twenty that run at once; the nightly run, alone,
-    # takes twenty: with lints capped, nearly every mutant builds
-    # and run the tests, some 40 seconds each at two jobs a runner.
+    # jobs inside the twenty that run at once; the nightly run takes forty,
+    # eight at a time: eighteen thousand mutants, some 25 seconds each for
+    # the tests of its own crate, at two jobs a runner, and some 100 for the
+    # whole workspace's.
     strategy:
       fail-fast: false
       # The nightly run, often started hours late by GitHub, ran in the day
@@ -44,7 +45,7 @@ jobs:
       # leave the rest to pull requests.
       max-parallel: ${{ github.event_name == 'pull_request' && 10 || 8 }}
       matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0,1,2,3,4,5,6,7,8,9]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]') }}
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0,1,2,3,4,5,6,7,8,9]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,23 +65,55 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants,cargo-nextest
-      # The whole workspace's tests take some 260 seconds at two jobs a
-      # runner, and the first test a mutant fails may be among the last to
-      # run: a timeout near that length called such mutants hung.
+      # A step out of time fails, but a job out of time is cancelled, and
+      # the compiler cache is not saved then: each run after it, and each
+      # pull request's, compiled everything anew.
       # Three dots: what the pull request changes, not what the base gained
       # since this run's merge commit was made.
       - name: Mutants in the diff (pull requests)
         if: github.event_name == 'pull_request'
+        timeout-minutes: 270
         # From where the merge under test left the base, not from the base
         # as it is now: what the base gained since is not this change's.
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
-          cargo mutants --workspace --in-diff pr.diff --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          .github/mutants.sh --in-diff pr.diff --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: All mutants
         if: github.event_name != 'pull_request'
-        run: cargo mutants --workspace --timeout 600 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        timeout-minutes: 270
+        run: .github/mutants.sh --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutants.out-${{ matrix.shard }}
-          path: mutants.out
+          path: target/mutants
+
+  # What .github/mutants.sh rests on: a crate whose tests fail, or do not
+  # build, without the rest of the workspace would have all its mutants
+  # called caught or unviable.
+  alone:
+    name: each crate's tests on their own
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Each crate's tests
+        run: |
+          failed=()
+          for crate in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name'); do
+            echo "::group::$crate"
+            cargo nextest run --cargo-profile mutants --no-tests=pass -p "$crate" || failed+=("$crate")
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "these crates' tests fail on their own: ${failed[*]}"
+            exit 1
+          fi
