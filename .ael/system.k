@@ -241,7 +241,7 @@ ael.Decision("cft_runs_without_bft") {
 ael.Decision("crypto_agility") {
     title = "Every signature names its algorithm"
     statement = "Keys and signatures carry the id of their algorithm, and a signed WAL record writes that id after its signature, so a node can move to another algorithm, a post-quantum one among them, and still read what it signed before."
-    rationale = "Signatures must be replaceable by post-quantum schemes (decided 2026-11-27); ML-DSA-65, the composite ML-DSA + Ed25519, SLH-DSA-128f, LMS, ML-DSA-87 and SLH-DSA-128s were added without changing any format."
+    rationale = "Signatures must be replaceable by post-quantum schemes (decided 2026-11-27); ML-DSA-65, the composite ML-DSA + Ed25519, SLH-DSA-128f, ML-DSA-87 and SLH-DSA-128s were added without changing any format."
     governs = [ref.component("crypto"), ref.component("wal")]
 }
 
