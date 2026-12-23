@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 744ce56d5565e546f1a7018233ae09d26b6b6b5444902503c340a2dc7f6a7dfc # shrinks to ops = [Vertex(0), Carry(0, 2, 0, 0), Add(0, 0, 0), Add(4, 0, 18193932834237903682), Set(8426708435645492388, 0, 2), Add(16125209866882332818, 1, 6092619148557445941), Remove(10720763767717075325, 1, 7999896718774864077)], forgotten = 5, at = 0
+cc 1940edab7ab4059285a109087a03e8eb2ce55f6b88a01a9e3a4c1f32fef1f7b3 # shrinks to ops = [Vertex(0), Drop(0), Drop(0)], forgotten = 0, at = 0

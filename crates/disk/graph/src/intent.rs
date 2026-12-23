@@ -2,13 +2,14 @@
 //! shards: its part of a transaction across them.
 //!
 //! ```text
-//! intents = u32(count) intent*
+//! intents = u32(count) intent* u32(count) removal*
 //! intent = act | share (1 both | 2 leaving | 3 entering)
 //!        | from u64 | label u16 | to u64
 //! act = 1 link | 2 unlink | 3 link carrying value
 //! ```
 //!
-//! `value` is as [`EdgeValue`]'s module writes it.
+//! `value` is as [`EdgeValue`]'s module writes it, and `removal` as
+//! [`Removal`]'s.
 
 use std::num::TryFromIntError;
 
@@ -16,6 +17,7 @@ use lara_graph::EdgeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{GlobalVertexId, Vgp};
+use crate::removal::{Removal, Removals};
 use crate::value::EdgeValue;
 
 const LINK: u8 = 1;
@@ -83,7 +85,7 @@ impl Ends {
 /// changes no page of its graph before. Any number of them may stand at
 /// one vertex: to add an edge takes no more than that its vertex stays,
 /// so edges at a vertex everyone follows do not wait for each other. Only
-/// to remove an edge takes the edge itself ([`EdgeIntent::contends`]).
+/// to remove an edge takes the edge itself ([`EdgeIntents::contends`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeIntent {
     act: Act,
@@ -198,9 +200,15 @@ impl EdgeIntent {
     /// `other`'s: both are of one edge, and one removes it. Two removals
     /// might take the same last edge; and one that finds no edge cannot
     /// say so while an edge may be on its way.
-    #[must_use]
-    pub fn contends(&self, other: &Self) -> bool {
+    fn contends(&self, other: &Self) -> bool {
         self.ends == other.ends && (self.act == Act::Unlink || other.act == Act::Unlink)
+    }
+
+    /// Whether `removal` is in its way until it is decided, or it in the
+    /// removal's: the edge is one of those that go with the vertex.
+    fn goes_with(&self, removal: &Removal) -> bool {
+        let ends = self.ends;
+        [ends.from(), ends.to()].contains(&removal.vertex())
     }
 
     /// Appends the intent as the module docs write it.
@@ -246,56 +254,115 @@ impl EdgeIntent {
     }
 }
 
-/// The changes to edges one shard means to make in one transaction, none
-/// in the way of another ([`EdgeIntent::contends`]): what each does is
+/// The changes to edges one shard means to make in one transaction, those
+/// of the vertices it removes with them among these.
+///
+/// None is in the way of another ([`Self::contends`]): what each does is
 /// then what the shard sees before it makes any.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EdgeIntents(Vec<EdgeIntent>);
+pub struct EdgeIntents {
+    edges: Vec<EdgeIntent>,
+    removals: Removals,
+}
 
 impl From<EdgeIntent> for EdgeIntents {
     fn from(intent: EdgeIntent) -> Self {
-        Self(vec![intent])
+        Self {
+            edges: vec![intent],
+            removals: Removals::NONE,
+        }
+    }
+}
+
+impl From<Removal> for EdgeIntents {
+    fn from(removal: Removal) -> Self {
+        Self {
+            edges: Vec::new(),
+            removals: removal.into(),
+        }
     }
 }
 
 impl EdgeIntents {
     /// No change at all.
-    pub const NONE: Self = Self(Vec::new());
+    pub const NONE: Self = Self {
+        edges: Vec::new(),
+        removals: Removals::NONE,
+    };
 
     /// `intents`, each to be carried out, unless two are in each other's
     /// way.
     #[must_use]
     pub fn of(intents: impl IntoIterator<Item = EdgeIntent>) -> Option<Self> {
-        let mut intents: Vec<EdgeIntent> = intents.into_iter().collect();
+        let mut edges: Vec<EdgeIntent> = intents.into_iter().collect();
         // Those alike in both keep the order given, whatever they carry.
-        intents.sort_by_key(|intent| (intent.ends, intent.share));
+        edges.sort_by_key(|intent| (intent.ends, intent.share));
         let clear = |pair: &[EdgeIntent]| match pair {
             [one, next] => !one.contends(next),
             _ => true,
         };
-        intents.windows(2).all(clear).then_some(Self(intents))
+        edges.windows(2).all(clear).then_some(Self {
+            edges,
+            removals: Removals::NONE,
+        })
+    }
+
+    /// These and `removal`, unless it is in the way of one of them.
+    #[must_use]
+    pub fn removing(mut self, removal: Removal) -> Option<Self> {
+        let clear = !self.hinders(&removal);
+        self.removals = self.removals.and(removal);
+        clear.then_some(self)
     }
 
     /// Whether it changes nothing.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.edges.is_empty() && self.removals.is_empty()
     }
 
-    /// Each change.
+    /// Each change to an edge named.
     pub fn iter(&self) -> impl Iterator<Item = &EdgeIntent> {
-        self.0.iter()
+        self.edges.iter()
+    }
+
+    /// Each removal of a vertex.
+    pub fn removals(&self) -> impl Iterator<Item = &Removal> {
+        self.removals.iter()
+    }
+
+    /// The partitions they change, in no order, some more than once.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
+        let edges = self.edges.iter().flat_map(EdgeIntent::vgps);
+        edges.chain(self.removals.iter().flat_map(Removal::vgps))
+    }
+
+    /// Whether one of these removes `vertex`: nothing else may change what
+    /// it has until that is decided.
+    #[must_use]
+    pub fn removes(&self, vertex: GlobalVertexId) -> bool {
+        self.removals.iter().any(|of| of.vertex() == vertex)
     }
 
     /// Whether any change of `other` is in the way of one of these.
     #[must_use]
     pub fn contends(&self, other: &Self) -> bool {
-        self.iter().any(|intent| {
+        let edges = self.iter().any(|intent| {
             // Those of one edge all add it, or it is alone.
-            let found = other.0.binary_search_by_key(&intent.ends, |at| at.ends);
-            let at = found.ok().and_then(|index| other.0.get(index));
+            let found = other.edges.binary_search_by_key(&intent.ends, |at| at.ends);
+            let at = found.ok().and_then(|index| other.edges.get(index));
             at.is_some_and(|at| at.contends(intent))
-        })
+        });
+        let of_edges = |of: &Removal| self.iter().any(|edge| edge.goes_with(of));
+        edges
+            || self.removals.iter().any(|removal| other.hinders(removal))
+            || other.removals.iter().any(of_edges)
+    }
+
+    /// Whether one of these is in the way of `removal`.
+    fn hinders(&self, removal: &Removal) -> bool {
+        self.edges.iter().any(|edge| edge.goes_with(removal))
+            || self.removals.iter().any(|other| other.contends(removal))
     }
 
     /// Appends the changes as the module docs write them.
@@ -304,21 +371,27 @@ impl EdgeIntents {
     ///
     /// When there are more than a `u32` counts.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), TryFromIntError> {
-        out.extend_from_slice(&u32::try_from(self.0.len())?.to_le_bytes());
-        self.iter().for_each(|intent| intent.encode(out));
-        Ok(())
+        out.extend_from_slice(&u32::try_from(self.edges.len())?.to_le_bytes());
+        self.edges.iter().for_each(|intent| intent.encode(out));
+        self.removals.encode(out)
     }
 
     /// Takes the changes off the front of `reader`.
     ///
     /// # Errors
     ///
-    /// As [`EdgeIntent::decode`], and [`DecodeError::Invalid`] when two of
-    /// them are in each other's way.
+    /// As [`EdgeIntent::decode`], and [`DecodeError::Invalid`] when a
+    /// removal names its partitions out of order or two changes are in each
+    /// other's way.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
-        let intents = (0..count).map(|_| EdgeIntent::decode(reader));
-        Self::of(intents.collect::<Result<Vec<_>, _>>()?).ok_or(DecodeError::Invalid)
+        let edges = (0..count).map(|_| EdgeIntent::decode(reader));
+        let mut intents =
+            Self::of(edges.collect::<Result<Vec<_>, _>>()?).ok_or(DecodeError::Invalid)?;
+        for removal in Removals::decode(reader)? {
+            intents = intents.removing(removal).ok_or(DecodeError::Invalid)?;
+        }
+        Ok(intents)
     }
 }
 
@@ -354,6 +427,25 @@ mod tests {
                 _ => entering,
             }
         })
+    }
+
+    #[test]
+    fn a_part_tells_the_vertices_it_removes() {
+        assert!(EdgeIntents::NONE.is_empty(), "nothing");
+        let linking = EdgeIntents::from(EdgeIntent::link(ends(1, 2)));
+        assert!(!linking.is_empty(), "an edge");
+        assert_eq!(linking.removals().count(), 0, "no vertex");
+        let of = |vgp| {
+            let vertex = GlobalVertexId::new(Vgp::new(vgp), NodeId::new(9));
+            Removal::new(vertex, [])
+        };
+        let (first, second) = (of(3), of(4));
+        let removing = EdgeIntents::from(first.clone());
+        assert!(!removing.is_empty(), "a vertex");
+        let both = removing.removing(second.clone());
+        let both = both.unwrap_or_else(|| panic!("apart"));
+        assert_eq!(both.removals().collect::<Vec<_>>(), [&first, &second]);
+        assert!(both.removing(first).is_none(), "twice");
     }
 
     proptest! {
@@ -423,6 +515,40 @@ mod tests {
             0 => EdgeIntent::unlink(ends(1, to)),
             _ => EdgeIntent::link(ends(1, to)),
         })
+    }
+
+    #[test]
+    fn a_removal_waits_for_what_its_vertex_edges_do() {
+        let edge = EdgeIntents::from(EdgeIntent::link(ends(1, 2)));
+        let removal = |vgp| Removal::new(GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4)), []);
+        for vgp in [1, 2] {
+            let removal = EdgeIntents::from(removal(vgp));
+            assert!(
+                removal.contends(&edge) && edge.contends(&removal),
+                "at {vgp}"
+            );
+            assert!(removal.contends(&removal), "itself");
+        }
+        let apart = EdgeIntents::from(removal(3));
+        assert!(!apart.contends_either_way(&edge), "of another vertex");
+        assert!(edge.clone().removing(removal(2)).is_none(), "nor in one");
+        let both = edge.clone().removing(removal(3)).unwrap();
+        assert!(both.contends(&edge.removing(removal(3)).unwrap()));
+        assert!(both.clone().removing(removal(3)).is_none(), "twice");
+        assert_eq!(both.vgps().map(Vgp::get).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!both.is_empty() && !apart.is_empty(), "either changes");
+
+        let vertex = |vgp| removal(vgp).vertex();
+        assert!(both.removes(vertex(3)) && !both.removes(vertex(1)));
+        let mut out = Vec::new();
+        both.encode(&mut out).unwrap();
+        assert_eq!(EdgeIntents::decode(&mut Reader::new(&out)), Ok(both));
+    }
+
+    impl EdgeIntents {
+        fn contends_either_way(&self, other: &Self) -> bool {
+            self.contends(other) || other.contends(self)
+        }
     }
 
     #[test]

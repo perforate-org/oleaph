@@ -4,43 +4,32 @@
 //! Each branch splits its keys at the first bit where they differ, so the
 //! shape follows from the keys alone. Keys may make the tree as deep as
 //! it holds keys (`a`, `aa`, `aaa`, ...), and anyone allowed to write
-//! chooses the keys, so nothing here recurses: leaves and branches each
-//! live in an [`Arena`] and every walk keeps its own path.
+//! chooses the keys, so nothing here recurses: every walk keeps its own
+//! path.
+//!
+//! Most of a binary tree's branches are near its leaves, and a branch
+//! takes more memory than a leaf. So a few leaves side by side are one
+//! [`Bunch`], without the branches between them, and only the branches
+//! above bunches are kept: bunches and branches each live in an
+//! [`Arena`]. How leaves are bunched follows from the writes, but shows
+//! in no hash or witness.
 //!
 //! A tree can [`Tree::seal`] what it holds: the arenas keep what its nodes
 //! held then, until [`Tree::release`] lets every seal that could ask go.
 //!
 //! A [`Batch`] keeps its place between its writes: the path to the last
-//! key it met. The next key starts where it leaves that path, and a
-//! branch is hashed as the path leaves it, once for all the writes below
-//! it when they come in the order of their keys.
+//! key it met. The next key starts where it leaves that path, and a bunch
+//! or a branch is hashed as the path leaves it, once for all the writes
+//! below it when they come in the order of their keys.
 
 use std::cmp::Ordering;
 use std::ops::Bound;
 
 use crate::merkle::arena::{Arena, At, Generation, Node};
 use crate::merkle::bits::{Position, Side, side, split};
+use crate::merkle::bunch::{Bunch, Cut};
 use crate::merkle::witness::{Item, Witness};
-use crate::merkle::{Digest, empty, fork, leaf};
-
-/// A key and the digest of its content.
-#[derive(Debug, Clone)]
-struct Leaf {
-    key: Box<[u8]>,
-    digest: Digest,
-}
-
-impl Node for Leaf {
-    type Held = Digest;
-
-    fn held(&self) -> &Digest {
-        &self.digest
-    }
-
-    fn held_mut(&mut self) -> &mut Digest {
-        &mut self.digest
-    }
-}
+use crate::merkle::{Digest, empty, fork};
 
 /// A branch: the keys below it agree up to `at`, and go left or right by
 /// their bit there.
@@ -49,18 +38,6 @@ struct Fork {
     at: Position,
     left: Child,
     right: Child,
-}
-
-impl Node for Fork {
-    type Held = Self;
-
-    fn held(&self) -> &Self {
-        self
-    }
-
-    fn held_mut(&mut self) -> &mut Self {
-        self
-    }
 }
 
 /// What a branch knows of the node on one of its sides.
@@ -73,8 +50,8 @@ struct Child {
 /// A node below a branch.
 #[derive(Debug, Clone, Copy)]
 enum Below {
-    Leaf(At),
-    /// Another branch, with the leaf that has its outermost key on this
+    Bunch(At),
+    /// Another branch, with the bunch that has its outermost key on this
     /// side: the smallest on the left, the largest on the right.
     Fork {
         node: At,
@@ -83,16 +60,16 @@ enum Below {
 }
 
 impl Below {
-    /// The leaf with the outermost key.
+    /// The bunch with the outermost key.
     const fn edge(self) -> At {
         match self {
-            Self::Leaf(edge) | Self::Fork { edge, .. } => edge,
+            Self::Bunch(edge) | Self::Fork { edge, .. } => edge,
         }
     }
 
     const fn place(self) -> Place {
         match self {
-            Self::Leaf(leaf) => Place::Leaf(leaf),
+            Self::Bunch(bunch) => Place::Bunch(bunch),
             Self::Fork { node, .. } => Place::Fork(node),
         }
     }
@@ -101,7 +78,7 @@ impl Below {
 /// Where a node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Leaf(At),
+    Bunch(At),
     Fork(At),
 }
 
@@ -125,18 +102,22 @@ impl Fork {
     }
 }
 
-/// A node as it is, or as it was at a seal.
-#[derive(Debug, Clone, Copy)]
-enum View<'a> {
-    Leaf(&'a [u8], Digest),
-    Fork(&'a Fork),
+/// A write changes one child of a branch at a time: most branches are near
+/// the leaves, where only one side of them changes from one seal to the
+/// next.
+impl Node for Fork {
+    type Part = (Side, Child);
+
+    fn swap(&mut self, (went, child): Self::Part) -> Option<Self::Part> {
+        Some((went, std::mem::replace(self.child_mut(went), child)))
+    }
 }
 
 /// An ordered Merkle tree: keys, each with the [`Digest`] of its content,
 /// named all together by [`Tree::root`].
 #[derive(Debug, Clone, Default)]
 pub struct Tree {
-    leaves: Arena<Leaf>,
+    bunches: Arena<Bunch>,
     forks: Arena<Fork>,
     /// The root and its hash.
     root: Option<(Place, Digest)>,
@@ -170,7 +151,7 @@ impl Tree {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            leaves: Arena::new(),
+            bunches: Arena::new(),
             forks: Arena::new(),
             root: None,
             len: 0,
@@ -200,7 +181,7 @@ impl Tree {
     /// made again, and what nodes held only for them is forgotten.
     pub fn release(&mut self, sealed: &Sealed) {
         self.kept = self.kept.max(sealed.generation);
-        self.leaves.release(self.kept);
+        self.bunches.release(self.kept);
         self.forks.release(self.kept);
     }
 
@@ -241,9 +222,9 @@ impl Tree {
         let (mut place, _) = self.root?;
         loop {
             match place {
-                Place::Leaf(at) => {
-                    let leaf = self.leaves.get(at)?;
-                    return (*leaf.key == *key).then_some(leaf.digest);
+                Place::Bunch(at) => {
+                    let bunch = self.bunches.get(at)?;
+                    return bunch.digest(bunch.find(key).ok()?);
                 }
                 Place::Fork(at) => {
                     let fork = self.forks.get(at)?;
@@ -263,15 +244,15 @@ impl Tree {
         self.batch().remove(key)
     }
 
-    /// Changes to make together: a branch that many of them pass is
-    /// hashed once rather than once for each, when they come in the
+    /// Changes to make together: a bunch or a branch that many of them
+    /// pass is hashed once rather than once for each, when they come in the
     /// order of their keys.
     pub const fn batch(&mut self) -> Batch<'_> {
         Batch {
             tree: self,
             path: Vec::new(),
             changed: 0,
-            leaf: None,
+            bunch: None,
         }
     }
 
@@ -300,31 +281,41 @@ impl Tree {
         let mut items = Vec::new();
         let mut pending = vec![(root, sealed.hash)];
         while let Some((place, hash)) = pending.pop() {
-            let Some(view) = self.view(place, then) else {
+            let at = match place {
+                Place::Bunch(at) => {
+                    items.extend(self.shown(at, then, &shown));
+                    continue;
+                }
+                Place::Fork(at) => at,
+            };
+            let Some(fork) = self.forks.held(at, then) else {
                 continue;
             };
-            let ends = match view {
-                View::Leaf(key, _) => Some((key, key)),
-                View::Fork(fork) => self.ends(fork),
-            };
-            let item = match (view, ends) {
-                (_, Some((first, last))) if !shown.meets(first, last) => Item::Pruned(hash),
-                (View::Leaf(key, digest), _) => Item::Leaf(key.to_vec(), digest),
-                (View::Fork(fork), _) => {
-                    pending.push((fork.right.node.place(), fork.right.hash));
-                    pending.push((fork.left.node.place(), fork.left.hash));
-                    Item::Fork(fork.at)
-                }
-            };
-            items.push(item);
+            let ends = self.ends(&fork);
+            if ends.is_some_and(|(first, last)| !shown.meets(first, last)) {
+                items.push(Item::Pruned(hash));
+                continue;
+            }
+            items.push(Item::Fork(fork.at));
+            pending.push((fork.right.node.place(), fork.right.hash));
+            pending.push((fork.left.node.place(), fork.left.hash));
         }
         Witness::new(items)
     }
 
-    /// The leaf under `from`, as it was at a generation, with the key
-    /// nearest to the range among those that are `outside` it: the
-    /// largest such key when `toward` is [`Side::Right`], the smallest
-    /// when it is [`Side::Left`].
+    /// The part of a witness that shows what is `shown` of the bunch at
+    /// `at`, as it was at a generation.
+    fn shown(&self, at: At, then: Generation, shown: &Shown<'_>) -> Vec<Item> {
+        self.bunches
+            .held(at, then)
+            .and_then(|bunch| bunch.witness(|key| shown.meets(key, key)))
+            .unwrap_or_default()
+    }
+
+    /// The key under `from`, as it was at a generation, that is nearest to
+    /// the range among those that are `outside` it: the largest such key
+    /// when `toward` is [`Side::Right`], the smallest when it is
+    /// [`Side::Left`].
     fn nearest(
         &self,
         (from, then): (Place, Generation),
@@ -333,9 +324,12 @@ impl Tree {
     ) -> Option<&[u8]> {
         let mut at = from;
         loop {
-            match self.view(at, then)? {
-                View::Leaf(key, _) => return outside(key).then_some(key),
-                View::Fork(fork) => at = self.nearer((fork, then), &outside, toward)?,
+            match at {
+                Place::Bunch(at) => return self.bunches.get(at)?.furthest(outside, toward),
+                Place::Fork(node) => {
+                    let fork = self.forks.held(node, then)?;
+                    at = self.nearer((&fork, then), &outside, toward)?;
+                }
             }
         }
     }
@@ -351,43 +345,37 @@ impl Tree {
         toward: Side,
     ) -> Option<Place> {
         let near = fork.child(toward).node.place();
-        let edge = match self.view(near, then)? {
-            View::Leaf(key, _) => Some(key),
-            View::Fork(near) => self.key(near.child(toward.other()).node.edge()),
+        let edge = match near {
+            Place::Bunch(at) => at,
+            Place::Fork(at) => {
+                let below = self.forks.held(at, then)?;
+                below.child(toward.other()).node.edge()
+            }
         };
-        Some(if edge.is_some_and(outside) {
+        Some(if self.key(edge, toward.other()).is_some_and(outside) {
             near
         } else {
             fork.child(toward.other()).node.place()
         })
     }
 
-    fn key(&self, leaf: At) -> Option<&[u8]> {
-        self.leaves.get(leaf).map(|leaf| &*leaf.key)
+    /// The outermost key on one side of a bunch: the same at every seal
+    /// that names the bunch.
+    fn key(&self, bunch: At, on: Side) -> Option<&[u8]> {
+        self.bunches.get(bunch)?.outermost(on)
     }
 
     /// The smallest and the largest key below `fork`.
     fn ends(&self, fork: &Fork) -> Option<(&[u8], &[u8])> {
-        let first = self.key(fork.left.node.edge())?;
-        Some((first, self.key(fork.right.node.edge())?))
-    }
-
-    /// The node at `place` as the seal of generation `then` names it.
-    fn view(&self, place: Place, then: Generation) -> Option<View<'_>> {
-        match place {
-            Place::Leaf(at) => {
-                let digest = self.leaves.held(at, then)?;
-                self.key(at).map(|key| View::Leaf(key, *digest))
-            }
-            Place::Fork(at) => self.forks.held(at, then).map(View::Fork),
-        }
+        let first = self.key(fork.left.node.edge(), Side::Left)?;
+        Some((first, self.key(fork.right.node.edge(), Side::Right)?))
     }
 
     /// What a branch knows of the node at `place`, whose hash is `hash`,
     /// on its side `went`.
     fn child(&self, went: Side, (place, hash): (Place, Digest)) -> Option<Child> {
         let node = match place {
-            Place::Leaf(leaf) => Below::Leaf(leaf),
+            Place::Bunch(bunch) => Below::Bunch(bunch),
             Place::Fork(node) => Below::Fork {
                 node,
                 edge: self.forks.get(node)?.child(went).node.edge(),
@@ -402,10 +390,9 @@ impl Tree {
             self.root = Some(node);
             return;
         };
-        if let Some(child) = self.child(parent.went, node)
-            && let Some(fork) = self.forks.change(parent.node, self.generation)
-        {
-            *fork.child_mut(parent.went) = child;
+        if let Some(child) = self.child(parent.went, node) {
+            let part = (parent.went, child);
+            let _was = self.forks.change(parent.node, self.generation, part);
         }
     }
 
@@ -430,40 +417,45 @@ struct Step {
 /// Where a [`Batch`] finds a key.
 #[derive(Debug, Clone, Copy)]
 enum Sought {
-    /// In the leaf its path leads to.
-    Held(At),
-    /// Nowhere: it differs from the key its path leads to first here.
+    /// In the bunch its path leads to, or in none.
+    Within(At),
+    /// Nowhere: it differs first here from the keys its path leads to,
+    /// which a branch on the path parts from others further on.
     Apart(Position),
     /// Nowhere, as the tree is empty.
     Empty,
 }
 
 /// Changes to a [`Tree`] whose hashes are up to date once it drops: until
-/// then the branches on its path are not hashed again yet.
+/// then the nodes on its path are not hashed again yet.
 #[derive(Debug)]
 pub struct Batch<'tree> {
     tree: &'tree mut Tree,
-    /// The branches from the root to `leaf`.
+    /// The branches from the root to `bunch`.
     path: Vec<Step>,
-    /// How many branches of `path`, from the root, a write changed what
-    /// is below: those to hash as the path leaves them.
+    /// How many nodes from the root, those of `path` and then `bunch`, a
+    /// write changed, or what is below them: those to hash as the path
+    /// leaves them.
     changed: usize,
-    /// The leaf the path leads to, once it met a key.
-    leaf: Option<At>,
+    /// The bunch the path leads to, once it met a key.
+    bunch: Option<At>,
 }
 
 impl Batch<'_> {
     /// Sets `key`'s digest to `digest`, and gives the one it replaced.
     pub fn insert(&mut self, key: &[u8], digest: Digest) -> Option<Digest> {
-        let hash = leaf(key, digest);
-        let replaced = match self.seek(key) {
-            Sought::Held(found) => {
-                let now = self.tree.generation;
-                let held = self.tree.leaves.change(found, now)?;
-                let replaced = std::mem::replace(held, digest);
-                let leaf = Place::Leaf(found);
-                self.tree.hang(self.path.last(), (leaf, hash));
-                Some(replaced)
+        match self.seek(key) {
+            Sought::Within(at) => {
+                let held = self.tree.bunches.get(at)?;
+                match held.find(key) {
+                    Ok(leaf) => return self.replace(at, leaf, digest),
+                    Err(place) => {
+                        let (bunch, cut) = held.with(place, key, digest);
+                        self.tree.bunches.free(at, self.tree.generation);
+                        self.hold(bunch)?;
+                        self.part(cut)?;
+                    }
+                }
             }
             Sought::Apart(at) => {
                 // The new branch goes above the first one on the path that
@@ -471,91 +463,190 @@ impl Batch<'_> {
                 // before that.
                 self.rise(at);
                 let below = self.tree.hung(self.path.last())?;
-                let added = self.add(key, digest)?;
-                let went = side(key, at);
-                let new = self.tree.child(went, (added, hash))?;
-                let old = self.tree.child(went.other(), below)?;
-                let (left, right) = match went {
-                    Side::Left => (new, old),
-                    Side::Right => (old, new),
-                };
-                let fork = Fork { at, left, right };
-                let node = self.tree.forks.put(fork, self.tree.generation)?;
-                self.path.push(Step { node, at, went });
-                None
+                self.hold(Bunch::one(key, digest))?;
+                self.branch(at, side(key, at), below)?;
             }
-            Sought::Empty => {
-                let added = self.add(key, digest)?;
-                self.tree.hang(None, (added, hash));
-                None
-            }
-        };
-        self.changed = self.path.len();
-        replaced
+            Sought::Empty => self.hold(Bunch::one(key, digest))?,
+        }
+        self.tree.len = self.tree.len.saturating_add(1);
+        self.touch();
+        None
     }
 
-    /// A new leaf for `key`, which the path leads to from now on.
-    fn add(&mut self, key: &[u8], digest: Digest) -> Option<Place> {
-        let key = key.into();
-        let made = Leaf { key, digest };
-        let added = self.tree.leaves.put(made, self.tree.generation)?;
-        self.leaf = Some(added);
-        self.tree.len = self.tree.len.saturating_add(1);
-        Some(Place::Leaf(added))
+    /// Sets the digest of a leaf of the bunch the path leads to, and gives
+    /// the one it replaced.
+    fn replace(&mut self, at: At, leaf: usize, digest: Digest) -> Option<Digest> {
+        let now = self.tree.generation;
+        let (_, was) = self.tree.bunches.change(at, now, (leaf, digest))?;
+        self.touch();
+        Some(was)
+    }
+
+    /// Puts `bunch` in the tree, where the path leads.
+    fn hold(&mut self, bunch: Bunch) -> Option<()> {
+        self.bunch = Some(self.tree.bunches.put(bunch, self.tree.generation)?);
+        Some(())
+    }
+
+    /// Hangs the bunches cut from beside the one the path leads to.
+    fn part(&mut self, cut: Vec<Cut>) -> Option<()> {
+        for (at, went, bunch) in cut {
+            let hash = bunch.hash()?;
+            let other = self.tree.bunches.put(bunch, self.tree.generation)?;
+            self.branch(at, went, (Place::Bunch(other), hash))?;
+        }
+        Some(())
+    }
+
+    /// Makes a branch at `at` just above the bunch the path leads to, which
+    /// is on its side `went`, with `other` on the other side. The bunch is
+    /// hashed as the path leaves it.
+    fn branch(&mut self, at: Position, went: Side, other: (Place, Digest)) -> Option<()> {
+        let mine = Child {
+            node: Below::Bunch(self.bunch?),
+            hash: empty(),
+        };
+        let other = self.tree.child(went.other(), other)?;
+        let (left, right) = match went {
+            Side::Left => (mine, other),
+            Side::Right => (other, mine),
+        };
+        let fork = Fork { at, left, right };
+        let node = self.tree.forks.put(fork, self.tree.generation)?;
+        self.path.push(Step { node, at, went });
+        Some(())
+    }
+
+    /// Every node on the path is to be hashed again.
+    const fn touch(&mut self) {
+        self.changed = self.path.len().saturating_add(1);
     }
 
     /// Takes `key` out, and gives its digest, if it held `key`.
     pub fn remove(&mut self, key: &[u8]) -> Option<Digest> {
-        let Sought::Held(found) = self.seek(key) else {
+        let Sought::Within(at) = self.seek(key) else {
             return None;
         };
-        let now = self.tree.generation;
-        let removed = self.tree.leaves.get(found)?.digest;
-        self.tree.leaves.free(found, now);
+        let held = self.tree.bunches.get(at)?;
+        let leaf = held.find(key).ok()?;
+        let (removed, left) = (held.digest(leaf)?, held.without(leaf));
+        self.tree.bunches.free(at, self.tree.generation);
         self.tree.len = self.tree.len.saturating_sub(1);
-        self.leaf = None;
-        if let Some(parent) = self.path.pop() {
-            let sibling = *self.tree.forks.get(parent.node)?.child(parent.went.other());
-            self.tree.forks.free(parent.node, now);
-            let sibling = (sibling.node.place(), sibling.hash);
-            self.tree.hang(self.path.last(), sibling);
-            self.changed = self.path.len();
-            let _any = self.fall(key);
+        self.bunch = None;
+        if let Some(left) = left {
+            self.hold(left)?;
+            self.touch();
         } else {
-            self.tree.root = None;
+            self.lift(key);
         }
+        self.join();
         Some(removed)
+    }
+
+    /// Hangs what is beside the path's end, now that nothing is there, in
+    /// place of the branch above both, and goes down there.
+    fn lift(&mut self, key: &[u8]) {
+        let Some((sibling, _)) = self.beside() else {
+            self.tree.root = None;
+            self.changed = 0;
+            return;
+        };
+        self.close(sibling);
+        let _any = self.fall(key);
+    }
+
+    /// The node on the other side of the last branch on the path, with its
+    /// hash, and the side it is on.
+    fn beside(&self) -> Option<((Place, Digest), Side)> {
+        let parent = self.path.last()?;
+        let other = parent.went.other();
+        let child = self.tree.forks.get(parent.node)?.child(other);
+        Some(((child.node.place(), child.hash), other))
+    }
+
+    /// Hangs `node`, with its hash, in place of the last branch on the
+    /// path.
+    fn close(&mut self, node: (Place, Digest)) {
+        if let Some(parent) = self.path.pop() {
+            self.tree.forks.free(parent.node, self.tree.generation);
+            self.tree.hang(self.path.last(), node);
+            self.changed = self.path.len();
+        }
+    }
+
+    /// Joins the bunch the path leads to with those beside it, as far as
+    /// they are small.
+    fn join(&mut self) {
+        while let Some(joined) = self.joined() {
+            let now = self.tree.generation;
+            let Some(((Place::Bunch(sibling), hash), _)) = self.beside() else {
+                return;
+            };
+            if let Some(mine) = self.bunch.take() {
+                self.tree.bunches.free(mine, now);
+            }
+            self.close((Place::Bunch(sibling), hash));
+            self.tree.bunches.free(sibling, now);
+            if self.hold(joined).is_none() {
+                return;
+            }
+            self.touch();
+        }
+    }
+
+    /// The bunch the path leads to and the one beside it as one, if they
+    /// are small.
+    fn joined(&self) -> Option<Bunch> {
+        let ((Place::Bunch(sibling), _), on) = self.beside()? else {
+            return None;
+        };
+        let mine = self.tree.bunches.get(self.bunch?)?;
+        let sibling = self.tree.bunches.get(sibling)?;
+        match on {
+            Side::Left => sibling.joined(mine),
+            Side::Right => mine.joined(sibling),
+        }
     }
 
     /// Goes to where `key` is, or would be: from where it is now, up only
     /// as far as the keys agree.
     fn seek(&mut self, key: &[u8]) -> Sought {
-        if let Some(met) = self.leaf.and_then(|leaf| self.tree.key(leaf)) {
-            let Some(at) = split(key, met) else {
-                return self.leaf.map_or(Sought::Empty, Sought::Held);
+        if let Some(sought) = self.bunch.and_then(|bunch| self.compare(key, bunch)) {
+            let Sought::Apart(at) = sought else {
+                return sought;
             };
             // Without a branch where the keys part, `key` is nowhere.
             let Ok(parting) = self.path.binary_search_by(|step| step.at.cmp(&at)) else {
-                return Sought::Apart(at);
+                return sought;
             };
             self.leave(parting.saturating_add(1));
             if let Some(step) = self.path.last_mut() {
                 step.went = step.went.other();
             }
         }
-        let Some(leaf) = self.fall(key) else {
-            return Sought::Empty;
-        };
-        let met = self.tree.key(leaf).and_then(|met| split(key, met));
-        met.map_or(Sought::Held(leaf), Sought::Apart)
+        self.fall(key)
+            .and_then(|bunch| self.compare(key, bunch))
+            .unwrap_or(Sought::Empty)
     }
 
-    /// Goes down from where the path ends to the leaf `key` leads to.
+    /// Where `key` is, as the keys of `bunch`, which the path leads to,
+    /// tell: a key that parts from them only after the last branch on the
+    /// path is with them.
+    fn compare(&self, key: &[u8], bunch: At) -> Option<Sought> {
+        let met = self.tree.key(bunch, Side::Left)?;
+        let last = self.path.last().map(|step| step.at);
+        Some(match split(key, met) {
+            Some(at) if last.is_some_and(|last| at <= last) => Sought::Apart(at),
+            Some(_) | None => Sought::Within(bunch),
+        })
+    }
+
+    /// Goes down from where the path ends to the bunch `key` leads to.
     fn fall(&mut self, key: &[u8]) -> Option<At> {
         let (mut place, _) = self.tree.hung(self.path.last())?;
-        self.leaf = loop {
+        self.bunch = loop {
             match place {
-                Place::Leaf(leaf) => break Some(leaf),
+                Place::Bunch(bunch) => break Some(bunch),
                 Place::Fork(node) => {
                     let fork = self.tree.forks.get(node)?;
                     let (at, went) = (fork.at, side(key, fork.at));
@@ -564,7 +655,7 @@ impl Batch<'_> {
                 }
             }
         };
-        self.leaf
+        self.bunch
     }
 
     /// Goes up past every branch on the path that splits a later bit than
@@ -573,9 +664,17 @@ impl Batch<'_> {
         self.leave(self.path.partition_point(|step| step.at <= at));
     }
 
-    /// Goes up until `depth` branches are left on the path, and hashes
-    /// each it leaves that a write changed.
+    /// Leaves the bunch, and goes up until `depth` branches are left on
+    /// the path: each node it leaves that a write changed is hashed.
     fn leave(&mut self, depth: usize) {
+        if let Some(left) = self.bunch.take()
+            && self.changed > self.path.len()
+        {
+            self.changed = self.path.len();
+            if let Some(hash) = self.tree.bunches.get(left).and_then(Bunch::hash) {
+                self.tree.hang(self.path.last(), (Place::Bunch(left), hash));
+            }
+        }
         while self.changed > depth {
             self.path.truncate(self.changed);
             let Some(left) = self.path.pop() else {
@@ -623,18 +722,22 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Fork, Place, Tree};
+    use super::{Below, Fork, Place, Tree};
     use crate::merkle::Digest;
+    use crate::merkle::bits::Side;
 
     /// Writes to a tree: a key and its new digest, or none to remove it.
     fn writes() -> impl Strategy<Value = Vec<(Vec<u8>, Option<u8>)>> {
-        proptest::collection::vec(
-            (
-                proptest::collection::vec(0u8..3, 0..4),
-                proptest::option::of(any::<u8>()),
-            ),
-            0..40,
-        )
+        proptest::collection::vec((key(), proptest::option::of(any::<u8>())), 0..80)
+    }
+
+    /// A key that often is close to another: short, or too long to share a
+    /// bunch.
+    fn key() -> impl Strategy<Value = Vec<u8>> {
+        let short = proptest::collection::vec(0u8..3, 0..4);
+        let long =
+            (0u8..3, 0u8..3).prop_map(|(first, last)| [vec![first; 300], vec![last]].concat());
+        prop_oneof![9 => short, 1 => long]
     }
 
     fn digest(content: u8) -> Digest {
@@ -683,19 +786,78 @@ mod tests {
     #[test]
     fn a_batch_hashes_only_the_branches_it_touched() {
         let mut tree = Tree::new();
-        for key in [b"aa", b"ab", b"ba", b"bb"] {
-            assert_eq!(tree.insert(key, digest(0)), None, "new");
+        for first in b"ab" {
+            for last in 0..8 {
+                assert_eq!(tree.insert(&[*first, last], digest(0)), None, "new");
+            }
         }
-        // The branch over the keys that start with `b`, which a write to
-        // `aa` leaves as it was: marked, so a hash of it would show.
+        // The bunch of the keys that start with `b`, which a write to
+        // one with `a` leaves as it was: marked, so a hash of it would show.
         let marked = digest(9);
         let Some((Place::Fork(root), _)) = tree.root else {
             panic!("the root is a branch");
         };
-        tree.forks.change(root, 0).unwrap().right.hash = marked;
-        let _old = tree.batch().insert(b"aa", digest(1));
+        let mut child = tree.forks.get(root).unwrap().right;
+        child.hash = marked;
+        let _was = tree.forks.change(root, 0, (Side::Right, child));
+        let _old = tree.batch().insert(&[b'a', 0], digest(1));
         let kept: &Fork = tree.forks.get(root).unwrap();
         assert_eq!(kept.right.hash, marked, "left as it was");
+    }
+
+    #[test]
+    fn a_bunch_left_as_it_was_is_not_hashed_again() {
+        let mut tree = Tree::new();
+        let keys = std::iter::once(0_u8).chain(0x40..0x48).chain(0x80..0x88);
+        for key in keys {
+            assert_eq!(tree.insert(&[key], digest(0)), None, "new");
+        }
+        // Without the first key, the bunch beside it takes the place of
+        // the branch above both, with the hash that branch knew: marked.
+        let marked = digest(9);
+        let Some((Place::Fork(root), _)) = tree.root else {
+            panic!("the root is a branch");
+        };
+        let Place::Fork(left) = tree.forks.get(root).unwrap().left.node.place() else {
+            panic!("a branch over the first key");
+        };
+        let mut child = tree.forks.get(left).unwrap().right;
+        child.hash = marked;
+        let _was = tree.forks.change(left, 0, (Side::Right, child));
+        assert_eq!(tree.remove(&[0]), Some(digest(0)), "removed");
+        let kept = tree.forks.get(root).unwrap().left;
+        assert!(matches!(kept.node, Below::Bunch(_)), "moved up");
+        assert_eq!(kept.hash, marked, "as it was");
+    }
+
+    #[test]
+    fn leaves_are_bunched() {
+        let mut tree = Tree::new();
+        for key in 0..64_u8 {
+            assert_eq!(tree.insert(&[key], digest(0)), None, "new");
+        }
+        assert_eq!(tree.bunches.places().1, 8, "as many as each may hold");
+        assert_eq!(tree.forks.places().1, 7, "branches between them");
+        for key in (0..64_u8).filter(|key| key % 8 != 0) {
+            assert_eq!(tree.remove(&[key]), Some(digest(0)), "removed");
+        }
+        assert_eq!(tree.len(), 8, "one of each");
+        assert_eq!(tree.bunches.places().1, 2, "joined, four in each");
+        assert_eq!(tree.forks.places().1, 1, "a branch between them");
+    }
+
+    #[test]
+    fn a_batch_goes_on_after_it_emptied_the_tree() {
+        let mut tree = Tree::new();
+        let mut batch = tree.batch();
+        assert_eq!(batch.insert(b"a", digest(1)), None, "new");
+        assert_eq!(batch.remove(b"a"), Some(digest(1)), "removed");
+        assert_eq!(batch.remove(b"a"), None, "gone");
+        assert_eq!(batch.insert(b"b", digest(2)), None, "new");
+        drop(batch);
+        let mut other = Tree::new();
+        assert_eq!(other.insert(b"b", digest(2)), None, "new");
+        assert_eq!(tree.root(), other.root(), "holds the same");
     }
 
     #[test]
@@ -707,8 +869,8 @@ mod tests {
             assert_eq!(tree.remove(b"a"), Some(digest(round)), "removed");
             assert_eq!(tree.remove(b"b"), Some(digest(round)), "removed");
         }
-        assert_eq!(tree.leaves.places(), (2, 0), "leaves");
-        assert_eq!(tree.forks.places(), (1, 0), "branches");
+        assert_eq!(tree.bunches.places(), (1, 0), "bunches");
+        assert_eq!(tree.forks.places(), (0, 0), "branches");
     }
 
     #[test]
@@ -734,8 +896,8 @@ mod tests {
         tree.release(&later);
         assert_eq!(tree.witness_at(&sealed, everything), None, "let go");
         assert!(tree.witness_at(&later, everything).is_some(), "kept");
-        assert_eq!(tree.leaves.places(), (2, 1), "only `a` left");
-        assert_eq!(tree.forks.places(), (1, 0), "no branch");
+        assert_eq!(tree.bunches.places(), (2, 1), "only that of `a` left");
+        assert_eq!(tree.forks.places(), (0, 0), "no branch");
     }
 
     #[test]
@@ -850,8 +1012,9 @@ mod tests {
             }
             let latest = tree.seal();
             tree.release(&latest);
-            prop_assert_eq!(tree.leaves.places().1, model.len());
-            prop_assert_eq!(tree.forks.places().1, model.len().saturating_sub(1));
+            let (bunches, forks) = (tree.bunches.places().1, tree.forks.places().1);
+            prop_assert_eq!(forks, bunches.saturating_sub(1));
+            prop_assert!(bunches <= model.len());
         }
 
         /// A tree holds what a map holds, and its root follows from what

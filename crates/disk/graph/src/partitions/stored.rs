@@ -28,8 +28,8 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_pages::{Freezing, Merged, Merging, PageId, Pages, PagesError, Written};
 
 use crate::id::Vgp;
-use crate::memory::{PAGE, SharedMemory};
 use crate::partitions::chunks::Keeping;
+use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::{Error, Partitions};
 
 /// Pages a region holds: 1 MiB.

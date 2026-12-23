@@ -1,7 +1,8 @@
 // -*- mode: Bluespec; -*-
 
 /// An edge between two shards, added and removed in two phases, as each
-/// shard keeps its own end of it.
+/// shard keeps its own end of it, and the removal of the vertex at one end
+/// with every edge there is.
 ///
 /// `specs/txn` checks two-phase commit over keys, whose locks keep one
 /// transaction out of another's way, and `specs/snapshot` the moments
@@ -24,6 +25,14 @@
 ///   shard can no longer say no.
 /// - A removal finds the edge there as it prepares, or answers that there
 ///   is none, which ends its transaction.
+/// - The vertex at A can be removed with its edges (`Removal` in
+///   `crates/disk/graph/src/removal.rs`). A removal names the shards
+///   it reaches, not the edges: each shard takes those it has once told of
+///   the commit. It waits for every other part of an edge of the vertex,
+///   and they for it. The vertex's own shard refuses one that leaves out a
+///   shard its edges lead to (`Partitions::check_removal`), and any part of
+///   an edge once the vertex is gone; the other shard knows of the vertex
+///   only by its edges.
 /// - Edges may carry values, which this spec leaves out: parts contend
 ///   whatever their edges carry, so when a removal is carried out both ends
 ///   have the same edges, and the least value among them is the same edge
@@ -34,14 +43,18 @@
 ///   clock of `specs/snapshot`.
 ///
 /// The properties are that a removal always has an edge to take, at both
-/// ends and at every moment, that an edge always has room, that one told there is no edge was told the
-/// truth, and that a reader sees as many edges leave as arrive.
+/// ends and at every moment, that an edge always has room, that one told
+/// there is no edge was told the truth, that a reader sees as many edges
+/// leave as arrive, that a vertex once removed gets no edge, and that its
+/// removal leaves none on a shard it does not reach.
 module edges {
   // ------------------------------------------------------------------
   // Parameters
   // ------------------------------------------------------------------
 
-  /// What each transaction does.
+  /// What each transaction does: "link" or "unlink" one edge, or remove the
+  /// vertex at A with its edges, by a part on each shard ("remove") or by one
+  /// on A alone ("removeAlone").
   const Acts: str -> str
   /// The shard each transaction is decided on.
   const Primary: str -> str
@@ -60,10 +73,17 @@ module edges {
 
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def removes(t: str): bool = Acts.get(t) == "unlink"
-  pure def by(t: str): int = if (removes(t)) -1 else 1
+  pure def links(t: str): bool = Acts.get(t) == "link"
+  /// Whether `t` removes the vertex at A.
+  pure def vanishes(t: str): bool = Acts.get(t).in(Set("remove", "removeAlone"))
+  /// The shards `t` has a part on.
+  pure def parts(t: str): Set[str] = if (Acts.get(t) == "removeAlone") Set("A") else Shards
+  /// How many edges there are once `t` is done to an end with `edges`.
+  pure def after(edges: int, t: str): int =
+    if (vanishes(t)) 0 else if (removes(t)) edges - 1 else edges + 1
 
   /// Whether a part of `t` and one of `u` are in each other's way.
-  pure def contends(t: str, u: str): bool = removes(t) or removes(u)
+  pure def contends(t: str, u: str): bool = not(links(t)) or not(links(u))
 
   // ------------------------------------------------------------------
   // Types
@@ -106,10 +126,10 @@ module edges {
 
   /// How many edges `done` leaves as of moment `at`.
   pure def countAt(done: List[Applied], at: int): int =
-    done.foldl(0, (sum, a) => if (a.at <= at) sum + by(a.by) else sum)
+    done.foldl(0, (sum, a) => if (a.at <= at) after(sum, a.by) else sum)
 
   /// How many edges `done` leaves.
-  pure def count(done: List[Applied]): int = done.foldl(0, (sum, a) => sum + by(a.by))
+  pure def count(done: List[Applied]): int = done.foldl(0, (sum, a) => after(sum, a.by))
 
   /// The last moment nothing can still commit at on `s`.
   def closed(s: str): int = {
@@ -124,7 +144,13 @@ module edges {
 
   /// How many edges `s` has promised to add.
   def promised(s: str): int =
-    shards.get(s).prepared.keys().filter(t => not(removes(t))).size()
+    shards.get(s).prepared.keys().filter(links).size()
+
+  /// Whether `s` holds the vertex at A and removed it.
+  def gone(s: str): bool = s == "A" and {
+    val applied = shards.get(s).applied
+    applied.indices().exists(i => vanishes(applied[i].by))
+  }
 
   /// Whether `s` has room for one edge more beside those promised.
   def roomy(s: str): bool = count(shards.get(s).applied) + promised(s) < Room
@@ -154,15 +180,20 @@ module edges {
     readsAt' = readsAt, saw' = saw,
   }
 
-  /// `s` prepares its part of `t`: nothing is in its way, and there is an
-  /// edge to remove, or room for the one it adds. A part in the way of another is refused, and the
+  /// `s` prepares its part of `t`: nothing is in its way, the vertex is
+  /// there if `s` is to hold it, and there is an edge to remove, or room for
+  /// the one it adds. A removal of the vertex on A alone needs that no edge
+  /// leads to B. A part in the way of another is refused, and the
   /// coordinator starts over with another transaction, so nothing changes.
   action prepare(t: str, s: str): bool = all {
     fate.get(t) == "open",
     heard.get((t, s)) == Never,
+    parts(t).contains(s),
     not(blocked(s, t)),
+    not(gone(s)),
     removes(t) implies count(shards.get(s).applied) > 0,
-    removes(t) or roomy(s),
+    links(t) implies roomy(s),
+    Acts.get(t) == "removeAlone" implies count(shards.get(s).applied) == 0,
     val at = shards.get(s).clock
     all {
       shards' = shards.setBy(s, held => { ...held, prepared: held.prepared.put(t, at) }),
@@ -195,14 +226,14 @@ module edges {
     applied: held.applied.append({ by: t, at: at }),
   }
 
-  /// The primary commits `t`, both its parts prepared.
+  /// The primary commits `t`, all its parts prepared.
   action commit(t: str): bool = {
     val p = Primary.get(t)
-    val past = Shards.fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
+    val past = parts(t).fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
     val at = later(shards.get(p).clock, past)
     all {
       fate.get(t) == "open",
-      Shards.forall(s => heard.get((t, s)) != Never),
+      parts(t).forall(s => heard.get((t, s)) != Never),
       shards' = shards.setBy(p, held => carrying(held, t, at)),
       fate' = fate.set(t, "committed"),
       commits' = commits.append({ by: t, at: at }),
@@ -292,15 +323,37 @@ module edges {
     saw.get((r, "A")) == saw.get((r, "B")),
   })
 
-  val safety: bool = and { neverShort, neverFull, neverShortAsOf, truthful, bothEnds }
+  /// No edge is added to a vertex once it is removed.
+  val neverBack: bool = commits.indices().forall(i =>
+    vanishes(commits[i].by) implies
+      commits.indices().forall(j => j > i implies not(links(commits[j].by))))
+
+  /// A shard told of every commit has as many edges as the commits leave:
+  /// the removal of the vertex leaves none behind.
+  val noneLeft: bool = Shards.forall(s =>
+    commits.indices().forall(i => or {
+      not(parts(commits[i].by).contains(s)),
+      shards.get(s).applied.indices().exists(j => shards.get(s).applied[j].by == commits[i].by),
+    }) implies count(shards.get(s).applied) == count(commits))
+
+  val safety: bool = and {
+    neverShort, neverFull, neverShortAsOf, truthful, bothEnds, neverBack, noneLeft
+  }
 
   // Witnesses: a simulation finds a state where each is false.
 
   /// No two edges are on their way at once.
   val linkedTogether: bool = not(Shards.exists(s =>
-    shards.get(s).prepared.keys().filter(t => not(removes(t))).size() > 1))
+    shards.get(s).prepared.keys().filter(links).size() > 1))
   /// No removal commits.
   val removed: bool = not(commits.indices().exists(i => removes(commits[i].by)))
+  /// The vertex is not removed with an edge at it, nor on A alone.
+  val vanished: bool = not(commits.indices().exists(i => and {
+    Acts.get(commits[i].by) == "remove",
+    count(commits.slice(0, i)) > 0,
+  }))
+  val vanishedAlone: bool =
+    not(commits.indices().exists(i => Acts.get(commits[i].by) == "removeAlone"))
   /// No removal is told there is no edge.
   val toldAbsent: bool = not(Txns.exists(t => fate.get(t) == "absent"))
   /// No reader sees an edge at both ends that was removed since.
@@ -432,4 +485,69 @@ module tight {
       .then(commit("L2"))
       .then(tell("L2", "A"))
       .expect(count(shards.get("A").applied) == 1 and safety)
+}
+
+/// Two transactions that add an edge, one that removes one, and two that
+/// remove the vertex at A: one with a part on each shard, one on A alone.
+module vertex {
+  import edges(
+    Acts = Map("L1" -> "link", "L2" -> "link", "U1" -> "unlink", "V1" -> "remove", "V2" -> "removeAlone"),
+    Primary = Map("L1" -> "A", "L2" -> "B", "U1" -> "B", "V1" -> "A", "V2" -> "A"),
+    Readers = Set("R"),
+    Latest = 5,
+    Room = 2,
+  ).*
+
+  /// `t` prepares on both shards and commits; its other shard is not told.
+  action committing(t: str): bool =
+    prepare(t, "A").then(prepare(t, "B")).then(commit(t))
+
+  /// The vertex goes with every edge at it, on both shards.
+  run aVertexGoesWithItsEdgesTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(committing("L2"))
+      .then(tell("L2", "A"))
+      .then(committing("V1"))
+      .then(tell("V1", "B"))
+      .expect(Shards.forall(s => count(shards.get(s).applied) == 0) and safety)
+
+  /// On A alone it goes only with no edge to B.
+  run aRemovalLeavesNoShardOutTest =
+    init
+      .then(committing("L1"))
+      .then(prepare("V2", "A"))
+      .fail()
+
+  /// With none, it does, though the part of an edge waits on B.
+  run aVertexOfNoEdgeGoesAloneTest =
+    init
+      .then(prepare("L1", "B"))
+      .then(prepare("V2", "A"))
+      .then(commit("V2"))
+      .expect(commits.length() == 1 and safety)
+
+  /// It gets no edge once it is gone.
+  run aGoneVertexGetsNoEdgeTest =
+    init
+      .then(prepare("V2", "A"))
+      .then(commit("V2"))
+      .then(prepare("L1", "A"))
+      .fail()
+
+  /// Nor while it is going.
+  run aGoingVertexGetsNoEdgeTest =
+    init
+      .then(prepare("V1", "B"))
+      .then(prepare("L1", "B"))
+      .fail()
+
+  /// It does not go while an edge may be on its way.
+  run aVertexWaitsForItsEdgesTest =
+    init
+      .then(committing("L1"))
+      .then(prepare("V1", "A"))
+      .then(prepare("V1", "B"))
+      .fail()
 }

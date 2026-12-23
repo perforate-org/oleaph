@@ -6,6 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use lara_graph::low_level::LowLevel;
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel, Value};
 use oleaph_codec as _;
 use oleaph_crypto as _;
@@ -21,7 +22,8 @@ use thiserror as _;
 const AGE: AnyProperty = AnyProperty::new(0);
 const PERSON: NodeLabel = NodeLabel::new(0);
 const CITY: NodeLabel = NodeLabel::new(1);
-/// The property ghosts have.
+/// The property vertices are refused, as the graph has no place for it past
+/// that of ghosts.
 const RESERVED: AnyProperty = AnyProperty::new(u16::MAX);
 
 fn vertex(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
@@ -195,4 +197,28 @@ fn a_change_names_its_vertexs_partition() {
         assert_eq!(change.vgps().collect::<Vec<_>>(), [Vgp::new(1)]);
         assert_eq!(change.intent(), None);
     }
+}
+
+/// Every property up to the last one declared is looked at as a node goes, so
+/// those of a partition reach no further than its vertices' do: a ghost, which
+/// goes with its last edge, has the first.
+#[test]
+fn a_ghost_leaves_the_properties_as_few_as_they_were() {
+    let (mut partitions, alice) = one();
+    let bob = vertex(&mut partitions, 2);
+    let linked = partitions.apply(&Change::AddEdge(Ends::new(alice, EdgeLabel::new(0), bob)));
+    assert_eq!(linked, Ok(Applied::Linked));
+    let kept = |held: &Partitions| {
+        let graph = held.graph(alice.vgp()).unwrap();
+        LowLevel::new(graph).columns().collect::<Vec<_>>()
+    };
+    assert_eq!(kept(&partitions), [0], "the ghost's");
+    let last = AnyProperty::new(u16::MAX - 1);
+    for (property, value) in [(AGE, 30_u32), (last, 7)] {
+        let set = partitions.apply(&set(alice, property, &value));
+        assert_eq!(set, Ok(Applied::Valued(None)), "none before");
+        let value = PropertyValue::of(&value).unwrap();
+        assert_eq!(partitions.property(alice, property), Ok(Some(value)));
+    }
+    assert_eq!(kept(&partitions), [0, 1, u16::MAX], "each one further");
 }
