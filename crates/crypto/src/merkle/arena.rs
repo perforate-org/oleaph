@@ -1,11 +1,11 @@
 //! Where the nodes of a [`Tree`](super::Tree) are, and what they held at
 //! the seals it still reads.
 //!
-//! A write changes a node where it is, and first keeps what the node held
-//! at the last seal: a read of a seal goes back from what a node holds
-//! now to what it held then. What nodes held lies in the order it was
-//! replaced, so keeping it and letting it go touch no node but the one
-//! that changes.
+//! A write changes a part of a node where it is, and first keeps that part
+//! as it was, if a seal names the node: a read of a seal goes back from
+//! what a node holds now to what it held then. What was replaced lies in
+//! the order it was, so keeping it and letting it go touch no node but the
+//! one that changes.
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -35,88 +35,66 @@ pub(super) type Generation = u64;
 /// Which of all the [`Was`] an arena ever kept, counted from 1.
 type Turn = NonZeroU64;
 
-/// A node, part of which a write may change.
-pub(super) trait Node {
-    /// What a write may change.
-    type Held: Clone;
+/// A node that writes change a part at a time.
+pub(super) trait Node: Clone {
+    /// A part of it, and what that part holds.
+    type Part: Clone;
 
-    /// What it holds now.
-    fn held(&self) -> &Self::Held;
-
-    /// What it holds now, to change.
-    fn held_mut(&mut self) -> &mut Self::Held;
+    /// Has a part hold what `part` says, and gives what it held before.
+    fn swap(&mut self, part: Self::Part) -> Option<Self::Part>;
 }
 
 /// A place that holds a node.
 #[derive(Debug, Clone)]
 struct Slot<N> {
     /// The turn at which it came to hold what it holds: that of what it
-    /// held before, or of the first node made in its generation.
+    /// last replaced, or of the first node made in its generation.
     since: Turn,
     node: N,
 }
 
-/// What a node held until a write replaced it.
+/// What a write replaced in a node.
 #[derive(Debug, Clone)]
-struct Was<H> {
-    /// The turn at which it came to hold that.
+struct Was<W> {
+    /// The turn at which the node came to hold that.
     since: Turn,
     /// The generation in which a write replaced it.
     replaced: Generation,
     /// `None` for a node made in that generation, which held nothing
     /// before it. All those made in one share one.
-    held: Option<H>,
-}
-
-/// The turns a generation took so far.
-#[derive(Debug, Clone, Copy)]
-struct Turns {
-    of: Generation,
-    /// Its first.
-    first: Turn,
-    /// That of the nodes made in it, once one was.
-    made: Option<Turn>,
+    held: Option<W>,
 }
 
 /// What nodes held that a seal may still ask for, in the order it was
 /// replaced.
 #[derive(Debug, Clone)]
-struct Past<H> {
-    kept: VecDeque<Was<H>>,
+struct Past<W> {
+    kept: VecDeque<Was<W>>,
     /// How many before those `kept` were let go.
     forgotten: u64,
-    /// The turns of the last generation that took one.
-    turns: Option<Turns>,
+    /// The last generation a node was made in, and the turn of all those
+    /// made in it.
+    made: Option<(Generation, Turn)>,
 }
 
-impl<H> Past<H> {
+impl<W> Past<W> {
     const fn new() -> Self {
         Self {
             kept: VecDeque::new(),
             forgotten: 0,
-            turns: None,
+            made: None,
         }
     }
 
     /// What was replaced at `turn`, unless it was let go.
-    fn get(&self, turn: Turn) -> Option<&Was<H>> {
+    fn get(&self, turn: Turn) -> Option<&Was<W>> {
         let kept = turn.get().checked_sub(self.forgotten)?.checked_sub(1)?;
         self.kept.get(usize::try_from(kept).ok()?)
     }
 
-    /// The turns `now` took so far, if any.
-    fn turns(&self, now: Generation) -> Option<Turns> {
-        self.turns.filter(|turns| turns.of == now)
-    }
-
-    /// Whether generation `now` took `turn`.
-    fn took(&self, now: Generation, turn: Turn) -> bool {
-        self.turns(now).is_some_and(|turns| turns.first <= turn)
-    }
-
     /// Takes a turn in generation `now`: that at which a node that held
     /// `held` since `since` holds something else.
-    fn keep(&mut self, now: Generation, since: Option<Turn>, held: Option<H>) -> Option<Turn> {
+    fn keep(&mut self, now: Generation, since: Option<Turn>, held: Option<W>) -> Option<Turn> {
         let kept = u64::try_from(self.kept.len()).ok()?;
         let turn = Turn::MIN.checked_add(self.forgotten.checked_add(kept)?)?;
         self.kept.push_back(Was {
@@ -124,17 +102,12 @@ impl<H> Past<H> {
             replaced: now,
             held,
         });
-        self.turns = self.turns(now).or(Some(Turns {
-            of: now,
-            first: turn,
-            made: None,
-        }));
         Some(turn)
     }
 
     /// The turn of the nodes made in generation `now`, if any was.
     fn made(&self, now: Generation) -> Option<Turn> {
-        self.turns(now)?.made
+        self.made.filter(|(of, _)| *of == now).map(|(_, turn)| turn)
     }
 
     /// The turn of a node made in generation `now`.
@@ -143,7 +116,7 @@ impl<H> Past<H> {
             return Some(made);
         }
         let made = self.keep(now, None, None)?;
-        self.turns.as_mut()?.made = Some(made);
+        self.made = Some((now, made));
         Some(made)
     }
 
@@ -166,7 +139,7 @@ pub(super) struct Arena<N: Node> {
     /// Nodes a seal names that writes took out since, with the
     /// generation that took each out: the seals before it name them.
     retired: VecDeque<(Generation, At)>,
-    past: Past<N::Held>,
+    past: Past<N::Part>,
 }
 
 impl<N: Node> Default for Arena<N> {
@@ -198,31 +171,40 @@ impl<N: Node> Arena<N> {
         self.slot(at).map(|slot| &slot.node)
     }
 
-    /// What the node at `at` held as the seal of generation `then`, not
-    /// released yet, names it.
-    pub(super) fn held(&self, at: At, then: Generation) -> Option<&N::Held> {
+    /// The node at `at` as the seal of generation `then`, not released
+    /// yet, names it.
+    pub(super) fn held(&self, at: At, then: Generation) -> Option<N> {
         let slot = self.slot(at)?;
-        let mut held = slot.node.held();
+        let mut node = slot.node.clone();
         let mut since = slot.since;
         // A turn that was let go is before every seal still read.
         while let Some(was) = self.past.get(since)
             && was.replaced > then
         {
-            held = was.held.as_ref()?;
+            let _later = node.swap(was.held.clone()?);
             since = was.since;
         }
-        Some(held)
+        Some(node)
     }
 
-    /// What the node at `at` holds, to change in generation `now`: what
-    /// it held is kept first, where a seal names it.
-    pub(super) fn change(&mut self, at: At, now: Generation) -> Option<&mut N::Held> {
+    /// Whether the node at `at` was made in generation `now`, so that no
+    /// seal names it.
+    fn is_new(&self, at: At, now: Generation) -> bool {
+        let made = self.past.made(now);
+        self.slot(at).is_some_and(|slot| made == Some(slot.since))
+    }
+
+    /// Has a part of the node at `at` hold what `part` says, in generation
+    /// `now`, and gives what it held before: that is kept too, unless no
+    /// seal names the node.
+    pub(super) fn change(&mut self, at: At, now: Generation, part: N::Part) -> Option<N::Part> {
+        let new = self.is_new(at, now);
         let slot = self.nodes.get_mut(at.index()?)?.as_mut()?;
-        if !self.past.took(now, slot.since) {
-            let held = slot.node.held().clone();
-            slot.since = self.past.keep(now, Some(slot.since), Some(held))?;
+        let was = slot.node.swap(part)?;
+        if !new {
+            slot.since = self.past.keep(now, Some(slot.since), Some(was.clone()))?;
         }
-        Some(slot.node.held_mut())
+        Some(was)
     }
 
     /// Puts `node` in, made in generation `now`.
@@ -241,11 +223,10 @@ impl<N: Node> Arena<N> {
     /// Takes a node out in generation `now`: at once, unless a seal names
     /// it.
     pub(super) fn free(&mut self, at: At, now: Generation) {
-        let made = self.past.made(now);
-        if self.slot(at).is_some_and(|slot| made != Some(slot.since)) {
-            self.retired.push_back((now, at));
-        } else {
+        if self.is_new(at, now) {
             self.vacate(at);
+        } else {
+            self.retired.push_back((now, at));
         }
     }
 
@@ -278,40 +259,47 @@ impl<N: Node> Arena<N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arena, Node};
+    use super::{Arena, At, Node};
 
-    #[derive(Debug, Clone)]
-    struct Number(u8);
+    #[derive(Debug, Clone, PartialEq)]
+    struct Pair([u8; 2]);
 
-    impl Node for Number {
-        type Held = u8;
+    impl Node for Pair {
+        type Part = (usize, u8);
 
-        fn held(&self) -> &u8 {
-            &self.0
-        }
-
-        fn held_mut(&mut self) -> &mut u8 {
-            &mut self.0
+        fn swap(&mut self, (at, holds): (usize, u8)) -> Option<(usize, u8)> {
+            let held = self.0.get_mut(at)?;
+            Some((at, std::mem::replace(held, holds)))
         }
     }
 
+    /// What the node at `at` held at each of the first seals.
+    fn held<const N: usize>(arena: &Arena<Pair>, at: At) -> [[u8; 2]; N] {
+        std::array::from_fn(|then| arena.held(at, u64::try_from(then).unwrap()).unwrap().0)
+    }
+
     #[test]
-    fn what_a_node_held_is_kept_once_a_generation_until_released() {
+    fn what_a_seal_names_is_kept_until_released() {
         let mut arena = Arena::new();
-        let at = arena.put(Number(1), 0).unwrap();
-        *arena.change(at, 0).unwrap() = 2;
-        assert_eq!(arena.past.kept.len(), 1, "that it was made");
-        *arena.change(at, 1).unwrap() = 3;
-        *arena.change(at, 1).unwrap() = 4;
-        assert_eq!(arena.past.kept.len(), 2, "and what the first seal names");
-        *arena.change(at, 2).unwrap() = 5;
-        let held = |now: &Arena<Number>| [0, 1, 2].map(|then| now.held(at, then).copied());
-        assert_eq!(held(&arena), [Some(2), Some(4), Some(5)]);
+        let at = arena.put(Pair([1, 1]), 0).unwrap();
+        assert_eq!(arena.change(at, 0, (0, 2)), Some((0, 1)), "replaced");
+        assert_eq!(
+            arena.past.kept.len(),
+            1,
+            "that it was made: no seal names it"
+        );
+        assert_eq!(arena.change(at, 1, (0, 3)), Some((0, 2)), "replaced");
+        assert_eq!(arena.change(at, 1, (1, 4)), Some((1, 1)), "the other part");
+        assert_eq!(arena.change(at, 1, (0, 5)), Some((0, 3)), "again");
+        assert_eq!(arena.change(at, 2, (1, 6)), Some((1, 4)), "replaced");
+        assert_eq!(arena.change(at, 2, (2, 6)), None, "no such part");
+        assert_eq!(arena.past.kept.len(), 5, "each since the first seal");
+        assert_eq!(held(&arena, at), [[2, 1], [5, 4], [5, 6]]);
         arena.release(1);
         assert_eq!(arena.past.kept.len(), 1, "what the second seal names");
-        assert_eq!(held(&arena)[1..], [Some(4), Some(5)]);
+        assert_eq!(held::<3>(&arena, at)[1..], [[5, 4], [5, 6]]);
         arena.release(2);
         assert_eq!(arena.past.kept.len(), 0, "nothing sealed is left");
-        assert_eq!(arena.held(at, 2), Some(&5));
+        assert_eq!(arena.held(at, 2), Some(Pair([5, 6])), "as it is");
     }
 }
