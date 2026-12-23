@@ -23,6 +23,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use self::foresight::Foresight;
+use self::intake::{Charge, Handed, Intake};
 use super::Track;
 use super::{Done, Member, Told};
 use crate::checkpoint::{Height, Succession};
@@ -267,6 +268,8 @@ pub struct Replica<H> {
     host: H,
     /// How long it waits for the leaders of a round the first time.
     pace: Pace,
+    /// The commands handed in that the member is yet to be given.
+    intake: Intake,
     inner: Mutex<Inner>,
 }
 
@@ -276,6 +279,7 @@ impl<H: Host> Replica<H> {
     /// round as long as `pace` says the first time, and up to eight
     /// times as long after waits that ran out.
     pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, pace: Pace, host: H) -> Self {
+        let intake = Intake::of(&member);
         let inner = Inner {
             member,
             peers,
@@ -289,6 +293,7 @@ impl<H: Host> Replica<H> {
         let replica = Self {
             host,
             pace,
+            intake,
             inner: Mutex::new(inner),
         };
         {
@@ -939,22 +944,37 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Waits for `command` and gives it to the member.
+    /// Waits for `command` and gives it to the member, with those that
+    /// others give meanwhile: a step takes long, as it signs a block and
+    /// writes it down, and is the same work for one command as for many.
     fn enqueue(&self, command: Vec<u8>) -> Result<oneshot::Receiver<Settled>> {
         let given = Given::new(command.clone());
-        let told = match given.map_err(|long| Error::Failed(long.to_string().into()))? {
-            Given::Short(short) => Told::Submitted(short),
-            Given::Long(parcel) => Told::Consigned(parcel),
-        };
-        let foresight = Foresight::of(&self.inner.lock().member);
+        let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
+        let foresight = self.intake.foresight();
         let _good = foresight.order(&command, self.host.now());
         let (sender, receiver) = oneshot::channel();
-        let mut inner = self.inner.lock();
-        inner.check()?;
-        inner.waiting.entry(command).or_default().push(sender);
-        self.handle(&mut inner, told);
-        drop(inner);
+        match self.intake.put(Handed::new(command, given, sender)) {
+            Charge::First => self.take_in(&mut self.inner.lock()),
+            // Who put the first is yet to take them all in.
+            Charge::After => {}
+        }
         Ok(receiver)
+    }
+
+    /// Gives the member every command handed in by now. Whoever waits for
+    /// one hears no more if it takes none.
+    fn take_in(&self, inner: &mut Inner) {
+        let handed = self.intake.take(&inner.member);
+        if inner.check().is_err() {
+            return;
+        }
+        let mut commands = Vec::with_capacity(handed.len());
+        for each in handed {
+            let (command, given, sender) = each.into_parts();
+            inner.waiting.entry(command).or_default().push(sender);
+            commands.push(given);
+        }
+        self.handle(inner, Told::Given(commands));
     }
 
     /// Tells the member of `told`, and does what it is to.
@@ -1193,5 +1213,6 @@ fn misrouted(shard: Shard) -> Error {
 }
 
 mod foresight;
+mod intake;
 #[cfg(test)]
 mod tests;

@@ -872,7 +872,7 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
         (2, command(4, 1)),
     ];
     for (seat, command) in &given {
-        network.act(*seat, Event::Submitted(command.clone()));
+        network.act(*seat, Event::given(command.clone()));
     }
     network.run(8);
     let _decided = network.agreed();
@@ -985,7 +985,7 @@ fn rest_twice(seed: u64) {
     for last in 1..=2_u64 {
         // A command wakes the shard: the member it is given to makes
         // a block, and the others answer it.
-        network.act(0, Event::Submitted(command(1, 3)));
+        network.act(0, Event::given(command(1, 3)));
         network.rest();
         let ordered = network.ordered();
         let top = ordered.iter().filter_map(ledger).next_back().unwrap();
@@ -1028,7 +1028,7 @@ fn a_member_goes_on_until_it_has_said_what_it_applied() {
     // for the blocks before it are as old as its rest was long, and
     // would date the command.
     let mut given = Core::new(resting(2));
-    let proposed = given.handle(Event::Submitted(command(1, 3)));
+    let proposed = given.handle(Event::given(command(1, 3)));
     assert_eq!(proposed.made().len(), 1);
     assert_eq!(proposed.made()[0].batch().commands(), []);
 }
@@ -1036,7 +1036,7 @@ fn a_member_goes_on_until_it_has_said_what_it_applied() {
 #[test]
 fn members_whose_nodes_have_not_applied_what_is_committed_do_not_rest() {
     let mut network = Network::of(CALM, &[], resting);
-    network.act(0, Event::Submitted(command(1, 3)));
+    network.act(0, Event::given(command(1, 3)));
     // No node tells its member that it applied the command.
     network.run(12);
     let ordered = network.ordered();
@@ -1052,7 +1052,7 @@ fn a_height_after_a_rest_is_dated_after_the_rest() {
         network.clock += 1_000_000;
         let woken = network.clock;
         let given = usize::try_from(network.draw(4)).unwrap();
-        network.act(given, Event::Submitted(command(1, 3)));
+        network.act(given, Event::given(command(1, 3)));
         network.rest();
         let ordered = network.ordered();
         let last = ordered.iter().filter_map(Subdag::time).next_back().unwrap();
@@ -1073,7 +1073,7 @@ fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
     // Each fills a block.
     let given: Vec<Command> = (0..8).map(|tag| command(tag, Batch::LIMIT - 4)).collect();
     for command in &given {
-        network.act(0, Event::Submitted(command.clone()));
+        network.act(0, Event::given(command.clone()));
     }
     network.run(24);
     let ordered = network.ordered();
@@ -1139,7 +1139,7 @@ fn consigned(load: &Parcel) -> (Vec<Core>, Vec<Block>, Block) {
             .iter()
             .all(|block| block.header().payload() == Payload::Empty)
     );
-    let given = cores[0].handle(Event::Consigned(load.clone()));
+    let given = cores[0].handle(Event::given(load.clone()));
     assert_eq!(given.made(), [], "it waits for a quorum's blocks");
     assert_eq!(cores[0].parcel(load.named()), None, "no block names it yet");
     let named = one(&receive(&mut cores[0], &[&first[1], &first[2]]));
@@ -1240,11 +1240,11 @@ fn the_members_commit_the_parcels_they_are_given_once_each() {
     network.run(2);
     let (before, after) = (command(1, 10), command(2, 10));
     let (first, second, third) = (parcel(3, 1), parcel(4, 2), parcel(5, 3));
-    network.act(0, Event::Submitted(before.clone()));
-    network.act(0, Event::Consigned(first.clone()));
-    network.act(0, Event::Consigned(second.clone()));
-    network.act(0, Event::Submitted(after.clone()));
-    network.act(1, Event::Consigned(third.clone()));
+    network.act(0, Event::given(before.clone()));
+    network.act(0, Event::given(first.clone()));
+    network.act(0, Event::given(second.clone()));
+    network.act(0, Event::given(after.clone()));
+    network.act(1, Event::given(third.clone()));
     network.run(16);
     let ordered = network.ordered();
     for seat in &network.seats {
@@ -1274,7 +1274,7 @@ fn a_member_with_a_parcel_to_give_does_not_rest() {
     let mut network = Network::of(CALM, &[], resting);
     network.act(0, Event::Start);
     assert_eq!(network.seats[0].kept.len(), 0, "nothing to say");
-    network.act(1, Event::Consigned(parcel(3, 1)));
+    network.act(1, Event::given(parcel(3, 1)));
     network.rest();
     let ordered = network.ordered();
     assert_eq!(ordered.iter().filter_map(Subdag::height).count(), 1);
@@ -1418,7 +1418,7 @@ fn members_that_let_old_blocks_go_commit_what_those_that_keep_all_do() {
         // last, and keep what that takes.
         for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 5)) {
             for network in [&mut all, &mut few] {
-                network.act(1, Event::Submitted(command(tag, 10)));
+                network.act(1, Event::given(command(tag, 10)));
                 network.run(round);
             }
         }
@@ -1446,7 +1446,7 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
     let mut network = Network::of(CALM, &[], shallow);
     let given = [command(1, 10), command(2, 20), command(3, 30)];
     for (command, round) in given.iter().zip([4, 8, 20]) {
-        network.act(1, Event::Submitted(command.clone()));
+        network.act(1, Event::given(command.clone()));
         network.run(round);
     }
     let held: Vec<Block> = network
@@ -1524,9 +1524,9 @@ fn a_member_carries_again_what_its_blocks_carried_that_came_under_the_floor() {
     let given = [command(1, 10), command(2, Batch::LIMIT - 4), command(3, 10)];
     let load = parcel(9, 1);
     for command in &given {
-        network.act(3, Event::Submitted(command.clone()));
+        network.act(3, Event::given(command.clone()));
     }
-    network.act(3, Event::Consigned(load.clone()));
+    network.act(3, Event::given(load.clone()));
     network.run(12);
     let own = |seat: &Seat| {
         seat.kept
@@ -1559,13 +1559,13 @@ fn a_block_that_never_commits_keeps_no_member_from_resting() {
     // Member 4's block reaches the others only once they have committed
     // leader blocks past it.
     network.seats[3].hears = Vec::new();
-    network.act(3, Event::Submitted(command(100, 1)));
+    network.act(3, Event::given(command(100, 1)));
     for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 3)) {
-        network.act(0, Event::Submitted(command(tag, 1)));
+        network.act(0, Event::given(command(tag, 1)));
         network.run(round);
     }
     network.seats[3].hears = (1..=4).collect();
-    network.act(0, Event::Submitted(command(7, 1)));
+    network.act(0, Event::given(command(7, 1)));
     network.rest();
     for seat in &network.seats {
         let ran: BTreeSet<u8> = seat.ran.iter().map(|run| run[0]).collect();
@@ -1578,7 +1578,7 @@ fn a_block_that_never_commits_keeps_no_member_from_resting() {
 /// the network five rounds on after each.
 fn heights(network: &mut Network, parts: std::ops::RangeInclusive<u8>) {
     for part in parts {
-        network.act(1, Event::Submitted(command(part, 10)));
+        network.act(1, Event::given(command(part, 10)));
         network.run(u64::from(part) * 5);
     }
 }
@@ -1862,7 +1862,7 @@ fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
     let wait = held(&mut member).unwrap();
     assert_eq!(wait.patience(), Patience::Brief(Duration::from_nanos(3)));
     assert_eq!(member.round(), Round::new(1), "no block of round 2 yet");
-    let given = member.handle(Event::Submitted(command(7, 3)));
+    let given = member.handle(Event::given(command(7, 3)));
     assert_eq!(given.made().len(), 1, "a command makes it at once");
     assert_eq!(given.made()[0].batch().commands(), [command(7, 3)]);
     assert!(member.brief.is_empty(), "it forgets the hold");
@@ -1900,10 +1900,10 @@ fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later()
     // second command: its block of that round carries it.
     let second = |member: fn(u64) -> Config| {
         let mut network = Network::of(CALM, &[], member);
-        network.act(0, Event::Submitted(command(1, 3)));
+        network.act(0, Event::given(command(1, 3)));
         let _rests = network.rest_within(300);
         let round = network.seats[0].core.round().get();
-        network.act(0, Event::Submitted(command(2, 3)));
+        network.act(0, Event::given(command(2, 3)));
         network.run(round + 1);
         let block = made(&network, 1, round + 1);
         let carried = block.batch().commands().to_vec();
@@ -1948,7 +1948,7 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     // A block of member 4 that names a parcel the member is never sent.
     let load = parcel(9, 1);
     let mut other = Network::of(Weather { seed: 9, lost: 0 }, &[], shedding);
-    other.act(3, Event::Consigned(load.clone()));
+    other.act(3, Event::given(load.clone()));
     other.run(4);
     let stray = other.seats[3]
         .kept
@@ -1962,7 +1962,7 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     let id = stray.header().id();
     assert!(network.seats[0].core.waiting.contains(id), "it waits");
     for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 5 + 5)) {
-        network.act(0, Event::Submitted(command(tag, 10)));
+        network.act(0, Event::given(command(tag, 10)));
         network.run(round);
     }
     assert!(commits(&network.agreed()) > 6);

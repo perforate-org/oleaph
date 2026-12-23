@@ -44,6 +44,7 @@ use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
     Unsound, Vertex,
 };
+use crate::vertex::Given;
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -335,12 +336,9 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
-    /// A client gave it a command: its next block with room carries it.
-    Submitted(Command),
-    /// A client gave it commands too long to travel with a block: its
-    /// next block with room for them, after the commands it was given
-    /// before, names them.
-    Consigned(Parcel),
+    /// Clients gave it these commands, in this order: its next block with
+    /// room carries one, or names one too long to travel with a block.
+    Given(Vec<Given>),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
@@ -348,6 +346,14 @@ pub enum Event {
     /// (any but one of [`Config::keeping`]) starts again from the
     /// sub-DAG that committed the height ([`Step::base`]).
     Saved(Height),
+}
+
+impl Event {
+    /// A client gave it `command`.
+    #[must_use]
+    pub fn given(command: impl Into<Given>) -> Self {
+        Self::Given(vec![command.into()])
+    }
 }
 
 /// Why a member took no notice of a block.
@@ -1001,8 +1007,14 @@ impl Core {
                 }
             }
             Event::Applied(attested) => self.attested = attested,
-            Event::Submitted(command) => self.pending.push_back(command),
-            Event::Consigned(parcel) => self.freight.give(parcel, self.pending.len()),
+            Event::Given(commands) => {
+                for command in commands {
+                    match command {
+                        Given::Short(command) => self.pending.push_back(command),
+                        Given::Long(parcel) => self.freight.give(parcel, self.pending.len()),
+                    }
+                }
+            }
             // The blocks that waited for it are offered with the rest.
             Event::Delivered(from, parcel) => {
                 if self.freight.came(from, parcel) {
