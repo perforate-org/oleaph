@@ -138,6 +138,7 @@ use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, Curb, Grants, KvState, Limits, Outcome, Spent, WriteBatch};
 
+use crate::args::installation::Installation;
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -148,7 +149,6 @@ use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
 use crate::chores::report;
-use crate::installation::Installation;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
 
@@ -1405,7 +1405,7 @@ fn members(members: &Members) -> String {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::installation::Installation;
+    use crate::args::installation::Installation;
     use oleaph_consensus::{Members, NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};

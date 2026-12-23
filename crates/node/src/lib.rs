@@ -14,7 +14,6 @@ pub mod charter;
 pub mod chores;
 pub mod client;
 pub mod console;
-pub mod installation;
 pub mod metrics;
 pub mod namespace;
 pub mod registration;
@@ -125,7 +124,7 @@ pub enum NodeError {
     Wasm(#[from] oleaph_wasm::Unmade),
     /// The file of an app's body could not be read.
     #[error(transparent)]
-    Unread(#[from] installation::Unread),
+    Unread(#[from] args::installation::Unread),
     /// An app's body is not one a namespace takes.
     #[error("no such app is taken: {0}")]
     Unadmitted(#[from] oleaph_storage::Unadmitted),

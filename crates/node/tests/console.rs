@@ -8,7 +8,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[path = "console/apps.rs"]
 mod apps;
@@ -924,11 +924,11 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     drop(ask_for(&mut first, &big, 1, "ok at"));
     rounds(&mut first);
     let checked = archive.join("check").join(format!("{:016x}", 1));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::fs::read_dir(&checked).map_or(0, Iterator::count) == 0 {
-        assert!(Instant::now() < deadline, "the new base is checked");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        first.rounds_until("archive", |_| std::fs::read_dir(&checked)
+            .is_ok_and(|checks| checks.count() > 0)),
+        "the new base is checked"
+    );
     assert!(archived_until(&archive) > then, "it goes on");
     assert!(first.quit().is_empty(), "nothing more");
 
