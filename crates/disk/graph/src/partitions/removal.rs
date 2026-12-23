@@ -3,8 +3,8 @@
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
-use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, Ends};
+use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::intent::EdgeIntent;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The most edges a vertex may have for one command to remove it: what a

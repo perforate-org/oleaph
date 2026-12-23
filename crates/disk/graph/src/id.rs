@@ -1,9 +1,9 @@
-//! What names a vertex across a namespace: the partition it lives in and
-//! its number there.
+//! What names a vertex across a namespace, the partition it lives in and
+//! its number there, and an edge: its ends and its label.
 
 use std::fmt;
 
-use lara_graph::NodeId;
+use lara_graph::{EdgeLabel, NodeId};
 use oleaph_codec::{DecodeError, Reader};
 
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
@@ -113,6 +113,57 @@ impl GlobalVertexId {
 impl fmt::Display for GlobalVertexId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.vgp.0, self.node)
+    }
+}
+
+/// The ends and label of a directed edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ends {
+    from: GlobalVertexId,
+    label: u16,
+    to: GlobalVertexId,
+}
+
+impl Ends {
+    /// The edge from `from` to `to` by `label`.
+    #[must_use]
+    pub const fn new(from: GlobalVertexId, label: EdgeLabel, to: GlobalVertexId) -> Self {
+        Self {
+            from,
+            label: label.id(),
+            to,
+        }
+    }
+
+    /// The vertex the edge leaves.
+    #[must_use]
+    pub const fn from(self) -> GlobalVertexId {
+        self.from
+    }
+
+    /// The edge's label.
+    #[must_use]
+    pub const fn label(self) -> EdgeLabel {
+        EdgeLabel::new(self.label)
+    }
+
+    /// The vertex the edge enters.
+    #[must_use]
+    pub const fn to(self) -> GlobalVertexId {
+        self.to
+    }
+
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.from.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.label.to_le_bytes());
+        out.extend_from_slice(&self.to.to_bits().to_le_bytes());
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let from = GlobalVertexId::decode(reader)?;
+        let label = reader.read::<u16>()?;
+        let to = GlobalVertexId::decode(reader)?;
+        Ok(Self { from, label, to })
     }
 }
 

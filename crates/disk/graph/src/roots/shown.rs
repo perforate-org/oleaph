@@ -298,8 +298,7 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
-    use crate::id::{GlobalVertexId, Vgp};
-    use crate::intent::Ends;
+    use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::partitions::Applied;
     use crate::partitions::seen::Seen;
     use crate::read::Neighbors;

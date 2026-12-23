@@ -33,14 +33,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use oleaph_graph::{EdgeIntent, EdgeIntents, Removal, Vgp};
+use oleaph_graph::{EdgeIntent, EdgeIntents, GraphRead, Removal, Vgp};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
     Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Scout, Span,
-    TxnId, Version, WriteBatch,
+    TxnId, Version, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -300,8 +300,9 @@ struct Part {
     draft: Draft,
     /// The edges it changes, of each the ends the shard holds.
     edges: Vec<EdgeIntent>,
-    /// The vertices it removes.
-    removals: Vec<Removal>,
+    /// What else it does to the graph the shard holds, and read there: of
+    /// each vertex it removes and each call it ran, the shard's share.
+    drawn: Vec<EdgeIntents>,
 }
 
 /// A shard the transaction touched, with its part.
@@ -494,17 +495,20 @@ impl<S: Shards> Across<'_, S> {
 
     /// Runs `call` of `namespace` ahead, on the keys the transaction reads,
     /// with `kept`'s body and fuel: what it replied, its writes made the
-    /// transaction's own, or why it could not run. Where it reads a key or
-    /// span the transaction did not read yet, the transaction reads it
-    /// from its shard and runs the call again: the call is deterministic,
-    /// so the runs agree on what they read before. The commit fails if
-    /// any read changed before it.
+    /// transaction's own, or why it could not run. Where it reads a key, a
+    /// span or a vertex the transaction did not read yet, the transaction
+    /// reads it from its shard and runs the call again: the call is
+    /// deterministic, so the runs agree on what they read before. The
+    /// commit fails if any read changed before it.
+    ///
+    /// Of the graph the call changes edges, and removes vertices: one that
+    /// changes more stops with [`Abort::Ungraphed`]. It finds the graph as
+    /// it is, without what the transaction changes there already.
     ///
     /// # Errors
     ///
     /// [`Error::Failed`] when the call asks for outcalls, which a call
-    /// across shards does not make, or reads more keys and spans than
-    /// it may, 4096; and as [`Across::get_in`].
+    /// across shards does not make, or makes more reads than it may, 4096; and as [`Across::get_in`].
     pub async fn run_in(
         &mut self,
         namespace: NamespaceId,
@@ -513,8 +517,9 @@ impl<S: Shards> Across<'_, S> {
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
         let now = self.coordinator.shards.now();
         let mut scout = Scout::default();
+        let mut nowhere = |_read: &GraphRead| Err(Abort::Ungraphed);
         for _ in 0..MOST_RUNS {
-            let ran = match call.run(now, &mut scout, kept) {
+            let (ran, drawn) = match run_apart(call, now, (&mut scout, &mut nowhere), kept) {
                 Ok(Ok(ran)) => ran,
                 Ok(Err(abort)) => return Ok(Err(abort)),
                 Err(missing) => {
@@ -532,6 +537,7 @@ impl<S: Shards> Across<'_, S> {
                 ));
             }
             self.write_in(namespace, &writes).await?;
+            self.draw_in(namespace, &drawn).await?;
             if let (Some(app), Some(digest)) = (call.app_name(), kept.digest()) {
                 self.by = Some(Box::new((app.clone(), digest)));
             }
@@ -554,6 +560,15 @@ impl<S: Shards> Across<'_, S> {
             Missing::Span(span) => {
                 let entries = self.scan_in(namespace, &span).await?;
                 read.scanned(&span, entries);
+            }
+            Missing::Graph(asked) => {
+                let shard = self.holder(namespace, asked.vgp()).await?;
+                let shards = self.coordinator.shards;
+                match shards.call(shard, Call::LatestGraph(asked)).await {
+                    Some(Reply::Graph(finding)) => read.looked(asked, finding),
+                    Some(other) => return Err(Error::of(other)),
+                    None => return Err(Error::Unanswered),
+                }
             }
         }
         Ok(())
@@ -589,9 +604,8 @@ impl<S: Shards> Across<'_, S> {
     /// change of both its ends, with the transaction: on the shard that
     /// holds both, or each end on its own. The transaction commits only if
     /// the edge can be changed so: its vertices are there, and an edge to
-    /// remove is. It changes one edge in one way: a transaction that
-    /// removes an edge and changes one with the same ends and label again
-    /// is [`Transacted::Rejected`].
+    /// remove is: of several alike, each removal takes one, and those there
+    /// before go before those the transaction adds.
     ///
     /// # Errors
     ///
@@ -632,14 +646,23 @@ impl<S: Shards> Across<'_, S> {
         namespace: NamespaceId,
         removal: &Removal,
     ) -> Result<(), Error> {
+        self.draw_in(namespace, &EdgeIntents::from(removal.clone()))
+            .await
+    }
+
+    /// Makes `drawn`, changes to the graph of `namespace` and what was read
+    /// there for them, the transaction's own: on each shard, those of the
+    /// partitions it holds.
+    async fn draw_in(&mut self, namespace: NamespaceId, drawn: &EdgeIntents) -> Result<(), Error> {
+        let reached: BTreeSet<Vgp> = drawn.reached().collect();
         let mut held: BTreeMap<ShardId, BTreeSet<Vgp>> = BTreeMap::new();
-        for vgp in removal.vgps() {
+        for vgp in reached {
             let shard = self.holder(namespace, vgp).await?;
             let _new: bool = held.entry(shard).or_default().insert(vgp);
         }
         for (shard, vgps) in held {
             if let Some(part) = self.parts.get_mut(&shard) {
-                part.removals.push(removal.share(|vgp| vgps.contains(&vgp)));
+                part.drawn.push(drawn.share(|vgp| vgps.contains(&vgp)));
             }
         }
         Ok(())
@@ -712,7 +735,7 @@ impl<S: Shards> Across<'_, S> {
                     assurance,
                     draft: Draft::new(read_at),
                     edges: Vec::new(),
-                    removals: Vec::new(),
+                    drawn: Vec::new(),
                 })
             }
         };
@@ -751,7 +774,7 @@ pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
 
 /// The outline of a transaction with `parts`, and each part as it goes
 /// to its shard, unless a part is too large to encode, or changes an edge
-/// in two ways in each other's way.
+/// of a vertex it removes.
 /// A call of an app wrote each part, if `by` names it.
 fn outline(
     parts: Vec<(ShardId, Part)>,
@@ -761,9 +784,9 @@ fn outline(
         .into_iter()
         .map(|(id, part)| {
             let edges = part
-                .removals
+                .drawn
                 .into_iter()
-                .try_fold(EdgeIntents::of(part.edges)?, EdgeIntents::removing)?;
+                .try_fold(part.edges.into_iter().collect(), EdgeIntents::and)?;
             let piece = part.draft.into_part(part.shard.namespace());
             let piece = piece.changing(edges);
             let piece = match by {

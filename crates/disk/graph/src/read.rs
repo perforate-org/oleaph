@@ -14,9 +14,9 @@ use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 pub mod found;
+pub(crate) mod gathered;
 
-use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::Ends;
+use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::value::AnyProperty;
 
 const OUTGOING: u8 = 1;
@@ -66,6 +66,13 @@ impl GraphRead {
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
         self.vertex().vgp()
+    }
+
+    /// The bytes it travels as, which name it among others.
+    pub(crate) fn key(&self) -> Vec<u8> {
+        let mut key = Vec::new();
+        self.encode(&mut key);
+        key
     }
 
     /// Appends the read as the module docs write it.

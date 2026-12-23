@@ -80,7 +80,7 @@ impl Removing {
     ) -> Result<(), Error> {
         match self.next {
             Next::Thin => {
-                // Two removals of one edge would be in each other's way.
+                // An edge from the vertex to itself is listed at both ends.
                 let distinct: BTreeSet<&Ends> = edges.iter().collect();
                 for &ends in distinct {
                     let unlink = EdgeIntent::unlink(ends);

@@ -1212,6 +1212,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .await
             {
                 Ok(Ok(reply)) => return Ok(reply),
+                Ok(Err(abort)) if strays(call, &abort) => {
+                    return self.run_across(namespace, call).await;
+                }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
@@ -1244,15 +1247,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
                 return Ok(replied);
             } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
-                return Err(Error::Refused(abort));
+                Error::Refused(abort)
             } else {
-                misrouted(Error::of(reply))?
+                Error::of(reply)
             };
-            if spans(call, &key, &error) {
+            let beyond = matches!(&error, Error::Refused(abort) if strays(call, abort));
+            if beyond || spans(call, &key, &error) {
                 return self.run_across(namespace, call).await;
             }
+            let retried = misrouted(error)?;
             let Some(pause) = pauses.next() else {
-                return Err(error);
+                return Err(retried);
             };
             self.shards.pause(pause).await;
         }
@@ -1704,6 +1709,12 @@ fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
         if held.keys().contains(home) && !call.fits(held.keys()))
 }
 
+/// Whether `abort` says that `call` reached for a part of the graph on
+/// another shard than the one that ran it, and may run across them.
+fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
+    *abort == Abort::Ungraphed && call.app_name().is_some() && call.delivery().is_none()
+}
+
 /// `finding` as what `A` finds.
 ///
 /// # Errors
@@ -1736,6 +1747,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
         | Abort::Unreadable(_)
         | Abort::Unfounded(_)
         | Abort::Reinstalled
+        | Abort::Redrawn
         | Abort::Locked { .. }
         | Abort::Held { .. }
         | Abort::RolledBack(_)

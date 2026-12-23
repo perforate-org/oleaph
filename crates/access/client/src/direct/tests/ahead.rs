@@ -1,11 +1,16 @@
-//! Calls of apps across two Byzantine fault tolerant shards, which run them
-//! themselves, against replicas that apply what they are sent.
+//! Calls of apps across two shards, which run them themselves if they are
+//! Byzantine fault tolerant, against replicas that apply what they are sent.
 
 use futures_util::FutureExt as _;
-use oleaph_consensus::Route;
+use oleaph_consensus::{Replicated as _, Route};
+use oleaph_graph::{Answer, Applied, Change, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Access, Command, Deadline, End, Interpreted, Span, TxnId, WriteBatch};
+use oleaph_storage::group::Slot;
+use oleaph_storage::{
+    Abort, Access, Command, Deadline, Delivery, Digest, End, Fuel, Install, Interpreted, MessageId,
+    Outcome, Span, TxnId, WriteBatch,
+};
 use parking_lot::Mutex;
 
 use super::super::{Direct, outrun};
@@ -20,8 +25,13 @@ const HALF: &[u8] = b"app/shop/m";
 /// on the second, which vouch for all they apply.
 struct Pair {
     shards: [Fake; 2],
+    /// Where the second starts.
+    half: Vec<u8>,
+    assurance: Assurance,
     /// A call another client makes once the first ran ahead.
     late: Mutex<Option<oleaph_storage::Call>>,
+    /// What that one replies.
+    told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
     next: Mutex<u128>,
@@ -29,9 +39,14 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
+        Self::halved(HALF, Assurance::Bft)
+    }
+
+    /// The two, kept as `assurance` says, the second from `half` on.
+    fn halved(half: &[u8], assurance: Assurance) -> Self {
         let spans = [
-            Span::new("", End::Before(HALF.to_vec())),
-            Span::new(HALF, End::Unbounded),
+            Span::new("", End::Before(half.to_vec())),
+            Span::new(half, End::Unbounded),
         ];
         let mut ids = [ShardId::FIRST, ShardId::new(2)].into_iter();
         let shards = spans.map(|span| {
@@ -39,17 +54,22 @@ impl Pair {
             let shard = Shard::new(NamespaceId::DEFAULT, id, span.unwrap(), Epoch::new(1));
             let replica = Fake::of(shard, Route::Here);
             replica.tick(NOW);
-            let (key, value) = if id == ShardId::FIRST {
-                ("app/shop/a", "1")
-            } else {
-                ("app/shop/z", "26")
-            };
-            let _put = replica.apply(Command::Kv(WriteBatch::new().put(key, value)));
+            let held = replica.shard();
+            let entries = [("app/shop/a", "1"), ("app/shop/z", "26")];
+            let own = entries
+                .iter()
+                .filter(|(key, _)| held.keys().contains(key.as_bytes()));
+            for &(key, value) in own {
+                let _put = replica.apply(Command::Kv(WriteBatch::new().put(key, value)));
+            }
             with_app(replica, b"shop")
         });
         Self {
             shards,
+            half: half.to_vec(),
+            assurance,
             late: Mutex::new(None),
+            told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
             next: Mutex::new(0),
         }
@@ -96,7 +116,7 @@ impl Pair {
 
 impl Shards for Pair {
     fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        Some(ShardId::new(if key < HALF {
+        Some(ShardId::new(if key < self.half.as_slice() {
             ShardId::FIRST.get()
         } else {
             2
@@ -104,7 +124,15 @@ impl Shards for Pair {
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
-        Some(Assurance::Bft)
+        Some(self.assurance)
+    }
+
+    fn installed(
+        &self,
+        _namespace: NamespaceId,
+        app: &oleaph_storage::AppName,
+    ) -> Option<(Digest, Fuel)> {
+        (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Fuel::DEFAULT))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -119,10 +147,10 @@ impl Shards for Pair {
             Call::Rehearse(asked) => asked.answer(replica, Deadline::new(NOW)).await,
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
-                let ran = matches!(command, Command::Ahead(_));
+                let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
                 let late = ran.then(|| self.late.lock().take()).flatten();
                 if let Some(late) = late {
-                    assert_eq!(self.run_call(&late), Ok(replied("ok")));
+                    assert_eq!(self.run_call(&late), Ok(replied(&self.told.lock())));
                 }
                 answer(replica, Call::Propose(command)).await
             }
@@ -203,4 +231,94 @@ fn only_what_may_pass_by_itself_has_a_call_tried_again() {
     );
     let exhausted = Err(Error::Refused(Abort::Exhausted));
     assert_eq!(outrun(Abort::Exhausted), exhausted);
+}
+
+/// Two shards with half the partitions of the graph each, the app granted
+/// `grants`, and the vertices added to them, two each.
+fn graphed(assurance: Assurance, grants: &str) -> (Pair, [String; 4]) {
+    let half = Slot::new(8192).unwrap().start();
+    let pair = Pair::halved(&half, assurance);
+    for replica in &pair.shards {
+        let _granted = replica.apply(Command::Install(Install::Grants {
+            app: crate::fixture::shop(),
+            grants: grants.parse().unwrap(),
+        }));
+    }
+    let vertices = [(0, 1), (0, 2), (1, 9000), (1, 9001)].map(|(at, vgp)| {
+        let add = Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: Vec::new(),
+        };
+        let replica: &Fake = pair.shards.get(at).unwrap();
+        let outcome = replica.apply(Command::Graph(add));
+        let Outcome::Graphed {
+            answer: Answer::Applied(Applied::Added(vertex)),
+            ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        vertex.to_bits().to_string()
+    });
+    (pair, vertices)
+}
+
+#[test]
+fn a_call_links_and_follows_edges_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, b, c, d]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("link", &[&a, &c]), Ok(replied(&c)));
+        assert_eq!(pair.run("link", &[&d, &c]), Ok(replied(&c)));
+        assert_eq!(pair.run("link", &[&c, &b]), Ok(replied(&b)));
+        assert_eq!(pair.run("reach", &[&a]), Ok(replied(&b)), "{assurance:?}");
+        let reads = crate::fixture::call("reach", &[&d]).with_access(Access::Read);
+        assert_eq!(pair.run_call(&reads), Ok(replied(&b)), "{assurance:?}");
+    }
+}
+
+/// An edge added on one shard alone is one command there.
+#[test]
+fn a_call_within_a_shard_s_graph_runs_there() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, b, ..]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("link", &[&a, &b]), Ok(replied(&b)));
+        assert_eq!(pair.sent.lock().len(), 1, "{assurance:?}");
+    }
+}
+
+#[test]
+fn a_call_whose_graph_changed_runs_again() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, d]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("link", &[&a, &c]), Ok(replied(&c)));
+        *pair.late.lock() = Some(crate::fixture::call("link", &[&c, &d]));
+        pair.told.lock().clone_from(&d);
+        let reached = pair.run("reach", &[&a]);
+        assert_eq!(reached, Ok(replied(&d)), "{assurance:?}: the edge since");
+    }
+}
+
+/// The shards refuse what the app is not granted, wherever it ran.
+#[test]
+fn an_app_changes_the_graph_across_shards_as_it_is_granted() {
+    let ungranted = Err(Error::Refused(Abort::Ungranted));
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "read-graph");
+        assert_eq!(pair.run("reach", &[&c]), Ok(replied("")), "{assurance:?}");
+        assert_eq!(pair.run("link", &[&a, &c]), ungranted, "{assurance:?}");
+        let (bare, [_, _, far, _]) = graphed(assurance, "read:users/");
+        assert_eq!(bare.run("reach", &[&far]), ungranted, "{assurance:?}");
+    }
+}
+
+/// A message is taken by one shard, which runs its call alone.
+#[test]
+fn a_message_reaches_no_graph_of_another_shard() {
+    let (pair, [_, _, c, _]) = graphed(Assurance::Cft, "write-graph");
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(NOW));
+    let message = crate::fixture::call("reach", &[&c]).delivering(delivery);
+    assert_eq!(
+        pair.run_call(&message),
+        Err(Error::Refused(Abort::Ungraphed))
+    );
 }

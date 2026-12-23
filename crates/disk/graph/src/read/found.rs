@@ -18,8 +18,7 @@
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::id::GlobalVertexId;
-use crate::intent::Ends;
+use crate::id::{Ends, GlobalVertexId};
 use crate::read::GraphRead;
 use crate::refusal::Refusal;
 use crate::value::{EdgeValue, PropertyValue};

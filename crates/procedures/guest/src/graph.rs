@@ -13,9 +13,9 @@ use crate::error::{Error, Refusal};
 /// edges between them.
 ///
 /// It works as a `lara_graph::Graph` does, under the same names, and takes the
-/// same labels. A read sees what the call changed before. It reaches the
-/// nodes of the shard the call runs on, and the call writes nothing once it
-/// reaches for another's.
+/// same labels. A read sees what the call changed before. What it reaches
+/// on other shards than the call's is told under
+/// [the graph](crate#the-graph).
 ///
 /// Every method is refused, with [`Refusal::Missing`], a node that is not
 /// there.

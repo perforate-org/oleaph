@@ -4,7 +4,9 @@
 //! the call the graph as it runs. What the call changes there applies with
 //! its writes, or not at all.
 
-use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
+use oleaph_graph::{
+    Answer, Change, EdgeIntents, Finding, GlobalVertexId, GraphRead, Place, Touched,
+};
 
 use super::holding::Unread;
 use crate::command::body::Access;
@@ -39,6 +41,24 @@ pub trait Graphing {
 
     /// What was read and changed so far.
     fn touched(&self) -> &Touched;
+
+    /// Whether the shard can prepare `part`, its part of a transaction
+    /// across shards: it finds what the transaction read of its graph still,
+    /// and can carry out the changes. No part prepared before is in its way.
+    /// Where no graph is that parts are prepared on, it takes none that is
+    /// of any.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Redrawn`] when a read finds something else now, and
+    /// [`Abort::Graph`] when the graph refuses a change.
+    fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
+        if part.is_empty() {
+            Ok(())
+        } else {
+            Err(Abort::Ungraphed)
+        }
+    }
 }
 
 /// No graph: a call that reaches for one stops.
@@ -120,5 +140,22 @@ impl<'held> Bounded<'held> {
             let _first = self.stopped.get_or_insert(abort);
             Unread::Ungraphed
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+
+    use super::*;
+
+    #[test]
+    fn where_no_graph_is_no_part_of_one_is_taken() {
+        let vertex = |node| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let ends = Ends::new(vertex(0), EdgeLabel::new(2), vertex(1));
+        assert_eq!(Graphless.takes(&EdgeIntents::NONE), Ok(()));
+        let part = EdgeIntents::from(EdgeIntent::link(ends));
+        assert_eq!(Graphless.takes(&part), Err(Abort::Ungraphed));
     }
 }

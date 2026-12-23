@@ -695,6 +695,12 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
     prop_oneof![
         ran,
         bytes().prop_map(|key| Rehearsed::Lacks(oleaph_storage::Missing::Key(key))),
+        Just(Rehearsed::Lacks(oleaph_storage::Missing::Graph(
+            oleaph_graph::GraphRead::Labels(oleaph_graph::GlobalVertexId::new(
+                oleaph_graph::Vgp::new(3),
+                lara_graph::NodeId::from(1_u32),
+            )),
+        ))),
         Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
             left().keys().iter().next().unwrap()
         ))),

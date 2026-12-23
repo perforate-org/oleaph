@@ -21,8 +21,8 @@ use oleaph_graph::{
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KvState, Memory,
-    Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
+    Abort, AppName, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, Install,
+    KvState, Memory, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
 };
 use proptest::prelude::*;
 use thiserror as _;
@@ -566,19 +566,36 @@ fn a_part_told_again_is_answered_as_it_was() {
     assert_eq!(left.apply(alone(part)), fenced);
 }
 
+/// An app its coordinator says wrote a part changes edges only if the shard
+/// has granted it that.
 #[test]
-fn an_app_changes_no_edge() {
-    let mut two = Two::new();
-    let ends = Ends::new(two.vertices[0], FOLLOWS, two.vertices[1]);
-    let left = &mut two.sides[0];
-    let by = |edges| {
-        let part = Draft::new(Version::new(4)).into_part(SPACE).changing(edges);
-        alone(part.by("shop".parse().unwrap(), Digest::of(b"shop")))
-    };
-    let linking = left.apply(by(EdgeIntents::from(EdgeIntent::link(ends))));
-    assert_eq!(linking, Outcome::Aborted(Abort::Guarded));
-    let nothing = left.apply(by(EdgeIntents::NONE));
-    assert_ne!(nothing, Outcome::Aborted(Abort::Guarded), "for its edges");
+fn a_part_an_app_wrote_changes_edges_it_is_granted() {
+    let app: AppName = "shop".parse().unwrap();
+    let body = b"shop".to_vec();
+    let digest = Digest::component(&body);
+    for (grants, changes) in [("read-graph", false), ("write-graph", true)] {
+        let mut two = Two::new();
+        let ends = Ends::new(two.vertices[0], FOLLOWS, two.vertices[1]);
+        let left = &mut two.sides[0];
+        let (app, body) = (app.clone(), body.clone());
+        let _installed = left.apply(Command::Install(Install::App {
+            app: app.clone(),
+            body,
+        }));
+        let _granted = left.apply(Command::Install(Install::Grants {
+            app: app.clone(),
+            grants: grants.parse().unwrap(),
+        }));
+        let edges = EdgeIntents::from(EdgeIntent::link(ends));
+        let part = Draft::new(left.state.kv().version()).into_part(SPACE);
+        let part = part.changing(edges).by(app, digest);
+        let linking = left.apply(alone(part));
+        if changes {
+            assert!(matches!(linking, Outcome::Prepared(_)), "{linking:?}");
+        } else {
+            assert_eq!(linking, Outcome::Aborted(Abort::Ungranted));
+        }
+    }
 }
 
 /// The part of an edge of `label` from the first vertex to the third, on
@@ -710,7 +727,7 @@ fn a_part_leaves_room_for_its_own_edges() {
         EdgeIntent::link(ends)
     });
     let part = Draft::new(two.sides[0].state.kv().version()).into_part(SPACE);
-    let part = part.changing(EdgeIntents::of(edges).unwrap());
+    let part = part.changing(edges.collect());
     let refused = two.sides[0].apply(alone(part));
     assert!(
         matches!(refused, Outcome::Aborted(Abort::Graph(_))),

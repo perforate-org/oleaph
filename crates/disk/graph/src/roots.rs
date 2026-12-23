@@ -306,8 +306,7 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use crate::change::Change;
-    use crate::id::GlobalVertexId;
-    use crate::intent::Ends;
+    use crate::id::{Ends, GlobalVertexId};
     use crate::partitions::Applied;
     use crate::read::Neighbors;
     use crate::read::found::Found;
