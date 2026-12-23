@@ -857,6 +857,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
+        trail: None,
     }
 }
 

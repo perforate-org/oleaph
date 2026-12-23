@@ -14,8 +14,9 @@ use oleaph_wal::Options;
 use super::{Post, Record, Wire, node};
 use crate::core::{Config, Patience, Time};
 use crate::journal::Journal;
+use crate::log::Payload;
 use crate::members::Part;
-use crate::node::{Clock, Handle, Node, Outcome, Pace, Start};
+use crate::node::{Clock, Handle, Node, Outcome, Pace, Start, Trail, Trailed};
 use crate::position::Index;
 
 /// A clock that moves only when the test moves it.
@@ -186,11 +187,8 @@ fn a_paced_replica_that_crashes_loses_what_it_did_not_sync() {
         .entries
         .iter()
         .filter_map(|entry| match entry.payload() {
-            crate::log::Payload::Command(command) => Some(command.as_slice()),
-            crate::log::Payload::Blank
-            | crate::log::Payload::Change(_)
-            | crate::log::Payload::Fast(_)
-            | crate::log::Payload::Drop(_) => None,
+            Payload::Command(command) => Some(command.as_slice()),
+            Payload::Blank | Payload::Change(_) | Payload::Fast(_) | Payload::Drop(_) => None,
         })
         .collect();
     assert_eq!(commands, vec![b"kept".as_slice()], "only what it synced");
@@ -211,7 +209,7 @@ fn a_paced_replica_syncs_what_it_has_when_stopped() {
         recovered
             .entries
             .iter()
-            .any(|entry| *entry.payload() == crate::log::Payload::Command(b"queued".to_vec())),
+            .any(|entry| *entry.payload() == Payload::Command(b"queued".to_vec())),
         "the write it queued is on its disk"
     );
 }
@@ -316,7 +314,7 @@ fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
     assert!(
         opened.1.entries.iter().all(|entry| !matches!(
             entry.payload(),
-            crate::log::Payload::Command(command) if command == b"loose"
+            Payload::Command(command) if command == b"loose"
         )),
         "the command was never synced"
     );
@@ -576,4 +574,49 @@ fn a_write_on_the_fast_path_checked_before_the_leaders_term_began_waits_until_it
         matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
         "answered once applied"
     );
+}
+
+/// A replica alone in its shard, in `dir`, that keeps what it applies.
+fn trailing(dir: &std::path::Path, machine: Record, clock: Manual) -> (Node, Pace, Trail) {
+    let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+    let opened = Journal::open(dir.to_path_buf(), Options::default()).unwrap();
+    let (post, _posts) = mpsc::channel();
+    let wire = Wire { me: node(1), post };
+    let trail = Trail::new(1000);
+    let start = Start::new(config, opened, wire, machine).trailing(trail.clone());
+    let (started, pace) = Node::paced(start, clock).unwrap();
+    (started, pace, trail)
+}
+
+/// The commands and other payloads `trail` keeps after `index`.
+fn payloads(trail: &Trail, index: Index) -> Vec<Payload> {
+    match trail.after(index, 1000) {
+        Trailed::Entries(entries) => entries.iter().map(|e| e.payload().clone()).collect(),
+        Trailed::Gone(from) => panic!("gone up to {from}"),
+    }
+}
+
+#[test]
+fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (clock, machine) = (Manual::default(), Record::default());
+    let (first, pace, trail) = trailing(dir.path(), machine.clone(), clock.clone());
+    let turned = |paced: &Pace, turns: usize| {
+        for _ in 0..turns {
+            clock.pass(5);
+            paced.tick();
+            paced.sync();
+        }
+    };
+    let _founding = first.handle().found([node(1)].into());
+    turned(&pace, 40);
+    let _proposed = first.handle().propose(b"one".to_vec());
+    turned(&pace, 4);
+    let held = payloads(&trail, Index::ZERO);
+    assert_eq!(held.last(), Some(&Payload::Command(b"one".to_vec())));
+    first.stop().unwrap();
+
+    let (again, _pace, retold) = trailing(dir.path(), machine, clock);
+    assert_eq!(payloads(&retold, Index::ZERO), held, "from its journal");
+    again.stop().unwrap();
 }
