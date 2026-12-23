@@ -433,6 +433,16 @@ impl Procedures for Guest {
                 let listed = listed.map_or_else(said, |friends| friends.len().to_string().into_bytes());
                 Ok([counted.to_string().into_bytes(), listed].join(&b' '))
             }
+            // How many friends each player the arguments name has, asked of
+            // all of them at once.
+            "friends-each" => {
+                let players: Vec<NodeId> = (0..call.args().len()).map(|at| node(&call, at)).collect::<Result<_, _>>()?;
+                let listed = call.query().graph().neighbors_each(&players, FRIEND, Direction::Outgoing);
+                replied(listed.map(|each| {
+                    let counts: Vec<usize> = each.iter().map(Vec::len).collect();
+                    format!("{counts:?}").into_bytes()
+                }))
+            }
             // Adds a player and a key, then fails.
             "befriend-then-fail" => {
                 let mut update = call.update();

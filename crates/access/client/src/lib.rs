@@ -241,16 +241,33 @@ mod fixture {
         told(&[added])
     }
 
+    /// What the edges of `from` lead to, all read at once.
+    fn follow_each(
+        session: &mut Calling<'_, '_>,
+        from: &[GlobalVertexId],
+    ) -> Result<Vec<GlobalVertexId>, Interpreted> {
+        let label = EdgeLabel::new(0);
+        let reads: Vec<_> = from
+            .iter()
+            .map(|vertex| Neighbors::new(*vertex, label, Direction::Outgoing))
+            .map(GraphRead::Neighbors)
+            .collect();
+        let found = session.read_graph_each(&reads);
+        let found = found.map_err(|unread| Interpreted::Failed(unread.to_string().into_bytes()))?;
+        let mut all = Vec::new();
+        for near in found {
+            match near {
+                Ok(Found::Neighbors(near)) => all.extend(near),
+                other => return Err(Interpreted::Failed(format!("{other:?}").into_bytes())),
+            }
+        }
+        Ok(all)
+    }
+
     /// Replies what is two edges from the vertex its argument names.
     fn reach(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let near = follow(session, vertex(call, 0));
-        let far = near.and_then(|near| {
-            let mut far = Vec::new();
-            for vertex in near {
-                far.extend(follow(session, vertex)?);
-            }
-            Ok(far)
-        });
+        let near = follow_each(session, &[vertex(call, 0)]);
+        let far = near.and_then(|near| follow_each(session, &near));
         far.map_or_else(|stopped| stopped, |found| told(&found))
     }
 

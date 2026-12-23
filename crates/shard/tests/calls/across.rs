@@ -100,8 +100,9 @@ impl Two {
             let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
             let ran = match run_apart(call, Deadline::new(0), (&mut scout, nowhere), &kept) {
                 Ok(ran) => ran,
-                Err(Missing::Graph(read)) => {
-                    scout.looked(read, self.finds(&read));
+                Err(Missing::Graph(reads)) => {
+                    let found = reads.iter().map(|read| (*read, self.finds(read)));
+                    found.for_each(|(read, finding)| scout.looked(read, finding));
                     continue;
                 }
                 Err(missing) => panic!("{missing:?}: no call here reads a key"),

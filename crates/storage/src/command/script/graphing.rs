@@ -25,6 +25,17 @@ pub trait Graphing {
     /// a partition not held here.
     fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort>;
 
+    /// Runs each of `reads`, as [`Graphing::read`] does: what each finds, in
+    /// their order. A call that names them at once waits once for those of
+    /// other shards.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`].
+    fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
+        reads.iter().map(|read| self.read(read)).collect()
+    }
+
     /// Makes `change`: what the graph answers.
     ///
     /// # Errors
@@ -113,6 +124,11 @@ impl<'held> Bounded<'held> {
         self.reach(Access::Read, |graph| graph.read(read))
     }
 
+    /// Runs each of `reads`.
+    pub(super) fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Unread> {
+        self.reach(Access::Read, |graph| graph.read_each(reads))
+    }
+
     /// Makes `change`.
     pub(super) fn make(&mut self, change: Change) -> Result<Answer, Unread> {
         self.reach(Access::Write, |graph| graph.make(change))
@@ -159,5 +175,7 @@ mod tests {
         assert_eq!(Graphless.takes(&EdgeIntents::NONE), Ok(()));
         let part = EdgeIntents::from(EdgeIntent::link(ends));
         assert_eq!(Graphless.takes(&part), Err(Abort::Ungraphed));
+        let read = GraphRead::Labels(vertex(0));
+        assert_eq!(Graphless.read_each(&[read]), Err(Abort::Ungraphed));
     }
 }

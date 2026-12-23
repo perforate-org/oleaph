@@ -34,6 +34,8 @@ struct Pair {
     told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
+    /// How often a shard was asked to run a call ahead.
+    rehearsals: Mutex<usize>,
     next: Mutex<u128>,
 }
 
@@ -71,6 +73,7 @@ impl Pair {
             late: Mutex::new(None),
             told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
+            rehearsals: Mutex::new(0),
             next: Mutex::new(0),
         }
     }
@@ -102,6 +105,11 @@ impl Pair {
             panic!("no value");
         };
         values.into_iter().flatten().flatten().collect()
+    }
+
+    fn count_rehearsal(&self) {
+        let mut rehearsals = self.rehearsals.lock();
+        *rehearsals = rehearsals.checked_add(1).unwrap();
     }
 
     /// The shards sent a part to prepare, one entry for each try.
@@ -144,7 +152,10 @@ impl Shards for Pair {
         Some(match call {
             Call::Txn(..) => Reply::Certified(vec![1]),
             Call::Query(asked) => asked.answer(replica, Deadline::new(NOW)).await,
-            Call::Rehearse(asked) => asked.answer(replica, Deadline::new(NOW)).await,
+            Call::Rehearse(asked) => {
+                self.count_rehearsal();
+                asked.answer(replica, Deadline::new(NOW)).await
+            }
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
@@ -274,6 +285,28 @@ fn a_call_links_and_follows_edges_across_shards() {
         let reads = crate::fixture::call("reach", &[&d]).with_access(Access::Read);
         assert_eq!(pair.run_call(&reads), Ok(replied(&b)), "{assurance:?}");
     }
+}
+
+/// What a call reads at once of other shards costs it one more run, however
+/// many vertices it is of.
+#[test]
+fn a_call_reads_many_vertices_of_another_shard_in_one_run_more() {
+    let (pair, [a, b, c, d]) = graphed(Assurance::Bft, "write-graph");
+    let mut runs = Vec::new();
+    for (near, far) in [(&c, &a), (&d, &b)] {
+        for ends in [[&a, near], [near, far]] {
+            let linked = pair.run("link", &ends.map(String::as_str));
+            assert!(matches!(linked, Ok(Interpreted::Replied(_))), "{linked:?}");
+        }
+        *pair.rehearsals.lock() = 0;
+        let Ok(Interpreted::Replied(reached)) = pair.run("reach", &[&a]) else {
+            panic!("it reaches {far}");
+        };
+        let reached = String::from_utf8(reached).unwrap();
+        assert!(reached.contains(far.as_str()), "{reached}");
+        runs.push(*pair.rehearsals.lock());
+    }
+    assert_eq!(runs, [2, 2], "one for the vertices near, one to its end");
 }
 
 /// What two vertices have of their own is changed on the shard of each, and

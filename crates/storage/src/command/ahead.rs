@@ -70,16 +70,21 @@ struct Afar<'near> {
     gathered: Gathered,
     apart: Apart,
     near: &'near mut Nearby<'near>,
-    /// The first read it could not answer.
-    lacks: Option<GraphRead>,
+    /// The reads it could not answer when it stopped: the first, or as many
+    /// as the call named with it.
+    lacks: Vec<GraphRead>,
 }
+
+/// The most reads a call away from its shards is told of at once: its client
+/// makes them all at the same moment.
+const MOST_LACKING: usize = 1024;
 
 impl Afar<'_> {
     /// What `read` finds near, or why the call stops there.
     fn look(&mut self, read: GraphRead) -> Result<Finding, Abort> {
         let found = (self.near)(&read);
         if found == Err(Abort::Ungraphed) {
-            let _first = self.lacks.get_or_insert(read);
+            self.lacks.push(read);
         }
         found
     }
@@ -106,6 +111,29 @@ impl Graphing for Afar<'_> {
                     self.gathered.note(lacks, found);
                 }
             }
+        }
+    }
+
+    /// Goes on past a read it lacks, to name the others too.
+    fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
+        let mut found = Vec::with_capacity(reads.len());
+        for read in reads {
+            if self.lacks.len() >= MOST_LACKING {
+                break;
+            }
+            if self.lacks.contains(read) {
+                continue;
+            }
+            match self.read(read) {
+                Ok(finding) => found.push(finding),
+                Err(Abort::Ungraphed) => {}
+                Err(abort) => return Err(abort),
+            }
+        }
+        if self.lacks.is_empty() {
+            Ok(found)
+        } else {
+            Err(Abort::Ungraphed)
         }
     }
 
@@ -178,7 +206,7 @@ where
         gathered: holding.scout().take_gathered(),
         apart: Apart::default(),
         near,
-        lacks: None,
+        lacks: Vec::new(),
     };
     let ran = call.run_beside(now, (holding, &mut afar), kept);
     let Afar {
@@ -195,7 +223,7 @@ where
     let changed = changed.into_intents(&gathered);
     holding.scout().put_gathered(gathered);
     let ran = ran?;
-    if let Some(lacks) = lacks {
+    if !lacks.is_empty() {
         return Err(Missing::Graph(lacks).into());
     }
     // What is too much to tell of cannot be sent to a shard either.
@@ -493,10 +521,51 @@ impl Founded {
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends};
+    use oleaph_graph::{EdgeIntent, Ends, Found};
 
     use super::*;
     use crate::span::{End, Span};
+
+    /// What the call names at once and lacks, it is told of at once, each
+    /// read once and no more of them than its client makes at a time.
+    #[test]
+    fn a_call_away_names_all_it_lacks_of_what_it_reads_at_once() {
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        let read = |node| {
+            let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+            GraphRead::Labels(vertex)
+        };
+        let lacking = |nodes: &[u32], held: u32| {
+            let near = &mut |asked: &GraphRead| match asked {
+                asked if *asked == read(held) => Ok(Ok(Found::Labels(Vec::new()))),
+                asked if *asked == read(u32::MAX - 1) => Err(Abort::Exhausted),
+                _ => Err(Abort::Ungraphed),
+            };
+            let mut afar = Afar {
+                call: &call,
+                now: Deadline::new(0),
+                settling: Settling::Beside,
+                gathered: Gathered::default(),
+                apart: Apart::default(),
+                near,
+                lacks: Vec::new(),
+            };
+            let reads: Vec<_> = nodes.iter().copied().map(read).collect();
+            let found = afar.read_each(&reads).map(|found| found.len());
+            (found, afar.lacks)
+        };
+        let lacks = |nodes: &[u32]| nodes.iter().copied().map(read).collect::<Vec<_>>();
+        assert_eq!(lacking(&[0, 0], 0), (Ok(2), Vec::new()));
+        assert_eq!(
+            lacking(&[1, 0, 2, 1], 0),
+            (Err(Abort::Ungraphed), lacks(&[1, 2]))
+        );
+        let (stopped, _) = lacking(&[1, u32::MAX - 1], 0);
+        assert_eq!(stopped, Err(Abort::Exhausted));
+        let many: Vec<u32> = (1..=1025).collect();
+        let (_, told) = lacking(&many, 0);
+        assert_eq!(told, lacks(&many[..1024]));
+    }
 
     #[test]
     fn a_claim_has_parts_for_its_own_shards_alone() {

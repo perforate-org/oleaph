@@ -32,8 +32,8 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use futures_util::future::join_all;
-use oleaph_graph::{EdgeIntent, EdgeIntents, GraphRead, Removal, Vgp};
+use futures_util::future::{join_all, try_join_all};
+use oleaph_graph::{EdgeIntent, EdgeIntents, Finding, GraphRead, Removal, Vgp};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
@@ -569,17 +569,35 @@ impl<S: Shards> Across<'_, S> {
                 let entries = self.scan_in(namespace, &span).await?;
                 read.scanned(&span, entries);
             }
-            Missing::Graph(asked) => {
-                let shard = self.holder(namespace, asked.vgp()).await?;
-                let shards = self.coordinator.shards;
-                match shards.call(shard, Call::LatestGraph(asked)).await {
-                    Some(Reply::Graph(finding)) => read.looked(asked, finding),
-                    Some(other) => return Err(Error::of(other)),
-                    None => return Err(Error::Unanswered),
+            Missing::Graph(reads) => {
+                for (asked, finding) in self.look_each(namespace, reads).await? {
+                    read.looked(asked, finding);
                 }
             }
         }
         Ok(())
+    }
+
+    /// What each of `reads` finds of the graph of `namespace` now, all asked
+    /// for at once.
+    async fn look_each(
+        &mut self,
+        namespace: NamespaceId,
+        reads: Vec<GraphRead>,
+    ) -> Result<Vec<(GraphRead, Finding)>, Error> {
+        let mut held = Vec::with_capacity(reads.len());
+        for read in reads {
+            held.push((self.holder(namespace, read.vgp()).await?, read));
+        }
+        let shards = self.coordinator.shards;
+        let asked = held.into_iter().map(|(shard, read)| async move {
+            match shards.call(shard, Call::LatestGraph(read)).await {
+                Some(Reply::Graph(finding)) => Ok((read, finding)),
+                Some(other) => Err(Error::of(other)),
+                None => Err(Error::Unanswered),
+            }
+        });
+        try_join_all(asked).await
     }
 
     /// The shards it touched, in the order of their keys, each with its

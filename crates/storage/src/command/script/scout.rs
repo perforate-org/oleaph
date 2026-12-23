@@ -32,8 +32,9 @@ pub enum Missing {
     Key(Vec<u8>),
     /// The keys of a span.
     Span(Span),
-    /// What a read of the graph finds.
-    Graph(GraphRead),
+    /// What reads of the graph find, one at least: all the call could name
+    /// before it went on ([`Graphing::read_each`](crate::Graphing::read_each)).
+    Graph(Vec<GraphRead>),
 }
 
 /// A key and the value it holds.

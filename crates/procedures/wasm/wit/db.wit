@@ -132,7 +132,7 @@ interface graph {
     unkept,
     /// The label or the property is kept for the database.
     reserved,
-    /// The node has more edges than one operation reads, 65536, or removes,
+    /// The nodes have more edges than one operation reads, 65536, or removes,
     /// 16384.
     crowded,
     /// The graph refused for another reason.
@@ -164,7 +164,12 @@ interface graph {
   /// The nodes at the other end of `a`'s edges of `label` in `direction`,
   /// once for each edge, in no set order.
   neighbors-directed: func(a: node, label: u16, direction: direction) -> result<list<node>, refusal>;
-  /// The same, each with what its edge carries, if anything.
+  /// What `neighbors-directed` finds of each of `nodes`, in their order:
+  /// `crowded` when they have more edges than one operation reads between
+  /// them. What lies on other shards is read at once, and not node by node.
+  neighbors-each: func(nodes: list<node>, label: u16, direction: direction) -> result<list<list<node>>, refusal>;
+  /// What `neighbors-directed` finds, each with what its edge carries, if
+  /// anything.
   edges-directed: func(a: node, label: u16, direction: direction) -> result<list<tuple<node, option<value>>>, refusal>;
   /// What each edge from `a` to `b` carries, if anything, the least first.
   edges-between: func(a: node, b: node, label: u16) -> result<list<option<value>>, refusal>;
