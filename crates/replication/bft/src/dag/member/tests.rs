@@ -559,6 +559,39 @@ fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
 }
 
 #[test]
+fn a_member_reads_the_blocks_it_ran_from_its_journal_for_one_that_lacks_them() {
+    let mut table = Table::shaped(unwritten, shedding);
+    table.cut = vec![4];
+    for nonce in 1..=9 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+        table.expire(&[0, 1, 2]);
+    }
+    // They keep all blocks, as they kept no state, but of the early ones
+    // only what the consensus reads. So does one that starts again.
+    table.restart(0, |ledger| ledger);
+    table.carry();
+    for seat in 0..3 {
+        let core = &table.members[seat].core;
+        let early: Vec<_> = core.of(Round::new(1)).map(|(name, _)| name).collect();
+        assert_eq!(early.len(), 3, "seat {seat}");
+        assert!(early.iter().all(|name| core.block(*name).is_none()));
+        let own = core.made(core.node(), core.round()).next().unwrap().0;
+        assert!(core.block(own).is_some(), "its last");
+    }
+    assert_eq!(table.ledger(3).0, Height::ZERO);
+    // The one cut off is sent them all the same, and runs them.
+    table.cut.clear();
+    for _ in 0..6 {
+        table.say();
+    }
+    assert_eq!(table.leapt[3], None, "no state to take");
+    assert_eq!(table.ledger(3), table.ledger(0));
+    assert_eq!(table.ran(3), table.ran(1));
+    assert!(applied(&table.ran(3)) >= 6);
+}
+
+#[test]
 fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
     let mut table = Table::shaped(keeping, shedding);
     table.cut = vec![4];
@@ -695,7 +728,7 @@ fn a_member_that_starts_with_no_height_says_it_applied_none() {
     assert_eq!(table.ledger(0).0, Height::new(1));
     for member in &table.members {
         let mut first = member.core.made(member.node(), Round::new(1));
-        let said = first.next().unwrap().header().latest_applied();
+        let said = first.next().unwrap().1.header().latest_applied();
         assert_eq!(said, Applied::NONE, "{}", member.node());
     }
 }

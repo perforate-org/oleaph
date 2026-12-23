@@ -49,7 +49,7 @@ use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::{Config, Core, Handover, Step};
 use crate::dag::ledger::Base;
-use crate::dag::{Block, Parcel, Round};
+use crate::dag::{Block, BlockId, Parcel, Round};
 
 const FORMAT: Format = Format::new(*b"ODJL", 1);
 
@@ -174,6 +174,8 @@ pub struct Journal {
     /// Since which record every block of each round is written, of the
     /// rounds it keeps blocks of.
     since: BTreeMap<Round, Lsn>,
+    /// Which record each block written is, of those not let go.
+    written: BTreeMap<BlockId, Lsn>,
 }
 
 impl Journal {
@@ -194,12 +196,13 @@ impl Journal {
             wal,
             handover,
             since: BTreeMap::new(),
+            written: BTreeMap::new(),
         };
         // A parcel comes just before the block that names it.
         for (block, at) in kept.blocks.held.iter().zip(&kept.blocks.at) {
             let apart = block.header().payload().apart();
             let from = apart.and_then(|_| at.get().checked_sub(1)).map(Lsn::new);
-            journal.note(block.header().round(), from.unwrap_or(*at));
+            journal.note(block, from.unwrap_or(*at), *at);
         }
         Ok((journal, kept))
     }
@@ -219,10 +222,7 @@ impl Journal {
         let made = step.made().iter().map(|block| block.header().id());
         let held = step.taken().iter().copied().chain(made);
         let held: Vec<&Block> = held.filter_map(|name| core.block(name)).collect();
-        let mut records = records(core, held.iter().copied())?;
-        for block in held {
-            self.note(block.header().round(), self.wal.next_lsn());
-        }
+        let mut records = self.records(core, held)?;
         if let Some(base) = step.base() {
             let kept = core.kept();
             self.since
@@ -245,10 +245,55 @@ impl Journal {
         Ok(())
     }
 
-    /// Notes that a block of `round` is written, no earlier than the
-    /// record at `at`.
-    fn note(&mut self, round: Round, at: Lsn) {
-        let _first = self.since.entry(round).or_insert(at);
+    /// The block `id`, read back from the disk, if it is written and not
+    /// let go.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::read`], or [`oleaph_wal::Error::Replay`] when the record
+    /// is no block.
+    pub fn block(&self, id: BlockId) -> oleaph_wal::Result<Option<Block>> {
+        let Some(lsn) = self.written.get(&id).copied() else {
+            return Ok(None);
+        };
+        let read = self.wal.read(lsn)?;
+        let block = read.as_deref().map(block).transpose();
+        block.map_err(|source| oleaph_wal::Error::Replay {
+            lsn,
+            source: source.into(),
+        })
+    }
+
+    /// The records of `blocks`, each after the parcel it names, as `core`
+    /// holds it. They are noted as the next the log holds: they are to be
+    /// written first of all.
+    fn records<'a>(
+        &mut self,
+        core: &Core,
+        blocks: impl IntoIterator<Item = &'a Block>,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        let mut records = Vec::new();
+        let mut next = self.wal.next_lsn();
+        for block in blocks {
+            let from = next;
+            let named = block.header().payload().apart();
+            if let Some(parcel) = named.and_then(|named| core.parcel(named)) {
+                records.push(record(PARCEL, |out| out.write_all(parcel.as_bytes()))?);
+                next = next.next();
+            }
+            records.push(record(BLOCK, |out| block.encode(out))?);
+            self.note(block, from, next);
+            next = next.next();
+        }
+        Ok(records)
+    }
+
+    /// Notes that `block` is written as the record at `at`, and with it
+    /// what it needs since the one at `from`.
+    fn note(&mut self, block: &Block, from: Lsn, at: Lsn) {
+        let header = block.header();
+        let _first = self.since.entry(header.round()).or_insert(from);
+        let _before = self.written.insert(header.id(), at);
     }
 
     /// Writes down that `core`'s member starts again at `base`, the
@@ -283,9 +328,8 @@ impl Journal {
     /// `base` after them, syncs, and lets go of what it wrote before.
     fn turn(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
         let from = self.wal.next_lsn();
-        let rounds = core.held().map(|block| (block.header().round(), from));
-        self.since = rounds.collect();
-        let mut records = records(core, core.held())?;
+        self.since.clear();
+        let mut records = self.records(core, core.held())?;
         records.push(self.based(from, base)?);
         self.start(from, records)
     }
@@ -310,22 +354,21 @@ impl Journal {
         if let Some(before) = from.get().checked_sub(1) {
             let _purged = self.wal.purge_through(Lsn::new(before))?;
         }
+        self.written.retain(|_, at| from.le(at));
         Ok(())
     }
 }
 
-/// The records of `blocks`, each after the parcel it names, as `core`
-/// holds it.
-fn records<'a>(core: &Core, blocks: impl Iterator<Item = &'a Block>) -> io::Result<Vec<Vec<u8>>> {
-    let mut records = Vec::new();
-    for block in blocks {
-        let named = block.header().payload().apart();
-        if let Some(parcel) = named.and_then(|named| core.parcel(named)) {
-            records.push(record(PARCEL, |out| out.write_all(parcel.as_bytes()))?);
-        }
-        records.push(record(BLOCK, |out| block.encode(out))?);
+/// The block that the record `bytes` holds.
+fn block(bytes: &[u8]) -> Result<Block, DecodeError> {
+    let mut reader = FORMAT.read(bytes)?;
+    match reader.read::<u8>()? {
+        BLOCK => {}
+        other => return Err(DecodeError::Tag(other)),
     }
-    Ok(records)
+    let block = Block::decode(&mut reader)?;
+    reader.finish()?;
+    Ok(block)
 }
 
 /// The record of `tag` with what `body` writes.

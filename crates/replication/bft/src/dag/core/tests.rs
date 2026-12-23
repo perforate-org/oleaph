@@ -1432,7 +1432,7 @@ fn members_that_let_old_blocks_go_commit_what_those_that_keep_all_do() {
             let old = |core: &Core| {
                 (1..=12)
                     .flat_map(|round| core.of(Round::new(round)))
-                    .filter(|block| block.header().round() < core.round())
+                    .filter(|(_, block)| block.header().round() < core.round())
                     .count()
             };
             assert!(old(&kept.core) >= 36, "seed {seed}: it keeps them");

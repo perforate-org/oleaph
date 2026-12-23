@@ -11,7 +11,6 @@ use oleaph_consensus::{NodeId, Tolerance};
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
-use crate::dag::{Block, Payload};
 use crate::dag::{BlockId, Cited, Round, Slot};
 use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, read_count};
@@ -68,17 +67,6 @@ pub trait Shelf {
 
     /// When its author says it made `block`, if the block is here.
     fn made_at(&self, block: BlockId) -> Option<Time>;
-}
-
-impl Shelf for BTreeMap<BlockId, Block> {
-    fn laden(&self, block: BlockId) -> bool {
-        self.get(&block)
-            .is_some_and(|block| block.header().payload() != Payload::Empty)
-    }
-
-    fn made_at(&self, block: BlockId) -> Option<Time> {
-        self.get(&block).map(|block| block.header().proposed_at())
-    }
 }
 
 impl Subdag {

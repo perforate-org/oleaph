@@ -53,6 +53,9 @@ impl Witnesses {
     /// certificate is made of blocks it holds. A later block of the
     /// author says what it has applied by then.
     pub(super) fn forget(&mut self, blocks: &BTreeSet<BlockId>) {
+        if blocks.is_empty() {
+            return;
+        }
         for authors in self.said.values_mut() {
             authors.retain(|_, id| !blocks.contains(id));
         }

@@ -49,12 +49,12 @@ pub use self::member::{Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Tol
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
-pub use self::sync::{AUTHORS, BURST, Message, Reach, Stated, Waits, answer, asks};
+pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Waits, answer, asks};
 pub use crate::attest::Certificate;
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
-    NoParcel, Origin, Parcel, Payload, TooLong, Unsound,
+    NoParcel, Origin, Parcel, Payload, TooLong, Unsound, Vertex,
 };
 use crate::view::Rank;
 
@@ -233,6 +233,13 @@ impl Dag {
     #[must_use]
     pub const fn keeps(&self, round: Round) -> bool {
         self.depth.keeps(self.committed, round)
+    }
+
+    /// The first round the DAG's holder keeps blocks of
+    /// ([`Self::keeps`]).
+    #[must_use]
+    pub const fn first_kept(&self) -> Round {
+        self.depth.first_kept(self.committed)
     }
 
     /// Lets go of the blocks of the rounds that a holder which

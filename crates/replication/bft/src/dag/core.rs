@@ -26,6 +26,7 @@ use std::time::Duration;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::{Signature, SigningKey};
 
+use self::blocks::Blocks;
 use self::freight::Freight;
 use self::laden::Laden;
 use self::rest::Drain;
@@ -40,10 +41,12 @@ use crate::checkpoint::Height;
 use crate::committee::{Change, Domain, Endorsement, Reshaping, Vouchers};
 use crate::dag::Certificate;
 use crate::dag::{
-    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload, Unsound,
+    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
+    Unsound, Vertex,
 };
 use crate::view::{Epoch, Rank, Time};
 
+mod blocks;
 mod freight;
 mod handover;
 mod journal;
@@ -551,8 +554,8 @@ enum Wake {
 pub struct Core {
     config: Config,
     dag: Dag,
-    /// Every block taken in, as it came.
-    blocks: BTreeMap<BlockId, Block>,
+    /// Every block taken in.
+    blocks: Blocks,
     /// The blocks that wait for others: what they refer to, or a quorum's
     /// blocks of the round before them.
     waiting: Waiting,
@@ -632,7 +635,7 @@ impl Core {
                 .within(config.quota)
                 .reaching(config.depth),
             config,
-            blocks: BTreeMap::new(),
+            blocks: Blocks::default(),
             waiting: Waiting::default(),
             claims: BTreeMap::new(),
             first: BTreeMap::new(),
@@ -727,7 +730,7 @@ impl Core {
         for _ in 0..core.waiting.len() {
             core.settled(&mut step);
         }
-        let held = core.blocks.keys().copied();
+        let held = core.blocks.iter().map(|(id, _)| id);
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
         core.drain.settled(&done);
         core
@@ -854,13 +857,34 @@ impl Core {
     /// it can: either way it checked the block already.
     #[must_use]
     pub fn knows(&self, id: BlockId) -> bool {
-        self.blocks.contains_key(&id) || self.waiting.contains(id)
+        self.blocks.contains(id) || self.waiting.contains(id)
     }
 
-    /// The block `id` as it came, if this member took it in.
+    /// The block `id` as it came, if this member took it in and holds it
+    /// whole yet ([`Core::bare`]).
     #[must_use]
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks.get(&id)
+        self.blocks.whole(id)
+    }
+
+    /// What the consensus reads of the block `id`, if this member took
+    /// it in.
+    #[must_use]
+    pub fn vertex(&self, id: BlockId) -> Option<&Vertex> {
+        self.blocks.vertex(id)
+    }
+
+    /// Lets go of the commands and the signatures of the blocks that no
+    /// leader block to come takes in: those two floors under the last
+    /// one committed, all but its own last. Its node calls this once it
+    /// ran the commands of the sub-DAGs committed, and only if it has the
+    /// blocks elsewhere, as its journal does: the others may ask for
+    /// them yet.
+    pub fn bare(&mut self) {
+        if self.config.keep == Keep::Needed {
+            let bared = self.blocks.bare(self.dag.first_kept(), self.own);
+            self.witnesses.forget(&bared);
+        }
     }
 
     /// The parcel `named`, if this member holds it: one that a block it
@@ -875,7 +899,7 @@ impl Core {
     /// of the blocks and parcels this member holds, which are all of them
     /// for a sub-DAG it committed: one that lets old blocks go (any but
     /// one of [`Config::keeping`]) holds them until the event after the
-    /// one that committed the sub-DAG.
+    /// one that committed the sub-DAG, or [`Core::bare`].
     pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = &[u8]> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {
@@ -890,24 +914,24 @@ impl Core {
     /// this member holds: all of them, as for [`Core::commands`].
     #[must_use]
     pub fn authors(&self, subdag: &Subdag) -> BTreeSet<NodeId> {
-        let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
+        let blocks = subdag.blocks().iter().filter_map(|id| self.vertex(*id));
         blocks.map(|block| block.header().author()).collect()
     }
 
     /// The blocks `author` made in `round` that this member took in:
     /// more than one if the author made two of a round.
-    pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = &Block> {
-        self.blocks.values().filter(move |block| {
+    pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
+        self.blocks.iter().filter(move |(_, block)| {
             block.header().author().eq(&author) && block.header().round().eq(&round)
         })
     }
 
     /// The blocks of `round` that this member took in, whoever made
     /// them.
-    pub fn of(&self, round: Round) -> impl Iterator<Item = &Block> {
+    pub fn of(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
         self.blocks
-            .values()
-            .filter(move |block| block.header().round().eq(&round))
+            .iter()
+            .filter(move |(_, block)| block.header().round().eq(&round))
     }
 
     /// The other members it took in no block of in `round`.
@@ -933,12 +957,12 @@ impl Core {
     /// The blocks of the rounds after `round` it took in, the earliest
     /// first: of those an author made in one round, the one that came
     /// first.
-    pub fn since(&self, round: Round) -> impl Iterator<Item = &Block> {
+    pub fn since(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
         let after = round.next().map(|next| (next, NodeId::new(0)));
         after
             .into_iter()
             .flat_map(|from| self.first.range(from..))
-            .filter_map(|(_, name)| self.blocks.get(name))
+            .filter_map(|(_, name)| Some((*name, self.blocks.vertex(*name)?)))
     }
 
     /// Learns that its node's clock reads `now`: it dates the blocks it
@@ -1002,7 +1026,7 @@ impl Core {
             wait.lapses = self.lapses();
         }
         step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
-            let blocks = blocks.iter().filter_map(|id| self.blocks.get(id));
+            let blocks = blocks.iter().filter_map(|id| self.blocks.whole(*id));
             Certificate::of(applied, blocks)
         });
         step
@@ -1017,7 +1041,7 @@ impl Core {
         }
         // A block it holds is nothing new, however often it comes.
         let id = block.header().id();
-        if self.blocks.contains_key(&id) {
+        if self.blocks.contains(id) {
             return Ok(());
         }
         // One that waits was found sound when it first came: it is not
@@ -1177,7 +1201,7 @@ impl Core {
         {
             self.laden.note(header.round(), id);
         }
-        let _none = self.blocks.insert(id, block);
+        self.blocks.insert(id, block);
     }
 
     /// Whether it need wait no more for the leaders of `round`: it holds
@@ -1232,8 +1256,8 @@ impl Core {
     /// What its last block says it has applied: nothing, its first.
     fn said(&self) -> Attested {
         self.blocks
-            .get(&self.own)
-            .map(Block::header)
+            .vertex(self.own)
+            .map(Vertex::header)
             .map_or(Attested::NONE, |own| {
                 Attested::new(own.latest_applied(), own.pinned_applied())
             })
@@ -1382,7 +1406,7 @@ impl Core {
         // No earlier than its last: a member's blocks are dated in order.
         let last = self
             .blocks
-            .get(&self.own)
+            .vertex(self.own)
             .map_or(Time::ZERO, |own| own.header().proposed_at());
         let refs: BTreeSet<Cited> = rules.cited().collect();
         // Its first block after a rest carries none. A height's time is
@@ -1502,7 +1526,7 @@ impl Core {
         let depth = self.dag.depth();
         self.drain.sunk(depth, led);
         let sunk = self.laden.sunk(depth, led);
-        for block in sunk.filter_map(|id| self.blocks.get(&id)) {
+        for block in sunk.filter_map(|id| self.blocks.whole(id)) {
             let commands = block.batch().commands();
             for command in commands.iter().rev() {
                 self.pending.push_front(command.clone());
@@ -1572,17 +1596,18 @@ impl Core {
     /// those of the rounds it keeps blocks of from where it starts
     /// again, with its own last, each round's after those of the rounds
     /// before, and of an author's of a round the one it took in first
-    /// before the others.
+    /// before the others. Those it holds whole: all of them, where it
+    /// starts again no earlier than it committed.
     pub fn held(&self) -> impl Iterator<Item = &Block> {
         let kept = self.kept();
         let mut held: Vec<(Round, usize, &Block)> = self
             .blocks
-            .iter()
+            .wholes()
             .filter_map(|(id, block)| {
                 let header = block.header();
                 let round = header.round();
-                let first = self.first.get(&(round, header.author())) == Some(id);
-                (kept(round) || *id == self.own).then_some((round, usize::from(!first), block))
+                let first = self.first.get(&(round, header.author())) == Some(&id);
+                (kept(round) || id == self.own).then_some((round, usize::from(!first), block))
             })
             .collect();
         held.sort_by_key(|(round, later, _)| (*round, *later));
@@ -1609,9 +1634,11 @@ impl Core {
         self.ledger.forget(&old);
         self.drain.settled(&old);
         self.witnesses.forget(&old.iter().copied().collect());
-        let mut gone: Vec<Block> = old.iter().filter_map(|id| self.blocks.remove(id)).collect();
+        let gone = old.iter().filter_map(|id| self.blocks.remove(*id));
+        let mut gone: Vec<Vertex> = gone.collect();
         let dag = &self.dag;
-        gone.extend(self.waiting.shed(|round| dag.keeps(round)));
+        let waited = self.waiting.shed(|round| dag.keeps(round));
+        gone.extend(waited.into_iter().map(|block| block.vertex().clone()));
         for id in gone.iter().map(|block| block.header().id()) {
             let _claim = self.claims.remove(&id);
             self.freight.settled(id);
@@ -1621,7 +1648,8 @@ impl Core {
         let named: BTreeSet<Carried> = named.collect();
         if !named.is_empty() {
             // A later block may name the same parcel.
-            let kept = self.blocks.values().chain(self.waiting.blocks());
+            let kept = self.blocks.iter().map(|(_, block)| block);
+            let kept = kept.chain(self.waiting.blocks().map(Block::vertex));
             let still = kept.filter_map(|block| block.header().payload().apart());
             let still: BTreeSet<Carried> = still.collect();
             for unnamed in named.difference(&still) {
