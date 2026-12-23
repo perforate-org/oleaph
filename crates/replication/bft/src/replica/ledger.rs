@@ -969,7 +969,7 @@ impl Ledger {
     fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
         let forbidden = self.writers.admit(ingress.sender()) == Admit::Forbidden;
         if forbidden && !self.resolves(&ingress) && !self.installs(&ingress) {
-            self.keep(ingress.id(), ingress.expiry(), Receipt::Forbidden);
+            self.keep(ingress.id(), ingress.expiry(), &Receipt::Forbidden);
             return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
         Ok(ingress)
@@ -1013,11 +1013,11 @@ impl Ledger {
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Garbled;
             }
             Err(Unread::Disallowed(disallowed)) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Disallowed(disallowed);
             }
         };
@@ -1028,7 +1028,7 @@ impl Ledger {
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {
-                self.keep(id, expiry, Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Unapplied);
                 return Settled::Disallowed(disallowed);
             }
         };
@@ -1042,7 +1042,7 @@ impl Ledger {
         if installs {
             self.apps.installed(self.state.kv());
         }
-        self.keep(id, expiry, Receipt::of(&applied));
+        self.keep(id, expiry, &Receipt::of(&applied));
         Settled::Applied(applied)
     }
 
@@ -1121,7 +1121,7 @@ impl Ledger {
     fn import(&mut self, ingress: &Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let Ok(step) = ImportStep::decode(ingress.command()) else {
-            self.keep(id, expiry, Receipt::Unapplied);
+            self.keep(id, expiry, &Receipt::Unapplied);
             return Settled::Garbled;
         };
         let taken = match self.commands {
@@ -1134,21 +1134,21 @@ impl Ledger {
         let (import, command, then) = match taken {
             Ok(Taken::Kept(import)) => {
                 self.touched.import(import);
-                self.keep(id, expiry, Receipt::Imported);
+                self.keep(id, expiry, &Receipt::Imported);
                 return Settled::Imported(import);
             }
             Ok(Taken::Asked(at)) => {
-                self.keep(id, expiry, Receipt::Imported);
+                self.keep(id, expiry, &Receipt::Imported);
                 return Settled::Asked(at);
             }
             Ok(Taken::Drafted(import, digest)) => {
                 self.touched.import(import);
-                self.keep(id, expiry, Receipt::Drafted(digest));
+                self.keep(id, expiry, &Receipt::Drafted(digest));
                 return Settled::Drafted(import, digest);
             }
             Ok(Taken::Write(import, command, then)) => (import, command, then),
             Err(unimported) => {
-                self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
+                self.keep(id, expiry, &Receipt::Unimported(unimported.clone()));
                 return Settled::Unimported(unimported);
             }
         };
@@ -1166,7 +1166,7 @@ impl Ledger {
         };
         self.imports.wrote(sender, import, then, outcome);
         self.touched.import(import);
-        self.keep(id, expiry, Receipt::of(&applied));
+        self.keep(id, expiry, &Receipt::of(&applied));
         Settled::Applied(applied)
     }
 
@@ -1174,47 +1174,38 @@ impl Ledger {
     /// match; `None` when the shard used every version there is.
     fn write(&mut self, command: Command) -> Option<Applied> {
         let next = self.state.kv().version().get().checked_add(1)?;
-        let mut keys = BTreeSet::new();
-        let mut txns = BTreeSet::new();
-        let mut moments = BTreeSet::new();
-        let mut partitions = BTreeSet::new();
+        let Self {
+            touched,
+            recut,
+            apps,
+            height,
+            ..
+        } = self;
         let mut burned = 0_u64;
         let now = moment(self.receipts.now());
         let applied = self
             .state
             .apply_noting(Version::new(next), now, command, |change| match change {
-                Noted::Key(key) => drop(keys.insert(key.to_vec())),
-                Noted::Txn(txn) => drop(txns.insert(txn)),
-                Noted::Moment(version) => drop(moments.insert(version)),
-                Noted::Partition(vgp) => drop(partitions.insert(vgp)),
-                Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                Noted::Published(app, published) => {
-                    self.apps.publish(self.height, app, published);
+                Noted::Key(key, versions) => {
+                    touched.key(key, versions);
+                    recut.write(key);
                 }
+                Noted::Txn(txn) => touched.txn(txn),
+                Noted::Moment(version) => touched.moment(version),
+                Noted::Partition(vgp) => touched.partition(vgp),
+                Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
+                Noted::Published(app, published) => apps.publish(*height, app, published),
                 // Keys that change hands keep their versions here.
                 Noted::Handed(_) | _ => {}
             })
             .sure();
         self.apps.burn(burned);
-        for version in moments {
-            self.touched.moment(version);
-        }
-        for key in &keys {
-            self.touched.key(key);
-            self.recut.write(key);
-        }
-        for txn in txns {
-            self.touched.txn(txn);
-        }
-        for vgp in partitions {
-            self.touched.partition(vgp);
-        }
         Some(applied)
     }
 
     /// Keeps the receipt of ingress `id`, and its page's leaf in the
     /// tree.
-    fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
+    fn keep(&mut self, id: IngressId, expiry: Time, receipt: &Receipt) {
         let page = self.receipts.keep(id, expiry, receipt);
         self.touched.page(page);
     }
@@ -1257,7 +1248,7 @@ fn part(
     match state.split(split, Memory::default()).sure() {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions().map(Sure::sure) {
-                touched.key(&key);
+                touched.key(&key, None);
                 recut.write(&key);
             }
             // The partitions the right half took are gone from this one.
@@ -1345,6 +1336,17 @@ mod tests {
             );
             roots.push(root);
         }
+    }
+
+    #[test]
+    fn the_tree_follows_a_key_written_often_in_a_block() {
+        let values = ["1", "2", "3", "4", "5", "6"];
+        let block = Tick::untimed(values.map(|value| put("a", value)).to_vec());
+        let mut ledger = Ledger::new(ShardState::default());
+        let _settled = ledger.apply(&block, &vouchers());
+        let versions = ledger.kv().versions(b"a").sure().unwrap();
+        assert_eq!(versions.count(), 6, "more than are hashed as they change");
+        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
     }
 
     #[test]

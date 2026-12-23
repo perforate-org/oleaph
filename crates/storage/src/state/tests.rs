@@ -661,10 +661,10 @@ proptest! {
                 }
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(Cow::into_owned)).collect();
-            let mut noted = BTreeSet::new();
+            let mut noted = BTreeMap::new();
             let outcome = state.apply_noting(Version::new(version), Deadline::new(0), command, |change| {
-                if let Noted::Key(key) = change {
-                    let _new = noted.insert(key.to_vec());
+                if let Noted::Key(key, versions) = change {
+                    let _before = noted.insert(key.to_vec(), versions.cloned());
                 }
             }).sure();
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
@@ -672,7 +672,11 @@ proptest! {
                 .filter(|key| state.versions(&[*key]).sure().as_deref() != before[usize::from(*key)].as_ref())
                 .map(|key| vec![key])
                 .collect();
-            prop_assert_eq!(noted, changed, "noted exactly what changed at {}", version);
+            prop_assert_eq!(noted.keys().cloned().collect::<BTreeSet<_>>(), changed, "noted exactly what changed at {}", version);
+            for (key, versions) in noted {
+                let held = state.versions(&key).sure();
+                prop_assert_eq!(held.as_deref(), versions.as_ref(), "with what it holds now, at {}", version);
+            }
             for key in 0..5_u8 {
                 if let Some(versions) = state.versions(&[key]).sure() {
                     let mut encoded = Vec::new();
@@ -827,7 +831,7 @@ fn a_script_runs_on_the_newest_values_and_answers() {
             Deadline::new(0),
             Command::Script(script),
             |noted| {
-                if let Noted::Key(key) = noted {
+                if let Noted::Key(key, _) = noted {
                     touched.push(key.to_vec());
                 }
             },

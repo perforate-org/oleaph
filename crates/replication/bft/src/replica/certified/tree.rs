@@ -4,26 +4,57 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
-use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree};
+use oleaph_crypto::merkle::{Batch, Content, Digest, Sealed, Tree};
 use oleaph_graph::{Neighbors, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::ShardState;
-use oleaph_storage::{KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version};
+use oleaph_storage::{
+    KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version, Versions,
+};
 
 use super::{
     Outline, Proof, Roots, Shown, Shows, Summary, clock_span, import_label, key_label, marked,
-    message_content, moment_content, moment_label, page_content, page_label, sent_label,
-    span_labels, standing_content, taken_label, txn_label, versions_content,
+    message_content, moment_content, moment_label, page_label, sent_label, span_labels,
+    standing_content, taken_label, txn_label, versions_content,
 };
 use crate::order::IngressId;
 use crate::replica::imports::{ImportId, Imports};
 use crate::replica::{Page, Receipts};
 use crate::view::{Height, Time};
 
+/// What is known of a key's leaf when a change reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Known {
+    /// It is of this digest.
+    Digest(Digest),
+    /// The key went.
+    Gone,
+    /// Nothing: it is to be read.
+    Unread,
+}
+
+impl Known {
+    /// The most versions of a key hashed at each change to it. A key
+    /// written often keeps thousands: those are read once, however often
+    /// it changed.
+    const FEW: usize = 4;
+
+    /// The leaf of a key that holds `versions` now.
+    pub(super) fn of(versions: Option<&Versions>) -> Self {
+        match versions {
+            None => Self::Gone,
+            Some(versions) if versions.count() <= Self::FEW => {
+                Self::Digest(versions_digest(versions))
+            }
+            Some(_) => Self::Unread,
+        }
+    }
+}
+
 /// The leaves a block's changes reach, as it applies: brought up to date
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
-    keys: BTreeSet<Vec<u8>>,
+    keys: BTreeMap<Vec<u8>, Known>,
     pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
     moments: BTreeSet<Version>,
@@ -34,10 +65,12 @@ pub(crate) struct Touched {
 }
 
 impl Touched {
-    /// `key`'s leaf.
-    pub(crate) fn key(&mut self, key: &[u8]) {
-        if !self.keys.contains(key) {
-            let _new = self.keys.insert(key.to_vec());
+    /// `key`'s leaf, which holds `versions` now.
+    pub(crate) fn key(&mut self, key: &[u8], versions: Option<&Versions>) {
+        let now = Known::of(versions);
+        match self.keys.get_mut(key) {
+            Some(known) => *known = now,
+            None => drop(self.keys.insert(key.to_vec(), now)),
         }
     }
 
@@ -74,11 +107,19 @@ impl Touched {
 }
 
 /// Sets `label`'s leaf to the digest of `content`, or takes it out.
-fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
+fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
     let _old = match content {
-        Some(content) => batch.insert(label, Digest::of(&content)),
+        Some(content) => batch.insert(label, Digest::of(content.as_ref())),
         None => batch.remove(label),
     };
+}
+
+/// The digest of the leaf of a key that holds `versions`.
+pub(super) fn versions_digest(versions: &Versions) -> Digest {
+    let mut content = Content::new();
+    // Versions that do not encode could not have been written.
+    let _encoded = versions.encode(&mut content);
+    content.digest()
 }
 
 /// How many of the last heights a ledger keeps the tree of, to prove
@@ -119,14 +160,10 @@ impl StateTree {
         let mut tree = Tree::new();
         let mut batch = tree.batch();
         for (key, versions) in kv.all_versions().map(Sure::sure) {
-            let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
+            let _new = batch.insert(&key_label(&key), versions_digest(&versions));
         }
-        let pages: BTreeSet<Page> = receipts
-            .iter()
-            .map(|(id, expiry, _)| Page::of(id, expiry))
-            .collect();
-        for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
+        for page in receipts.pages() {
+            set(&mut batch, &page_label(page), receipts.content(page));
         }
         for (id, standing) in kv.standings() {
             let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
@@ -308,15 +345,20 @@ impl StateTree {
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);
         let mut batch = self.tree.batch();
-        for key in keys {
-            let content = kv
-                .versions(&key)
-                .sure()
-                .map(|versions| versions_content(&versions));
-            set(&mut batch, &key_label(&key), content);
+        for (key, known) in keys {
+            let digest = match known {
+                Known::Digest(digest) => Some(digest),
+                Known::Gone => None,
+                Known::Unread => kv.versions(&key).sure().as_deref().map(versions_digest),
+            };
+            let label = key_label(&key);
+            let _old = match digest {
+                Some(digest) => batch.insert(&label, digest),
+                None => batch.remove(&label),
+            };
         }
         for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
+            set(&mut batch, &page_label(page), receipts.content(page));
         }
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
@@ -344,7 +386,7 @@ impl StateTree {
             let _new = self.sent.insert(id);
         }
         for id in answered {
-            set(&mut batch, &sent_label(id), None);
+            let _old = batch.remove(&sent_label(id));
         }
     }
 
@@ -488,8 +530,7 @@ impl StateTree {
         (id, expiry): (IngressId, Time),
     ) -> Proof {
         let page = Page::of(id, expiry);
-        let content = page_content(receipts, page);
-        self.prove_one(summary, &page_label(page), content.as_deref())
+        self.prove_one(summary, &page_label(page), receipts.content(page))
     }
 }
 

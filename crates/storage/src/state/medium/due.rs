@@ -168,12 +168,9 @@ impl Forgetting {
         } else {
             return (Swept::Same, history.due());
         };
-        noted(Noted::Key(key));
-        let due = match swept {
-            Swept::Gone => None,
-            Swept::Same | Swept::Changed => history.due(),
-        };
-        (swept, due)
+        let left = (swept != Swept::Gone).then_some(&*history);
+        noted(Noted::Key(key, left));
+        (swept, left.and_then(Versions::due))
     }
 }
 

@@ -67,7 +67,7 @@ use crate::checkpoint::Milestone;
 use crate::committee::{Conveyance, Vouchers};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
-use crate::replica::{Lookup, Page, Receipt, Receipts};
+use crate::replica::{Lookup, Page, Receipt};
 use crate::view::Time;
 
 mod tree;
@@ -193,41 +193,6 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
         End::Unbounded | _ => Bound::Excluded(vec![RECEIPT]),
     };
     (Bound::Included(key_label(span.start())), end)
-}
-
-/// The content of `page`'s leaf, unless it holds no receipt.
-fn page_content(receipts: &Receipts, page: Page) -> Option<Vec<u8>> {
-    let mut count: u32 = 0;
-    let mut content = vec![0; 4];
-    for (id, expiry, receipt) in receipts.page(page) {
-        count = count.saturating_add(1);
-        content.extend_from_slice(id.as_bytes());
-        content.extend_from_slice(&expiry.get().to_le_bytes());
-        // A receipt that did not encode could not have been decoded or
-        // kept.
-        let _encoded = receipt.encode(&mut content);
-    }
-    let head = content.get_mut(..4)?;
-    head.copy_from_slice(&count.to_le_bytes());
-    (count > 0).then_some(content)
-}
-
-/// The receipt of ingress `id` in `content`, a page's leaf, if it is
-/// there.
-fn on_page(content: &[u8], id: IngressId) -> Result<Option<Receipt>, DecodeError> {
-    let mut reader = Reader::new(content);
-    let count: u32 = reader.read()?;
-    let mut found = None;
-    for _ in 0..count {
-        let listed = IngressId::new(reader.read()?);
-        let _expiry: u64 = reader.read()?;
-        let receipt = Receipt::decode(&mut reader)?;
-        if listed == id {
-            found = Some(receipt);
-        }
-    }
-    reader.finish()?;
-    Ok(found)
 }
 
 /// The content of a moment's leaf.
@@ -708,7 +673,7 @@ impl Proof {
         let label = page_label(Page::of(id, expiry));
         let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
         let found = match leaves.first() {
-            Some((_, content)) => on_page(content, id).map_err(|_| Unproved::Content)?,
+            Some((_, content)) => Receipt::on_page(content, id).map_err(|_| Unproved::Content)?,
             None => None,
         };
         Ok(found.map_or_else(
@@ -1057,8 +1022,8 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::tree::RECENT;
-    use super::{Claim, Keys, Proof, StateTree, Unproved, moment_label, on_page, page_content};
+    use super::tree::{Known, RECENT, versions_digest};
+    use super::{Claim, Keys, Proof, StateTree, Unproved, moment_label};
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, shard, vouchers};
@@ -1116,6 +1081,23 @@ mod tests {
                 .map(|key| (key.as_bytes().to_vec(), key.as_bytes().to_vec()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_leaf_is_hashed_as_it_changes_while_its_key_holds_few_versions() {
+        let mut state = KvState::default();
+        for version in 1..=5 {
+            let batch = Command::Kv(WriteBatch::new().put("a", "1"));
+            let _applied = state.apply(Version::new(version), batch).sure();
+            let versions = state.versions(b"a").sure().unwrap();
+            let known = if version < 5 {
+                Known::Digest(versions_digest(&versions))
+            } else {
+                Known::Unread
+            };
+            assert_eq!(Known::of(Some(&versions)), known, "{version} versions");
+        }
+        assert_eq!(Known::of(None), Known::Gone);
     }
 
     #[test]
@@ -1328,48 +1310,15 @@ mod tests {
     }
 
     #[test]
-    fn a_page_s_leaf_lists_each_receipt_on_it() {
-        let id = |last: u8| {
-            let mut bytes = [4; 32];
-            bytes[31] = last;
-            IngressId::new(bytes)
-        };
-        let mut receipts = Receipts::new();
-        let page = receipts.keep(id(1), Time::new(5), Receipt::Unapplied);
-        let _same = receipts.keep(id(2), Time::new(6), Receipt::Forbidden);
-        let content = page_content(&receipts, page).unwrap();
-        assert_eq!(
-            on_page(&content, id(1)),
-            Ok(Some(Receipt::Unapplied)),
-            "one"
-        );
-        assert_eq!(
-            on_page(&content, id(2)),
-            Ok(Some(Receipt::Forbidden)),
-            "the other"
-        );
-        assert_eq!(on_page(&content, id(3)), Ok(None), "not on it");
-        assert!(
-            on_page(&content[..content.len() - 1], id(1)).is_err(),
-            "cut short"
-        );
-        assert!(
-            on_page(&[content.as_slice(), &[0]].concat(), id(1)).is_err(),
-            "too long"
-        );
-        assert_eq!(page_content(&Receipts::new(), page), None, "an empty page");
-    }
-
-    #[test]
     fn pages_of_two_slots_are_two_leaves() {
         let kv = ShardState::default();
         let id = |first: u8| IngressId::new([first; 32]);
         let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
         let mut both = Receipts::new();
-        let _first = both.keep(id(4), Time::new(5), Receipt::Unapplied);
-        let _second = both.keep(id(4), later, Receipt::Forbidden);
+        let _first = both.keep(id(4), Time::new(5), &Receipt::Unapplied);
+        let _second = both.keep(id(4), later, &Receipt::Forbidden);
         let mut one = Receipts::new();
-        let _only = one.keep(id(4), later, Receipt::Forbidden);
+        let _only = one.keep(id(4), later, &Receipt::Forbidden);
         let root =
             |receipts: &Receipts| StateTree::of(&kv, (receipts, &Imports::default()), []).roots();
         assert_ne!(root(&both), root(&one), "the earlier slot's page counts");

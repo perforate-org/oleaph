@@ -17,6 +17,9 @@ use crate::version::Version;
 
 verus! {
 
+/// A version and what it wrote: a value, or none for a removal.
+type Entry = (Version, Option<Box<[u8]>>);
+
 /// The versions of one key's value that are still readable, oldest
 /// first, each a value or a removal, each newer than the one before.
 ///
@@ -28,11 +31,11 @@ verus! {
 /// Next to them it keeps the bytes they encode to, as [`Footprint`] counts
 /// them: a key written often keeps thousands, weighed on every write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Versions(Vec<(Version, Option<Vec<u8>>)>, u64);
+pub struct Versions(Vec<Entry>, u64);
 
 /// The entries of `history` at or before version `at`, in proofs: a read
 /// at `at` sees the last of them.
-pub open spec fn seen(history: Seq<(Version, Option<Vec<u8>>)>, at: int) -> int
+pub open spec fn seen(history: Seq<Entry>, at: int) -> int
     decreases history.len(),
 {
     if history.len() == 0 || history[0].0.raw() > at {
@@ -44,7 +47,7 @@ pub open spec fn seen(history: Seq<(Version, Option<Vec<u8>>)>, at: int) -> int
 
 impl Versions {
     /// The entries, in proofs.
-    pub closed spec fn entries(self) -> Seq<(Version, Option<Vec<u8>>)> {
+    pub closed spec fn entries(self) -> Seq<Entry> {
         self.0@
     }
 
@@ -57,7 +60,7 @@ impl Versions {
 
     /// The entry a read at `at` sees, in proofs: the last one written at or
     /// before it.
-    pub closed spec fn visible(self, at: int) -> Option<(Version, Option<Vec<u8>>)> {
+    pub closed spec fn visible(self, at: int) -> Option<Entry> {
         let k = seen(self.0@, at);
         if k == 0 {
             None
@@ -108,7 +111,7 @@ impl Versions {
         clippy::indexing_slicing,
         reason = "Verus proves the index in bounds"
     )]
-    fn entry(&self, at: Version) -> (entry: Option<&(Version, Option<Vec<u8>>)>)
+    fn entry(&self, at: Version) -> (entry: Option<&Entry>)
         requires
             self.ordered(),
         ensures
@@ -148,6 +151,13 @@ impl Versions {
         }
     }
 
+    /// How many versions there are.
+    #[verifier::external]
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.0.len()
+    }
+
     /// Whether the key was written at `version`.
     #[verifier::external]
     pub(super) fn wrote_at(&self, version: Version) -> bool {
@@ -173,7 +183,8 @@ impl Versions {
     /// The history of `entries`, oldest first, each newer than the one
     /// before.
     #[verifier::external]
-    pub(super) fn holding(entries: Vec<(Version, Option<Vec<u8>>)>) -> Self {
+    pub(super) fn holding(mut entries: Vec<Entry>) -> Self {
+        entries.shrink_to_fit();
         let load = Footprint::of_versions(&entries);
         Self(entries, load)
     }
@@ -185,7 +196,7 @@ impl Versions {
         clippy::indexing_slicing,
         reason = "Verus proves the index in bounds"
     )]
-    pub(super) fn write(&mut self, version: Version, value: Option<Vec<u8>>)
+    pub(super) fn write(&mut self, version: Version, value: Option<Box<[u8]>>)
         requires
             old(self).ordered(),
             old(self).entries().len() > 0 ==> old(self).entries().last().0.raw() <= version.raw(),
@@ -199,8 +210,7 @@ impl Versions {
             let rewritten = self.0.pop();
             lighten(&mut self.1, rewritten.as_ref());
         }
-        add_load(&mut self.1, value.as_ref());
-        self.0.push((version, value));
+        append(&mut self.0, (version, value), &mut self.1);
     }
 
     /// Drops the versions no read at `horizon` or later can see: all but
@@ -322,12 +332,12 @@ impl Versions {
     #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
-        let mut versions: Vec<(Version, Option<Vec<u8>>)> = Vec::new();
+        let mut versions: Vec<Entry> = Vec::new();
         for _ in 0..count {
             let version = Version::new(reader.read()?);
             let value = match reader.read::<u8>()? {
                 0 => None,
-                1 => Some(reader.bytes()?.to_vec()),
+                1 => Some(reader.bytes()?.into()),
                 other => return Err(DecodeError::Tag(other)),
             };
             let ordered = versions.last().is_none_or(|(last, _)| *last < version);
@@ -344,7 +354,7 @@ impl Versions {
 }
 
 /// `seen` counts the entries at or before `at` when they come first.
-proof fn seen_is_counted(history: Seq<(Version, Option<Vec<u8>>)>, at: int, count: int)
+proof fn seen_is_counted(history: Seq<Entry>, at: int, count: int)
     requires
         0 <= count <= history.len(),
         forall|i: int| 0 <= i < count ==> #[trigger] history[i].0.raw() <= at,
@@ -366,7 +376,7 @@ proof fn seen_is_counted(history: Seq<(Version, Option<Vec<u8>>)>, at: int, coun
 }
 
 /// In an ordered history, the entries `seen` counts come first.
-proof fn seen_partitions(history: Seq<(Version, Option<Vec<u8>>)>, at: int)
+proof fn seen_partitions(history: Seq<Entry>, at: int)
     requires
         forall|i: int, j: int|
             0 <= i < j < history.len() ==> #[trigger] history[i].0.raw() < #[trigger] history[j].0.raw(),
@@ -399,11 +409,28 @@ proof fn seen_partitions(history: Seq<(Version, Option<Vec<u8>>)>, at: int)
     }
 }
 
-/// Drops the first `count` entries of `entries`, keeping the rest in
-/// order, and takes what they encode to off `load`. Trusted: it is
-/// `Vec::drain`, which Verus has no specification of.
+/// Puts `entry` last, and adds what it encodes to to `load`. The first two
+/// get room for themselves alone: most keys hold one version, or two for a
+/// while, and `Vec::push` makes room for four. Trusted: Verus has no
+/// specification of `Vec::reserve_exact`.
 #[verifier::external_body]
-fn drop_front(entries: &mut Vec<(Version, Option<Vec<u8>>)>, count: usize, load: &mut u64)
+fn append(entries: &mut Vec<Entry>, entry: Entry, load: &mut u64)
+    ensures
+        final(entries)@ == old(entries)@.push(entry),
+{
+    *load = load.saturating_add(Footprint::of_version(entry.1.as_deref()));
+    if entries.len() < 2 {
+        entries.reserve_exact(1);
+    }
+    entries.push(entry);
+}
+
+/// Drops the first `count` entries of `entries`, keeping the rest in
+/// order, and takes what they encode to off `load`. The last two keep no
+/// room beside them, as [`append`] made none. Trusted: it is `Vec::drain`,
+/// which Verus has no specification of.
+#[verifier::external_body]
+fn drop_front(entries: &mut Vec<Entry>, count: usize, load: &mut u64)
     requires
         count <= old(entries).len(),
     ensures
@@ -411,22 +438,18 @@ fn drop_front(entries: &mut Vec<(Version, Option<Vec<u8>>)>, count: usize, load:
 {
     let dropped = Footprint::of_versions(entries.drain(..count).as_slice());
     *load = load.saturating_sub(dropped);
+    if entries.len() < 3 {
+        entries.shrink_to_fit();
+    }
 }
 
 /// Takes what the version `entry` encodes to off `load`, if there is one.
 /// Trusted: the load is outside what Verus proves of a history.
 #[verifier::external_body]
-fn lighten(load: &mut u64, entry: Option<&(Version, Option<Vec<u8>>)>) {
+fn lighten(load: &mut u64, entry: Option<&Entry>) {
     if let Some((_, value)) = entry {
-        *load = load.saturating_sub(Footprint::of_version(value.as_ref()));
+        *load = load.saturating_sub(Footprint::of_version(value.as_deref()));
     }
-}
-
-/// Adds what a version holding `value` encodes to to `load`. Trusted, as
-/// [`lighten`].
-#[verifier::external_body]
-fn add_load(load: &mut u64, value: Option<&Vec<u8>>) {
-    *load = load.saturating_add(Footprint::of_version(value));
 }
 
 /// Whether forgetting dropped any version.
@@ -488,18 +511,16 @@ impl Footprint {
 
     /// The bytes of one version holding `value`, or a removal: the
     /// version, its tag and the length prefixed value.
-    pub(super) fn of_version(value: Option<&Vec<u8>>) -> u64 {
+    pub(super) fn of_version(value: Option<&[u8]>) -> u64 {
         let value = value.map_or(0, |value| prefixed(value.len()));
         VERSION.saturating_add(TAG).saturating_add(value)
     }
 
     /// The bytes of `versions`, as [`Footprint::of_version`] counts each.
-    pub(super) fn of_versions<'a>(
-        versions: impl IntoIterator<Item = &'a (Version, Option<Vec<u8>>)>,
-    ) -> u64 {
+    pub(super) fn of_versions<'a>(versions: impl IntoIterator<Item = &'a Entry>) -> u64 {
         versions
             .into_iter()
-            .map(|(_, value)| Self::of_version(value.as_ref()))
+            .map(|(_, value)| Self::of_version(value.as_deref()))
             .fold(0, u64::saturating_add)
     }
 
@@ -547,9 +568,10 @@ mod tests {
     use crate::Sure;
     use std::borrow::Cow;
 
+    use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Footprint, Versions};
+    use super::{Footprint, Forgot, Versions};
     use crate::command::Command;
     use crate::command::txn::WriteBatch;
     use crate::group;
@@ -572,6 +594,36 @@ mod tests {
             let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
         }
         state
+    }
+
+    #[test]
+    fn versions_are_counted_removals_included() {
+        let state = written(&[(1, Some(3)), (1, None), (1, Some(2))]);
+        let versions = state.versions(&[1]).sure().unwrap();
+        assert_eq!(versions.count(), 3);
+    }
+
+    #[test]
+    fn one_or_two_versions_take_no_room_beside_them() {
+        let write = |history: &mut Versions, version| {
+            history.write(Version::new(version), Some([7].into()));
+        };
+        let room = |history: &Versions| (history.count(), history.0.capacity());
+        let mut history = Versions::default();
+        write(&mut history, 1);
+        assert_eq!(room(&history), (1, 1), "written once");
+        write(&mut history, 2);
+        assert_eq!(room(&history), (2, 2), "and again");
+        write(&mut history, 3);
+        assert!(history.0.capacity() > 3, "one written often grows by more");
+        let mut encoded = Vec::new();
+        history.encode(&mut encoded).unwrap();
+        let read = Versions::decode(&mut Reader::new(&encoded), Version::new(3)).unwrap();
+        assert_eq!(room(&read), (3, 3), "read back");
+        assert_eq!(history.forget(Version::new(2)), Forgot::Some);
+        assert_eq!(room(&history), (2, 2), "all but two forgotten");
+        assert_eq!(history.forget(Version::new(3)), Forgot::Some);
+        assert_eq!(room(&history), (1, 1), "all but one");
     }
 
     #[test]
@@ -763,7 +815,7 @@ mod tests {
             let mut version = 1_u64;
             for (gap, value, behind) in steps {
                 version = version.saturating_add(gap);
-                history.write(Version::new(version), value);
+                history.write(Version::new(version), value.map(Vec::into_boxed_slice));
                 let _forgot = history.forget(Version::new(version.saturating_sub(behind)));
                 prop_assert_eq!(history.1, Footprint::of_versions(&history.0));
             }
