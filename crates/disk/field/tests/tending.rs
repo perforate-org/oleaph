@@ -1,5 +1,9 @@
 //! Fields, the changes since, and the tree over both, against a map of all
 //! that was written and the tree over that.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test code: a failure should panic with context"
+)]
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -43,7 +47,7 @@ struct State {
 impl State {
     fn new(dir: &Path) -> Self {
         let (fields, plots) = Fields::open(dir, &[]).unwrap();
-        assert_eq!(plots, []);
+        assert_eq!(plots, [], "there are no fields yet");
         Self {
             fields,
             delta: Delta::default(),
@@ -56,7 +60,7 @@ impl State {
     fn write(&mut self, writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
         let written: Vec<Vec<u8>> = writes.keys().cloned().collect();
         for (key, held) in writes {
-            let _was = match &held {
+            let _modelled = match &held {
                 Some(held) => self.model.insert(key.clone(), held.clone()),
                 None => self.model.remove(&key),
             };
@@ -212,8 +216,11 @@ fn fields_are_merged_one_at_a_time() {
     assert_ne!(now[1], ids[1], "written anew");
     assert_eq!(middle.bounds(), before.bounds().nth(1).unwrap());
     state.check();
-    let again = state.fields.install(&first);
-    assert!(matches!(again, Err(FieldError::Stale)), "merged long ago");
+    let long_ago = state.fields.install(&first);
+    assert!(
+        matches!(long_ago, Err(FieldError::Stale)),
+        "merged long ago"
+    );
     let again = state.fields.install(&middle);
     assert!(matches!(again, Err(FieldError::Stale)), "merged already");
     // The one before the merge stays while asked to, and reads as it was.
