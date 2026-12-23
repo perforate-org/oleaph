@@ -139,12 +139,12 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 mod tests {
     use std::fs;
 
-    use super::Vault;
+    use super::{Directory, Vault as _};
 
     #[test]
     fn a_vault_holds_what_was_put_whole() {
         let root = tempfile::tempdir().unwrap();
-        let vault = Vault::new(root.path().join("archive"));
+        let vault = Directory::new(root.path().join("archive"));
         assert!(!vault.holds("log", "b").unwrap());
         assert_eq!(vault.names("log").unwrap(), [""; 0]);
         vault.put("log", "b", b"two").unwrap();

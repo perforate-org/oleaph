@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn a_round_sends_every_body_once_a_day() {
         let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH;
         assert_eq!(archiving.reach(now), Reach::Whole, "the first");
         assert_eq!(archiving.reach(now), Reach::Fresh);
         let tomorrow = now + Duration::from_hours(24);
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn a_node_sees_to_the_shards_it_leads() {
         let other = ShardId::new(9);
-        let duties = [(ShardId::META, Duty::Mine), (ShardId::FIRST, Duty::Unknown)];
+        let duties = [(ShardId::META, Duty::Mine), (ShardId::FIRST, Duty::Others)];
         for (shard, led) in [
             (ShardId::META, true),
             (ShardId::FIRST, false),
