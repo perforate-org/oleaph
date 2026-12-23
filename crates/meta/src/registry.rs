@@ -797,6 +797,32 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_registry_forgets_the_crash_tolerant_shards_that_are_gone() {
+        let name: NamespaceName = "ledger".parse().unwrap();
+        let ledger = NamespaceId::new(1);
+        let mut bytes = Vec::new();
+        Namespace::new(ledger, Assurance::Bft)
+            .encode(&mut bytes)
+            .unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, namespace_key(&name), bytes);
+        let kept = Shard::whole(ledger, ShardId::new(5));
+        let gone = Shard::whole(NamespaceId::DEFAULT, ShardId::new(3));
+        for (version, shard) in [(2, &kept), (3, &gone)] {
+            let placement = encoded(&placed(shard));
+            record(&mut state, version, shard_key(shard.id()), placement);
+        }
+        let first = placed(&Shard::first());
+        let registry = Registry::read(&state).unwrap();
+        let batch = registry.reconcile(std::slice::from_ref(&first)).unwrap();
+        let _outcome = state.apply(Version::new(4), Command::Kv(batch));
+        let righted = Registry::read(&state).unwrap();
+        assert_eq!(righted.placement(ShardId::FIRST), Some(&first));
+        assert_eq!(righted.placement(kept.id()), Some(&placed(&kept)), "BFT");
+        assert_eq!(righted.placement(gone.id()), None, "not restored");
+    }
+
+    #[test]
     fn pairs_given_leave_mix_and_name_namespaces_there_are() {
         let name: NamespaceName = "ledger".parse().unwrap();
         let ledger = NamespaceId::new(3);

@@ -73,3 +73,25 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::Vault;
+
+    #[test]
+    fn a_vault_holds_what_was_put_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::new(root.path().join("archive"));
+        assert!(!vault.holds("log", "b").unwrap());
+        assert_eq!(vault.names("log").unwrap(), [""; 0]);
+        vault.put("log", "b", b"two").unwrap();
+        vault.put("log", "a", b"one").unwrap();
+        fs::write(vault.path("log", ".part-c"), b"th").unwrap();
+        assert!(vault.holds("log", "b").unwrap());
+        assert_eq!(vault.names("log").unwrap(), ["a", "b"], "in order");
+        assert_eq!(vault.get("log", "a").unwrap(), Some(b"one".to_vec()));
+        assert_eq!(vault.get("log", "c").unwrap(), None);
+    }
+}

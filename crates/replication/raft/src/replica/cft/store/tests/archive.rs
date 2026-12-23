@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use oleaph_cft::{Index, Trailed};
 use oleaph_graph::{Change, Vgp};
 use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Deadline, WriteBatch};
@@ -119,6 +120,10 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert_eq!(first, 2, "each shard's first");
         assert!(!archive.is_empty().unwrap());
         assert_eq!(archive.until().unwrap(), Some(Deadline::new(1_999)));
+        let trailed = leader(&stores, ShardId::FIRST)
+            .await
+            .trailed(Index::ZERO, u64::MAX);
+        assert!(matches!(trailed, Some(Trailed::Gone(_))), "let go of");
 
         at(3_000);
         put(&stores, ShardId::FIRST, "b", "two").await;
@@ -309,6 +314,34 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
 }
 
 #[test]
+fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
+    SimRuntime::with_seed(16).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        at(400_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        assert_eq!(round(&stores, &archive, 400_000).await, 2);
+        put(&stores, ShardId::FIRST, "b", "one").await;
+        at(401_000);
+        for shard in [ShardId::META, ShardId::FIRST] {
+            let led = leader(&stores, shard).await;
+            drop(led.replicate(Command::Tick).await.unwrap());
+        }
+        // Five minutes behind.
+        let behind = Deadline::new(100_000);
+        let _sent = archive.round(id(1), &stores[0].replicas(), behind).unwrap();
+        let backup = archive.rewind(Deadline::new(400_999)).unwrap();
+        let one = value(&backup, ShardId::FIRST, "b");
+        assert_eq!(one, Some(b"one".to_vec()));
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
 fn a_damaged_archive_is_refused() {
     SimRuntime::with_seed(13).block_on(async {
         let root = tempfile::tempdir().unwrap();
@@ -338,6 +371,11 @@ fn a_damaged_archive_is_refused() {
                 std::fs::write(&path, bytes).unwrap();
             }
         }
+        let _bases = round(&stores, &archive, 4_000).await;
+        let pages = std::fs::read_dir(dir.join("log")).unwrap();
+        let last = pages.map(|page| page.unwrap().path()).max().unwrap();
+        std::fs::write(last, "damaged").unwrap();
+        assert!(archive.rewind(to).is_ok(), "none past the moment is read");
         std::fs::remove_dir_all(dir.join("chunk")).unwrap();
         assert!(
             matches!(archive.rewind(to), Err(Broken::Missing(_))),

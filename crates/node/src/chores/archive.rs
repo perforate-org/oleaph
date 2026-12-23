@@ -80,16 +80,11 @@ impl Archiving {
 
     /// Begins a round of what `store` holds, unless one is going on.
     pub async fn next(&mut self, store: &Store) -> Looked {
-        if self
-            .round
-            .as_ref()
-            .is_some_and(|round| !round.is_finished())
-        {
-            return Looked::Busy;
-        }
         let mut said = Vec::new();
-        if let Some(round) = self.round.take() {
+        if let Some(round) = self.round.take_if(|round| round.is_finished()) {
             said.extend(self.heard(round.await));
+        } else if self.round.is_some() {
+            return Looked::Busy;
         }
         let replicas = store.replicas();
         let new = replicas.iter().map(|replica| replica.shard_id());
@@ -182,11 +177,12 @@ impl Checks {
             Some((shard, going)) => self.heard(shard, going.await),
             None => None,
         };
-        let leads = |shard| {
-            let own = replicas.iter().find(|replica| replica.shard_id() == shard);
-            own.is_some_and(|replica| replica.duty() == Duty::Mine)
-        };
-        if let Some(shard) = self.due.pop_first().filter(|shard| leads(*shard)) {
+        let led = replicas
+            .iter()
+            .filter(|replica| replica.duty() == Duty::Mine)
+            .map(|replica| replica.shard_id());
+        let led: BTreeSet<ShardId> = led.collect();
+        if let Some(shard) = self.due.pop_first().filter(|shard| led.contains(shard)) {
             let audit = Audit::of(archive.clone());
             let going = tokio::task::spawn_blocking(move || audit.check(shard));
             self.going = Some((shard, going));

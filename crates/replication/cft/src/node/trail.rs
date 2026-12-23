@@ -31,8 +31,8 @@ struct Kept {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Trailed {
-    /// These entries, each following the one before, the first right after
-    /// the index: none, when the replica applied nothing since.
+    /// These entries, one at least, each following the one before, the first
+    /// right after the index.
     Entries(Vec<Entry>),
     /// Not all of them: the trail begins after this index.
     Gone(Index),
@@ -51,15 +51,15 @@ impl Trail {
     }
 
     /// The entries after `index`, as many as take up to `bytes` bytes, but
-    /// one at least.
+    /// one at least. `None` when the replica applied nothing since.
     #[must_use]
-    pub fn after(&self, index: Index, bytes: u64) -> Trailed {
+    pub fn after(&self, index: Index, bytes: u64) -> Option<Trailed> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if index < kept.before {
-            return Trailed::Gone(kept.before);
+            return Some(Trailed::Gone(kept.before));
         }
         let mut taken = 0_u64;
-        let entries = kept
+        let entries: Vec<Entry> = kept
             .entries
             .iter()
             .skip(index.since(kept.before))
@@ -71,7 +71,7 @@ impl Trail {
             .cloned()
             .collect();
         drop(kept);
-        Trailed::Entries(entries)
+        (!entries.is_empty()).then_some(Trailed::Entries(entries))
     }
 
     /// The term of the entry at `index`, if it keeps it.
@@ -85,7 +85,11 @@ impl Trail {
     /// Forgets the entries up to `index`, which were copied.
     pub fn forget(&self, index: Index) {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        while kept.before < index && kept.shift() {}
+        for _copied in 0..index.since(kept.before) {
+            if !kept.shift() {
+                break;
+            }
+        }
     }
 
     /// Begins after `at`, where the log of a replica that starts does, with
@@ -159,8 +163,9 @@ mod tests {
         Entry::new(Term::new(1), Payload::Command(vec![tag; 4]))
     }
 
-    fn entries(tags: impl IntoIterator<Item = u8>) -> Trailed {
-        Trailed::Entries(tags.into_iter().map(entry).collect())
+    fn entries(tags: impl IntoIterator<Item = u8>) -> Option<Trailed> {
+        let entries: Vec<Entry> = tags.into_iter().map(entry).collect();
+        (!entries.is_empty()).then_some(Trailed::Entries(entries))
     }
 
     fn noted(trail: &Trail, tags: impl IntoIterator<Item = u8>) {
@@ -172,12 +177,12 @@ mod tests {
     #[test]
     fn a_trail_gives_the_entries_after_an_index() {
         let trail = Trail::new(1000);
-        assert_eq!(trail.after(Index::ZERO, 1000), entries([]), "none yet");
+        assert_eq!(trail.after(Index::ZERO, 1000), None, "none yet");
         noted(&trail, 1..=4);
         assert_eq!(trail.after(Index::ZERO, 1000), entries(1..=4));
         assert_eq!(trail.after(Index::new(2), 1000), entries(3..=4));
-        assert_eq!(trail.after(Index::new(4), 1000), entries([]), "no more");
-        assert_eq!(trail.after(Index::new(9), 1000), entries([]), "ahead");
+        assert_eq!(trail.after(Index::new(4), 1000), None, "no more");
+        assert_eq!(trail.after(Index::new(9), 1000), None, "ahead");
         assert_eq!(trail.after(Index::ZERO, 40), entries(1..=2), "two fit");
         assert_eq!(trail.term(Index::new(4)), Some(Term::new(1)));
         assert_eq!(trail.term(Index::ZERO), None, "none");
@@ -193,7 +198,7 @@ mod tests {
         trail.forget(Index::new(3));
         assert_eq!(
             trail.after(Index::new(2), 1000),
-            Trailed::Gone(Index::new(3))
+            Some(Trailed::Gone(Index::new(3)))
         );
         assert_eq!(trail.after(Index::new(3), 1000), entries([4]));
         trail.forget(Index::new(9));
@@ -207,7 +212,10 @@ mod tests {
         noted(&trail, 1..=2);
         assert_eq!(trail.after(Index::ZERO, 1000), entries(1..=2), "just fits");
         noted(&trail, [3]);
-        assert_eq!(trail.after(Index::ZERO, 1000), Trailed::Gone(Index::new(1)));
+        assert_eq!(
+            trail.after(Index::ZERO, 1000),
+            Some(Trailed::Gone(Index::new(1)))
+        );
         assert_eq!(trail.after(Index::new(1), 1000), entries(2..=3));
     }
 
@@ -219,7 +227,7 @@ mod tests {
         trail.begin(Index::new(4), |index| log.get(index.since(Index::new(5))));
         assert_eq!(
             trail.after(Index::new(3), 1000),
-            Trailed::Gone(Index::new(4))
+            Some(Trailed::Gone(Index::new(4)))
         );
         noted(&trail, [7]);
         assert_eq!(trail.after(Index::new(4), 1000), entries(5..=7));
@@ -232,7 +240,7 @@ mod tests {
         noted(&trail, 8..=9);
         assert_eq!(
             trail.after(Index::new(2), 1000),
-            Trailed::Gone(Index::new(7))
+            Some(Trailed::Gone(Index::new(7)))
         );
         assert_eq!(trail.after(Index::new(7), 1000), entries(8..=9), "both fit");
     }

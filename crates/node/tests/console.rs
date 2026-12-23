@@ -925,7 +925,7 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     rounds(&mut first);
     let checked = archive.join("check").join(format!("{:016x}", 1));
     assert!(
-        first.rounds_until("archive", |_| std::fs::read_dir(&checked)
+        first.rounds_within("archive", SLOW_ROUNDS, |_| std::fs::read_dir(&checked)
             .is_ok_and(|checks| checks.count() > 0)),
         "the new base is checked"
     );

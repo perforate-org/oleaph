@@ -140,7 +140,7 @@ impl Audit {
     ) -> Result<Verdict> {
         let folder = bases(shard);
         let wanted = self.0.read(&folder, name, Manifest::decode)?;
-        if wanted.chunks().len() > LARGEST {
+        if is_large(&wanted) {
             return Ok(Verdict::Large);
         }
         let mut replay = Replay::of(&self.0.image(&folder, before)?, last)?;
@@ -169,6 +169,11 @@ impl Audit {
     }
 }
 
+/// Whether the state `base` is of is too large to make again.
+fn is_large(base: &Manifest) -> bool {
+    base.chunks().len() > LARGEST
+}
+
 /// Plays `section`: what became of its last entry.
 fn play(replay: &mut Replay, section: &Section) -> Result<Played, Unplayable> {
     section
@@ -181,9 +186,8 @@ fn play(replay: &mut Replay, section: &Section) -> Result<Played, Unplayable> {
 fn gave(replay: &Replay, wanted: &Manifest) -> Result<bool> {
     let (seen, gates, state) = replay.at();
     let held = Held::read(&mut Reader::new(wanted.meta())).map(Held::into_applied);
-    if held.map_or(true, |(applied, passed)| {
-        applied != seen || passed != *gates
-    }) {
+    let same = held.is_ok_and(|(applied, passed)| (applied, &passed) == (seen, gates));
+    if !same {
         return Ok(false);
     }
     let mut digests = wanted.chunks().iter();
@@ -208,4 +212,16 @@ fn checks(shard: ShardId) -> String {
 fn parts(name: &str) -> Option<(Deadline, Index)> {
     let (_, index) = name.split_once('-')?;
     Some((moment(name)?, Index::new(number(index)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LARGEST, Manifest, is_large};
+
+    #[test]
+    fn a_base_of_more_chunks_than_the_largest_is_not_made_again() {
+        let of = |chunks| Manifest::new(Vec::new(), vec![[0; 32]; chunks]);
+        assert!(!is_large(&of(LARGEST)));
+        assert!(is_large(&of(LARGEST + 1)));
+    }
 }

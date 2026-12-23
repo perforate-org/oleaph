@@ -362,7 +362,7 @@ impl Round<'_> {
         same(replica, &mark)?;
         while mark.last() < applied {
             let entries = match replica.trailed(mark.last(), PAGE) {
-                Some(Trailed::Entries(entries)) if !entries.is_empty() => entries,
+                Some(Trailed::Entries(entries)) => entries,
                 Some(Trailed::Gone(before)) => {
                     mark.skip(before);
                     continue;
@@ -470,7 +470,8 @@ impl Early {
         &mut self,
         mut play: impl FnMut(&Section) -> Result<Played, Unplayable>,
     ) -> Result<(), Unplayable> {
-        loop {
+        // Each pass plays one at least, or is the last.
+        for _pass in 0..self.0.len() {
             let before = self.0.len();
             for section in std::mem::take(&mut self.0) {
                 let early = match play(&section) {
@@ -479,10 +480,11 @@ impl Early {
                 };
                 self.0.extend(early.then_some(section));
             }
-            if self.0.len() == before || self.0.is_empty() {
-                return Ok(());
+            if self.0.len() == before {
+                break;
             }
         }
+        Ok(())
     }
 
     /// Fails with what is missing before one that `play` refuses.
@@ -543,4 +545,55 @@ fn moment(name: &str) -> Option<Deadline> {
 /// `digest` in the name of a chunk.
 fn hex(digest: &Digest) -> String {
     blake3::Hash::from_bytes(*digest).to_hex().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_cft::{Entry, Index, Payload, Term};
+    use oleaph_shard::ShardId;
+
+    use super::{Early, PAGE, Page, Section};
+    use crate::backup::rewind::{Played, Unplayable};
+
+    /// The entry after `after` alone.
+    fn section(after: u64) -> Section {
+        let entry = Entry::new(Term::new(1), Payload::Blank);
+        Section::new(ShardId::FIRST, Index::new(after), vec![entry])
+    }
+
+    #[test]
+    fn sections_play_in_the_order_they_follow_each_other() {
+        let mut early = Early::default();
+        early.extend([5, 2, 1, 0].map(section).into());
+        let mut played = Index::ZERO;
+        let mut tried = 0;
+        early
+            .play(|section| {
+                tried += 1;
+                let (found, _) = section.entries().next().unwrap();
+                let next = played.next().unwrap();
+                if found != next {
+                    let shard = section.shard();
+                    return Err(Unplayable::Gap { shard, next, found });
+                }
+                played = found;
+                Ok(Played::Before)
+            })
+            .unwrap();
+        assert_eq!(played, Index::new(3), "up to what is missing");
+        assert_eq!(early.0.len(), 1, "the last waits");
+        assert_eq!(tried, 4 + 3 + 2 + 1, "until a pass plays none");
+    }
+
+    #[test]
+    fn a_page_is_full_once_it_holds_what_a_file_should() {
+        let size = usize::try_from(PAGE).unwrap();
+        let mut page = Page {
+            sections: vec![0; size - 1],
+            ..Page::default()
+        };
+        assert!(!page.is_full());
+        page.sections.push(0);
+        assert!(page.is_full());
+    }
 }

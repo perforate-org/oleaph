@@ -96,17 +96,21 @@ pub fn covered(dir: &Path) -> Result<String, Unrestored> {
     let [Some(meta), Some(first)] = founding.map(Result::ok).map(Option::flatten) else {
         return Ok("nothing yet".to_owned());
     };
-    let since = Moment(meta.max(first));
-    let covered = match archive.until()? {
-        Some(until) if until >= since.0 => format!("{since} to {}", Moment(until)),
-        Some(_) | None => "nothing yet".to_owned(),
-    };
+    let covered = between(meta.max(first), archive.until()?);
     let checks = Audit::of(archive).unsound()?;
     let unsound = checks.iter().filter_map(unsound);
     Ok(std::iter::once(covered)
         .chain(unsound)
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+/// The moments from `since` to `until`, in words.
+fn between(since: Deadline, until: Option<Deadline>) -> String {
+    match until {
+        Some(until) if until >= since => format!("{} to {}", Moment(since), Moment(until)),
+        Some(_) | None => "nothing yet".to_owned(),
+    }
 }
 
 /// What to say of `check`, when it found that the archive does not restore.
@@ -353,6 +357,8 @@ mod tests {
             "2026-12-23T00:00:00.Z",
             "2026-12-23T00:00:00.1234Z",
             "2026-12-23-01T00:00Z",
+            "2026-1-23T00:00Z",
+            "2026-+1-23T00:00Z",
             "26-12-23T00:00Z",
             "2026-12-23T00:00+0900",
             "1969-12-31T23:59Z",
@@ -371,6 +377,16 @@ mod tests {
         }
         let shown = Moment(Deadline::new(1_798_005_659_250)).to_string();
         assert_eq!(shown, "2026-12-23T06:00:59.250Z");
+    }
+
+    #[test]
+    fn an_archive_covers_nothing_before_it_reaches_its_first_base() {
+        let between =
+            |until: Option<u64>| super::between(Deadline::new(60_000), until.map(Deadline::new));
+        assert_eq!(between(None), "nothing yet");
+        assert_eq!(between(Some(59_999)), "nothing yet");
+        let one = "1970-01-01T00:01:00.000Z to 1970-01-01T00:01:00.000Z";
+        assert_eq!(between(Some(60_000)), one);
     }
 
     /// The first shard split at `m`: both halves, as of entry 7.

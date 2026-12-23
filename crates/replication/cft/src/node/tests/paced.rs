@@ -591,8 +591,9 @@ fn trailing(dir: &std::path::Path, machine: Record, clock: Manual) -> (Node, Pac
 /// The commands and other payloads `trail` keeps after `index`.
 fn payloads(trail: &Trail, index: Index) -> Vec<Payload> {
     match trail.after(index, 1000) {
-        Trailed::Entries(entries) => entries.iter().map(|e| e.payload().clone()).collect(),
-        Trailed::Gone(from) => panic!("gone up to {from}"),
+        Some(Trailed::Entries(entries)) => entries.iter().map(|e| e.payload().clone()).collect(),
+        Some(Trailed::Gone(from)) => panic!("gone up to {from}"),
+        None => Vec::new(),
     }
 }
 

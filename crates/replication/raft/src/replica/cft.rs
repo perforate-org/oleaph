@@ -450,10 +450,10 @@ impl<C: Config> Replica<C> {
         status.last().index() > Index::ZERO
     }
 
-    /// What it applied after `index`, up to `bytes` bytes of it, when its
-    /// settings have it keep that ([`Settings::trailing`]).
+    /// What it applied after `index`, if anything, up to `bytes` bytes of
+    /// it, when its settings have it keep that ([`Settings::trailing`]).
     pub(crate) fn trailed(&self, index: Index, bytes: u64) -> Option<Trailed> {
-        self.trail.as_ref().map(|trail| trail.after(index, bytes))
+        self.trail.as_ref()?.after(index, bytes)
     }
 
     /// The term of the entry it applied at `index`, if it keeps it still
