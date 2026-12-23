@@ -29,7 +29,7 @@ const unhex = (text: string) => new Uint8Array(Buffer.from(text, "hex"));
 const parts: Record<string, keys.KeyPart<unknown>> = {
   u8: keys.u8, u16: keys.u16, u32: keys.u32, u64: keys.u64,
   i8: keys.i8, i16: keys.i16, i32: keys.i32, i64: keys.i64,
-  text: keys.text, bytes: keys.bytes, bool: keys.bool,
+  text: keys.text, bytes: keys.bytes, bool: keys.bool, node: keys.node,
 } as Record<string, keys.KeyPart<unknown>>;
 
 /** The key part `kind`, and `said` as the value it takes. */

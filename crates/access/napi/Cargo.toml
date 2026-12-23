@@ -17,9 +17,11 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { version = "3.18.0", features = ["tokio_rt"] }
 napi-derive = "3.9.0"
+lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-graph.workspace = true
 oleaph-join.workspace = true
 oleaph-meta.workspace = true
 oleaph-net.workspace = true

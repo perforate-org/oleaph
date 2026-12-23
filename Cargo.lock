@@ -2732,6 +2732,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-pages",
  "proptest",
+ "serde_json",
  "tempfile",
  "thiserror",
  "vstd",
@@ -2924,12 +2925,14 @@ dependencies = [
 name = "oleaph-napi"
 version = "0.0.1"
 dependencies = [
+ "lara-graph",
  "napi",
  "napi-build",
  "napi-derive",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-graph",
  "oleaph-join",
  "oleaph-meta",
  "oleaph-net",

@@ -1,7 +1,7 @@
 //! What is read of a vertex and its edges, as it travels.
 //!
 //! ```text
-//! neighbors = vertex u64 | label u16 | direction (1 out | 2 in | 3 undirected)
+//! neighbors = vertex u64 | step
 //! read = 1 neighbors                 the vertices at the other ends
 //!      | 2 neighbors                 those, with what each edge carries
 //!      | 3 neighbors                 how many edges there are
@@ -10,6 +10,8 @@
 //!      | 7 vertex u64 | most u32   its edges of every label
 //!      | 8 vgp u16                 what room a partition has
 //! ```
+//!
+//! `step` is as [`Step::encode`] writes it.
 
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::{DecodeError, Reader};
@@ -17,12 +19,8 @@ use oleaph_codec::{DecodeError, Reader};
 pub mod found;
 pub(crate) mod gathered;
 
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Step, Vgp};
 use crate::value::AnyProperty;
-
-const OUTGOING: u8 = 1;
-const INCOMING: u8 = 2;
-const UNDIRECTED: u8 = 3;
 
 const NEIGHBORS: u8 = 1;
 const EDGES: u8 = 2;
@@ -155,8 +153,7 @@ impl GraphRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Neighbors {
     vertex: GlobalVertexId,
-    label: EdgeLabel,
-    direction: Direction,
+    step: Step,
 }
 
 impl Neighbors {
@@ -164,11 +161,13 @@ impl Neighbors {
     /// `direction`.
     #[must_use]
     pub const fn new(vertex: GlobalVertexId, label: EdgeLabel, direction: Direction) -> Self {
-        Self {
-            vertex,
-            label,
-            direction,
-        }
+        Self::along(vertex, Step::new(label, direction))
+    }
+
+    /// The vertices that `step` leads to from `vertex`.
+    #[must_use]
+    pub const fn along(vertex: GlobalVertexId, step: Step) -> Self {
+        Self { vertex, step }
     }
 
     /// The vertex whose neighbors it reads.
@@ -178,37 +177,26 @@ impl Neighbors {
 
     /// The label of the edges it follows.
     pub(crate) const fn label(&self) -> EdgeLabel {
-        self.label
+        self.step.label()
     }
 
     /// The direction it follows them in.
     pub(crate) const fn direction(&self) -> Direction {
-        self.direction
+        self.step.direction()
     }
 
     /// Appends `tag`, then these as the module docs write them.
     fn encode(&self, tag: u8, out: &mut Vec<u8>) {
         out.push(tag);
         out.extend_from_slice(&self.vertex.to_bits().to_le_bytes());
-        out.extend_from_slice(&self.label.id().to_le_bytes());
-        out.push(match self.direction {
-            Direction::Outgoing => OUTGOING,
-            Direction::Incoming => INCOMING,
-            Direction::Undirected => UNDIRECTED,
-        });
+        self.step.encode(out);
     }
 
     /// Takes them off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let vertex = GlobalVertexId::decode(reader)?;
-        let label = EdgeLabel::new(reader.read::<u16>()?);
-        let direction = match reader.read::<u8>()? {
-            OUTGOING => Direction::Outgoing,
-            INCOMING => Direction::Incoming,
-            UNDIRECTED => Direction::Undirected,
-            other => return Err(DecodeError::Tag(other)),
-        };
-        Ok(Self::new(vertex, label, direction))
+        let step = Step::decode(reader)?;
+        Ok(Self { vertex, step })
     }
 }
 

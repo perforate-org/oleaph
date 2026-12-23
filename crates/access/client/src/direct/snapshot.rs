@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_graph::{Ask, GlobalVertexId, Neighbors, Refusal, Roster, Vgp};
+use lara_graph::NodeLabel;
+use oleaph_graph::{Ask, GlobalVertexId, Neighbors, Refusal, Roster, Step, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
@@ -23,26 +23,6 @@ use super::{Direct, Pauses, answer_to, misrouted, pauses};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reply, Sight};
 use crate::shards::{Error, Shards};
-
-/// One hop of a traversal: the edges it follows from each vertex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Step {
-    label: EdgeLabel,
-    direction: Direction,
-}
-
-impl Step {
-    /// A hop along the edges of `label` in `direction`.
-    #[must_use]
-    pub const fn new(label: EdgeLabel, direction: Direction) -> Self {
-        Self { label, direction }
-    }
-
-    /// The read of this hop from `vertex`.
-    const fn from(self, vertex: GlobalVertexId) -> Neighbors {
-        Neighbors::new(vertex, self.label, self.direction)
-    }
-}
 
 /// The graph of a namespace as of one moment, whichever shards hold it.
 #[derive(Debug)]
@@ -90,10 +70,17 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// the coordinators share.
     #[must_use]
     pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
+        Self::at(shards, namespace, shards.now())
+    }
+
+    /// The graph of `namespace` on `shards` as of `moment`, which an
+    /// earlier snapshot gave.
+    #[must_use]
+    pub const fn at(shards: &'shards S, namespace: NamespaceId, moment: Deadline) -> Self {
         Self {
             direct: Direct::new(shards),
             namespace,
-            moment: shards.now(),
+            moment,
         }
     }
 
@@ -117,7 +104,10 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<Result<BTreeSet<GlobalVertexId>, Refusal>, Error> {
         let mut reached: BTreeSet<_> = starts.into_iter().collect();
         for step in steps {
-            let reads: Vec<_> = reached.iter().map(|vertex| step.from(*vertex)).collect();
+            let reads: Vec<_> = reached
+                .iter()
+                .map(|vertex| Neighbors::along(*vertex, *step))
+                .collect();
             let found = self.read(&reads).await?;
             reached = match found.into_iter().collect::<Result<Vec<_>, _>>() {
                 Ok(found) => found.into_iter().flatten().collect(),

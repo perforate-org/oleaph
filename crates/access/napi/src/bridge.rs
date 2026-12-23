@@ -22,16 +22,19 @@ use napi::bindgen_prelude::{Buffer, BufferSlice, Function, PromiseRaw, ToNapiVal
 use napi_derive::napi;
 use oleaph_client::{Client, Direct, Page};
 use oleaph_crypto::KeyPurpose;
+use oleaph_graph::{Answer as GraphAnswer, Applied, Found};
 use oleaph_join::{Entry, peer, resolve, secret};
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_sdk::{Db, Raw, Watched};
 use oleaph_shard::NamespaceId;
+use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 
 use crate::answers::Answers;
 use crate::failure::{Code, Failure};
 use crate::frame::{self, Answer};
+use crate::graph;
 
 /// A cluster joined: the client, and the endpoint it reaches it through.
 #[derive(Debug)]
@@ -255,6 +258,53 @@ impl Namespace {
         });
     }
 
+    /// What the graph read of the frame `read` finds, as a frame.
+    #[napi]
+    pub fn read_graph(&self, id: u32, read: &[u8]) {
+        let (here, read) = (self.id, graph::read(read));
+        self.link.answer(id, move |joined| async move {
+            let direct = Direct::new(&joined.client);
+            let found = direct.read_graph(here, read?).await??;
+            Ok(Some(graph::findings([found])?))
+        });
+    }
+
+    /// What the graph change of the frame `change` did, as a frame.
+    #[napi]
+    pub fn change_graph(&self, id: u32, change: &[u8]) {
+        let (here, change) = (self.id, graph::change(change));
+        self.link.answer(id, move |joined| async move {
+            let direct = Direct::new(&joined.client);
+            let answer = direct.change_graph(here, change?).await?;
+            Ok(Some(graph::applied(answer)?))
+        });
+    }
+
+    /// Adds the node the frame `node` asks for: its number, as a change
+    /// answers it.
+    #[napi]
+    pub fn add_node(&self, id: u32, node: &[u8]) {
+        let (here, node) = (self.id, graph::newcomer(node));
+        self.link.answer(id, move |joined| async move {
+            let (labels, near) = node?;
+            let direct = Direct::new(&joined.client);
+            let added = direct.add_vertex(here, &labels, &near).await??;
+            let answer = GraphAnswer::Applied(Applied::Added(added));
+            Ok(Some(graph::applied(answer)?))
+        });
+    }
+
+    /// The graph as it is now, for reads that agree with each other.
+    #[napi]
+    pub fn snapshot(&self, env: Env) -> napi::Result<Snapshot> {
+        let joined = self.link.joined().map_err(|failure| failure.thrown(env))?;
+        let now = oleaph_client::Snapshot::now(&joined.client, self.id);
+        Ok(Snapshot {
+            namespace: self.clone(),
+            moment: now.moment(),
+        })
+    }
+
     /// What `key` holds, to write to it while it still does.
     #[napi]
     pub fn look<'env>(&self, env: &'env Env, key: &[u8]) -> napi::Result<PromiseRaw<'env, Look>> {
@@ -269,6 +319,43 @@ impl Namespace {
             })
         };
         promise(env, work, |_, look| Ok(look))
+    }
+}
+
+/// The graph of a namespace as of one moment.
+#[napi]
+#[derive(Debug)]
+pub struct Snapshot {
+    namespace: Namespace,
+    moment: Deadline,
+}
+
+#[napi]
+impl Snapshot {
+    /// What each graph read of the frame `reads` finds, in their order, as
+    /// a frame.
+    #[napi]
+    pub fn read(&self, id: u32, reads: &[u8]) {
+        let (here, moment, reads) = (self.namespace.id, self.moment, graph::reads(reads));
+        self.namespace.link.answer(id, move |joined| async move {
+            let snapshot = oleaph_client::Snapshot::at(&joined.client, here, moment);
+            let found = snapshot.read(&reads?).await?;
+            let found: Vec<_> = found.into_iter().collect::<Result<_, _>>()?;
+            Ok(Some(graph::findings(found)?))
+        });
+    }
+
+    /// The nodes the walk of the frame `walk` comes to, as a frame.
+    #[napi]
+    pub fn follow(&self, id: u32, walk: &[u8]) {
+        let (here, moment, walk) = (self.namespace.id, self.moment, graph::walk(walk));
+        self.namespace.link.answer(id, move |joined| async move {
+            let (steps, starts) = walk?;
+            let snapshot = oleaph_client::Snapshot::at(&joined.client, here, moment);
+            let reached = snapshot.follow(starts, &steps).await??;
+            let found = Found::Neighbors(reached.into_iter().collect());
+            Ok(Some(graph::findings([found])?))
+        });
     }
 }
 
