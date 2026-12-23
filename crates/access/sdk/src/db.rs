@@ -8,6 +8,7 @@ use oleaph_storage::Span;
 
 use crate::batch::{Batch, Guarded};
 use crate::error::Error;
+use crate::graph::Graph;
 use crate::map::Map;
 use oleaph_data::Key;
 use oleaph_data::Malformed;
@@ -17,6 +18,7 @@ use oleaph_data::Value;
 /// Each method says how many round trips it takes.
 #[derive(Debug)]
 pub struct Db<'shards, S> {
+    shards: &'shards S,
     direct: Direct<'shards, S>,
 }
 
@@ -45,8 +47,15 @@ impl<'shards, S: Shards> Db<'shards, S> {
     #[must_use]
     pub const fn new(shards: &'shards S) -> Self {
         Self {
+            shards,
             direct: Direct::new(shards),
         }
+    }
+
+    /// The graph of `namespace`, to read and change.
+    #[must_use]
+    pub const fn graph(self, namespace: NamespaceId) -> Graph<'shards, S> {
+        Graph::new(self.shards, namespace)
     }
 
     /// The value `key` of `map` holds: one round trip.

@@ -23,9 +23,11 @@
 mod error;
 mod key;
 mod map;
+mod node;
 mod value;
 
 pub use error::Malformed;
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};
+pub use node::NodeId;
 pub use value::{Counter, Value};
