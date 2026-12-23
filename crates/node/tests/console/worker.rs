@@ -1,14 +1,16 @@
 //! Resident programs that `oleaph worker` runs.
 
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::{OLEAPH, once};
 
 /// Shows how many of its variables hold the token, and what Node.js would
-/// load, then lives on.
-const SHOWS: &str = "env | grep -c a-bots-token; echo \"$NODE_OPTIONS\"; exec sleep 600";
+/// load and where it finds a Redis server, then lives on.
+const SHOWS: &str =
+    "env | grep -c a-bots-token; echo \"$NODE_OPTIONS\"; echo \"$REDIS_URL\"; exec sleep 600";
 
 /// Runs a program with the client key in `dir`, and tells its runner to
 /// end.
@@ -21,7 +23,7 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
         .arg(&token)
         // Nobody listens there: the program starts all the same.
         .args(["--discord", "ws://127.0.0.1:9,http://127.0.0.1:9"])
-        .args(["--", "sh", "-c", SHOWS])
+        .args(["--redis", "127.0.0.1:0", "--", "sh", "-c", SHOWS])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -37,6 +39,20 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     let hook = Path::new(dir).join("lenticel/node/preload.cjs");
     let hook = hook.canonicalize().unwrap();
     assert!(options.contains(hook.to_str().unwrap()), "{options}");
+
+    let redis = line();
+    let mut redis = TcpStream::connect(redis.strip_prefix("redis://").unwrap()).unwrap();
+    for (command, expected) in [
+        ("INCR total", ":1"),
+        ("INCR total", ":2"),
+        ("EVAL return(redis.call('GET',KEYS[1])..'!') 1 total", "$2"),
+    ] {
+        writeln!(redis, "{command}\r").unwrap();
+        let mut reply = [0; 8];
+        let length = redis.read(&mut reply).unwrap();
+        let reply = String::from_utf8_lossy(reply.get(..length).unwrap_or_default());
+        assert!(reply.starts_with(expected), "{command}: {reply}");
+    }
 
     let told = Command::new("kill").arg(runner.id().to_string()).status();
     assert!(told.unwrap().success(), "told to end");

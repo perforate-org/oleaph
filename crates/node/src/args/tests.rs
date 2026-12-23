@@ -549,13 +549,15 @@ fn a_line_changes_the_apps_of_a_namespace() {
 #[test]
 fn a_worker_line_parses() {
     let line = "worker bot --dir c --charter r --namespace bots --discord-token t";
-    let run = format!("{line} --discord ws://g,http://a -- node --dir bot.js");
+    let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
     let Ok(Invocation::Worker(working)) = parse(args(&run)) else {
         panic!("parses");
     };
     assert_eq!(working.worker().to_string(), "bot", "worker");
     assert_eq!(working.joining().namespace().as_str(), "bots", "namespace");
     assert_eq!(working.token(), Path::new("t"), "token");
+    let redis = Some("127.0.0.1:0".parse().unwrap());
+    assert_eq!(working.redis(), redis, "redis");
     let discord = working.discord().unwrap();
     let urls = (discord.gateway(), discord.api());
     assert_eq!(urls, ("ws://g", "http://a"), "another Discord");
@@ -565,6 +567,7 @@ fn a_worker_line_parses() {
         panic!("parses");
     };
     assert_eq!(plain.discord(), None, "the real Discord");
+    assert_eq!(plain.redis(), None, "none");
     for (bad, error) in [
         ("worker".to_owned(), UsageError::Missing("worker")),
         (

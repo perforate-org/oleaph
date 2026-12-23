@@ -7,7 +7,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] --discord-token <file> [--discord <gateway>,<api>] -- <program> [<argument>]...
+//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] --discord-token <file> [--discord <gateway>,<api>] [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -41,6 +41,10 @@
 //! goes on within seconds, and each message is still handled. The bot's
 //! token is in the file `--discord-token` names; the program itself never
 //! sees it. `--discord` names another Discord, such as a simulated one.
+//! `--redis` keeps the program's data in the cluster too: the program finds
+//! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
+//! in `REDIS_URL`. What it writes as it handles an event is stored once,
+//! however often it starts over.
 //!
 //! `--charter` names the [charter](crate::charter) of a BFT namespace, or
 //! of the global registry. A client believes a BFT namespace's committee
@@ -348,6 +352,7 @@ pub struct Working {
     worker: WorkerName,
     token: PathBuf,
     discord: Option<Discord>,
+    redis: Option<SocketAddr>,
     program: String,
     args: Vec<String>,
 }
@@ -375,6 +380,13 @@ impl Working {
     #[must_use]
     pub const fn discord(&self) -> Option<&Discord> {
         self.discord.as_ref()
+    }
+
+    /// Where the program finds a Redis server that keeps its data in the
+    /// cluster, if it is to have one.
+    #[must_use]
+    pub const fn redis(&self) -> Option<SocketAddr> {
+        self.redis
     }
 
     /// The program, and its arguments.
@@ -993,7 +1005,7 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
     let name = args.next().ok_or(UsageError::Missing("worker"))?;
     let worker = read("worker", &name, |name| name.parse().ok())?;
     let mut joins = Joins::default();
-    let (mut token, mut discord) = (None, None);
+    let (mut token, mut discord, mut redis) = (None, None, None);
     while let Some(arg) = args.next() {
         if joins.take(&arg, &mut args)? == Taken::Taken {
             continue;
@@ -1004,6 +1016,10 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
             "--discord" => {
                 discord = Some(read("--discord", &value("--discord")?, Discord::read)?);
             }
+            "--redis" => {
+                let addr = value("--redis")?;
+                redis = Some(read("--redis", &addr, |addr| addr.parse().ok())?);
+            }
             "--" => break,
             _ => return Err(UsageError::Option(arg)),
         }
@@ -1013,6 +1029,7 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
         worker,
         token: token.ok_or(UsageError::Missing("--discord-token"))?,
         discord,
+        redis,
         program: args.next().ok_or(UsageError::Missing("--"))?,
         args: args.collect(),
     })

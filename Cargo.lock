@@ -2620,10 +2620,13 @@ name = "oleaph-lenticel"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "futures-util",
  "lenticel-conformance",
  "lenticel-core",
  "oleaph-client",
+ "oleaph-lua",
  "oleaph-meta",
+ "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
  "parking_lot",
