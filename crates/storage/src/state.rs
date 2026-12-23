@@ -33,8 +33,8 @@ use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Keeping, Keys,
-    Medium, Memory, MemoryRange, Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange,
-    Record, Shelf, Shelved, Shelving, Sure, Swept, Written,
+    Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;
@@ -225,6 +225,16 @@ impl<M: Keys> KvStateOn<M> {
             held: self.held,
             due: self.due,
         }
+    }
+
+    /// Where it keeps its keys.
+    pub const fn medium(&self) -> &M {
+        &self.keys
+    }
+
+    /// Where it keeps its keys, to have it keep the same ones another way.
+    pub const fn medium_mut(&mut self) -> &mut M {
+        &mut self.keys
     }
 
     /// A copy of the state in memory, wherever this one keeps its keys.

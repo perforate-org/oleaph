@@ -14,7 +14,7 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
-use crate::state::medium::{Fielded, Gathering, Shelf, Shelving};
+use crate::state::medium::{Fielded, Gathering, Mend, Shelf, Shelving, StateLeaves, Stock};
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
 
@@ -413,18 +413,119 @@ fn a_refilled_state_holds_the_new_keys_alone() {
     assert_same(&pair.fielded, &other);
 }
 
-/// A medium with a directory and one without do not split into one another:
-/// what is in fields has nowhere to go.
+/// Keys split into a medium without a directory go into memory, and one
+/// that has none splits into one that does.
 #[test]
-fn keys_in_fields_split_into_fields() {
+fn a_split_goes_where_the_other_side_keeps_its_keys() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.apply(2, put(50..60, 2));
+    let at = 40_u32.to_be_bytes();
+    let right = pair.fielded.split_off(&at, Fielded::default()).unwrap();
+    let mut right_memory = pair.memory.split_off(&at, Memory::default()).sure();
+    assert_same(&pair.fielded, &pair.memory);
+    assert_same(&right, &right_memory);
+    assert!(right.keys.fields().is_none(), "in memory");
+
+    let at = 70_u32.to_be_bytes();
+    let mut housed = right;
+    let other = tempfile::tempdir().unwrap();
+    let last = housed.split_off(&at, Fielded::new(other.path()).unwrap());
+    let last_memory = right_memory.split_off(&at, Memory::default()).sure();
+    assert_same(&housed, &right_memory);
+    assert_same(&last.unwrap(), &last_memory);
+}
+
+/// A medium without a directory takes one, once.
+#[test]
+fn keys_in_memory_are_housed_in_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(None, 1);
     pair.apply(1, put(0..10, 1));
-    assert!(pair.fielded.split_off(&[0], Fielded::default()).is_err());
-    let mut in_memory = Pair::new(None, 1);
-    in_memory.apply(1, put(0..10, 1));
-    let into = Fielded::new(dir.path()).unwrap();
-    assert!(in_memory.fielded.split_off(&[0], into).is_err());
+    assert!(pair.fielded.keys.shelving().is_none(), "nowhere to go");
+    pair.fielded.keys = pair.fielded.keys.clone().housed(dir.path()).unwrap();
+    let shelving = pair.fielded.keys.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_kept(dir.path(), &shelf, &pair.memory);
+    assert!(pair.fielded.keys.clone().housed(dir.path()).is_err());
+}
+
+/// The leaves of the keys of `state` from label `first` to `last`.
+fn leaves_of(state: &KvState, (first, last): (&[u8], &[u8])) -> StateLeaves {
+    let all = state.all_versions().map(|record| {
+        let (key, versions) = record.sure();
+        let mut content = Vec::new();
+        versions.encode(&mut content).unwrap();
+        (Fielded::label(&key), content)
+    });
+    all.filter(|(label, _)| (first..=last).contains(&label.as_slice()))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// What was kept reads back in any part, and a state in fields becomes
+    /// another from what differs.
+    #[test]
+    fn a_state_becomes_another_by_its_parts(
+        steps in proptest::collection::vec((any::<u8>(), 0..40_u8, any::<bool>(), any::<bool>()), 1..20),
+        behind in 0..20_u32,
+        cuts in proptest::collection::btree_set(any::<u8>(), 0..6),
+        home in prop_oneof![Just(Home::Memory), Just(Home::Fields)],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pair = Pair::new((home == Home::Fields).then_some(dir.path()), 3);
+        let mut old = pair.fielded.clone();
+        let mut old_memory = pair.memory.clone();
+        for (at, (from, many, puts, gathers)) in (0..).zip(steps) {
+            let keys = from..from.saturating_add(many);
+            let writes = keys.fold(WriteBatch::new(), |writes, key| {
+                if puts { writes.put([key], [key; 3]) } else { writes.delete([key]) }
+            });
+            pair.apply(u64::from(at).saturating_add(1), Command::Kv(writes));
+            if gathers && let Some(gathering) = pair.fielded.keys.gathering() {
+                pair.install(gathering);
+            }
+            if at == behind {
+                (old, old_memory) = (pair.fielded.clone(), pair.memory.clone());
+            }
+        }
+        // Between two cuts the parts are asked for, or stay if they are
+        // alike.
+        let labels: Vec<Vec<u8>> = pair.memory.all_versions()
+            .map(|record| Fielded::label(&record.sure().0)).collect();
+        let part = |label: &Vec<u8>| cuts.iter().filter(|cut| **cut <= label[1]).count();
+        let mut parts = Vec::new();
+        for labels in labels.chunk_by(|one, next| part(one) == part(next)) {
+            let ends = (labels.first().unwrap().as_slice(), labels.last().unwrap().as_slice());
+            let now = leaves_of(&pair.memory, ends);
+            if home == Home::Fields {
+                let shelved = pair.fielded.keys.clone().shelving().unwrap().write().unwrap();
+                prop_assert_eq!(&shelved.stock().leaves(ends.0, ends.1).unwrap(), &now);
+                let again = Stock::open(dir.path(), shelved.shelf()).unwrap();
+                prop_assert_eq!(&again.leaves(ends.0, ends.1).unwrap(), &now);
+            }
+            parts.push(if leaves_of(&old_memory, ends) == now {
+                Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
+            } else {
+                Mend::Are(now)
+            });
+        }
+        let newest = pair.memory.version();
+        let changed = old.keys.mend(&parts, newest).unwrap();
+        let mut head = Vec::new();
+        pair.memory.encode_head(&mut head).unwrap();
+        let mended = KvStateOn::reopen(&mut Reader::new(&head), old.keys).unwrap();
+        assert_same(&mended, &pair.memory);
+        for key in (0..=u8::MAX).map(|byte| vec![byte]) {
+            let same = old_memory.versions(&key).sure() == pair.memory.versions(&key).sure();
+            prop_assert!(same || changed.contains(&key), "{:?} changed", key);
+        }
+    }
 }
 
 /// How many keys each layer of `shelf` holds.

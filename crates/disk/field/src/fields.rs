@@ -106,6 +106,16 @@ impl Fields {
         which(&self.held, key)
     }
 
+    /// About how many bytes the plots of the keys from `first` to `last`
+    /// take in the files.
+    #[must_use]
+    pub fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        let from = self.of(first).unwrap_or_default();
+        let fields = self.of(last).and_then(|to| self.held.get(from..=to));
+        let fields = fields.into_iter().flatten();
+        fields.map(|field| field.extent(first, last)).sum()
+    }
+
     /// What they hold under `key`.
     ///
     /// # Errors

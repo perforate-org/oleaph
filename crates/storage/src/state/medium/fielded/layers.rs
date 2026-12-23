@@ -9,6 +9,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_field::{FieldError, FieldId, Fields};
 
 use super::label::{key_of, label};
+use super::stock::Stock;
 use crate::state::medium::PagedError;
 use crate::state::medium::cow::{CowMap, Weight};
 use crate::state::medium::paged::{decode, encode};
@@ -253,6 +254,7 @@ impl Shelving {
         };
         Ok(Shelved {
             turn: self.turn,
+            fields: self.fields,
             shelf: named,
             layers,
             over: ids(&self.over).into_iter().flatten().collect(),
@@ -280,6 +282,8 @@ fn kept(fields: &Fields, key: &[u8]) -> Result<Vec<u8>, PagedError> {
 pub struct Shelved {
     turn: u64,
     shelf: Shelf,
+    /// The fields the layers go over.
+    fields: Fields,
     layers: Vec<Layer>,
     /// The fields of the layers it took the place of.
     over: Vec<FieldId>,
@@ -290,6 +294,13 @@ impl Shelved {
     #[must_use]
     pub const fn shelf(&self) -> &Shelf {
         &self.shelf
+    }
+
+    /// The keys as they were then, to read.
+    #[must_use]
+    pub fn stock(&self) -> Stock {
+        let layers = self.layers.iter().map(|layer| layer.fields.clone());
+        Stock::new(self.fields.clone(), layers.collect())
     }
 }
 
@@ -312,6 +323,11 @@ impl Shelf {
     /// What all the keys weighed together, if some were gathered.
     pub(super) const fn weight(&self) -> Weight {
         self.weight
+    }
+
+    /// The fields of each of its layers, oldest first.
+    pub(super) fn made_of(&self) -> impl Iterator<Item = &[FieldId]> {
+        self.layers.iter().map(|(ids, _)| ids.as_slice())
     }
 
     /// How many keys each of its layers holds, oldest first.

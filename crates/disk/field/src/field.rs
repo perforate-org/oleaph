@@ -322,6 +322,18 @@ impl Field {
             .collect()
     }
 
+    /// About how many bytes its plots from that of `first` to that of
+    /// `last` take in the file, what long contents of the last take aside.
+    pub(crate) fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        let spot = |plot| self.index.spot(plot);
+        let from = spot(self.plot(first).unwrap_or_default());
+        let to = self.plot(last).and_then(spot);
+        from.zip(to).map_or(0, |(from, to)| {
+            let end = to.at.saturating_add(u64::from(to.len));
+            end.saturating_sub(from.at)
+        })
+    }
+
     /// Which plot holds `key`, if any does, counted from 0: the last that
     /// does not start after it.
     pub(crate) fn plot(&self, key: &[u8]) -> Option<usize> {
