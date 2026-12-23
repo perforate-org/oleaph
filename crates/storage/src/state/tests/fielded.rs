@@ -2,7 +2,7 @@
 //! one in memory.
 
 use std::num::NonZeroUsize;
-use std::ops::Bound::{Included, Unbounded};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
 
 use oleaph_crypto::merkle::Tree;
@@ -136,6 +136,20 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
     }
 }
 
+/// Whether as many keys of both hold a value up to each key, with and
+/// without it.
+fn assert_same_ends(fielded: &KvStateOn<Fielded>, memory: &KvState) {
+    for (key, _) in memory.all_versions().map(Sure::sure) {
+        for end in [Included(key.as_ref()), Excluded(key.as_ref())] {
+            assert_eq!(
+                fielded.latest().count_stored(Unbounded, end).unwrap(),
+                memory.latest().count_stored(Unbounded, end).sure(),
+                "how many hold a value up to {end:?}"
+            );
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
@@ -167,6 +181,7 @@ proptest! {
                 pair.install(gathering);
             }
             pair.check();
+            assert_same_ends(&pair.fielded, &pair.memory);
         }
         let right_dir = tempfile::tempdir().unwrap();
         let into = Fielded::new(right_dir.path()).unwrap();

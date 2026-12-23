@@ -39,3 +39,18 @@ pub(super) fn keys(bounds: &Bounds) -> (Bound<&[u8]>, Bound<&[u8]>) {
     let end = bounds.end().and_then(key_of);
     (start, end.map_or(Bound::Unbounded, Bound::Excluded))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Bound;
+
+    use super::{from, label};
+
+    #[test]
+    fn keys_start_past_the_labels_of_others() {
+        assert_eq!(from(b""), Some(Bound::Unbounded), "all of them");
+        assert_eq!(from(b"j9"), Some(Bound::Unbounded), "before any");
+        assert_eq!(from(&label(b"a")), Some(Bound::Included(&b"a"[..])));
+        assert_eq!(from(b"l"), None, "past them all");
+    }
+}
