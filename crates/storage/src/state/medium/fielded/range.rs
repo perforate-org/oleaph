@@ -2,8 +2,9 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::iter::Peekable;
+use std::iter::{Flatten, Peekable};
 use std::ops::Bound;
+use std::option::IntoIter;
 
 use oleaph_field::Leaves;
 
@@ -19,18 +20,18 @@ pub struct FieldedRange<'a>(Option<Both<'a>>);
 
 impl<'a> FieldedRange<'a> {
     /// The keys `read` between `start` and `end`, those changed and the
-    /// leaves of fields from `start` on, none of their versions newer than
+    /// leaves of fields from `start` on if there are fields, none of their versions newer than
     /// `newest`: none for an empty or reversed range.
     pub(super) fn new(
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
-        read: impl FnOnce() -> (Range<'a, Versions>, Leaves),
+        read: impl FnOnce() -> (Range<'a, Versions>, Option<Leaves>),
     ) -> Self {
         Self(is_ordered(start, end).then(|| {
             let (changed, gathered) = read();
             Both {
                 changed: changed.peekable(),
-                gathered: gathered.peekable(),
+                gathered: gathered.into_iter().flatten().peekable(),
                 end: end.map(<[u8]>::to_vec),
                 newest,
             }
@@ -55,7 +56,7 @@ impl<'a> Iterator for FieldedRange<'a> {
 #[derive(Debug)]
 struct Both<'a> {
     changed: Peekable<Range<'a, Versions>>,
-    gathered: Peekable<Leaves>,
+    gathered: Peekable<Flatten<IntoIter<Leaves>>>,
     end: Bound<Vec<u8>>,
     newest: Version,
 }
