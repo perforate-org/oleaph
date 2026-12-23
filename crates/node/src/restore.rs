@@ -15,7 +15,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use oleaph_meta::{Assurance, NamespaceName, Placement, Registry, Unread};
-use oleaph_raft::{Archive, Backup, Broken, Deadline, NodeId, Peer};
+use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, NodeId, Peer, Verdict};
 use oleaph_shard::{NamespaceId, ShardId};
 
 /// Why no cluster was founded from a backup or an archive.
@@ -84,7 +84,8 @@ pub fn rewound(
     Ok(reconciled(backup, node)?.plant(dir, node, peer)?)
 }
 
-/// The moments the archive in `dir` gives back, in words.
+/// The moments the archive in `dir` gives back, in words, and those its
+/// checks found it does not, a line each.
 ///
 /// # Errors
 ///
@@ -96,10 +97,29 @@ pub fn covered(dir: &Path) -> Result<String, Unrestored> {
         return Ok("nothing yet".to_owned());
     };
     let since = Moment(meta.max(first));
-    Ok(match archive.until()? {
+    let covered = match archive.until()? {
         Some(until) if until >= since.0 => format!("{since} to {}", Moment(until)),
         Some(_) | None => "nothing yet".to_owned(),
-    })
+    };
+    let checks = Audit::of(archive).unsound()?;
+    let unsound = checks.iter().filter_map(unsound);
+    Ok(std::iter::once(covered)
+        .chain(unsound)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// What to say of `check`, when it found that the archive does not restore.
+#[must_use]
+pub fn unsound(check: &Check) -> Option<String> {
+    let Verdict::Unsound(reason) = &check.verdict else {
+        return None;
+    };
+    let (from, to) = (Moment(check.from), Moment(check.to));
+    Some(format!(
+        "{} does not restore between {from} and {to}: {reason}",
+        check.shard
+    ))
 }
 
 /// `backup` with the records of its meta shard put right, as the module

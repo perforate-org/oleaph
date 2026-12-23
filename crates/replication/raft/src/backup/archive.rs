@@ -9,6 +9,8 @@
 //!                                        was at `clock` after entry `index`
 //! <archive>/chunk/<digest>               a chunk of an image
 //! <archive>/mark/<shard>                 how far the archive holds a shard
+//! <archive>/check/<shard>/<base>         whether `base` is what the one before
+//!                                        it and the entries between give
 //! ```
 //!
 //! Numbers in names are 16 hexadecimal digits, so that names sort as they
@@ -26,6 +28,10 @@
 //!   last take as many bytes as it did, or a day: playing them then takes
 //!   no longer than reading the base. Images share the chunks that did not
 //!   change between them.
+//! - **Checks.** A new base says what the last one and the entries since
+//!   must give: [`Audit::check`](audit::Audit::check) plays them, and compares. So an archive
+//!   that would not restore, or a replica that went astray, shows while the
+//!   cluster still runs.
 //! - **What it covers.** Every moment from a shard's first base to its
 //!   mark's `closed`. A shard nobody writes to closes no moment, so its
 //!   leader has it apply a `Tick` before a round.
@@ -52,6 +58,7 @@ use crate::types::NodeId;
 use self::format::{Digest, Manifest, Mark, Section, page, sections};
 use self::vault::Vault;
 
+pub(crate) mod audit;
 mod format;
 mod vault;
 
@@ -89,6 +96,9 @@ pub enum Broken {
         /// What is wrong.
         error: DecodeError,
     },
+    /// A file is gone.
+    #[error("{} is missing", .0.display())]
+    Missing(PathBuf),
     /// It holds entries of the shard that the shard's log does not: it is
     /// another cluster's, or this one's from before it lost its last
     /// entries, or was restored. Archive to a new directory.
@@ -102,13 +112,13 @@ pub enum Broken {
 type Result<T, E = Broken> = std::result::Result<T, E>;
 
 /// What a node sent to the archive in one round.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Sent {
     /// How many entries.
     pub entries: usize,
-    /// How many bases.
-    pub bases: usize,
+    /// The shards of its bases.
+    pub bases: Vec<ShardId>,
 }
 
 impl Archive {
@@ -228,22 +238,27 @@ impl Archive {
             }
         }
         let from = from.ok_or(Unplayable::Early)?;
-        let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
-        let from = Deadline::new(from.millis().saturating_sub(apart));
         let mut early = Early::default();
-        for name in self.vault.names(LOG)? {
+        for name in self.pages(from)? {
             if rewind.is_there() {
                 break;
             }
-            if moment(&name).is_some_and(|sent| sent >= from) {
-                early.extend(self.read(LOG, &name, sections)?);
-                early.play(&mut rewind)?;
-            }
+            early.extend(self.read(LOG, &name, sections)?);
+            early.play(|section| play(&mut rewind, section))?;
         }
         if !rewind.is_there() {
-            early.missing(&mut rewind)?;
+            early.missing(|section| play(&mut rewind, section))?;
         }
         Ok(rewind.finish()?)
+    }
+
+    /// The pages that may hold entries applied at `clock` or later, in
+    /// order.
+    fn pages(&self, clock: Deadline) -> Result<impl Iterator<Item = String> + use<>> {
+        let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
+        let from = Deadline::new(clock.millis().saturating_sub(apart));
+        let names = self.vault.names(LOG)?.into_iter();
+        Ok(names.filter(move |name| moment(name).is_some_and(|sent| sent >= from)))
     }
 
     /// How far it holds `shard`, if it does.
@@ -267,10 +282,10 @@ impl Archive {
         let mut chunks = Vec::with_capacity(base.chunks().len());
         for digest in base.chunks() {
             let named = hex(digest);
-            let chunk = self.vault.get(CHUNK, &named)?.ok_or_else(|| {
-                let path = self.vault.path(CHUNK, &named);
-                io::Error::new(io::ErrorKind::NotFound, path.display().to_string())
-            })?;
+            let chunk = self
+                .vault
+                .get(CHUNK, &named)?
+                .ok_or_else(|| Broken::Missing(self.vault.path(CHUNK, &named)))?;
             if blake3::hash(&chunk) != *digest {
                 return Err(self.damaged(CHUNK, &named, DecodeError::Checksum));
             }
@@ -286,7 +301,10 @@ impl Archive {
         name: &str,
         decode: impl FnOnce(&[u8]) -> Result<R, DecodeError>,
     ) -> Result<R> {
-        let framed = self.vault.get(folder, name)?.unwrap_or_default();
+        let framed = self
+            .vault
+            .get(folder, name)?
+            .ok_or_else(|| Broken::Missing(self.vault.path(folder, name)))?;
         decode(&framed).map_err(|error| self.damaged(folder, name, error))
     }
 
@@ -364,8 +382,8 @@ impl Round<'_> {
             // the last base's and this one's.
             self.send()?;
             mark.ground(self.now, self.base(replica)?);
-            self.sent.bases = self.sent.bases.saturating_add(1);
             self.archive.put_mark(shard, &mark)?;
+            self.sent.bases.push(shard);
         }
         Ok(())
     }
@@ -446,12 +464,16 @@ impl Early {
         self.0.extend(sections);
     }
 
-    /// Plays those that follow what `rewind` played, until none does.
-    fn play(&mut self, rewind: &mut Rewind) -> Result<(), Unplayable> {
+    /// Gives them to `play` until none follows what it played: it says what
+    /// became of each.
+    fn play(
+        &mut self,
+        mut play: impl FnMut(&Section) -> Result<Played, Unplayable>,
+    ) -> Result<(), Unplayable> {
         loop {
             let before = self.0.len();
             for section in std::mem::take(&mut self.0) {
-                let early = match play(rewind, &section) {
+                let early = match play(&section) {
                     Err(Unplayable::Gap { .. }) => true,
                     played => played? == Played::Unborn,
                 };
@@ -463,11 +485,14 @@ impl Early {
         }
     }
 
-    /// Fails with what is missing before one of a shard `rewind` has.
-    fn missing(&self, rewind: &mut Rewind) -> Result<(), Unplayable> {
+    /// Fails with what is missing before one that `play` refuses.
+    fn missing(
+        &self,
+        mut play: impl FnMut(&Section) -> Result<Played, Unplayable>,
+    ) -> Result<(), Unplayable> {
         self.0
             .iter()
-            .try_for_each(|section| play(rewind, section).map(drop))
+            .try_for_each(|section| play(section).map(drop))
     }
 }
 

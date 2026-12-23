@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use oleaph_graph::{Change, Vgp};
 use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Deadline, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
@@ -12,6 +13,7 @@ use openraft_rt_sim::SimRuntime;
 
 use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
 use crate::backup::Backup;
+use crate::backup::archive::audit::{Audit, Check, Checkup, Verdict};
 use crate::backup::archive::{Archive, Broken};
 use crate::backup::rewind::Unplayable;
 use crate::replica::cft::store::Store;
@@ -64,7 +66,7 @@ async fn round(stores: &[Store<Test, Posts>], archive: &Archive, millis: u64) ->
             let now = Deadline::new(millis);
             archive.round(store.id(), &store.replicas(), now).unwrap()
         })
-        .map(|sent| sent.bases)
+        .map(|sent| sent.bases.len())
         .sum()
 }
 
@@ -73,6 +75,18 @@ fn value(backup: &Backup, shard: ShardId, key: &str) -> Option<Vec<u8>> {
     let state = backup.shards().find(|state| state.shard().id() == shard)?;
     let value = state.kv().get(key.as_bytes()).unwrap()?;
     Some(value.into_owned())
+}
+
+/// What checking the bases of `shard` finds, one after the other.
+fn checks(archive: &Archive, shard: ShardId) -> Vec<Verdict> {
+    let audit = Audit::of(archive.clone());
+    let mut verdicts = Vec::new();
+    while let Checkup::Checked(check) = audit.check(shard).unwrap() {
+        assert_eq!(check.shard, shard);
+        assert!(check.from < check.to);
+        verdicts.push(check.verdict);
+    }
+    verdicts
 }
 
 fn files(dir: &Path) -> usize {
@@ -184,7 +198,9 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
         for each in 0..20 {
             put(&stores, ShardId::FIRST, "k", &"v".repeat(100_000 + each)).await;
         }
+        assert_eq!(checks(&archive, ShardId::FIRST), [], "a base alone");
         assert_eq!(round(&stores, &archive, 4_000).await, 1, "outweighed");
+        assert_eq!(checks(&archive, ShardId::FIRST), [Verdict::Sound]);
         assert!(files(&dir.join("chunk")) > before, "of new chunks");
 
         // More than the replica keeps.
@@ -193,6 +209,16 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
             put(&stores, ShardId::FIRST, "k", &"w".repeat(200_000 + each)).await;
         }
         assert_eq!(round(&stores, &archive, 6_000).await, 1, "lost");
+        let [Verdict::Unsound(reason)] = &*checks(&archive, ShardId::FIRST) else {
+            panic!("not restorable");
+        };
+        assert!(reason.contains("missing"), "{reason}");
+        let unsound = Audit::of(archive.clone()).unsound().unwrap();
+        assert!(
+            matches!(&*unsound, [Check { shard: ShardId::FIRST, from, to, .. }]
+                if (from.millis(), to.millis()) == (4_000, 6_000)),
+            "{unsound:?}"
+        );
         let _bases = round(&stores, &archive, 7_000).await;
         assert!(
             matches!(
@@ -217,6 +243,65 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
         let day = 24 * 60 * 60 * 1_000;
         assert_eq!(round(&stores, &archive, 5_999 + day).await, 1, "META");
         assert_eq!(round(&stores, &archive, 6_000 + day).await, 1, "FIRST");
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_base_is_what_the_last_and_the_entries_since_give() {
+    SimRuntime::with_seed(15).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("archive");
+        let archive = Archive::new(dir.clone());
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1, 2, 3], 1 << 20);
+        at(1_000);
+        stores[0]
+            .found((1..=3).map(|node| (id(node), peer(node))))
+            .unwrap();
+        put(&stores, ShardId::FIRST, "b", "one").await;
+        put(&stores, ShardId::FIRST, "z", "one").await;
+        let vertex = || {
+            Command::Graph(Change::AddNode {
+                vgp: Vgp::new(3),
+                labels: Vec::new(),
+            })
+        };
+        let first = leader(&stores, ShardId::FIRST).await;
+        drop(first.replicate(vertex()).await.unwrap());
+        assert_eq!(round(&stores, &archive, 2_000).await, 2);
+        at(3_000);
+        drop(first.replicate(vertex()).await.unwrap());
+        for each in 0..50 {
+            put(&stores, ShardId::FIRST, "b", &each.to_string()).await;
+        }
+        let right = ShardId::new(7);
+        let _halves = first.split(b"m", right).await.unwrap();
+        drop(first);
+        put(&stores, right, "z", "two").await;
+        put(&stores, ShardId::FIRST, "c", "three").await;
+        let day = 24 * 60 * 60 * 1_000;
+        assert_eq!(round(&stores, &archive, 4_000).await, 1, "the new shard's");
+        assert_eq!(round(&stores, &archive, 4_000 + day).await, 3);
+        for shard in [ShardId::META, ShardId::FIRST, right] {
+            assert_eq!(checks(&archive, shard), [Verdict::Sound], "{shard}");
+        }
+
+        // As if the replica had gone astray.
+        let folder = dir.join("base").join(format!("{:016x}", 1));
+        let mut bases: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|base| base.unwrap().path())
+            .collect();
+        bases.sort();
+        let _bytes = std::fs::copy(&bases[0], &bases[1]).unwrap();
+        std::fs::remove_dir_all(dir.join("check")).unwrap();
+        let [Verdict::Unsound(reason)] = &*checks(&archive, ShardId::FIRST) else {
+            panic!("another state");
+        };
+        assert!(reason.contains("another state"), "{reason}");
         for store in stores {
             store.shutdown().unwrap();
         }
@@ -254,7 +339,10 @@ fn a_damaged_archive_is_refused() {
             }
         }
         std::fs::remove_dir_all(dir.join("chunk")).unwrap();
-        assert!(matches!(archive.rewind(to), Err(Broken::Io(_))), "missing");
+        assert!(
+            matches!(archive.rewind(to), Err(Broken::Missing(_))),
+            "missing"
+        );
         for store in stores {
             store.shutdown().unwrap();
         }

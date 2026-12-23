@@ -418,8 +418,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     None => archive::Looked::Busy,
                 };
                 if let archive::Looked::Began(said) = looked {
-                    if let Some(said) = said {
-                        say(&mut out, &said).await?;
+                    for line in said {
+                        say(&mut out, &line).await?;
                     }
                     awaited.ran(Chore::Archive, &mut out).await?;
                     awaited.began(Chore::Archive);

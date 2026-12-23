@@ -3,18 +3,22 @@
 //!
 //! Every so often, on tasks of its own, each node has the shards it leads
 //! that applied nothing since the last round apply a tick, so that the
-//! archive covers the time that passed, then sends what they applied.
+//! archive covers the time that passed, then sends what they applied. Beside
+//! that, it checks the bases of those shards, one at a time, since a check
+//! holds a shard's state in memory once more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{Replica, Store};
-use oleaph_raft::{Archive, Broken, Deadline, Sent};
+use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent};
 use oleaph_shard::ShardId;
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
+
+use crate::restore::unsound;
 
 /// How often a node sends.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -29,7 +33,17 @@ pub struct Archiving {
     /// How far each shard was after the last round.
     seen: BTreeMap<ShardId, Option<u64>>,
     round: Option<JoinHandle<Result<Sent, Broken>>>,
+    checks: Checks,
     health: Health,
+}
+
+/// A node's checks, one at a time.
+#[derive(Debug)]
+struct Checks {
+    /// The shards that may have a base to check: any this node did not see
+    /// before, and those it sent one of.
+    due: BTreeSet<ShardId>,
+    going: Option<(ShardId, JoinHandle<Result<Checkup, Broken>>)>,
 }
 
 /// How the last round went.
@@ -46,8 +60,9 @@ pub enum Looked {
     /// The last round is still going on.
     Busy,
     /// It ended, and another began: with what the console should say, when
-    /// rounds began to fail, or to succeed again.
-    Began(Option<String>),
+    /// rounds began to fail, or to succeed again, or a base is not what the
+    /// archive gives.
+    Began(Vec<String>),
 }
 
 impl Archiving {
@@ -58,6 +73,7 @@ impl Archiving {
             archive,
             seen: BTreeMap::new(),
             round: None,
+            checks: Checks::new(),
             health: Health::Sending,
         }
     }
@@ -71,11 +87,15 @@ impl Archiving {
         {
             return Looked::Busy;
         }
-        let said = match self.round.take() {
-            Some(round) => self.heard(round.await),
-            None => None,
-        };
+        let mut said = Vec::new();
+        if let Some(round) = self.round.take() {
+            said.extend(self.heard(round.await));
+        }
         let replicas = store.replicas();
+        let new = replicas.iter().map(|replica| replica.shard_id());
+        let new = new.filter(|shard| !self.seen.contains_key(shard));
+        self.checks.expect(new);
+        said.extend(self.checks.next(&self.archive, &replicas).await);
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
         self.round = Some(tokio::spawn(async move {
@@ -116,7 +136,10 @@ impl Archiving {
     /// Notes how a round `ended`: what to say of it.
     fn heard(&mut self, ended: Result<Result<Sent, Broken>, JoinError>) -> Option<String> {
         let failure = match ended {
-            Ok(Ok(_)) => None,
+            Ok(Ok(sent)) => {
+                self.checks.expect(sent.bases);
+                None
+            }
             Ok(Err(error)) => Some(error.to_string()),
             Err(error) => Some(error.to_string()),
         };
@@ -130,6 +153,67 @@ impl Archiving {
             (Health::Sending, Some(failure)) => Some(format!("archive: {failure}")),
             (Health::Failing, None) => Some("archive: sending again".to_owned()),
             (Health::Sending, None) | (Health::Failing, Some(_)) => None,
+        }
+    }
+}
+
+impl Checks {
+    const fn new() -> Self {
+        Self {
+            due: BTreeSet::new(),
+            going: None,
+        }
+    }
+
+    /// `shards` may each have a base to check.
+    fn expect(&mut self, shards: impl IntoIterator<Item = ShardId>) {
+        self.due.extend(shards);
+    }
+
+    /// Begins a check of a shard that is due one and that one of `replicas`
+    /// leads, unless a check is going on: what to say of the last.
+    async fn next(&mut self, archive: &Archive, replicas: &[Arc<Replica>]) -> Option<String> {
+        if let Some((_, going)) = &self.going
+            && !going.is_finished()
+        {
+            return None;
+        }
+        let said = match self.going.take() {
+            Some((shard, going)) => self.heard(shard, going.await),
+            None => None,
+        };
+        let leads = |shard| {
+            let own = replicas.iter().find(|replica| replica.shard_id() == shard);
+            own.is_some_and(|replica| replica.duty() == Duty::Mine)
+        };
+        if let Some(shard) = self.due.pop_first().filter(|shard| leads(*shard)) {
+            let audit = Audit::of(archive.clone());
+            let going = tokio::task::spawn_blocking(move || audit.check(shard));
+            self.going = Some((shard, going));
+        }
+        said
+    }
+
+    /// Notes how the check of `shard` `ended`: what to say of it. One that
+    /// could not read the archive is made again after the next base.
+    fn heard(
+        &mut self,
+        shard: ShardId,
+        ended: Result<Result<Checkup, Broken>, JoinError>,
+    ) -> Option<String> {
+        match ended {
+            Ok(Ok(Checkup::Checked(check))) => {
+                // It may have more to check.
+                let _new = self.due.insert(shard);
+                unsound(&check).map(|said| format!("archive: {said}"))
+            }
+            Ok(Ok(Checkup::Pending)) => {
+                let _new = self.due.insert(shard);
+                None
+            }
+            Ok(Ok(_)) => None,
+            Ok(Err(error)) => Some(format!("archive: {shard} was not checked: {error}")),
+            Err(error) => Some(format!("archive: {shard} was not checked: {error}")),
         }
     }
 }

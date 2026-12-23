@@ -218,6 +218,55 @@ impl Rewind {
     }
 }
 
+/// One shard on its way from an image to an entry of its log, whatever the
+/// moment: how an archive is checked.
+#[derive(Debug)]
+pub(super) struct Replay {
+    track: Track,
+    until: Index,
+}
+
+impl Replay {
+    /// From `image` to the state after the entry `until`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unplayable::Damaged`] when the image does not decode.
+    pub(super) fn of(image: &SnapshotBytes, until: Index) -> Result<Self, Unplayable> {
+        let (held, state) = image.decode::<Held>()?;
+        let (seen, gates) = held.into_applied();
+        Ok(Self {
+            track: Track::new(state, gates, seen),
+            until,
+        })
+    }
+
+    /// Plays `entry`, at `index`, unless it is past the end, as
+    /// [`Rewind::play`] does. What a split hands to a new shard is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Rewind::play`].
+    pub(super) fn play(&mut self, index: Index, entry: &Entry) -> Result<Played, Unplayable> {
+        if index > self.until {
+            return Ok(Played::After);
+        }
+        let (played, _right) = self.track.play(Deadline::new(u64::MAX), index, entry)?;
+        Ok(played)
+    }
+
+    /// Whether every entry to the end played.
+    pub(super) fn is_there(&self) -> bool {
+        self.track.seen >= self.until
+    }
+
+    /// The last entry it played, and the writes on the fast path and the
+    /// state as of it.
+    pub(super) const fn at(&self) -> (Index, &Gates, &ShardState) {
+        (self.track.seen, &self.track.gates, &self.track.state)
+    }
+}
+
 impl Track {
     /// A shard whose state holds its log up to `seen`.
     const fn new(state: ShardState, gates: Gates, seen: Index) -> Self {

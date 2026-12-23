@@ -13,6 +13,7 @@ use crate::replica::cft::order::Order;
 const PAGE: Format = Format::new(*b"OLAP", 1);
 const BASE: Format = Format::new(*b"OLAB", 1);
 const MARK: Format = Format::new(*b"OLAM", 1);
+const CHECK: Format = Format::new(*b"OLAC", 1);
 
 /// What a chunk of a base is named by: the hash of its bytes.
 pub(super) type Digest = [u8; 32];
@@ -161,6 +162,54 @@ impl Manifest {
     }
 }
 
+/// Whether a base and the entries after it give the next base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// They do: every moment between them restores as the shard was.
+    Sound,
+    /// They do not, for this reason: a moment between them does not restore,
+    /// or not as the shard was.
+    Unsound(String),
+    /// The shard was too large to play again beside the others.
+    Large,
+}
+
+const SOUND: u8 = 0;
+const UNSOUND: u8 = 1;
+const LARGE: u8 = 2;
+
+impl Verdict {
+    /// Encodes it as that on the entries since the base at `from`.
+    pub(super) fn encode(&self, from: Deadline) -> io::Result<Vec<u8>> {
+        CHECK.write(Vec::new(), |out| {
+            out.write_all(&from.millis().to_le_bytes())?;
+            match self {
+                Self::Sound => out.write_all(&[SOUND]),
+                Self::Unsound(reason) => {
+                    out.write_all(&[UNSOUND])?;
+                    put_bytes(out, reason.as_bytes())
+                }
+                Self::Large => out.write_all(&[LARGE]),
+            }
+        })
+    }
+
+    /// Reads what [`Verdict::encode`] wrote.
+    pub(super) fn decode(framed: &[u8]) -> Result<(Deadline, Self), DecodeError> {
+        let mut reader = CHECK.read(framed)?;
+        let from = Deadline::new(reader.read()?);
+        let verdict = match reader.read::<u8>()? {
+            SOUND => Self::Sound,
+            UNSOUND => Self::Unsound(String::from_utf8_lossy(reader.bytes()?).into_owned()),
+            LARGE => Self::Large,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        reader.finish()?;
+        Ok((from, verdict))
+    }
+}
+
 /// How far the archive holds a shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Mark {
@@ -303,7 +352,7 @@ mod tests {
     use oleaph_shard::ShardId;
     use oleaph_storage::{Command, Deadline};
 
-    use super::{DAY, LEAST, Manifest, Mark, Section, page, sections};
+    use super::{DAY, LEAST, Manifest, Mark, Section, Verdict, page, sections};
     use crate::proposal::Proposal;
     use crate::replica::cft::order::Order;
 
@@ -337,6 +386,14 @@ mod tests {
         assert_eq!(first.last(), Index::new(10));
         let indices: Vec<u64> = first.entries().map(|(index, _)| index.get()).collect();
         assert_eq!(indices, [8, 9, 10]);
+        for verdict in [
+            Verdict::Sound,
+            Verdict::Unsound("gone".to_owned()),
+            Verdict::Large,
+        ] {
+            let read = Verdict::decode(&verdict.encode(Deadline::new(7)).unwrap());
+            assert_eq!(read, Ok((Deadline::new(7), verdict)));
+        }
         let manifest = Manifest::new(vec![1, 2], vec![[3; 32], [4; 32]]);
         let decoded = Manifest::decode(&manifest.encode().unwrap());
         assert_eq!(decoded, Ok(manifest));
