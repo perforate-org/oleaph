@@ -30,8 +30,7 @@
 //! reads many nodes, whichever shards hold them, as of one moment. An
 //! edge can carry a value ([`Graph::add_edge_with_value`]) and a node have
 //! some under a [`Property`] ([`Graph::set_property`]), each a [`GraphValue`],
-//! an edge's of up to 32 bytes and a node's of up to 16, kept in the graph
-//! where a traversal reads them. What else a program keeps about its nodes
+//! of up to 32 bytes, kept in the graph where a traversal reads them. What else a program keeps about its nodes
 //! is a map of them: `Map<NodeId, Profile>`.
 //!
 //! Keys are encoded so that their byte order is their order as values
