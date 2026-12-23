@@ -6,7 +6,7 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Incoming,
     Install, Interpreted, MessageId, Method, NamespaceId, Outcome, Primary, RequestHead, Scout,
-    Span, TxnId, Version,
+    Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{installed, shop};
@@ -36,7 +36,7 @@ fn settled(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Settle
 /// What a call that `who` made, applied at `at`, came to.
 fn told(who: Caller, at: u64) -> Settled {
     Settled::Applied(Applied::Data(Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Replied(format!("{who:?}").into_bytes()),
     }))
 }

@@ -178,6 +178,14 @@ impl Delivery {
         self.until
     }
 
+    /// The moment the call that sent the message applied, on its shard's
+    /// clock.
+    #[must_use]
+    pub fn sent(self) -> Deadline {
+        let life = u64::try_from(LIFE.as_millis()).unwrap_or(u64::MAX);
+        Deadline::new(self.until.millis().saturating_sub(life))
+    }
+
     /// Appends `0` for none, or `1 | id [20] | until u64`.
     pub(crate) fn put(delivery: Option<Self>, out: &mut Vec<u8>) {
         match delivery {

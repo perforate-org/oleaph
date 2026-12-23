@@ -9,8 +9,8 @@ use oleaph_client::{Call, Hit, Procedure, Reply, Routed, Shards};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, TxnId,
-    Version,
+    Access, Card, Command, Deadline, Interpreted, Kind, KvOp, Need, Outcome, Parameter, Stamp,
+    TxnId, Version,
 };
 use serde_json::{Value, json};
 
@@ -89,7 +89,7 @@ impl Shards for Held {
             Call::Procedures => Some(Reply::Procedures(vec![notes_about()])),
             // A procedure answers with its arguments, joined.
             Call::Propose(Command::Call(called)) => Some(Reply::Applied(Outcome::Called {
-                at: Version::new(5),
+                at: Stamp::new(Version::new(5), Deadline::new(0)),
                 reply: Interpreted::Replied(called.args().join(&b'+')),
             })),
             _ => None,

@@ -5,7 +5,7 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared stamp | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
-//!         | 5 called version (1 bytes(reply) | 2 bytes(failure))
+//!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure))
 //!         | 6 graphed version graph-answer | 7 decided stamp
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
@@ -142,8 +142,9 @@ pub enum Outcome {
     ///
     /// [`Command::Call`]: crate::Command::Call
     Called {
-        /// The version its writes applied at.
-        at: Version,
+        /// The version its writes applied at, and what the shard's clock
+        /// showed as it answered.
+        at: Stamp,
         /// Whether it ended well, and what it replied, in the form its
         /// interpreter writes.
         reply: Interpreted,
@@ -189,7 +190,8 @@ impl Outcome {
                 }
             }
             Self::Called { at, reply } => {
-                put_version(out, CALLED, *at);
+                out.push(CALLED);
+                at.encode(out);
                 reply.encode(out)?;
             }
             Self::Graphed { at, answer } => {
@@ -219,7 +221,7 @@ impl Outcome {
                 Ok(Self::Ran { at, answers })
             }
             CALLED => Ok(Self::Called {
-                at: read_version(reader)?,
+                at: Stamp::decode(reader)?,
                 reply: Interpreted::decode(reader)?,
             }),
             GRAPHED => Ok(Self::Graphed {
@@ -240,9 +242,8 @@ impl Outcome {
         match self {
             Self::Committed(version)
             | Self::Ran { at: version, .. }
-            | Self::Called { at: version, .. }
             | Self::Graphed { at: version, .. } => Ok(version),
-            Self::Prepared(at) | Self::Decided(at) => Ok(at.version()),
+            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => Ok(at.version()),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -1050,7 +1051,7 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 0..8)
             )
                 .prop_map(|(at, ended, reply)| Outcome::Called {
-                    at: Version::new(at),
+                    at: Stamp::new(Version::new(at), Deadline::new(0)),
                     reply: if ended {
                         Interpreted::Replied(reply)
                     } else {
@@ -1140,14 +1141,14 @@ mod tests {
         ] {
             out.clear();
             Outcome::Called {
-                at: Version::new(1),
+                at: Stamp::new(Version::new(1), Deadline::new(0)),
                 reply,
             }
             .encode(&mut out)
             .unwrap();
-            assert_eq!(out.get(9), Some(&tag), "{tag}");
+            assert_eq!(out.get(17), Some(&tag), "{tag}");
         }
-        if let Some(tag) = out.get_mut(9) {
+        if let Some(tag) = out.get_mut(17) {
             *tag = 3;
         }
         assert_eq!(

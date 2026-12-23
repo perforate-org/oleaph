@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use oleaph_storage::{
     Access, Body, Call, Command, Deadline, Digest, Fuel, Install, Interpreted, Kind, KvState,
-    Language, Need, Noted, Outcome, Parameter, Recipient, Said, Uncatalogued, Version, catalog,
-    interpret_with,
+    Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued, Version,
+    catalog, interpret_with,
 };
 
 use super::{Limits, Wasm};
@@ -41,7 +41,7 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 
 fn called(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Replied(reply.to_vec()),
     }
 }
@@ -49,8 +49,19 @@ fn called(at: u64, reply: &[u8]) -> Outcome {
 /// What a call that failed, and so wrote nothing, came to.
 fn failed(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Failed(reply.to_vec()),
+    }
+}
+
+/// `outcome`, of a call the shard answered with its clock at `moment`.
+fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
+    let Outcome::Called { at, reply } = outcome else {
+        panic!("{outcome:?}");
+    };
+    Outcome::Called {
+        at: Stamp::new(at.version(), Deadline::new(moment)),
+        reply,
     }
 }
 
@@ -257,7 +268,7 @@ fn the_clock_is_the_shards() {
             Command::Call(call("now", &[], &[])),
         )
         .unwrap_or_else(|never| match never {});
-    assert_eq!(outcome, called(1, b"1234"));
+    assert_eq!(outcome, at_moment(1_234, called(1, b"1234")));
 }
 
 #[test]
@@ -822,7 +833,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     };
     assert_eq!(
         command(&mut state, (2, 10), Command::Call(ring("100"))),
-        called(2, b"set")
+        at_moment(10, called(2, b"set"))
     );
     let id = OutcallId::new(Version::new(2), 0);
     let due: Vec<_> = state
@@ -846,7 +857,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
             (4, 100),
             Command::Outcalled(Outcalled::fired(id))
         ),
-        called(4, b"ctx rang"),
+        at_moment(100, called(4, b"ctx rang")),
         "its handler runs once the shard's clock reaches it"
     );
     assert_eq!(
@@ -865,7 +876,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let query = ring("100").with_access(Access::Read);
     assert_eq!(
         command(&mut state, (6, 200), Command::Call(query)),
-        called(6, b"refused: read-only")
+        at_moment(200, called(6, b"refused: read-only"))
     );
 }
 

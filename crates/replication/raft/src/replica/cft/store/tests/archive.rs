@@ -6,9 +6,10 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use oleaph_cft::{Index, Trailed};
+use oleaph_consensus::Replicated as _;
 use oleaph_graph::{Change, Vgp};
 use oleaph_shard::{ShardId, ShardState};
-use oleaph_storage::{Command, Deadline, WriteBatch};
+use oleaph_storage::{Call, Command, Deadline, Delivery, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -349,6 +350,44 @@ fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
         let backup = archive.rewind(Deadline::new(400_999)).unwrap();
         let one = value(&backup, ShardId::FIRST, "b");
         assert_eq!(one, Some(b"one".to_vec()));
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_shard_that_hears_of_another_is_no_sooner_at_any_moment() {
+    SimRuntime::with_seed(16).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let first = leader(&stores, ShardId::FIRST).await;
+        let now = || first.machine.read(|state| state.kv().now().millis());
+        // Of a shard whose leader's clock is two seconds ahead.
+        let hour = 60 * 60 * 1_000;
+        let delivery = Delivery::of(b"hello", Deadline::new(3_000 + hour));
+        let call = Call::app("shop".parse().unwrap(), b"take".to_vec(), vec![], vec![]);
+        drop(
+            first
+                .propose(Command::Call(call.delivering(delivery)))
+                .await,
+        );
+        assert_eq!(now(), 3_000, "as the message was sent");
+        at(4_000);
+        for (seen, shows) in [
+            (None, 4_000),
+            (Some(4_500), 4_500),
+            (Some(4_200), 4_500),
+            (Some(90_000), 14_000),
+        ] {
+            let answered = first.propose_after(Command::Tick, seen.map(Deadline::new));
+            drop(answered.await.unwrap());
+            assert_eq!(now(), shows, "{seen:?}");
+        }
+        drop(first);
         for store in stores {
             store.shutdown().unwrap();
         }

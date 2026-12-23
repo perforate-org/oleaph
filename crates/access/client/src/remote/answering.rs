@@ -9,7 +9,7 @@ use oleaph_shard::{Reading, Sketch};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Keys, KvStateOn, Medium,
-    Outcome, ParcelDigest, Script, Span, Spans, Unreadable, Version,
+    Outcome, ParcelDigest, Script, Span, Spans, Stamp, Unreadable, Version,
 };
 
 use self::writers::Writers;
@@ -306,7 +306,7 @@ fn unwritten_call<M: Medium>(
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
                         Some(Outcome::Called {
-                            at: kv.version(),
+                            at: Stamp::new(kv.version(), kv.now()),
                             reply,
                         })
                     }

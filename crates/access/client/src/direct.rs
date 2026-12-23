@@ -27,8 +27,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Draft, End, Face, Finished, Interpreted, KeyValue,
-    KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Version, WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Draft, End, Face, Finished, Interpreted,
+    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
+    WriteBatch,
 };
 
 use self::fast::Sent;
@@ -1189,6 +1190,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
+        let (reply, _at) = self.run_seen(namespace, call).await?;
+        Ok(reply)
+    }
+
+    /// Runs `call` as [`Direct::run_call`] does: what it replied, and what
+    /// the clock of the shard that ran it showed then, when one shard did.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`].
+    pub async fn run_seen(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<(Interpreted, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
         if self.shards.assurance(namespace) != Some(Assurance::Cft) && call.app_name().is_none() {
@@ -1208,7 +1224,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && call.access() == Access::Read
             && is_told(call)
         {
-            return self.query(namespace, call).await;
+            return Ok((self.query(namespace, call).await?, None));
         }
         let mut pauses = pauses();
         loop {
@@ -1217,15 +1233,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .propose(shard, Command::Call(call.clone()), called)
                 .await
             {
-                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Ok((reply, at))) => return Ok((reply, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
-                    return self.run_across(namespace, call).await;
+                    return Ok((self.run_across(namespace, call).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
-                return self.run_across(namespace, call).await;
+                return Ok((self.run_across(namespace, call).await?, None));
             }
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1649,10 +1665,10 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
     }
 }
 
-/// What the operations of a script answered.
-fn called(outcome: Outcome) -> Result<Interpreted, Outcome> {
+/// What a call replied, and when.
+fn called(outcome: Outcome) -> Result<(Interpreted, Stamp), Outcome> {
     match outcome {
-        Outcome::Called { reply, .. } => Ok(reply),
+        Outcome::Called { reply, at } => Ok((reply, at)),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
     }
 }

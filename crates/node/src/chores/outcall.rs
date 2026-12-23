@@ -147,23 +147,25 @@ impl Sending {
                     id,
                     sender.send(id, &request, &allowed).await,
                 ))
+                .map(|answer| (answer, None))
             })
         } else if let Recipient::App(message) = awaited {
             let client = Arc::clone(&self.client);
             tokio::spawn(async move {
-                let reply = deliver(&client, namespace, &message).await?;
-                Some(Outcalled::replied(id, reply))
+                let (reply, at) = deliver(&client, namespace, &message).await?;
+                Some((Outcalled::replied(id, reply), at))
             })
         } else {
             // A timer whose moment came.
-            tokio::spawn(async move { Some(Outcalled::fired(id)) })
+            tokio::spawn(async move { Some((Outcalled::fired(id), None)) })
         };
         drop(tokio::spawn(async move {
-            if let Ok(Some(outcalled)) = replied.await {
+            if let Ok(Some((outcalled, at))) = replied.await {
                 // An answer that does not apply is sent again, or the
                 // message delivered again and answered alike, on a later
                 // look.
-                drop(replica.propose(Command::Outcalled(outcalled)).await);
+                let answer = Command::Outcalled(outcalled);
+                drop(replica.propose_after(answer, at).await);
             }
             flying.land(landing);
         }));
@@ -242,16 +244,19 @@ fn begins(
 }
 
 /// Delivers `message`, kept by a shard of `namespace`, through `client`:
-/// what it came to, or `None` when it is to be delivered again.
+/// what it came to, and what the clock of the shard that took it showed, or
+/// `None` when it is to be delivered again.
 async fn deliver(
     client: &Client<Quic, Wall>,
     namespace: NamespaceId,
     message: &Message,
-) -> Option<Replied> {
+) -> Option<(Replied, Option<Deadline>)> {
     let call = Call::delivered(message)?;
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
-    replied(Direct::new(client).run_call(namespace, &call).await)
+    let ran = Direct::new(client).run_seen(namespace, &call).await;
+    let at = ran.as_ref().ok().and_then(|(_, at)| *at);
+    Some((replied(ran.map(|(reply, _)| reply))?, at))
 }
 
 /// What a delivery of a message that `ran` came to tells its sender, or
