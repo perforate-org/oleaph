@@ -1,6 +1,6 @@
 //! This node's replicas of the BFT shards it is seated at.
 //!
-//! A [charter](oleaph_join::charter) names a shard and its first
+//! A [charter](oleaph_charter) names a shard and its first
 //! committee: a [`Seat`] starts the node's replica of it, and [`Kin`]
 //! those of the shards its splits make. Later the committee changes by
 //! [proposals](proposal), and its terms by [amendments](amendment).
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::{Cadence, Config, Member};
 use oleaph_bft::{Domain, Epoch, Ledger, Pace, Vouchers, Writers};
-use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, Trust};
-use oleaph_join::charter::{Charter, CharterError, Keeps};
+use oleaph_charter::{Charter, CharterError, Keeps, Problem};
+use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, Trust};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::{Listings, Registry};
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
@@ -112,6 +112,31 @@ impl<'secret> Seat<'secret> {
         let wiring = Wiring::new(quic, shard, kin.caller.clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
+}
+
+/// Takes the endorsement of node `id`, whose signature `signature` spells,
+/// into `endorsements`, which held none of it before.
+///
+/// # Errors
+///
+/// When either does not read, or `endorsements` holds one of the node.
+pub(crate) fn endorsement_line(
+    endorsements: &mut BTreeMap<NodeId, Signature>,
+    id: &str,
+    signature: &str,
+) -> Result<(), Problem> {
+    let signer = id.parse().map_err(|_| Problem::Unreadable)?;
+    let signature = signature.parse().map_err(|_| Problem::Unreadable)?;
+    match endorsements.insert(signer, signature) {
+        Some(_) => Err(Problem::SameSigner(signer)),
+        None => Ok(()),
+    }
+}
+
+/// The line that adds `signer`'s endorsement `signature` to a file.
+#[must_use]
+pub(crate) fn endorsement(signer: NodeId, signature: &Signature) -> String {
+    format!("endorsement {} {signature}", signer.get())
 }
 
 /// How a node starts its replicas of the shards a chartered shard's

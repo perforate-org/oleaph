@@ -75,19 +75,34 @@
 //! show it how the committees changed, and hand it the state.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::{Change, Committee, Epoch, Pace, Setting, Terms, Unfit, Vouchers, Writers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
+use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::Error;
-use crate::node_id;
+/// Why a charter's file did not read.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The file could not be read.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// What it holds is no charter, or not one for who reads it.
+    #[error("{}: {error}", path.display())]
+    Charter {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        error: CharterError,
+    },
+}
 
 /// A BFT shard and its committee, as its charter names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,8 +145,7 @@ pub enum CharterError {
     RootKeyWithoutClassical,
 }
 
-/// What is wrong with one line of a charter, a
-/// proposal or an amendment.
+/// What is wrong with one line of a charter, a proposal or an amendment.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Problem {
@@ -286,33 +300,8 @@ pub fn shard_line(shard: &mut Option<ShardId>, id: &str) -> Result<(), Problem> 
     }
 }
 
-/// Takes the endorsement of node `id`, whose signature `signature` spells,
-/// into `endorsements`, which held none of it before.
-///
-/// # Errors
-///
-/// When either does not read, or `endorsements` holds one of the node.
-pub fn endorsement_line(
-    endorsements: &mut BTreeMap<NodeId, Signature>,
-    id: &str,
-    signature: &str,
-) -> Result<(), Problem> {
-    let signer = node_id(id).ok_or(Problem::Unreadable)?;
-    let signature = signature.parse().map_err(|_| Problem::Unreadable)?;
-    match endorsements.insert(signer, signature) {
-        Some(_) => Err(Problem::SameSigner(signer)),
-        None => Ok(()),
-    }
-}
-
-/// The line that adds `signer`'s endorsement `signature` to a file.
-#[must_use]
-pub fn endorsement(signer: NodeId, signature: &Signature) -> String {
-    format!("endorsement {} {signature}", signer.get())
-}
-
 /// The members that `member` lines name, each run by its own operator.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Seats {
     voters: BTreeMap<NodeId, VerifyingKey>,
     peers: BTreeMap<NodeId, Peer>,
@@ -332,7 +321,7 @@ impl Seats {
             return Err(Problem::Unreadable);
         };
         let (Some(node), Some(at), Some(transport), Some(consensus)) = (
-            node_id(id),
+            id.parse().ok(),
             at.parse().ok(),
             transport.parse().ok(),
             consensus.parse().ok(),
@@ -348,12 +337,6 @@ impl Seats {
         drop(self.voters.insert(node, consensus));
         drop(self.peers.insert(node, Peer::new(at, transport)));
         Ok(())
-    }
-
-    /// Whether no `member` line named anyone.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.peers.is_empty()
     }
 
     /// The committee of the members, and where each is.
@@ -532,13 +515,13 @@ impl Charter {
 
     /// The committee that decides it.
     #[must_use]
-    pub const fn committee(&self) -> &Committee {
+    const fn committee(&self) -> &Committee {
         self.first.committee()
     }
 
     /// Where each member is reached, and its transport key.
     #[must_use]
-    pub const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
+    const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
         self.first.peers()
     }
 

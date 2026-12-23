@@ -21,7 +21,7 @@
 //!
 //! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
 //! else `default`, as one of the controllers its
-//! [charter](oleaph_join::charter) names: it signs with its caller key. The
+//! [charter](oleaph_charter) names: it signs with its caller key. The
 //! change is a line of the [console](crate::console)'s without the
 //! namespace, such as `install <app> <file>`, `uninstall <app>` or
 //! `writers apps`. A CFT namespace's are told at the console instead.
@@ -32,7 +32,7 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! `--charter` names the [charter](oleaph_join::charter) of a BFT namespace, or
+//! `--charter` names the [charter](oleaph_charter) of a BFT namespace, or
 //! of the global registry. A client believes a BFT namespace's committee
 //! only as its charter names it and as each committee since handed on, or
 //! as the registry's committee proves it: what a `--peer` says of one is
@@ -57,7 +57,7 @@
 //! operator in the global registry (see [`crate::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
-//! [charter](oleaph_join::charter) names. A node that serves clients from
+//! [charter](oleaph_charter) names. A node that serves clients from
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
 //!
@@ -120,7 +120,7 @@ use std::time::Duration;
 use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
 use oleaph_http::Hosting;
 use oleaph_infer::ModelFile;
-use oleaph_join::{Entry, node_id, peer};
+use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
@@ -644,7 +644,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         match arg.as_str() {
-            "--id" => id = Some(read("--id", &value("--id")?, node_id)?),
+            "--id" => id = Some(read("--id", &value("--id")?, |text| text.parse().ok())?),
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),

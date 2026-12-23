@@ -148,9 +148,8 @@ use crate::chores::{follow, report};
 use crate::installation::Installation;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
+use oleaph_charter::Charter;
 use oleaph_join::Anchors;
-use oleaph_join::charter::Charter;
-use oleaph_join::node_id;
 
 pub use crate::charter::Committees;
 
@@ -368,10 +367,12 @@ impl Command {
             ["load"] => Self::Load,
             ["status"] => Self::Status,
             ["members"] => Self::Members,
-            ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
-            ["promote", id] => Self::Promote(node_id(id)?),
-            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), node_id(id)?),
-            ["remove", id] => Self::Remove(node_id(id)?),
+            ["add", id, at, public] => {
+                Self::Add(id.parse().ok()?, Peer::new(addr(at)?, key(public)?))
+            }
+            ["promote", id] => Self::Promote(id.parse().ok()?),
+            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), id.parse().ok()?),
+            ["remove", id] => Self::Remove(id.parse().ok()?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),

@@ -170,9 +170,14 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("charter") {
+    title = "Charters"
+    statement = "The files that say how a Byzantine fault tolerant shard starts, which the nodes a charter seats and the clients that believe it read alike."
+}
+
 ael.Component("join") {
     title = "Joining a cluster"
-    statement = "A client's secret, the nodes it asks first and the charters that say whom it believes: what the node's commands and the drivers of other languages enter a cluster with, free of what a node is built of."
+    statement = "A client's secret, the nodes it asks first and the charters it believes, followed to the committees of today: what the node's commands and the drivers of other languages enter a cluster with, free of what a node is built of."
 }
 
 ael.Component("objects") {
@@ -287,6 +292,7 @@ impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")]
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
+impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
 impl.Bind(ref.component("join")) { owns = [impl.glob("crates/access/join/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }

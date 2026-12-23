@@ -48,8 +48,8 @@ use crate::chores::{
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
+use oleaph_charter::Charter;
 use oleaph_join::Anchors;
-use oleaph_join::charter::Charter;
 use oleaph_join::secret;
 
 /// Why a node stopped.
@@ -68,6 +68,10 @@ pub enum NodeError {
     /// It did not join its cluster as a client, or a charter is wrong.
     #[error(transparent)]
     Join(#[from] oleaph_join::Error),
+    /// A charter of a shard this node keeps could not be read, or is
+    /// wrong.
+    #[error(transparent)]
+    Charter(#[from] oleaph_charter::Error),
     /// A node that waits to be added names no peer to trust, holds no
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
@@ -844,7 +848,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         drop(kin.insert(shard, family));
         chartered.extend(namespace);
     }
-    let anchors = Anchors::read(settings.dir(), settings.trusted())?.with(&kept);
+    let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
     let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
@@ -923,7 +927,7 @@ fn bft(
     quic: Quic,
     tidings: &Tidings,
 ) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
-    let charter = |error| oleaph_join::Error::Charter {
+    let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
         error,
     };

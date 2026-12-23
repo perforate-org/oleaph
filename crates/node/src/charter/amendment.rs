@@ -57,9 +57,9 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
+use super::{endorsement, endorsement_line};
 use crate::args::{key, span};
-use oleaph_join::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
-use oleaph_join::node_id;
+use oleaph_charter::{Form, Problem, read_lines, shard_line};
 
 /// An amendment and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,7 +169,7 @@ impl Draft {
                 self.set(Named::Relinquish(principal))
             }
             ["voter", id, public] => {
-                let (Some(node), Some(public)) = (node_id(id), key(public)) else {
+                let (Some(node), Some(public)) = (id.parse().ok(), key(public)) else {
                     return Err(Problem::Unreadable);
                 };
                 match self.voters.insert(node, public) {
@@ -290,8 +290,9 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{End, Span};
 
+    use super::super::endorsement;
     use super::{AmendmentError, AmendmentFile, peer_lines};
-    use oleaph_join::charter::{Form, Problem, endorsement};
+    use oleaph_charter::{Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

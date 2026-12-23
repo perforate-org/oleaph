@@ -40,7 +40,7 @@
 //!   what it runs on. A committee seats only recorded nodes, under the
 //!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
-//!   as its [charter](oleaph_join::charter) or a [proposal](crate::charter::proposal)
+//!   as its [charter](oleaph_charter) or a [proposal](crate::charter::proposal)
 //!   names them. Without an `epoch` line, or with `epoch 0`, it charters
 //!   the shard in the registry: a quorum of the shard's first committee
 //!   endorses it in the shard's domain, and a quorum of the registry's
@@ -121,10 +121,8 @@ use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
 use crate::args::{addr, key, span};
-use oleaph_join::charter::{
-    Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line,
-};
-use oleaph_join::node_id;
+use crate::charter::{endorsement, endorsement_line};
+use oleaph_charter::{Form, Problem, Seats, read_lines, shard_line};
 
 /// A registration and the signatures gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,7 +289,7 @@ impl Draft {
                 bandwidth,
             ] => {
                 let (Some(id), Some(key), Ok(operator)) =
-                    (node_id(id), key(text), operator.parse::<Principal>())
+                    (id.parse().ok(), key(text), operator.parse::<Principal>())
                 else {
                     return Err(Problem::Unreadable);
                 };
@@ -328,7 +326,7 @@ impl Draft {
             }
             ["listen", id, serial, at, transport, operator] => {
                 let (Some(node), Ok(serial), Some(at), Some(transport), Ok(operator)) = (
-                    node_id(id),
+                    id.parse().ok(),
                     serial.parse(),
                     addr(at),
                     key(transport),
@@ -341,7 +339,7 @@ impl Draft {
             }
             ["entry", id, at, transport] => {
                 let (Some(node), Some(at), Some(transport)) =
-                    (node_id(id), addr(at), key(transport))
+                    (id.parse().ok(), addr(at), key(transport))
                 else {
                     return Err(Problem::Unreadable);
                 };
@@ -395,7 +393,7 @@ impl Draft {
         if region.is_none() && !entries.is_empty() {
             return Err(RegistrationError::Stray);
         }
-        let bare = seats.is_empty() && epoch.is_none() && vouches.is_empty();
+        let bare = seats == Seats::default() && epoch.is_none() && vouches.is_empty();
         let entry = match (shard, operator, node, claim, region, requirements, listen) {
             (Some(shard), None, None, None, None, None, None) => match (leave, feed) {
                 (Some(leave), None) if bare => Entry::Leave {
@@ -796,7 +794,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::{Registration, RegistrationError, vouch};
-    use oleaph_join::charter::{Form, Problem};
+    use oleaph_charter::{Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

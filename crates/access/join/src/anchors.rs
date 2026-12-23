@@ -28,7 +28,7 @@ use oleaph_meta::global::Standing;
 use oleaph_shard::{NamespaceId, ShardId};
 
 use crate::Error;
-use crate::charter::{Charter, Keeps};
+use oleaph_charter::{Charter, Keeps};
 
 /// What a kept anchor starts with: a magic, and the format's version.
 const HEADER: &[u8] = b"OLAN\x01";
@@ -62,12 +62,11 @@ impl Anchor {
     /// What `charter` tells a client, if it charters the registry or names
     /// a namespace.
     fn of(charter: &Charter) -> Option<Self> {
-        let leads = match charter.keeps() {
-            Keeps::Registry => Leads::ToNames,
-            Keeps::Data => {
-                let (namespace, name) = charter.namespace()?;
-                Leads::ToKeys(*namespace, name.clone())
-            }
+        let leads = if charter.keeps() == Keeps::Registry {
+            Leads::ToNames
+        } else {
+            let (namespace, name) = charter.namespace()?;
+            Leads::ToKeys(*namespace, name.clone())
         };
         Some(Self {
             shard: charter.shard(),
@@ -131,39 +130,29 @@ impl Anchor {
 
 impl Anchors {
     /// The charters in `files`, each of a shard that keeps the global
-    /// registry or a namespace, for a client that keeps its own files in
+    /// registry or a namespace, and those of `kept`, which a node keeps,
+    /// that lead a client somewhere: a node may keep a shard that no
+    /// client is routed to. For a client that keeps its own files in
     /// `dir`.
     ///
     /// # Errors
     ///
     /// When a charter cannot be read, or leads a client nowhere.
-    pub fn read(dir: &Path, files: &[PathBuf]) -> Result<Self, Error> {
-        let charters = files
-            .iter()
-            .map(|file| {
-                Anchor::of(&Charter::read(file)?).ok_or_else(|| Error::Aimless(file.clone()))
-            })
-            .collect::<Result<_, _>>()?;
+    pub fn read(dir: &Path, files: &[PathBuf], kept: &[Charter]) -> Result<Self, Error> {
+        let named = files.iter().map(|file| {
+            Anchor::of(&Charter::read(file)?).ok_or_else(|| Error::Aimless(file.clone()))
+        });
+        let kept = kept.iter().filter_map(Anchor::of).map(Ok);
+        let charters = named.chain(kept).collect::<Result<_, _>>()?;
         Ok(Self {
             dir: dir.join("anchors"),
             charters,
         })
     }
 
-    /// These, and those of `charters` that lead a client somewhere: a node
-    /// may keep a shard that no client is routed to.
-    #[must_use]
-    pub fn with<'a>(self, charters: impl IntoIterator<Item = &'a Charter>) -> Self {
-        let more = charters.into_iter().filter_map(Anchor::of);
-        Self {
-            charters: self.charters.iter().cloned().chain(more).collect(),
-            dir: self.dir,
-        }
-    }
-
     /// Whether there are none.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.charters.is_empty()
     }
 
@@ -209,7 +198,7 @@ mod tests {
 
     use super::Anchors;
     use crate::Error;
-    use crate::charter::Charter;
+    use oleaph_charter::Charter;
 
     /// A network on which no one answers.
     #[derive(Debug)]
@@ -276,7 +265,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let text = charter(1, "namespace 7 ledger");
         let ledger = written(dir.path(), "ledger", &text);
-        let anchors = Anchors::read(dir.path(), &[ledger]).unwrap();
+        let anchors = Anchors::read(dir.path(), &[ledger], &[]).unwrap();
         assert!(!anchors.is_empty(), "one");
         let first = Charter::parse(&text).unwrap().standing();
         assert_eq!(standing(&anchors), Some(first.clone()), "by the charter");
@@ -303,7 +292,7 @@ mod tests {
         // Another charter of the shard's id starts where it says itself.
         let other = charter(2, "namespace 7 ledger");
         let elsewhere = written(dir.path(), "other", &other);
-        let others = Anchors::read(dir.path(), &[elsewhere]).unwrap();
+        let others = Anchors::read(dir.path(), &[elsewhere], &[]).unwrap();
         let theirs = Charter::parse(&other).unwrap().standing();
         assert_eq!(standing(&others), Some(theirs), "another charter");
 
@@ -318,19 +307,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bare = charter(1, "");
         let file = written(dir.path(), "bare", &bare);
-        let refused = Anchors::read(dir.path(), std::slice::from_ref(&file));
+        let refused = Anchors::read(dir.path(), std::slice::from_ref(&file), &[]);
         assert!(
             matches!(refused, Err(Error::Aimless(at)) if at == file),
             "neither a namespace nor the registry"
         );
-        let none = Anchors::read(dir.path(), &[]).unwrap();
+        let none = Anchors::read(dir.path(), &[], &[]).unwrap();
         assert!(none.is_empty(), "none");
         // A node keeps the shard of a charter no client is routed to.
         let kept = [
             Charter::parse(&bare).unwrap(),
             Charter::parse(&charter(1, "registry")).unwrap(),
         ];
-        let anchors = none.with(&kept);
+        let anchors = Anchors::read(dir.path(), &[], &kept).unwrap();
         assert!(!anchors.is_empty(), "the registry's");
         assert_eq!(standing(&anchors), Some(kept[1].standing()), "to find in");
     }

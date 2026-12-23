@@ -2289,6 +2289,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-charter"
+version = "0.0.1"
+dependencies = [
+ "oleaph-bft",
+ "oleaph-consensus",
+ "oleaph-crypto",
+ "oleaph-meta",
+ "oleaph-shard",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-client"
 version = "0.0.1"
 dependencies = [
@@ -2464,6 +2476,7 @@ version = "0.0.1"
 dependencies = [
  "getrandom 0.4.3",
  "oleaph-bft",
+ "oleaph-charter",
  "oleaph-client",
  "oleaph-consensus",
  "oleaph-crypto",
@@ -2581,6 +2594,7 @@ dependencies = [
  "hmac",
  "mimalloc",
  "oleaph-bft",
+ "oleaph-charter",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-consensus",

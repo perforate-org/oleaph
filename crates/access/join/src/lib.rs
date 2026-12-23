@@ -2,7 +2,7 @@
 //!
 //! A client is known by its [secret], which it keeps in a directory of
 //! its own. It asks the nodes it was told of first where the shards are,
-//! and starts from [charters](charter) to know whom to believe about a
+//! and starts from [charters](oleaph_charter) to know whom to believe about a
 //! Byzantine fault tolerant namespace ([`Anchors`]). An [`Entry`] is all
 //! three, and [`Entry::join`] makes the [`Client`] of it.
 //!
@@ -19,7 +19,6 @@
 //! ```
 
 mod anchors;
-pub mod charter;
 pub mod secret;
 
 use std::collections::BTreeMap;
@@ -35,13 +34,12 @@ use oleaph_net::{Endpoint, NetError, Quic, Wall};
 use oleaph_shard::NamespaceId;
 
 pub use anchors::Anchors;
-use charter::CharterError;
 
 /// Why a client did not join a cluster, or found no namespace in it.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The client's directory, or a charter, could not be read or written.
+    /// The client's directory could not be read or written.
     #[error(transparent)]
     Io(#[from] io::Error),
     /// The endpoint could not start.
@@ -53,14 +51,9 @@ pub enum Error {
     /// The cluster has no namespace of that name.
     #[error("there is no namespace {0}")]
     NoNamespace(NamespaceName),
-    /// A BFT shard's charter is wrong.
-    #[error("{}: {error}", path.display())]
-    Charter {
-        /// The charter's file.
-        path: PathBuf,
-        /// What is wrong with it.
-        error: CharterError,
-    },
+    /// A charter could not be read, or is wrong.
+    #[error(transparent)]
+    Charter(#[from] oleaph_charter::Error),
     /// A charter given to a client leads it nowhere: its shard keeps
     /// neither the global registry nor a namespace.
     #[error("{}: a client needs a charter with a `namespace` or a `registry` line", .0.display())]
@@ -135,7 +128,7 @@ impl Entry {
         // caller key, so that no node can change them or write as this
         // client.
         let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-        let anchors = Anchors::read(&self.dir, &self.charters)?;
+        let anchors = Anchors::read(&self.dir, &self.charters, &[])?;
         let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
         let client = anchors.give(client.signing(caller));
         // A client that starts from a charter needs no node to map the
@@ -184,13 +177,7 @@ pub fn peer(text: &str) -> Option<(NodeId, Peer)> {
     let (id, rest) = text.split_once('=')?;
     let (addr, key) = rest.split_once(',')?;
     let peer = Peer::new(addr.parse().ok()?, key.parse().ok()?);
-    Some((node_id(id)?, peer))
-}
-
-/// The node id `text` spells: an integer.
-#[must_use]
-pub fn node_id(text: &str) -> Option<NodeId> {
-    text.parse().ok().map(NodeId::new)
+    Some((id.parse().ok()?, peer))
 }
 
 /// Where a client binds to reach `peer`: any port, on any address of the
@@ -207,7 +194,9 @@ fn local(peer: Option<SocketAddr>) -> SocketAddr {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{local, node_id, origin, peer};
+    use oleaph_consensus::NodeId;
+
+    use super::{local, origin, peer};
 
     #[test]
     fn a_client_binds_in_the_family_of_its_peer() {
@@ -228,7 +217,7 @@ mod tests {
         let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
             .public_key(oleaph_crypto::KeyPurpose::Transport);
         let (id, at) = peer(&format!("3=127.0.0.1:7001,{key}")).unwrap();
-        assert_eq!(Some(id), node_id("3"), "id");
+        assert_eq!(id, NodeId::new(3), "id");
         assert_eq!(at.addr().port(), 7001, "address");
         assert_eq!(at.key(), &key, "key");
         for wrong in [
