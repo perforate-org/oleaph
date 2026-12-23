@@ -2,11 +2,11 @@
 //! kind of command.
 
 pub(crate) mod batch;
+pub(crate) mod body;
 pub(crate) mod call;
 pub(crate) mod hand;
 pub(crate) mod install;
 pub(crate) mod kept;
-pub(crate) mod library;
 pub(crate) mod outcall;
 
 pub(crate) mod script;

@@ -22,7 +22,7 @@ fn interpreting() {
 fn call(procedure: &str, names: &[&str], args: &[&str]) -> Call {
     let words = |words: &[&str]| words.iter().map(|word| word.as_bytes().to_vec()).collect();
     Call::procedure(
-        Digest::of(GUEST),
+        Digest::component(GUEST),
         procedure.as_bytes().to_vec(),
         words(names),
         words(args),
@@ -343,7 +343,7 @@ fn a_procedure_holds_no_more_memory_than_it_may() {
 #[test]
 fn what_is_no_component_or_names_no_procedure_fails() {
     let not_component = Call::procedure(
-        Digest::of(b"nothing"),
+        Digest::component(b"nothing"),
         b"echo".to_vec(),
         Vec::new(),
         Vec::new(),
@@ -357,7 +357,7 @@ fn what_is_no_component_or_names_no_procedure_fails() {
         )
     );
     assert_eq!(run("missing", &[], &[]), failed(1, b"no such procedure"));
-    let unnamed = Call::procedure(Digest::of(GUEST), vec![0xFF], Vec::new(), Vec::new())
+    let unnamed = Call::procedure(Digest::component(GUEST), vec![0xFF], Vec::new(), Vec::new())
         .with_body(GUEST.to_vec());
     assert_eq!(
         apply(&mut KvState::default(), 1, unnamed),
@@ -401,7 +401,7 @@ fn a_wasm_interpreter_keeps_what_it_compiles_where_it_is_told() {
     kept.sort();
     assert_eq!(kept.len(), 2, "the guest, parted and compiled: {kept:?}");
     assert!(
-        kept[0].starts_with(&Digest::of(GUEST).hex()) && kept[0].contains("-parted-"),
+        kept[0].starts_with(&Digest::component(GUEST).hex()) && kept[0].contains("-parted-"),
         "the component: {kept:?}"
     );
     assert!(kept[1].starts_with("oleaph-code-h"), "its code: {kept:?}");
@@ -412,7 +412,7 @@ fn a_shard_runs_a_component_it_kept_without_its_body() {
     let mut state = KvState::default();
     let bare = || {
         Call::procedure(
-            Digest::of(GUEST),
+            Digest::component(GUEST),
             b"echo".to_vec(),
             Vec::new(),
             vec![b"a".to_vec()],
@@ -444,7 +444,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     assert_eq!(written, Outcome::Committed(Version::new(1)));
     let spend = |cost: &str| {
         Call::procedure(
-            Digest::of(GUEST),
+            Digest::component(GUEST),
             b"stamina".to_vec(),
             vec![stamina.prefix().to_vec()],
             vec![b"alice".to_vec(), cost.as_bytes().to_vec()],
@@ -463,7 +463,7 @@ fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
         .map(std::borrow::Cow::into_owned);
     assert_eq!(held, Some(b"15".to_vec()), "what a client reads");
     let elsewhere = Call::procedure(
-        Digest::of(GUEST),
+        Digest::component(GUEST),
         b"stamina".to_vec(),
         vec![b"other".to_vec()],
         vec![b"alice".to_vec(), b"1".to_vec()],
@@ -546,7 +546,7 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         called(6, b"ctx TimedOut")
     );
     let by_digest = Call::procedure(
-        Digest::of(GUEST),
+        Digest::component(GUEST),
         b"fetch".to_vec(),
         vec![b"p".to_vec()],
         vec![b"https://example.com".to_vec()],
@@ -638,7 +638,7 @@ fn an_app_publishes_once_its_call_applies() {
         "a query may not publish"
     );
     let by_digest = Call::procedure(
-        Digest::of(GUEST),
+        Digest::component(GUEST),
         b"publish".to_vec(),
         vec![b"p".to_vec()],
         vec![b"room".to_vec(), b"hi".to_vec()],
@@ -654,7 +654,7 @@ fn an_app_publishes_once_its_call_applies() {
 #[test]
 fn a_component_says_its_procedures_cards() {
     interpreting();
-    let body = Body::new(Digest::of(GUEST), GUEST, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(GUEST), GUEST, Fuel::DEFAULT);
     let cards = catalog(Language::Wasm, body).unwrap();
     let summary: Vec<_> = cards
         .iter()
@@ -705,14 +705,14 @@ fn a_component_says_its_procedures_cards() {
 #[test]
 fn what_is_no_component_or_stalls_says_no_cards() {
     interpreting();
-    let nothing = Body::new(Digest::of(b"nothing"), b"nothing", Fuel::DEFAULT);
+    let nothing = Body::new(Digest::component(b"nothing"), b"nothing", Fuel::DEFAULT);
     assert_eq!(
         catalog(Language::Wasm, nothing),
         Err(Uncatalogued::Unread(
             "ERR the body is not a component of oleaph:db procedures".to_owned()
         ))
     );
-    let starved = Body::new(Digest::of(GUEST), GUEST, Fuel::new(10));
+    let starved = Body::new(Digest::component(GUEST), GUEST, Fuel::new(10));
     assert_eq!(
         catalog(Language::Wasm, starved),
         Err(Uncatalogued::Unread(

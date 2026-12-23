@@ -213,7 +213,7 @@ fn a_handler_meets_the_web_as_one_and_procedures_by_name() {
     let face = |bytes: &[u8]| {
         oleaph_storage::face(
             Language::Wasm,
-            Body::new(Digest::of(bytes), bytes, Fuel::DEFAULT),
+            Body::new(Digest::component(bytes), bytes, Fuel::DEFAULT),
         )
     };
     assert_eq!(face(WEB_GUEST), Face::Handler);
@@ -306,7 +306,7 @@ fn a_handlers_job_runs_every_period_until_it_stops() {
 #[test]
 fn a_handler_says_the_cards_of_its_procedures() {
     interpreting();
-    let body = Body::new(Digest::of(WEB_GUEST), WEB_GUEST, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(WEB_GUEST), WEB_GUEST, Fuel::DEFAULT);
     let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
     let names: Vec<_> = cards
         .iter()

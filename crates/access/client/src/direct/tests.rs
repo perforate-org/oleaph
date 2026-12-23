@@ -2,6 +2,7 @@
 //! a script, and how it gives up.
 
 mod graph;
+mod installs;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -36,6 +37,10 @@ struct Scripted {
     map: Option<ShardMap>,
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
+    /// The shard each call was made on.
+    asked: Mutex<Vec<ShardId>>,
+    /// The shards each look finds, and none once they run out.
+    looks: Mutex<VecDeque<Vec<Shard>>>,
     pauses: Mutex<Vec<Duration>>,
     /// What each replica answers a write on the fast path as a witness,
     /// when the namespace takes them.
@@ -79,10 +84,11 @@ impl Shards for Scripted {
     }
 
     async fn refresh(&self) -> Vec<Shard> {
-        Vec::new()
+        self.looks.lock().pop_front().unwrap_or_default()
     }
 
-    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        self.asked.lock().push(shard);
         self.calls.lock().push(call);
         self.replies.lock().pop_front()
     }
@@ -277,7 +283,7 @@ fn a_call_is_one_command_and_gives_its_reply() {
 #[test]
 fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
     let procedure = oleaph_storage::Call::procedure(
-        oleaph_storage::Digest::of(b"component"),
+        oleaph_storage::Digest::component(b"component"),
         b"p".to_vec(),
         vec![b"a".to_vec(), b"x".to_vec()],
         Vec::new(),
@@ -298,7 +304,7 @@ fn a_procedure_whose_prefixes_lie_on_two_shards_fails_once_the_shard_says_so() {
 #[test]
 fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     let procedure = oleaph_storage::Call::procedure(
-        oleaph_storage::Digest::of(b"component"),
+        oleaph_storage::Digest::component(b"component"),
         b"p".to_vec(),
         vec![b"a".to_vec()],
         Vec::new(),
@@ -321,29 +327,6 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     assert_eq!(shards.calls.lock().len(), 2, "tried again");
 }
 
-/// Writes `app/shop/a` and `z`, which lie on two shards, and replies `ok`.
-struct Writing;
-
-impl oleaph_storage::Interpret for Writing {
-    fn interpret(
-        &self,
-        _body: oleaph_storage::Body<'_>,
-        _call: &oleaph_storage::Call,
-        session: &mut oleaph_storage::Calling<'_, '_>,
-    ) -> Interpreted {
-        session.write(
-            WriteBatch::new()
-                .put(b"app/shop/a".to_vec(), b"1".to_vec())
-                .put(b"z".to_vec(), b"1".to_vec()),
-        );
-        Interpreted::Replied(b"ok".to_vec())
-    }
-
-    fn register(&self, _code: &[u8]) -> Result<oleaph_storage::Library, String> {
-        Err("no libraries".to_owned())
-    }
-}
-
 /// The body of the app "shop" at its first version, for every digest
 /// asked.
 struct Shop;
@@ -356,14 +339,8 @@ impl oleaph_storage::Modules for Shop {
 
 #[test]
 fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
-    let _given = oleaph_storage::interpret_with(
-        oleaph_storage::Language::Wasm,
-        std::sync::Arc::new(Writing),
-    );
     let _fetched = oleaph_storage::fetch_modules_with(std::sync::Arc::new(Shop));
-    let app: oleaph_storage::AppName = "shop".parse().unwrap();
-    let call = oleaph_storage::Call::app(app, b"p".to_vec(), Vec::new(), Vec::new())
-        .with_shared(vec![b"z".to_vec()]);
+    let call = crate::fixture::call("put", &["app/shop/a", "z"]).with_shared(vec![b"z".to_vec()]);
     let halves = shard()
         .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
         .expect("splits");
@@ -394,7 +371,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let shards = Scripted {
         second: Some(b"m"),
         installed: Some((
-            oleaph_storage::Digest::of(b"shop 1"),
+            oleaph_storage::Digest::component(b"shop 1"),
             oleaph_storage::Fuel::DEFAULT,
         )),
         ..Scripted::new([
@@ -428,7 +405,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .collect();
     let by = Some((
         "shop".parse().unwrap(),
-        oleaph_storage::Digest::of(b"shop 1"),
+        oleaph_storage::Digest::component(b"shop 1"),
     ));
     assert_eq!(writers, [by.clone(), by], "both parts, as the app's");
 }
@@ -441,7 +418,133 @@ fn a_call_refused_is_not_tried_again() {
 }
 
 #[test]
-fn a_call_on_a_byzantine_namespace_is_refused_unsent() {
+fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
+    let called = |replies: Vec<Reply>| {
+        let shards = Scripted {
+            assurance: Some(Assurance::Bft),
+            ..Scripted::new(replies)
+        };
+        let call = crate::fixture::call("put", &["app/shop/a", "z"]);
+        let ran = Direct::new(&shards)
+            .run_call(NamespaceId::DEFAULT, &call)
+            .now_or_never()
+            .expect("ready");
+        (ran, shards.calls.lock().len())
+    };
+    let crowded = || Reply::Applied(Outcome::Aborted(Abort::Crowded));
+    let done = Reply::Applied(Outcome::Called {
+        at: Version::new(2),
+        reply: Interpreted::Replied(b"ok".to_vec()),
+    });
+    assert_eq!(
+        called(vec![crowded(), done]),
+        (Ok(Interpreted::Replied(b"ok".to_vec())), 2)
+    );
+    assert_eq!(
+        called(vec![crowded(); TRIES + 1]),
+        (Err(Error::Refused(Abort::Crowded)), TRIES)
+    );
+    let halves = shard()
+        .split(&Split::new(
+            b"app/shop/m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .unwrap();
+    assert_eq!(
+        called(vec![Reply::Misrouted(halves.left().clone())]),
+        (Err(Error::Scattered), 1),
+        "its keys lie on two shards"
+    );
+}
+
+#[test]
+fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
+    use oleaph_storage::{Access, Caller};
+    let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
+    let halves = shard()
+        .split(&Split::new(
+            b"app/shop/m".to_vec(),
+            ShardId::new(2),
+            shard().epoch(),
+        ))
+        .unwrap();
+    let asked = |made: &oleaph_storage::Call, reply: Reply| {
+        let begun = || Reply::Begun {
+            shard: shard(),
+            at: Version::new(7),
+        };
+        let shards = Scripted {
+            assurance: Some(Assurance::Bft),
+            ..Scripted::new([begun(), reply])
+        };
+        let ran = Direct::new(&shards)
+            .run_call(NamespaceId::DEFAULT, made)
+            .now_or_never()
+            .expect("ready");
+        let calls = shards.calls.lock().clone();
+        (ran, calls)
+    };
+    let done = || {
+        Reply::Applied(Outcome::Called {
+            at: Version::new(7),
+            reply: Interpreted::Replied(b"ok".to_vec()),
+        })
+    };
+    let query = crate::remote::Query::new(
+        Version::new(7),
+        Shards::now(&Scripted::default()),
+        call.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        asked(&call, done()),
+        (
+            Ok(Interpreted::Replied(b"ok".to_vec())),
+            vec![Call::Begin, Call::Query(Box::new(query))]
+        )
+    );
+    assert_eq!(
+        asked(&call, Reply::Applied(Outcome::Aborted(Abort::Uninstalled))).0,
+        Err(Error::Refused(Abort::Uninstalled))
+    );
+    assert_eq!(
+        asked(&call, Reply::Misrouted(halves.left().clone())).0,
+        Err(Error::Scattered),
+        "its keys lie on two shards"
+    );
+    let signed = call.by(Caller::Principal(oleaph_crypto::Principal::of(
+        &oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32])
+            .verifying_key(),
+    )));
+    assert!(
+        matches!(asked(&signed, done()).1.first(), Some(Call::Propose(_))),
+        "a caller has to sign for it"
+    );
+}
+
+#[test]
+fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
+    use oleaph_storage::Face;
+    let app = crate::fixture::shop();
+    let faced = |reply: Reply| {
+        let shards = Scripted::new([reply]);
+        let face = Direct::new(&shards)
+            .face(NamespaceId::DEFAULT, &app)
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
+        face
+    };
+    assert_eq!(faced(Reply::Face(Face::Handler)), Ok(Face::Handler));
+    assert_eq!(
+        faced(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
+}
+
+#[test]
+fn a_call_by_digest_on_a_byzantine_namespace_is_refused_unsent() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
         ..Scripted::default()
@@ -1806,7 +1909,7 @@ fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
         .expect("splits");
     let shards = Scripted {
         installed: Some((
-            oleaph_storage::Digest::of(b"shop 1"),
+            oleaph_storage::Digest::component(b"shop 1"),
             oleaph_storage::Fuel::DEFAULT,
         )),
         ..Scripted::new([Reply::Misrouted(halves.left().clone())])

@@ -15,9 +15,12 @@ use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
-use oleaph_shard::{Applied, Ceiling, Reading, Shard, Split};
+use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
-use oleaph_storage::{Command, Draft, Finished, KeyValue, Memory, Outcome, Span, Version};
+use oleaph_storage::{
+    Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, OutcallId, Outcalled,
+    Outcome, Request, Span, Version,
+};
 use parking_lot::Mutex;
 
 use self::foresight::Foresight;
@@ -32,7 +35,7 @@ use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress}
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Receipt, Settled, Terms, Unlisted,
+    Posted, Receipt, Settled, Terms, Turn, Unlisted, given, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -40,6 +43,10 @@ use crate::view::{Epoch, Time};
 /// How many times as long as the first time a member waits for the
 /// leaders of a round at most, after waits that ran out.
 const LONGEST_WAIT: u32 = 8;
+
+/// How long after a height its member's node still hands out what the
+/// shard's apps published there.
+const NEWS: Duration = Duration::from_secs(10);
 
 /// What a replica needs from the node it runs on.
 ///
@@ -64,6 +71,11 @@ pub trait Host: Send + Sync {
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::splits`].
     fn part(&self, parted: &Parted);
+
+    /// Takes `posted`, what an app of `namespace` published, to hand to
+    /// those who listen: every member's node is given the same, in the
+    /// same order.
+    fn post(&self, namespace: NamespaceId, posted: &Posted);
 
     /// Calls [`Replica::expire`] with `round` once `after` has passed. A
     /// later call replaces the timer.
@@ -490,6 +502,57 @@ impl<H: Host> Replica<H> {
         Some(member.consent().division(&shard).unwrap_or_else(ours))
     }
 
+    /// The first moment a height would do something the shard's apps asked
+    /// for, whatever commands it holds: fire a timer, deliver a message,
+    /// or tell that the web gave no answer. `None` when they wait for
+    /// nothing.
+    #[must_use]
+    pub fn errand(&self) -> Option<Deadline> {
+        self.inner.lock().member.errand()
+    }
+
+    /// The requests to the web the shard's apps await answers to that this
+    /// member is to send, and when: what comes back it gives the shard
+    /// with [`Replica::answer`].
+    #[must_use]
+    pub fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
+        self.inner.lock().member.requests()
+    }
+
+    /// The places the shard's apps may call.
+    #[must_use]
+    pub fn destinations(&self) -> Destinations {
+        let inner = self.inner.lock();
+        inner.member.read(|state| state.kv().destinations().clone())
+    }
+
+    /// Gives the shard `outcalled`, what came back to this member for a
+    /// request of an app, and waits until a height holds it. Once one
+    /// member more than may be faulty gave the same, the app is handed it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, no app awaits the answer, or
+    /// as [`Replica::offer`].
+    pub async fn answer(&self, outcalled: &Outcalled) -> Result<()> {
+        let answer = given(outcalled);
+        let signed = self
+            .inner
+            .lock()
+            .member
+            .consent()
+            .countersign(|domain| statement(&answer, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Answer(answer, by)).await?;
+        if settled == Settled::Answered {
+            return Ok(());
+        }
+        Err(Error::Failed(
+            format!("the answer settled as {settled:?}").into(),
+        ))
+    }
+
     /// Endorses `reshaping` through the shard's blocks, and waits until
     /// a height holds the endorsement: once a quorum of the committee
     /// endorsed one so, [`Replica::reshaped`] has it.
@@ -862,9 +925,22 @@ impl<H: Host> Replica<H> {
         for parted in ran.flat_map(|each| each.settled().parted()) {
             self.host.part(parted);
         }
+        self.post(inner.member.shard().namespace(), &done);
         inner.tell(&done);
         inner.tell_moves();
         Some(())
+    }
+
+    /// Gives the host what the apps of `namespace` published at the heights
+    /// `done` tells of: but for those long past, as a member that catches
+    /// up applies them, which are news to no one.
+    fn post(&self, namespace: NamespaceId, done: &Done) {
+        for (time, posted) in done.posted() {
+            let is_news = is_news(*time, self.host.now());
+            for each in posted.iter().filter(|_| is_news) {
+                self.host.post(namespace, each);
+            }
+        }
     }
 
     /// Tells the host where the members of the committee the replica
@@ -876,6 +952,11 @@ impl<H: Host> Replica<H> {
             drop(inner.peers.insert(node, peer));
         }
     }
+}
+
+/// Whether what a height at `time` published is news still at `now`.
+fn is_news(time: Time, now: Time) -> bool {
+    now <= time.after(NEWS)
 }
 
 impl<H: Host> Replicated for Replica<H> {

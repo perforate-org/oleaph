@@ -40,6 +40,10 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Apps(installing)) => oleaph_node::client::install(installing)
+            .await
+            .map(Some)
+            .map_err(|error| error.to_string()),
         Ok(Invocation::Mcp(joining)) => oleaph_node::client::mcp(&joining)
             .await
             .map(|()| None)

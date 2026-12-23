@@ -1,175 +1,110 @@
-//! What a body says of itself: the functions it registers, and its
-//! procedures.
-//!
-//! A [`Library`], as `FUNCTION LOAD` reads one, names itself and registers
-//! functions, which [`Call::function`] then runs one of. A [`Card`] says of
-//! a procedure what it does, so that a question asked in words can be
-//! answered by calling one: a reader picks a procedure by its card and fills
-//! its arguments from the question.
-//!
-//! [`Call::function`]: super::call::Call::function
+//! The bodies that scripts and versions of apps are, seen from outside:
+//! the [`Digest`] that names one, and what one says of its procedures, so
+//! that a question asked in words can be answered by calling one. A reader
+//! picks a procedure by its [`Card`] and fills its arguments from the
+//! question.
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use std::fmt::Write as _;
 
-use crate::error::{Error, Result};
+use oleaph_codec::{DecodeError, Reader};
 
-/// A library: its name, its code, and the functions its code registers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Library {
-    name: Vec<u8>,
-    code: Vec<u8>,
-    functions: Vec<Registered>,
+/// The key derivation context of the digest of a component.
+const COMPONENT_CONTEXT: &str = "oleaph 2026-12 component digest";
+
+/// The kind of a script's digest.
+const SCRIPT: u8 = 0;
+/// The kind of a component's digest.
+const COMPONENT: u8 = 1;
+
+/// What names a body that runs: a script's SHA-1, as Redis names scripts,
+/// or the BLAKE3 of a Wasm component.
+///
+/// A process keeps the bodies of apps, and what it compiled of them, by
+/// digest alone, for every shard it holds. SHA-1 would let whoever writes
+/// an app make two bodies of one digest, and have the replicas of a shard
+/// run different ones, each the one it met first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Digest(Hashed);
+
+/// The hash of each kind of body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Hashed {
+    Script([u8; 20]),
+    Component([u8; 32]),
 }
 
-/// A function a library registers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Registered {
-    name: Vec<u8>,
-    writes: Writes,
-}
-
-/// Whether a function may write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Writes {
-    /// It may: `FCALL_RO` refuses it.
-    May,
-    /// It says it never does, with the flag `no-writes`.
-    Never,
-}
-
-impl Registered {
-    /// The function `name`, which `writes` or not.
+impl Digest {
+    /// The digest of the script whose SHA-1 is `sha1`.
     #[must_use]
-    pub const fn new(name: Vec<u8>, writes: Writes) -> Self {
-        Self { name, writes }
+    pub const fn new(sha1: [u8; 20]) -> Self {
+        Self(Hashed::Script(sha1))
     }
 
-    /// Its name.
+    /// The digest of the script `body`.
     #[must_use]
-    pub fn name(&self) -> &[u8] {
-        &self.name
+    pub fn of(body: &[u8]) -> Self {
+        Self::new(sha1_smol::Sha1::from(body).digest().bytes())
     }
 
-    /// Whether it may write.
+    /// The digest of the Wasm component `body`, or of a part of one.
     #[must_use]
-    pub const fn writes(&self) -> Writes {
-        self.writes
+    pub fn component(body: &[u8]) -> Self {
+        Self(Hashed::Component(blake3::derive_key(
+            COMPONENT_CONTEXT,
+            body,
+        )))
     }
-}
 
-impl Library {
-    /// The library `name` of `code`, which registers `functions`.
+    /// Whether it is the digest of the component `body`: a script's never
+    /// is.
     #[must_use]
-    pub const fn new(name: Vec<u8>, code: Vec<u8>, functions: Vec<Registered>) -> Self {
-        Self {
-            name,
-            code,
-            functions,
+    pub fn names_component(&self, body: &[u8]) -> bool {
+        *self == Self::component(body)
+    }
+
+    /// Its bytes: 20 of a script's, 32 of a component's.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8] {
+        match &self.0 {
+            Hashed::Script(bytes) => bytes,
+            Hashed::Component(bytes) => bytes,
         }
     }
 
-    /// Its name.
+    /// Its bytes in lower case hexadecimal, as Redis writes a script's.
     #[must_use]
-    pub fn name(&self) -> &[u8] {
-        &self.name
+    pub fn hex(&self) -> String {
+        self.bytes()
+            .iter()
+            .fold(String::with_capacity(64), |mut out, byte| {
+                let _infallible = write!(out, "{byte:02x}");
+                out
+            })
     }
 
-    /// Its code.
-    #[must_use]
-    pub fn code(&self) -> &[u8] {
-        &self.code
+    /// Appends `0 | sha1 [20]` for a script's, `1 | blake3 [32]` for a
+    /// component's.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        out.push(match self.0 {
+            Hashed::Script(_) => SCRIPT,
+            Hashed::Component(_) => COMPONENT,
+        });
+        out.extend_from_slice(self.bytes());
     }
 
-    /// The functions it registers, in the order it registers them.
-    #[must_use]
-    pub fn functions(&self) -> &[Registered] {
-        &self.functions
-    }
-
-    /// The function of `name` it registers, if it does.
-    #[must_use]
-    pub fn function(&self, name: &[u8]) -> Option<&Registered> {
-        self.functions.iter().find(|function| function.name == name)
-    }
-
-    /// `libraries` laid out as `count u32 | library*`, each library as
-    /// `name | code | count u32 | (name | writes u8)*`, each name and the
-    /// code length prefixed; `writes` is 0 for [`Writes::May`] and 1 for
-    /// [`Writes::Never`].
+    /// Reads what [`Digest::encode`] wrote off the front of `reader`.
     ///
     /// # Errors
     ///
-    /// When there are too many, or a part is too long to prefix.
-    pub fn encode_all(libraries: &[Self]) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        let count = u32::try_from(libraries.len()).map_err(|_| Error::BatchTooLarge)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for library in libraries {
-            library.encode(&mut out)?;
-        }
-        Ok(out)
-    }
-
-    /// The libraries [`Library::encode_all`] laid out in `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// When `bytes` holds no such libraries.
-    pub fn decode_all(bytes: &[u8]) -> Result<Vec<Self>, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let mut libraries = Vec::new();
-        for _ in 0..reader.read::<u32>()? {
-            libraries.push(Self::decode(&mut reader)?);
-        }
-        reader.finish()?;
-        Ok(libraries)
-    }
-
-    /// Appends itself as [`Library::encode_all`] lays each library out.
-    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_bytes(out, &self.name).map_err(Error::too_large)?;
-        put_bytes(out, &self.code).map_err(Error::too_large)?;
-        let count = u32::try_from(self.functions.len()).map_err(|_| Error::BatchTooLarge)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for function in &self.functions {
-            put_bytes(out, &function.name).map_err(Error::too_large)?;
-            out.push(match function.writes {
-                Writes::May => MAY,
-                Writes::Never => NEVER,
-            });
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Library::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = reader.bytes()?.to_vec();
-        let code = reader.bytes()?.to_vec();
-        let count = reader.read::<u32>()?;
-        let mut functions = Vec::new();
-        for _ in 0..count {
-            let function = reader.bytes()?.to_vec();
-            let writes = match reader.read::<u8>()? {
-                MAY => Writes::May,
-                NEVER => Writes::Never,
-                other => return Err(DecodeError::Tag(other)),
-            };
-            functions.push(Registered {
-                name: function,
-                writes,
-            });
-        }
-        Ok(Self {
-            name,
-            code,
-            functions,
-        })
+    /// When the bytes end too soon, or are of no kind.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self(match reader.read::<u8>()? {
+            SCRIPT => Hashed::Script(reader.read()?),
+            COMPONENT => Hashed::Component(reader.read()?),
+            tag => return Err(DecodeError::Tag(tag)),
+        }))
     }
 }
-
-const MAY: u8 = 0;
-const NEVER: u8 = 1;
 
 /// Whether a call may write: `EVAL_RO`, `FCALL_RO`, a call of a
 /// function flagged `no-writes` and a procedure whose card says it only
@@ -361,7 +296,9 @@ impl Card {
 
 #[cfg(test)]
 mod tests {
-    use super::Kind;
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::{Digest, Kind};
 
     #[test]
     fn text_spells_an_argument_of_each_kind() {
@@ -380,5 +317,31 @@ mod tests {
         for (kind, text, spelled) in cases {
             assert_eq!(kind.argument(text).as_deref(), spelled, "{kind:?} {text:?}");
         }
+    }
+
+    #[test]
+    fn a_component_s_digest_is_no_script_s() {
+        let (script, component) = (Digest::of(b"body"), Digest::component(b"body"));
+        assert_ne!(script, component, "kinds apart");
+        assert!(component.names_component(b"body"), "its own");
+        assert!(!component.names_component(b"other"), "another's");
+        assert!(!script.names_component(b"body"), "a script's");
+        assert_eq!(script.hex(), "02083f4579e08a612425c0c1a17ee47add783b94");
+        assert_eq!(component.hex().len(), 64, "all of its bytes");
+    }
+
+    #[test]
+    fn a_digest_survives_its_encoding() {
+        for digest in [Digest::of(b"body"), Digest::component(b"body")] {
+            let mut bytes = Vec::new();
+            digest.encode(&mut bytes);
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(Digest::decode(&mut reader), Ok(digest));
+            assert_eq!(reader.finish(), Ok(()), "whole");
+        }
+        assert_eq!(
+            Digest::decode(&mut Reader::new(&[2; 33])),
+            Err(DecodeError::Tag(2))
+        );
     }
 }

@@ -99,6 +99,10 @@ pub enum Unanswered {
     /// every answer was lost until long after the hour: it ran once or
     /// never, and never will now.
     Unknown,
+    /// Each member of a BFT namespace's committee sent the request, and
+    /// too few of them were answered alike: the server says something
+    /// else each time, or answers a repeated request otherwise.
+    Disagreed,
 }
 
 /// Why a message or request brought back nothing, by the tag its
@@ -112,6 +116,7 @@ fn unanswered(status: &[u8]) -> Option<Unanswered> {
         [5] => Some(Unanswered::Refused),
         [6] => Some(Unanswered::Expired),
         [10] => Some(Unanswered::Unknown),
+        [11] => Some(Unanswered::Disagreed),
         _ => None,
     }
 }
@@ -363,6 +368,7 @@ mod tests {
             (2, Unanswered::Forbidden),
             (3, Unanswered::TooLarge),
             (4, Unanswered::Failed),
+            (11, Unanswered::Disagreed),
         ];
         for (tag, why) in unanswered {
             let failed = [b"ctx".to_vec(), vec![tag]];

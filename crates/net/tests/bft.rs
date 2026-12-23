@@ -23,7 +23,9 @@ use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::Principal;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_net::{BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Wiring};
+use oleaph_net::{
+    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Tidings, Wiring,
+};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
     Command, Deadline, Decide, Decision, Draft, KvState, Outcome, Prepare, Primary, Span, Stage,
@@ -152,7 +154,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let member = Member::open(home.join("bft"), options, config, ledger, PACE.rank()).unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
-    let replica = Wiring::new(endpoint.transport(), SHARD, caller, births)
+    let replica = Wiring::new(endpoint.transport(), SHARD, caller, Tidings::new(births))
         .unwrap()
         .start(member, charter, PACE);
     let replicas = Replicas::default();

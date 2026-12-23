@@ -70,7 +70,10 @@ mod tls;
 mod wall;
 
 #[cfg(feature = "bft")]
-pub use bft::{BftReplica, Birth, Births, Replicas, Taken, Wire, Wiring};
+pub use bft::{
+    Believed, BftReplica, Birth, Notice, Posts, Replicas, Taken, Tidings, Verdict, Vouching, Wire,
+    Wiring,
+};
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
 pub use hold::Holding;

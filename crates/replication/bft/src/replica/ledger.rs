@@ -2,16 +2,18 @@
 
 use oleaph_storage::Sure;
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io;
 use std::mem;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Command, Decision, KvState, Memory, NamespaceId, Noted, PartDigest, TxnId, Version,
+    Abort, Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
+    PartDigest, Request, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -21,14 +23,15 @@ use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Listed, Unlisted};
+use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
+use super::rules::apps::{self, Apps, Posted, Spent, Turn};
 use super::rules::{Commands, Disallowed, Passing, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
-use crate::checkpoint::{Framed, Height, Interval, Milestone, cut};
-use crate::committee::Vouchers;
+use crate::checkpoint::{Height, Interval, Milestone};
+use crate::committee::{Committee, Endorsement, Vouchers};
 use crate::order::Order;
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
@@ -54,6 +57,9 @@ pub enum Settled {
     /// One member's endorsement of a committee change, which the core
     /// gathers: it takes no version.
     Endorsed,
+    /// One member's answer to a request an app made of the web, which
+    /// counts from now on: it takes no version.
+    Answered,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -169,6 +175,9 @@ pub struct Ledger {
     receipts: Receipts,
     /// The imports open into the shard, and what they staged.
     imports: Imports,
+    /// What it keeps for the apps the shard has installed, beside their
+    /// keys.
+    apps: Apps,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -234,6 +243,7 @@ impl Ledger {
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
+            apps: Apps::default(),
             height: Height::ZERO,
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
@@ -254,9 +264,11 @@ impl Ledger {
     /// starts with. The rest is as for [`Ledger::new`].
     #[must_use]
     pub fn born(parted: Parted) -> Self {
+        let (state, apps, terms) = parted.into_parts();
         Self {
             origin: Origin::Parted,
-            ..Self::new(parted.state).on(parted.terms)
+            apps,
+            ..Self::new(state).on(terms)
         }
     }
 
@@ -349,7 +361,7 @@ impl Ledger {
     ///
     /// When the kept state does not decode.
     pub(crate) fn resume(self, height: Height, encoded: &[u8]) -> io::Result<Self> {
-        let ((state, receipts, imports, terms, _annals), kept) =
+        let ((state, receipts, imports, apps, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
@@ -357,6 +369,7 @@ impl Ledger {
             state,
             receipts,
             imports,
+            apps,
             terms,
             height,
             origin: self.origin.taken(),
@@ -406,6 +419,7 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
+        self.apps.advance(self.state.kv(), self.receipts.now());
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
         let aborts = self
@@ -418,10 +432,15 @@ impl Ledger {
         for id in dropped {
             self.touched.import(id);
         }
-        commands
+        // Before the commands, so that they leave it fuel; and after, for
+        // what they asked for or answered.
+        self.run_errands(vouchers.committee());
+        let settled = commands
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
-            .collect()
+            .collect();
+        self.run_errands(vouchers.committee());
+        settled
     }
 
     /// Names the state at the height it reached: brings the tree up to
@@ -433,6 +452,42 @@ impl Ledger {
             (&self.receipts, &self.imports),
         );
         self.tree.seal(self.height, self.summary());
+    }
+
+    /// Does what the shard's apps asked for, as far as `committee` can
+    /// now.
+    fn run_errands(&mut self, committee: &Committee) {
+        let now = moment(self.receipts.now());
+        let state = (self.state.shard(), self.state.kv());
+        let errands = self.apps.errands(state, committee, now);
+        errands.run(|command| {
+            if self.apps.rests() {
+                return Err(Spent);
+            }
+            self.write(command).ok_or(Spent)
+        });
+    }
+
+    /// What the shard's apps published at the height it applied last, in
+    /// order, unless it was taken: the member's node hands it out.
+    pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
+        self.apps.take_posted()
+    }
+
+    /// The first moment `committee` has something the shard's apps asked
+    /// for to do at.
+    pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
+        self.apps.errand(self.state.kv(), committee)
+    }
+
+    /// The requests to the web `member` of `committee` is to send for the
+    /// shard's apps, and when.
+    pub(crate) fn requests(
+        &self,
+        member: NodeId,
+        committee: &Committee,
+    ) -> Vec<(OutcallId, Request, Turn)> {
+        self.apps.requests(self.state.kv(), (member, committee))
     }
 
     /// The state at the height it reached, with `annals`, the
@@ -463,7 +518,13 @@ impl Ledger {
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
     fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
-        let own = (&mut self.receipts, &self.imports, &self.terms, annals);
+        let own = (
+            &mut self.receipts,
+            &self.imports,
+            &mut self.apps,
+            &self.terms,
+            annals,
+        );
         let mut pieces = leading(own, start, self.kept)?;
         let state = &self.state;
         // The chunks from the first begin with the head, which goes apart:
@@ -523,7 +584,7 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let ((shard, receipts, imports, terms, _annals), kept) =
+        let ((shard, receipts, imports, apps, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
@@ -531,6 +592,7 @@ impl Ledger {
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
+        self.apps = apps;
         self.terms = terms;
         self.height = height;
         self.origin = self.origin.taken();
@@ -551,6 +613,12 @@ impl Ledger {
     #[must_use]
     pub fn outline(&self) -> Outline {
         self.tree.outline(self.summary())
+    }
+
+    /// What it keeps for its apps.
+    #[cfg(test)]
+    pub(super) const fn apps(&self) -> &Apps {
+        &self.apps
     }
 
     /// The state it holds, its keys and its graph.
@@ -593,6 +661,7 @@ impl Ledger {
             &self.state,
             &self.receipts,
             &self.imports,
+            &self.apps,
             &self.terms,
             &annals,
         );
@@ -739,6 +808,7 @@ impl Ledger {
             touched,
             terms,
             imports,
+            apps,
             recut,
             ..
         } = self;
@@ -751,8 +821,9 @@ impl Ledger {
             if !imports.is_empty() {
                 return Err(Unlisted::Importing);
             }
-            part(state, (touched, recut), split)
-                .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
+            part(state, (touched, recut), split).map(|made| {
+                parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
+            })
         })?;
         Ok((version, parted))
     }
@@ -775,6 +846,7 @@ impl Ledger {
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Reshape(..)) => return Settled::Endorsed,
+            Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
@@ -913,11 +985,41 @@ impl Ledger {
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Settled::Ungrounded(ungrounded);
         }
-        let Some(applied) = self.write(command) else {
+        let installs = matches!(command, Command::Install(_));
+        let whole = match self.apps.read(command, self.receipts.now()) {
+            Ok(command) => command,
+            Err(disallowed) => {
+                self.keep(id, expiry, Receipt::Unapplied);
+                return Settled::Disallowed(disallowed);
+            }
+        };
+        let applied = if self.apps.holds_back(&whole) {
+            Applied::Data(Outcome::Aborted(Abort::Crowded))
+        } else if let Some(applied) = self.write(whole) {
+            applied
+        } else {
             return Settled::Exhausted;
         };
+        if installs {
+            self.apps.installed(self.state.kv());
+        }
         self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)
+    }
+
+    /// What becomes of `answer`, which a member of the committee of
+    /// `vouchers` gives to a request of an app, if `by` signs it.
+    fn answered(&mut self, answer: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
+        let statement = apps::statement(answer, vouchers.domain());
+        let member = by.signer();
+        let signed = vouchers.committee();
+        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
+            return Settled::Refused(rejection);
+        }
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        self.apps
+            .answered(on, member, answer)
+            .map_or_else(Settled::Disallowed, |()| Settled::Answered)
     }
 
     /// What it may hand over to another shard now, or take: nothing while an
@@ -1003,6 +1105,7 @@ impl Ledger {
         let mut txns = BTreeSet::new();
         let mut moments = BTreeSet::new();
         let mut partitions = BTreeSet::new();
+        let mut burned = 0_u64;
         let now = moment(self.receipts.now());
         let applied = self
             .state
@@ -1011,10 +1114,15 @@ impl Ledger {
                 Noted::Txn(txn) => drop(txns.insert(txn)),
                 Noted::Moment(version) => drop(moments.insert(version)),
                 Noted::Partition(vgp) => drop(partitions.insert(vgp)),
-                // No app runs on this shard: none publishes.
-                Noted::Published(..) | _ => {}
+                Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
+                Noted::Published(app, published) => {
+                    self.apps.publish(self.height, app, published);
+                }
+                // Keys that change hands keep their versions here.
+                Noted::Handed(_) | _ => {}
             })
             .sure();
+        self.apps.burn(burned);
         for version in moments {
             self.touched.moment(version);
         }
@@ -1062,72 +1170,6 @@ impl Ledger {
     pub fn asked(&self) -> Option<&[u8]> {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
-    }
-}
-
-/// The start of a shard a split made.
-///
-/// The ledger of the shard it split from hands it on: the keys from the
-/// split on, and the terms the shard it split from held once it followed
-/// the listing that recorded the split.
-///
-/// Every member of the committee makes the same split at the same block,
-/// so every member hands on the same: the new shard's replicas start
-/// alike, and their first state needs no certificate of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Parted {
-    state: ShardState,
-    terms: Terms,
-}
-
-impl Parted {
-    /// The new shard holding `state`, on `terms`, as a split hands it on.
-    #[must_use]
-    pub const fn new(state: ShardState, terms: Terms) -> Self {
-        Self { state, terms }
-    }
-
-    /// The new shard's id.
-    #[must_use]
-    pub const fn shard(&self) -> ShardId {
-        self.state.shard().id()
-    }
-
-    /// Who vouches for the new shard from its first epoch, as the
-    /// registry listed it, if it did.
-    #[must_use]
-    pub fn vouchers(&self) -> Option<&Vouchers> {
-        self.terms.believes(self.shard())
-    }
-
-    /// Writes it framed: its terms as the first chunk, then the state in
-    /// its chunks, as [`ShardState::chunks_after`] cuts it.
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails or a key or value is too long for its prefix.
-    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut terms = Vec::new();
-        self.terms.encode(&mut terms)?;
-        let mut chunks = vec![terms];
-        for chunk in cut(&self.state) {
-            chunks.push(chunk?);
-        }
-        out.write_all(&Framed::frame(&chunks)?)
-    }
-
-    /// Reads what [`Parted::encode`] wrote, all of `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// When `bytes` hold anything else.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut chunks = Framed::read(bytes)?.chunks();
-        let mut reader = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
-        let terms = Terms::decode(&mut reader)?;
-        reader.finish()?;
-        let state = ShardState::assemble(chunks)?;
-        Ok(Self::new(state, terms))
     }
 }
 

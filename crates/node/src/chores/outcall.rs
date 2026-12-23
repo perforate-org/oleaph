@@ -12,21 +12,28 @@
 //! delivered yet, as when its shard had no leader, is tried again on a
 //! later look. A timer fires once this node's clock reaches its moment;
 //! a firing that applies before the shard's clock does is tried again.
+//!
+//! A BFT shard has no leader its members would take the word of. Its
+//! members fire its timers and deliver its messages themselves, and
+//! several send each request.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use oleaph_bft::Turn;
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
-    Recipient, Replied, Unanswered,
+    Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled, Recipient,
+    Replied, Unanswered,
 };
 use tokio::time::Interval;
+
+use crate::charter::Committees;
 
 /// How often a leader looks at its shards' outboxes.
 pub const EVERY: Duration = Duration::from_millis(100);
@@ -39,6 +46,7 @@ pub const PATIENCE: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub struct Sending {
     sender: Sender,
+    late: shared::Late,
     client: Arc<Client<Quic, Wall>>,
     flying: Flying,
     looks: Interval,
@@ -51,6 +59,7 @@ impl Sending {
     pub fn new(sender: Sender, client: Client<Quic, Wall>) -> Self {
         Self {
             sender,
+            late: shared::Late::default(),
             client: Arc::new(client),
             flying: Flying::default(),
             looks: tokio::time::interval(EVERY),
@@ -88,6 +97,27 @@ impl Sending {
                 );
             }
         }
+    }
+
+    /// Starts sending each request the apps of the BFT shards of
+    /// `committees` await an answer to, if it is this node's turn to and
+    /// it is not sending it yet.
+    pub fn share(&mut self, committees: &Committees) {
+        let now = Deadline::of(SystemTime::now());
+        let asked = committees.iter().flat_map(|(shard, replica)| {
+            let requests = replica.requests().into_iter();
+            requests.map(move |(id, request, turn)| (*shard, replica, id, request, turn))
+        });
+        let mut awaited = BTreeSet::new();
+        for (shard, replica, id, request, turn) in asked {
+            let _new = awaited.insert((shard, id));
+            let has = (&mut self.late, &self.flying);
+            if begins(has, (shard, id), turn, now) {
+                let fetching = shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
+                self.flying.land_after((shard, id), fetching);
+            }
+        }
+        self.late.clear_but(&awaited);
     }
 
     /// Starts sending `awaited`, the outcall `id` of `replica`'s shard of
@@ -145,6 +175,19 @@ impl Flying {
             .insert((shard, id))
     }
 
+    /// Does `sending`, then marks `flown` as no longer in flight.
+    fn land_after(
+        &self,
+        flown: (ShardId, OutcallId),
+        sending: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let flying = self.clone();
+        drop(tokio::spawn(async move {
+            sending.await;
+            flying.land(flown);
+        }));
+    }
+
     /// Marks `landed` as no longer in flight.
     fn land(&self, landed: (ShardId, OutcallId)) {
         let _flew = self
@@ -153,6 +196,17 @@ impl Flying {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&landed);
     }
+}
+
+/// Marks `asked` as in flight if a member whose turn is `turn` sends it at
+/// `now`: whether it does, and was not sending it already.
+fn begins(
+    (late, flying): (&mut shared::Late, &Flying),
+    asked: (ShardId, OutcallId),
+    turn: Turn,
+    now: Deadline,
+) -> bool {
+    late.sends(asked, turn, now) && flying.take_off(asked.0, asked.1)
 }
 
 /// Delivers `message`, kept by a shard of `namespace`, through `client`:
@@ -177,25 +231,10 @@ async fn deliver(
 fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
     match ran {
         Ok(reply) => Some(Ok(reply)),
-        Err(Error::Refused(Abort::Expired)) => Some(Err(Unanswered::Expired)),
-        Err(Error::Refused(Abort::Unrecalled)) => Some(Err(Unanswered::Unknown)),
-        Err(Error::Refused(abort)) if refuses(&abort) => Some(Err(Unanswered::Refused)),
+        Err(Error::Refused(abort)) => Unanswered::of_delivery(&abort).map(Err),
         Err(Error::Failed(_)) => Some(Err(Unanswered::Refused)),
         Err(_) => None,
     }
-}
-
-/// Whether `abort` refuses a message for good: the app is not installed,
-/// or its keys are not its to touch.
-const fn refuses(abort: &Abort) -> bool {
-    matches!(
-        abort,
-        Abort::Uninstalled
-            | Abort::Ungranted
-            | Abort::Undeclared(_)
-            | Abort::Guarded
-            | Abort::Unscripted
-    )
 }
 
 /// Whether a replica of `shard` whose duty is `duty`, `None` until the
@@ -204,6 +243,9 @@ const fn refuses(abort: &Abort) -> bool {
 fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
+
+mod shared;
+pub mod wake;
 
 #[cfg(test)]
 mod tests {
@@ -215,7 +257,19 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Flying, replied, sends};
+    use super::{Deadline, Flying, Turn, begins, replied, sends, shared};
+
+    #[test]
+    fn a_member_sends_a_request_on_its_turn_once_at_a_time() {
+        let mut late = shared::Late::default();
+        let flying = Flying::default();
+        let asked = (ShardId::new(1), OutcallId::new(Version::new(2), 0));
+        let now = Deadline::new(10);
+        let mut starts = |turn| begins((&mut late, &flying), asked, turn, now);
+        assert!(!starts(Turn::Later), "others go first");
+        assert!(starts(Turn::Now), "not in flight before");
+        assert!(!starts(Turn::Now), "in flight");
+    }
 
     #[test]
     fn a_delivery_tells_its_sender_what_it_came_to_or_is_made_again() {

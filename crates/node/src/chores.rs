@@ -41,7 +41,8 @@ pub enum Chore {
     Index,
     /// Records the namespaces of the node's charters in the meta shard.
     Record,
-    /// Sends the requests the apps of the shards the node leads asked for.
+    /// Sends the requests the apps of the shards the node leads asked for,
+    /// and wakes the BFT shards whose apps asked for something due.
     Send,
 }
 

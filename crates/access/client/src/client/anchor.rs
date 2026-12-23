@@ -298,6 +298,8 @@ mod tests {
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
+                | Call::Query(_)
+                | Call::Face(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
                 | Call::Await { .. }
@@ -688,8 +690,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
+    /// A client that found the namespace `ledger`, 5, on shard 90, which
+    /// split off shard 91 since.
+    fn split_since() -> Client<Members, Now> {
         let (shard, right) = (ShardId::new(90), ShardId::new(91));
         let standing = |id: ShardId| {
             Standing::new(
@@ -717,13 +720,44 @@ mod tests {
             client.learn_named(&name("ledger")).now_or_never(),
             Some(Some(ledger))
         );
-        let held = Shard::whole(ledger, shard);
         let split = [found.as_slice(), &[split, standing(right)]].concat();
         let mut split_client = client;
         split_client.reach = Members {
             registry: registry(&split),
             ..Members::default()
         };
+        split_client
+    }
+
+    #[test]
+    fn a_client_learns_the_committees_of_its_namespaces_shards_again() {
+        let split_client = split_since();
+        let ledger = NamespaceId::new(5);
+        let committee: BTreeSet<_> = (11..=14).map(NodeId::new).collect();
+        let kept = |shard| (ShardId::new(shard), (ledger, committee.clone()));
+        assert_eq!(split_client.committees(), [kept(90)].into(), "before");
+        assert_eq!(split_client.learn_committees().now_or_never(), Some(()));
+        assert_eq!(split_client.committees(), [kept(90), kept(91)].into());
+
+        let first = charter().vouchers().domain();
+        let next = succession(first, change(1, &[2, 3, 4, 5]), &[1, 2, 3]);
+        let members = Members {
+            successions: BTreeMap::from([(NodeId::new(1), vec![next])]),
+            ..Members::default()
+        };
+        let client = Client::new(members, Now, BTreeMap::new(), 7);
+        let client = client.anchored(&name("ledger"), (ledger, GLOBAL), charter());
+        assert_eq!(client.learn_committees().now_or_never(), Some(()));
+        let newer = (2..=5).map(NodeId::new).collect();
+        assert_eq!(client.committees(), [(GLOBAL, (ledger, newer))].into());
+    }
+
+    #[test]
+    fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
+        let split_client = split_since();
+        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let ledger = NamespaceId::new(5);
+        let held = Shard::whole(ledger, shard);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
         assert_eq!(
             split_client.found_again(&held).now_or_never(),

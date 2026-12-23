@@ -585,8 +585,14 @@ fn printed_key(dir: &Path, flags: &[&str]) -> String {
 /// Runs `oleaph client` with `args`: whether it succeeded, and what it
 /// printed on stdout and stderr.
 fn client(args: &[&str]) -> (bool, String) {
+    once("client", args)
+}
+
+/// Runs `oleaph <command>` with `args` to its end: whether it succeeded,
+/// and what it showed.
+fn once(command: &str, args: &[&str]) -> (bool, String) {
     let output = Command::new(OLEAPH)
-        .arg("client")
+        .arg(command)
         .args(args)
         .output()
         .unwrap();

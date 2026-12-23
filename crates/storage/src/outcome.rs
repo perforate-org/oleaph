@@ -17,7 +17,7 @@
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
-//!         | 29 unhanded unhanded
+//!         | 29 unhanded unhanded | 30 crowded
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -88,6 +88,8 @@ const SKEWED: u8 = 27;
 const GRAPH: u8 = 28;
 /// The tag of [`Abort::Unhanded`].
 const UNHANDED: u8 = 29;
+/// The tag of [`Abort::Crowded`].
+const CROWDED: u8 = 30;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -459,6 +461,10 @@ pub enum Abort {
     /// Deciding it again once the clock is closer may succeed.
     #[error("{0} commits too far past the shard's clock")]
     Skewed(TxnId),
+    /// The calls before it on a Byzantine fault tolerant shard burned the
+    /// fuel one height may: it ran nothing. Making it again may succeed.
+    #[error("the shard ran as many calls as it may at once")]
+    Crowded,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -563,6 +569,7 @@ impl Abort {
                 out.push(SKEWED);
                 id.encode(out);
             }
+            Self::Crowded => out.push(CROWDED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -640,6 +647,7 @@ impl Abort {
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
+            CROWDED => Self::Crowded,
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
@@ -977,6 +985,7 @@ mod tests {
             Just(Abort::Early),
             Just(Abort::Full),
             Just(Abort::Exhausted),
+            Just(Abort::Crowded),
             Just(Abort::Unrecalled),
         ]
     }

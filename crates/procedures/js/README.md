@@ -108,9 +108,12 @@ app.post("/notes/:id", async (c) => {
 ```
 
 The messages go out once the update applies, none if it fails, in the
-order the updates of a shard apply. They are kept nowhere: one can be lost
-as a shard changes its leader, so a client that connects again reads what
-it shows afresh.
+order the updates of a shard apply. On a Byzantine fault tolerant
+namespace, publish this way from a socket's handler too: a message of
+`socket.publish` reaches only the connections at the same node there, as
+no other node takes one node's word for what an app said. Messages are
+kept nowhere: one can be lost as a shard changes its leader, so a client
+that connects again reads what it shows afresh.
 
 ## Node handlers: Express and the like
 

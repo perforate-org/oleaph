@@ -95,6 +95,8 @@ pub(crate) fn answer(
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
+        | Call::Query(_)
+        | Call::Face(_)
         | Call::Hold(_)
         | Call::Chunk(_)
         | Call::Await { .. }

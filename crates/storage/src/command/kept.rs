@@ -30,11 +30,12 @@ use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::call::{Call, Digest, Kept};
+use crate::command::body::Access;
+use crate::command::body::Digest;
+use crate::command::call::{Call, Kept};
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
-use crate::command::library::Access;
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::outcome::{Abort, Interpreted};
@@ -311,7 +312,7 @@ impl Procedures {
     pub(crate) fn install(&mut self, install: Install) {
         match install {
             Install::App { app, body } => {
-                let digest = Digest::of(&body);
+                let digest = Digest::component(&body);
                 modules::keep(digest, Arc::from(body));
                 let _was = self.apps.insert(app, digest);
             }
@@ -336,8 +337,13 @@ impl Procedures {
                 let _was = self.grants.insert(app, grants);
             }
             // The meta shard judges by an app's limits, and admits its
-            // versions by the namespace's sizes; a shard takes no notice.
-            Install::Limits { .. } | Install::Sizes(_) => {}
+            // versions by the namespace's sizes; the ledger of a Byzantine
+            // fault tolerant shard puts a body together: a shard takes no
+            // notice.
+            Install::Limits { .. }
+            | Install::Sizes(_)
+            | Install::Part(_)
+            | Install::Assembly { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Destinations(_)
@@ -375,6 +381,12 @@ impl Procedures {
             return Err(Abort::Early);
         }
         self.outbox.remove(&id).ok_or(Abort::Unawaited)
+    }
+
+    /// Puts `sent`, the outcall `id` taken out, back in the outbox: its
+    /// handler could not run yet.
+    pub(crate) fn unanswered(&mut self, id: OutcallId, sent: Sent) {
+        let _none = self.outbox.insert(id, sent);
     }
 
     /// The outcalls awaiting answers, in the order they were asked for.
@@ -415,7 +427,7 @@ impl Procedures {
         let mut encoded = Vec::new();
         for (app, digest) in &self.apps {
             app.encode(&mut encoded).map_err(io::Error::other)?;
-            encoded.extend_from_slice(digest.bytes());
+            digest.encode(&mut encoded);
         }
         // Where the names end, whatever comes after.
         put_bytes(&mut encoded, &[])?;
@@ -473,8 +485,8 @@ impl Procedures {
         let _kept = self.bodies.entry(digest).or_insert_with(|| body.into());
     }
 
-    /// Writes `count u32 | (digest [20] | body)*`, in digest order, each
-    /// body length prefixed, then `count u32 | (app | digest [20])*` in
+    /// Writes `count u32 | (digest | body)*`, in digest order, each
+    /// body length prefixed, then `count u32 | (app | digest)*` in
     /// name order, then the settings, as [`Settings`] encodes them,
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
@@ -487,7 +499,7 @@ impl Procedures {
         let mut buffer = Vec::new();
         for (digest, body) in &self.bodies {
             buffer.clear();
-            buffer.extend_from_slice(digest.bytes());
+            digest.encode(&mut buffer);
             put_bytes(&mut buffer, body).map_err(io::Error::other)?;
             out.write_all(&buffer)?;
         }
@@ -496,7 +508,7 @@ impl Procedures {
         buffer.extend_from_slice(&apps.to_le_bytes());
         for (app, digest) in &self.apps {
             app.encode(&mut buffer).map_err(io::Error::other)?;
-            buffer.extend_from_slice(digest.bytes());
+            digest.encode(&mut buffer);
         }
         self.settings
             .encode(&mut buffer)
@@ -540,9 +552,9 @@ impl Procedures {
         let mut bodies = BTreeMap::new();
         let mut last = None;
         for _ in 0..reader.read::<u32>()? {
-            let digest = Digest::new(reader.read()?);
+            let digest = Digest::decode(reader)?;
             let body = reader.bytes()?;
-            if last.is_some_and(|last| last >= digest) || Digest::of(body) != digest {
+            if last.is_some_and(|last| last >= digest) || !digest.names_component(body) {
                 return Err(DecodeError::Invalid);
             }
             last = Some(digest);
@@ -551,7 +563,7 @@ impl Procedures {
         let mut apps: BTreeMap<AppName, Digest> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let app = AppName::decode(reader)?;
-            let digest = Digest::new(reader.read()?);
+            let digest = Digest::decode(reader)?;
             let in_order = apps
                 .last_key_value()
                 .is_none_or(|(before, _)| *before < app);

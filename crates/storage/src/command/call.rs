@@ -21,12 +21,13 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
+use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
-use super::library::{Access, Card, Library};
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
+use super::script::library::Library;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -35,43 +36,6 @@ use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Spans};
-
-/// A script's digest: SHA-1 of its body, as Redis names scripts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Digest([u8; 20]);
-
-impl Digest {
-    /// The digest of these bytes.
-    #[must_use]
-    pub const fn new(bytes: [u8; 20]) -> Self {
-        Self(bytes)
-    }
-
-    /// The digest of `body`.
-    #[must_use]
-    pub fn of(body: &[u8]) -> Self {
-        Self(sha1_smol::Sha1::from(body).digest().bytes())
-    }
-
-    /// Its bytes.
-    #[must_use]
-    pub const fn bytes(&self) -> &[u8; 20] {
-        &self.0
-    }
-
-    /// Its bytes in lower case hexadecimal, as Redis writes it.
-    #[must_use]
-    pub fn hex(&self) -> String {
-        self.0
-            .iter()
-            .fold(String::with_capacity(40), |mut out, byte| {
-                for nibble in [byte >> 4, byte & 0x0F] {
-                    out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-                }
-                out
-            })
-    }
-}
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -609,7 +573,11 @@ impl Call {
             return Ok(Err(Abort::Uninstalled));
         };
         let beside = self.is_beside();
-        if beside && self.body().is_some_and(|body| Digest::of(body) != digest) {
+        if beside
+            && self
+                .body()
+                .is_some_and(|body| !digest.names_component(body))
+        {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
@@ -679,7 +647,7 @@ impl Call {
         }))
     }
 
-    /// Appends `0 | digest [20]`, or `1 | app` for a call of an app by
+    /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
     /// call of an app `count u32 | shared prefix*`, the delivery as
     /// [`Delivery`] puts it and the caller as [`Caller`] puts it, then `0`,
@@ -692,7 +660,7 @@ impl Call {
         match &self.target {
             Target::Digest(digest) => {
                 out.push(BY_DIGEST);
-                out.extend_from_slice(digest.bytes());
+                digest.encode(out);
             }
             Target::App(app) => {
                 out.push(BY_APP);
@@ -745,7 +713,7 @@ impl Call {
     /// Reads what [`Call::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let target = match reader.read::<u8>()? {
-            BY_DIGEST => Target::Digest(Digest(reader.read()?)),
+            BY_DIGEST => Target::Digest(Digest::decode(reader)?),
             BY_APP => Target::App(AppName::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };

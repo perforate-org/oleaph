@@ -19,12 +19,15 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{ShardId, Split};
+use oleaph_shard::{ShardId, ShardState, Split};
 use oleaph_storage::Span;
 
 use super::certified::{Certified, Keys, Unproved};
+use super::pieces::Piece;
 use super::rules::Disallowed;
+use super::rules::apps::Apps;
 use super::terms::{Granted, Peers, Terms};
+use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::order::Order;
 use crate::rejection::Rejection;
@@ -368,6 +371,91 @@ impl PartialEq for Directing {
 }
 
 impl Eq for Directing {}
+
+/// The start of a shard a split made.
+///
+/// The ledger of the shard it split from hands it on: the keys from the
+/// split on, the bodies of its apps, and the terms the shard it split
+/// from held once it followed the listing that recorded the split.
+///
+/// Every member of the committee makes the same split at the same block,
+/// so every member hands on the same: the new shard's replicas start
+/// alike, and their first state needs no certificate of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parted {
+    state: ShardState,
+    apps: Apps,
+    terms: Terms,
+}
+
+impl Parted {
+    /// The new shard holding `state`, on `terms`, as a split hands it on,
+    /// with no app installed.
+    #[must_use]
+    pub const fn new(state: ShardState, terms: Terms) -> Self {
+        Self {
+            state,
+            apps: Apps::new(),
+            terms,
+        }
+    }
+
+    /// The same, with `apps` what it keeps for its apps.
+    pub(super) fn with(self, apps: Apps) -> Self {
+        Self { apps, ..self }
+    }
+
+    /// The new shard's id.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.state.shard().id()
+    }
+
+    /// Who vouches for the new shard from its first epoch, as the
+    /// registry listed it, if it did.
+    #[must_use]
+    pub fn vouchers(&self) -> Option<&Vouchers> {
+        self.terms.believes(self.shard())
+    }
+
+    /// Writes it framed: its terms and what bodies its apps have as the first
+    /// chunk, then their chunks, then the state in its chunks, as [`ShardState::chunks_after`] cuts it.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a key or value is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        let mut own = Vec::new();
+        self.terms.encode(&mut own)?;
+        let apps = self.apps.split_off().cut(&mut own)?;
+        let mut chunks = vec![own];
+        chunks.extend(apps.into_iter().filter_map(Piece::into_fresh));
+        for chunk in cut(&self.state) {
+            chunks.push(chunk?);
+        }
+        out.write_all(&Framed::frame(&chunks)?)
+    }
+
+    /// Reads what [`Parted::encode`] wrote, all of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` hold anything else.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut chunks = Framed::read(bytes)?.chunks();
+        let mut reader = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
+        let terms = Terms::decode(&mut reader)?;
+        let apps = Apps::decode(&mut reader, &mut chunks)?;
+        reader.finish()?;
+        let state = ShardState::assemble(chunks)?;
+        Ok(Self::new(state, terms).with(apps))
+    }
+
+    /// The keys, what it keeps for its apps, and its terms.
+    pub(super) fn into_parts(self) -> (ShardState, Apps, Terms) {
+        (self.state, self.apps, self.terms)
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -34,7 +34,7 @@ use crate::order::{Order, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
-    Ledger, Listed, Listing, Lookup, Parted, Peers, Setting, Settled, Terms, Unlisted,
+    Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -61,6 +61,8 @@ struct Net {
     met: Mutex<BTreeMap<(NodeId, NodeId), Peer>>,
     /// The shards each node learned a split made.
     parted: Mutex<Vec<(NodeId, Parted)>>,
+    /// What each node was given to hand to those who listen.
+    posted: Mutex<Vec<(NodeId, NamespaceId, Posted)>>,
     clock: AtomicU64,
     /// The nodes no message reaches or leaves.
     cut: Mutex<Vec<u64>>,
@@ -86,6 +88,11 @@ impl Host for Bus {
 
     fn part(&self, parted: &Parted) {
         self.net.parted.lock().push((self.node, parted.clone()));
+    }
+
+    fn post(&self, namespace: NamespaceId, posted: &Posted) {
+        let given = (self.node, namespace, posted.clone());
+        self.net.posted.lock().push(given);
     }
 
     fn wake(&self, round: Round, after: Duration) {
@@ -938,6 +945,101 @@ fn the_committee_makes_the_change_its_members_signed() {
     assert!(failed(&mut late).contains("epoch"));
 }
 
+#[test]
+fn members_that_were_answered_alike_hand_the_app_the_answer() {
+    use crate::replica::Turn;
+    use crate::replica::fixture::{controlled, install, shop};
+    use oleaph_storage::{Call, Destinations, Outcalled, Response};
+
+    let cluster = Cluster::shaped((controlled, |config| config));
+    assert!(cluster.replica(1).requests().is_empty(), "nothing asked");
+    let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
+    for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
+        let bytes = command.encode().unwrap().payload().to_vec();
+        let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, bytes));
+        let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
+        assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
+        cluster.carry();
+    }
+    let replica = cluster.replica(1);
+    assert_eq!(replica.destinations(), Destinations::NONE);
+    assert_eq!(replica.errand(), None, "it waits for the web");
+    let turns: Vec<Turn> = (1..=4)
+        .map(|node| cluster.replica(node).requests().first().unwrap().2)
+        .collect();
+    let first = turns.iter().filter(|turn| **turn == Turn::Now).count();
+    assert_eq!(first, 2, "{turns:?}");
+    let id = replica.requests().first().unwrap().0;
+    let answer = Outcalled::new(id, Ok(Response::new(200, Vec::new(), b"42".to_vec())));
+    assert_eq!(cluster.read(1, "app/shop/count"), None);
+    cluster.finish(replica.answer(&answer)).unwrap();
+    assert!(replica.requests().is_empty(), "it answered");
+    assert!(replica.errand().is_some(), "the others may come so long");
+    assert_eq!(cluster.read(2, "app/shop/count"), None, "one alone");
+    cluster.finish(cluster.replica(2).answer(&answer)).unwrap();
+    cluster.carry();
+    for node in 1..=4 {
+        let counted = cluster.read(node, "app/shop/count");
+        assert_eq!(counted.as_deref(), Some(&b"."[..]), "{node}");
+        assert!(cluster.replica(node).requests().is_empty(), "{node}");
+    }
+    let late = cluster.finish(cluster.replica(3).answer(&answer));
+    assert!(late.unwrap_err().to_string().contains("awaits"));
+}
+
+#[test]
+fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
+    use crate::replica::fixture::{called, controlled, install};
+
+    let cluster = Cluster::shaped((controlled, |config| config));
+    cluster.net.cut.lock().push(4);
+    for (nonce, command) in [
+        (1, install()),
+        (2, called("post", "2")),
+        (3, called("tells", "0")),
+    ] {
+        let bytes = command.encode().unwrap().payload().to_vec();
+        let signed = SignedIngress::sign(&caller(), &shard(), ingress(EXPIRY, nonce, bytes));
+        let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
+        assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
+        cluster.carry();
+    }
+    let given = |node: u64| -> Vec<Posted> {
+        let given = cluster.net.posted.lock().clone();
+        let given = given.into_iter().filter(|(to, ..)| to.get() == node);
+        given
+            .map(|(_, namespace, posted)| {
+                assert_eq!(namespace, shard().namespace());
+                posted
+            })
+            .collect()
+    };
+    let told = given(1);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!((given(2), given(3)), (told.clone(), told), "alike");
+    // One that catches up long after has no news.
+    let _before = cluster
+        .net
+        .clock
+        .fetch_add(11_000_000_000, Ordering::Relaxed);
+    cluster.net.cut.lock().clear();
+    for _ in 0..8 {
+        cluster.beat();
+        cluster.carry();
+    }
+    assert!(cluster.read(4, "app/shop/n").is_some(), "it caught up");
+    assert_eq!(given(4), []);
+}
+
+#[test]
+fn what_was_published_is_news_for_so_long() {
+    let time = Time::new(5);
+    let last = time.after(super::NEWS);
+    assert!(super::is_news(time, last));
+    let past = last.after(Duration::from_nanos(1));
+    assert!(!super::is_news(time, past));
+}
+
 /// The split of the fixture's shard at `at`.
 fn division(at: &[u8]) -> Division {
     Division::new(shard().id(), shard().epoch(), at)
@@ -1185,9 +1287,11 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
     for (node, made) in &parted {
         assert_eq!(made.shard(), ShardId::new(8), "{node}");
         assert_eq!(made.vouchers(), Some(&vouchers()), "as listed");
-        let born = Ledger::born(made.clone());
+        let mut born = Ledger::born(made.clone());
         let kept = born.kv().get(b"z").sure();
         assert_eq!(kept.as_deref(), Some(b"2".as_slice()), "its keys");
+        let _none = born.apply(&crate::fixture::tick(1, Vec::new()), &vouchers());
+        assert!(born.falls(), "a checkpoint at its first height");
     }
     assert_eq!(
         follower.replica(4).terms().following(),
@@ -1234,6 +1338,8 @@ impl Host for Idle {
     fn meet(&self, _node: NodeId, _peer: &Peer) {}
 
     fn part(&self, _parted: &Parted) {}
+
+    fn post(&self, _namespace: NamespaceId, _posted: &Posted) {}
 
     fn wake(&self, _round: Round, _after: Duration) {}
 

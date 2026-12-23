@@ -1,3 +1,4 @@
+use crate::command::body::Digest;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
@@ -5,7 +6,7 @@ use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
     Searchable, Sizes, Writers, is_label,
 };
-use crate::command::library::Access;
+use crate::command::body::Access;
 
 fn names() -> impl Strategy<Value = AppName> {
     "[a-z]([a-z0-9-]{0,61}[a-z0-9])?".prop_map(|name| name.parse().unwrap())
@@ -68,6 +69,11 @@ fn installs() -> impl Strategy<Value = Install> {
                         .unwrap();
                 Install::Sizes(sizes)
             }),
+        prop::collection::vec(any::<u8>(), 0..32).prop_map(Install::Part),
+        (names(), prop::collection::vec(any::<[u8; 20]>(), 0..4)).prop_map(|(app, parts)| {
+            let parts = parts.into_iter().map(Digest::new).collect();
+            Install::Assembly { app, parts }
+        }),
     ]
 }
 
@@ -105,8 +111,8 @@ fn names_are_labels() {
 #[test]
 fn damaged_installs_do_not_decode() {
     assert_eq!(
-        Install::decode(&mut Reader::new(&[10])),
-        Err(DecodeError::Tag(10)),
+        Install::decode(&mut Reader::new(&[99])),
+        Err(DecodeError::Tag(99)),
         "an unknown change"
     );
     assert_eq!(
@@ -154,4 +160,22 @@ fn fuel_reads_and_shows() {
     assert_eq!("-1".parse::<Fuel>(), Err(BadFuel));
     assert_eq!(Fuel::default(), Fuel::DEFAULT);
     assert_eq!(Fuel::DEFAULT.get(), 100_000_000, "a hundred million");
+}
+
+#[test]
+fn a_body_goes_in_parts_then_the_list_of_them() {
+    let app: AppName = "shop".parse().unwrap();
+    let (full, rest) = (vec![1; Install::PART], vec![2; 3]);
+    let list = |parts: &[&[u8]]| Install::Assembly {
+        app: app.clone(),
+        parts: parts.iter().map(|part| Digest::component(part)).collect(),
+    };
+    let parted = Install::in_parts(app.clone(), &[full.clone(), rest.clone()].concat());
+    let listed = list(&[&full, &rest]);
+    assert!(
+        parted == [Install::Part(full), Install::Part(rest), listed],
+        "{} steps",
+        parted.len()
+    );
+    assert_eq!(Install::in_parts(app.clone(), b"").as_slice(), [list(&[])]);
 }

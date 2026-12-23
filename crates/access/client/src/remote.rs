@@ -50,8 +50,8 @@ use oleaph_graph::{Neighboring, Neighbors};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, End, KeyValue, MAX_PARTS, Outcome, Parcel, ParcelDigest, Span, Stage, TxnId,
-    Unsettled, Version, WriteBatch,
+    Abort, AppName, Command, End, Face, KeyValue, MAX_PARTS, Outcome, Parcel, ParcelDigest, Span,
+    Stage, TxnId, Unsettled, Version, WriteBatch,
 };
 
 mod answering;
@@ -65,9 +65,10 @@ mod procedure;
 mod ranking;
 mod route;
 mod search;
-mod writers;
 
 pub use self::answering::answer;
+use self::answering::query;
+pub use self::answering::query::Query;
 pub use self::as_of::AsOf;
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
@@ -114,6 +115,8 @@ const CHUNK: u8 = 28;
 const LATEST_NEIGHBORS: u8 = 29;
 const NEIGHBORS_AS_OF: u8 = 30;
 const MOVING: u8 = 31;
+const QUERY: u8 = 32;
+const FACE: u8 = 33;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -150,6 +153,7 @@ const NEIGHBORS: u8 = 33;
 const NEIGHBORS_THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
 const MOVED: u8 = 36;
+const FACED: u8 = 37;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -361,6 +365,12 @@ pub enum Call {
     /// answers, outside the shard's history; a node that routes nothing
     /// answers none.
     Procedures,
+    /// A call of an app that only reads: [`Reply::Applied`] with the
+    /// outcome a command's would be, or a refusal of the version.
+    Query(Box<Query>),
+    /// How an app, as the shard installed it, meets the web: a
+    /// [`Reply::Face`].
+    Face(AppName),
     /// Has the node keep `chunk` of the shard's namespace beside its
     /// replica of the shard, outside the shard's history: a
     /// [`Reply::Held`] once it holds it durably. A node that keeps no
@@ -508,6 +518,8 @@ pub enum Reply {
     Routed(Routed),
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
+    /// The answer to [`Call::Face`].
+    Face(Face),
     /// The answer to [`Call::Hold`]: the node holds the chunk so named.
     Held(ChunkName),
     /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
@@ -676,6 +688,8 @@ impl Call {
             | Self::Search(_)
             | Self::Route(_)
             | Self::Procedures
+            | Self::Query(_)
+            | Self::Face(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Accept { .. }
@@ -723,6 +737,8 @@ impl Call {
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
+            Self::Query(query) => query.encode(out)?,
+            Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
@@ -733,15 +749,7 @@ impl Call {
             }
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
-            Self::Watch { ingresses, within } => {
-                out.push(WATCH);
-                put_count(out, ingresses.len())?;
-                for (ingress, expiry) in ingresses {
-                    out.extend_from_slice(ingress);
-                    out.extend_from_slice(&expiry.to_le_bytes());
-                }
-                out.extend_from_slice(&millis(*within).to_le_bytes());
-            }
+            Self::Watch { ingresses, within } => put_watch(out, ingresses, *within)?,
             Self::Certified(call) => {
                 out.push(CERTIFY);
                 call.encode(out)?;
@@ -825,6 +833,8 @@ impl Call {
             | Self::Search(_)
             | Self::Route(_)
             | Self::Procedures
+            | Self::Query(_)
+            | Self::Face(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Digests(_)
@@ -854,6 +864,8 @@ impl Call {
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
+            QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
+            FACE => query::read_app(reader).map(Self::Face),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -889,17 +901,7 @@ impl Call {
                 }
                 Ok(Self::Grounded(Box::new(command), proofs))
             }
-            LIST => {
-                let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MAX_SPANS) {
-                    return Err(DecodeError::Invalid);
-                }
-                let mut spans = Vec::new();
-                for _ in 0..count {
-                    spans.push(Span::decode(reader)?);
-                }
-                Ok(Self::Listed(spans))
-            }
+            LIST => read_listed(reader),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),
@@ -971,6 +973,7 @@ impl Reply {
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
+            | Self::Face(_)
             | Self::Held(_)
             | Self::Chunk(_)
             | Self::Certified(_)
@@ -1058,6 +1061,7 @@ impl Reply {
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
+            Self::Face(face) => query::put_face(&mut out, *face),
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
             Self::Chunk(found) => {
@@ -1149,6 +1153,7 @@ impl Reply {
             }
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
+            FACED => Self::Face(query::read_face(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
             CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
@@ -1188,6 +1193,31 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
     Ok(Call::Txn(id, Progress::of(reader.read()?)?))
+}
+
+/// A [`Call::Listed`], after its tag.
+fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MAX_SPANS) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut spans = Vec::new();
+    for _ in 0..count {
+        spans.push(Span::decode(reader)?);
+    }
+    Ok(Call::Listed(spans))
+}
+
+/// Writes a [`Call::Watch`] of `ingresses`, tagged.
+fn put_watch(out: &mut Vec<u8>, ingresses: &[([u8; 32], u64)], within: Duration) -> io::Result<()> {
+    out.push(WATCH);
+    put_count(out, ingresses.len())?;
+    for (ingress, expiry) in ingresses {
+        out.extend_from_slice(ingress);
+        out.extend_from_slice(&expiry.to_le_bytes());
+    }
+    out.extend_from_slice(&millis(within).to_le_bytes());
+    Ok(())
 }
 
 /// A [`Call::Watch`], after its tag.

@@ -889,6 +889,8 @@ mod tests {
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
+                | Call::Query(_)
+                | Call::Face(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
                 | Call::Await { .. }
@@ -955,40 +957,13 @@ mod tests {
         assert_eq!(prepared, expected, "each shard's writes");
     }
 
-    /// Writes `app/shop/a` and `z`, on the two shards, and replies `ok`.
-    struct Writing;
-
-    impl oleaph_storage::Interpret for Writing {
-        fn interpret(
-            &self,
-            _body: oleaph_storage::Body<'_>,
-            _call: &oleaph_storage::Call,
-            session: &mut oleaph_storage::Calling<'_, '_>,
-        ) -> oleaph_storage::Interpreted {
-            session.write(
-                oleaph_storage::WriteBatch::new()
-                    .put(b"app/shop/a".to_vec(), b"1".to_vec())
-                    .put(b"z".to_vec(), b"1".to_vec()),
-            );
-            oleaph_storage::Interpreted::Replied(b"ok".to_vec())
-        }
-
-        fn register(&self, _code: &[u8]) -> Result<oleaph_storage::Library, String> {
-            Err("no libraries".to_owned())
-        }
-    }
-
     #[test]
     fn a_call_of_an_app_run_ahead_names_the_app_in_every_part() {
-        let _given = oleaph_storage::interpret_with(
-            oleaph_storage::Language::Wasm,
-            std::sync::Arc::new(Writing),
-        );
         let shards = Two::new(None);
-        let shop: AppName = "shop".parse().unwrap();
-        let digest = Digest::of(b"shop 1");
-        let call = oleaph_storage::Call::app(shop.clone(), b"p".to_vec(), Vec::new(), Vec::new())
-            .with_shared(vec![b"z".to_vec()]);
+        let shop = crate::fixture::shop();
+        let digest = Digest::component(b"shop 1");
+        let call =
+            crate::fixture::call("put", &["app/shop/a", "z"]).with_shared(vec![b"z".to_vec()]);
         let kept = oleaph_storage::Kept::installed(
             Some(std::sync::Arc::from(b"shop 1".as_slice())),
             oleaph_storage::Fuel::DEFAULT,
@@ -1260,6 +1235,8 @@ mod tests {
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
+                | Call::Query(_)
+                | Call::Face(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
                 | Call::Await { .. }

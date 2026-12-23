@@ -6,10 +6,11 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::medium::is_ordered;
-use super::{Keys, KvStateOn, Medium, Noted};
+use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
-use crate::command::call::{Call, Digest, Kept};
+use crate::command::body::Digest;
+use crate::command::call::{Call, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
@@ -60,6 +61,39 @@ impl<M: Keys> Holding for &KvStateOn<M> {
 
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.keys.holding(start, end, self.version)
+    }
+}
+
+/// The keys as of the view's version, with what each held: alive or not
+/// at its moment.
+impl<M: Keys> Holding for View<'_, M> {
+    type Error = M::Error;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        self.stored(key)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        self.stored_range(start, end)
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, M::Error> {
+        Ok(self.nth_stored(start, end, index)?.map(Cow::into_owned))
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
+        self.count_stored(start, end)
     }
 }
 
@@ -225,6 +259,7 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let burned = ran.burned();
+        noted(Noted::Burned(burned));
         let (reply, writes, asked, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -236,6 +271,7 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
+        let asks = !asked.is_empty();
         let published =
             match self
                 .procedures
@@ -247,7 +283,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = call.app_name() {
             self.procedures.burned(app, burned);
         }
-        if !writes.is_empty() {
+        // What it asked for is named by its version, which no later call's
+        // may be.
+        if asks || !writes.is_empty() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         if let Some(app) = call.app_name() {
@@ -258,17 +296,23 @@ impl<M: Medium> KvStateOn<M> {
         Ok(Outcome::Called { at: version, reply })
     }
 
-    /// Hands `outcalled` to the procedure that awaits it, at `version`.
+    /// Hands `outcalled` to the procedure that awaits it, at `version`. A
+    /// procedure that meets a prepared transaction's keys awaits it still.
     pub(super) fn answer(
         &mut self,
         version: Version,
         outcalled: &Outcalled,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match self.procedures.answered(outcalled.id(), self.clock.now()) {
-            Ok(sent) => self.call(version, &Call::answering(outcalled, sent), noted),
-            Err(abort) => Ok(Outcome::Aborted(abort)),
+        let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
+            Ok(sent) => sent,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let outcome = self.call(version, &Call::answering(outcalled, sent.clone()), noted)?;
+        if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
+            self.procedures.unanswered(outcalled.id(), sent);
         }
+        Ok(outcome)
     }
 
     /// What each app spent on the shard, in name order, for the apps that

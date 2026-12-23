@@ -7,7 +7,8 @@ use super::{apply, called, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
-use crate::command::call::{Call, Digest, Target};
+use crate::command::body::Digest;
+use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Caller, Install, Writers};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
 use crate::command::script::{Lives, Op, Script, When};
@@ -77,12 +78,12 @@ fn an_app_runs_the_version_installed_as_it_applies() {
         }
     );
     assert_eq!(
-        state.procedure(Digest::of(b"echo")).as_deref(),
+        state.procedure(Digest::component(b"echo")).as_deref(),
         Some(b"echo".as_slice())
     );
     assert_eq!(
         state.apps().collect::<Vec<_>>(),
-        [(&shop(), Digest::of(b"echo"))]
+        [(&shop(), Digest::component(b"echo"))]
     );
     let _new = install(&mut state, 4, version("set n v"));
     assert_eq!(
@@ -131,9 +132,9 @@ fn a_call_of_an_app_names_it_and_round_trips() {
         Command::decode(installed.payload()).unwrap(),
         Command::Install(version("echo"))
     );
-    let script = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
+    let script = Call::new(Digest::component(b"x"), Vec::new(), Vec::new());
     assert_eq!(script.app_name(), None);
-    assert_eq!(script.digest(), Some(Digest::of(b"x")));
+    assert_eq!(script.digest(), Some(Digest::component(b"x")));
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn a_call_of_an_app_carries_who_made_it() {
         of_shop(),
         "no one is as no caller named"
     );
-    let script = Call::new(Digest::of(b"x"), Vec::new(), Vec::new());
+    let script = Call::new(Digest::component(b"x"), Vec::new(), Vec::new());
     assert_eq!(
         script.clone().by(Caller::Principal(signer)),
         script,
@@ -234,7 +235,7 @@ fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
         })),
         Command::Call(
             Call::procedure(
-                Digest::of(b"set n w"),
+                Digest::component(b"set n w"),
                 b"p".to_vec(),
                 vec![key.clone()],
                 Vec::new(),
@@ -300,7 +301,7 @@ fn apps_and_writers_outlive_encoding_reopening_and_splits() {
     for kept in [&state, &right, &decoded, &reopened] {
         assert_eq!(
             kept.apps().collect::<Vec<_>>(),
-            [(&shop(), Digest::of(b"echo"))]
+            [(&shop(), Digest::component(b"echo"))]
         );
         assert_eq!(kept.writers(), Writers::Apps);
         assert_eq!(kept.grants().collect::<Vec<_>>(), [(&shop(), &grants)]);
@@ -415,7 +416,7 @@ fn an_app_reaches_keys_outside_its_space_only_as_granted() {
         Outcome::Aborted(Abort::Ungranted)
     );
     let by_digest =
-        Call::new(Digest::of(b"x"), Vec::new(), Vec::new()).with_shared(vec![b"a".to_vec()]);
+        Call::new(Digest::component(b"x"), Vec::new(), Vec::new()).with_shared(vec![b"a".to_vec()]);
     assert!(
         by_digest.shared().is_empty(),
         "a call by digest names keys as they are"
@@ -453,7 +454,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     let mut state = KvState::default();
     let _installed = install(&mut state, 1, version("set n v"));
     let _guarded = install(&mut state, 2, Install::Writers(Writers::Apps));
-    let digest = Digest::of(b"set n v");
+    let digest = Digest::component(b"set n v");
     // Each its own key, so that no part waits for another's lock.
     let own = |name: &[u8]| WriteBatch::new().put(in_shop(name), b"x".to_vec());
     assert_eq!(
@@ -473,7 +474,12 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
         "outside it"
     );
     assert_eq!(
-        prepare(&mut state, 6, own(b"c"), Some(Digest::of(b"set n w"))),
+        prepare(
+            &mut state,
+            6,
+            own(b"c"),
+            Some(Digest::component(b"set n w"))
+        ),
         Outcome::Aborted(Abort::Reinstalled),
         "ran ahead on another version"
     );
@@ -482,6 +488,54 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
         prepare(&mut state, 8, own(b"d"), Some(digest)),
         Outcome::Aborted(Abort::Uninstalled),
         "no longer installed"
+    );
+}
+
+#[test]
+fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
+    use crate::Decision;
+    use crate::across::{Primary, TxnId};
+    use crate::command::outcall::{OutcallId, Outcalled, Response};
+    use crate::command::two_phase::Decide;
+    use crate::span::NamespaceId;
+
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("later\nset n v"));
+    assert_eq!(apply(&mut state, 2, of_shop()), called(2, ""));
+    assert_eq!(
+        state.version(),
+        Version::new(2),
+        "the timer is named by a version no later call has"
+    );
+    let digest = Digest::component(b"later\nset n v");
+    let own = WriteBatch::new().put(in_shop(b"n"), b"x".to_vec());
+    assert!(matches!(
+        prepare(&mut state, 3, own, Some(digest)),
+        Outcome::Prepared(_)
+    ));
+    let id = OutcallId::new(Version::new(2), 0);
+    let fired = Command::Outcalled(Outcalled::new(
+        id,
+        Ok(Response::new(200, Vec::new(), Vec::new())),
+    ));
+    assert!(matches!(
+        command(&mut state, 4, fired.clone()),
+        Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
+    ));
+    assert_eq!(state.outbox().count(), 1, "awaited still");
+    let decided = Decide::new(
+        TxnId::new(3),
+        Primary::new(NamespaceId::DEFAULT, in_shop(b"n")),
+        Deadline::new(100),
+        Decision::Abort,
+    );
+    let _released = command(&mut state, 5, Command::Decide(decided));
+    assert_eq!(command(&mut state, 6, fired), called(6, ""));
+    assert_eq!(state.outbox().count(), 0, "taken");
+    assert_eq!(
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
+        Some(b"v".as_slice())
     );
 }
 
@@ -546,7 +600,7 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
 fn an_app_is_prepared_as_it_installs_and_once() {
     interpreting();
     let body = "echo\n# prepared once";
-    let digest = Digest::of(body.as_bytes());
+    let digest = Digest::component(body.as_bytes());
     assert!(!super::prepared(digest), "not installed yet");
     let mut state = KvState::default();
     assert_eq!(
