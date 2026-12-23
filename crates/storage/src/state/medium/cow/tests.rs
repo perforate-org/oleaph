@@ -197,7 +197,7 @@ proptest! {
             }
             prop_assert_eq!(map.len(), expected.len());
             sound(&map);
-            prop_assert_eq!(map.weigh(Unbounded, Unbounded), odd(&expected, &Unbounded, &Unbounded));
+            prop_assert_eq!(map.weigh(Unbounded, Unbounded).counted(), odd(&expected, &Unbounded, &Unbounded));
             let total: u64 = expected.iter().map(|(key, value)| bytes(key, *value)).sum();
             prop_assert_eq!(map.bytes(), total);
         }
@@ -221,7 +221,7 @@ proptest! {
                 Vec::new()
             };
             prop_assert_eq!(read, wanted, "{:?}..{:?}", start, end);
-            prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)), odd(&expected, start, end), "{:?}..{:?}", start, end);
+            prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)).counted(), odd(&expected, start, end), "{:?}..{:?}", start, end);
             let ranked: Vec<&Vec<u8>> = expected
                 .range::<Vec<u8>, _>((start.clone(), Unbounded))
                 .filter(|(_, value)| *value % 2 == 1)
@@ -257,8 +257,11 @@ fn many_keys_grow_and_shrink_the_tree() {
     let shared = map.clone();
     assert!(depth(&map) >= 3, "{} levels", depth(&map));
     // The odd values weigh one: half the keys, counted down the tree.
-    assert_eq!(map.weigh(Unbounded, Unbounded), 10_000);
-    assert_eq!(map.weigh(Unbounded, Excluded(&keys[12_345])), 6_172);
+    assert_eq!(map.weigh(Unbounded, Unbounded).counted(), 10_000);
+    assert_eq!(
+        map.weigh(Unbounded, Excluded(&keys[12_345])).counted(),
+        6_172
+    );
     assert_eq!(map.nth(Unbounded, 4_999), Some(keys[9_999].as_slice()));
     assert_eq!(map.nth(Included(&keys[100]), 0), Some(keys[101].as_slice()));
     for key in keys.iter().step_by(2) {
@@ -266,12 +269,13 @@ fn many_keys_grow_and_shrink_the_tree() {
     }
     assert_eq!(map.len(), 10_000);
     assert_eq!(
-        map.weigh(Unbounded, Unbounded),
+        map.weigh(Unbounded, Unbounded).counted(),
         10_000,
         "only keys that weigh nothing went"
     );
     assert_eq!(
-        map.weigh(Excluded(&keys[1]), Included(&keys[19_999])),
+        map.weigh(Excluded(&keys[1]), Included(&keys[19_999]))
+            .counted(),
         9_999
     );
     assert_eq!(shared.len(), 20_000, "the clone kept every key");
@@ -413,7 +417,8 @@ fn a_split_cuts_one_path_and_shares_the_rest() {
         );
         assert_eq!(
             left.weigh(Unbounded, Unbounded)
-                .saturating_add(right.weigh(Unbounded, Unbounded)),
+                .counted()
+                .saturating_add(right.weigh(Unbounded, Unbounded).counted()),
             10_000
         );
         // Only the nodes on the path are new: the rest are the map's.

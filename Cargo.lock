@@ -2488,6 +2488,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-field"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
@@ -2914,6 +2926,7 @@ dependencies = [
  "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-field",
  "oleaph-graph",
  "oleaph-itf",
  "oleaph-pages",
