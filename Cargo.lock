@@ -1902,7 +1902,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=0c706fbfab0dc13a84d2c46cc4a58dece5c419df#0c706fbfab0dc13a84d2c46cc4a58dece5c419df"
+source = "git+https://github.com/perforate-org/lara?rev=389525587018fce825a6465782564887da008ee0#389525587018fce825a6465782564887da008ee0"
 dependencies = [
  "vstd",
 ]
@@ -2775,6 +2775,25 @@ dependencies = [
  "oleaph-data",
  "thiserror",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-query"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "lara-graph",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-data",
+ "oleaph-raft",
+ "oleaph-sdk",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
+ "proptest",
+ "thiserror",
 ]
 
 [[package]]

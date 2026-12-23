@@ -782,6 +782,7 @@ fn call() -> impl Strategy<Value = Call> {
         query(),
         rehearse(),
         Just(Call::Face(crate::fixture::shop())),
+        any::<[u8; 20]>().prop_map(|digest| Call::Readiness(oleaph_storage::Digest::new(digest))),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
             span: left().keys().iter().next().unwrap()
@@ -893,6 +894,12 @@ fn reply() -> impl Strategy<Value = Reply> {
             Just(oleaph_storage::Face::Handler)
         ]
         .prop_map(Reply::Face),
+        proptest::option::of(prop_oneof![
+            Just(oleaph_storage::Readiness::Ready),
+            Just(oleaph_storage::Readiness::Preparing),
+            Just(oleaph_storage::Readiness::Unfit)
+        ])
+        .prop_map(Reply::Readiness),
         proptest::collection::vec((bytes(), bytes()), 0..3)
             .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
         proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
@@ -1638,6 +1645,20 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     );
     let handler = with_app(Fake::whole(Route::Here), b"handler");
     assert_eq!(faced(&handler), Reply::Face(Face::Handler));
+}
+
+#[test]
+fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
+    // The process knows how to run apps from here on.
+    let _known = crate::fixture::call("get", &[]);
+    let replica = Fake::whole(Route::Here);
+    let readiness = |body: &[u8]| {
+        let digest = oleaph_storage::Digest::component(body);
+        ask(&replica, Call::Readiness(digest))
+    };
+    let ready = Some(oleaph_storage::Readiness::Ready);
+    assert_eq!(readiness(b"procedures"), Reply::Readiness(ready));
+    assert_eq!(readiness(crate::fixture::UNTOLD), Reply::Readiness(None));
 }
 
 #[test]

@@ -1,13 +1,13 @@
 //! An app the tests of the rules install, and a ledger that has it. One
 //! interpreter serves every test of the process.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Deadline, End, Install, Interpret, Interpreted,
-    Language, Library, Message, NamespaceId, Outcall, Published, Recipient, Request, Said, Span,
-    WriteBatch,
+    AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
+    Language, Library, Message, NamespaceId, Outcall, Published, Readiness, Recipient, Request,
+    Said, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -30,6 +30,19 @@ use crate::view::Time;
 /// and `post` publishes as many messages as its argument says, each its
 /// number, on the channel `room`.
 struct Shop;
+
+/// The bodies the interpreter was to make ready.
+static PREPARED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Whether the interpreter was to make `body` ready.
+pub(crate) fn prepared(body: &[u8]) -> bool {
+    PREPARED.lock().unwrap().iter().any(|each| each == body)
+}
+
+/// Has this process run the app from now on.
+pub(crate) fn interpreting() {
+    let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+}
 
 impl Interpret for Shop {
     fn interpret(
@@ -87,6 +100,12 @@ impl Interpret for Shop {
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("no libraries".to_owned())
     }
+
+    fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {
+        assert!(digest.names_component(&body), "of its digest");
+        PREPARED.lock().unwrap().push(body.to_vec());
+        Readiness::Ready
+    }
 }
 
 pub(crate) fn shop() -> AppName {
@@ -116,7 +135,7 @@ pub(crate) fn controlled(ledger: Ledger) -> Ledger {
 /// `terms`, with the tests' client as a controller, whose app this process
 /// then runs.
 pub(crate) fn controlling(terms: Terms) -> Terms {
-    let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+    interpreting();
     let me = oleaph_crypto::Principal::of(&caller().verifying_key());
     terms.with(Setting::Control(me))
 }

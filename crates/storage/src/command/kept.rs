@@ -364,7 +364,8 @@ impl Procedures {
             Install::Limits { .. }
             | Install::Sizes(_)
             | Install::Part(_)
-            | Install::Assembly { .. } => {}
+            | Install::Assembly { .. }
+            | Install::Preparation(_) => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Destinations(_)

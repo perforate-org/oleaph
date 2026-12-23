@@ -324,6 +324,10 @@ impl Interpret for Wasm {
         self.components.prepare(digest, body)
     }
 
+    fn readiness(&self, digest: Digest) -> Option<Readiness> {
+        self.components.readiness(digest)
+    }
+
     fn face(&self, body: Body<'_>) -> Face {
         match self.components.get(body.digest(), body.bytes()) {
             Ok(linked) if linked.web().is_some() => Face::Handler,

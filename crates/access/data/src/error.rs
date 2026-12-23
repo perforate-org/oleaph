@@ -29,4 +29,14 @@ pub enum Malformed {
     /// A node's id with a reserved bit set.
     #[error("not a node's id")]
     Node,
+    /// A record whose properties are out of order, or whose values do not
+    /// lie one after another to its end.
+    #[error("not a record")]
+    Record,
 }
+
+/// A record of more properties, or of longer values, than one keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a record keeps 32767 properties and 4 GiB of values at most")]
+#[non_exhaustive]
+pub struct TooLarge;

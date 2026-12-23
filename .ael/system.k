@@ -170,6 +170,11 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("query") {
+    title = "Query layer"
+    statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
+}
+
 ael.Component("lenticel") {
     title = "Store of resident programs"
     statement = "Keeps a Lenticel worker's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
@@ -286,6 +291,7 @@ impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
+impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }

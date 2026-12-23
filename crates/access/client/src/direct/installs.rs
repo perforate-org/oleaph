@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Command, Install, Outcome};
+use oleaph_storage::{Command, Digest, Install, Outcome};
 
-use super::pauses;
+use super::{pauses, readying};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -28,7 +28,9 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of the Byzantine fault tolerant `namespace` install
     /// `install`, an app's version, its removal, or what else a controller
-    /// tells of apps. A body goes in parts ([`Install::in_parts`]).
+    /// tells of apps. A body goes in parts ([`Install::in_parts`]), and
+    /// each shard runs the version before until its members are ready to
+    /// run this one.
     /// Installing it twice changes nothing, so one that failed on the way
     /// is made again.
     ///
@@ -36,7 +38,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ///
     /// [`Error::Recorded`] when the namespace is crash fault tolerant,
     /// [`Error::Failed`] when a shard refused it, as one does that names
-    /// this client no controller, or `install` is of the limits or sizes
+    /// this client no controller, its members could not run the app or were
+    /// not ready to in time, or `install` is of the limits or sizes
     /// only a meta shard judges by, and as [`Direct::write`](crate::Direct::write). The shards
     /// told before the one that failed have installed it.
     pub async fn install(&self, namespace: NamespaceId, install: &Install) -> Result<(), Error> {
@@ -80,13 +83,9 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// became of a command, it starts over with the first part: a list
     /// that applied took the parts off.
     async fn tell(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
-        let steps = match install {
-            Install::App { app, body } => Install::in_parts(app.clone(), body),
-            other @ (Install::Removal(_) | _) => vec![other.clone()],
-        };
         let mut pauses = pauses();
         loop {
-            let error = match self.apply(shard, &steps).await {
+            let error = match self.apply(shard, install).await {
                 Err(error @ Error::Uncertain) => error,
                 ended => return ended,
             };
@@ -97,16 +96,29 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
     }
 
-    /// Has `shard` apply each of `steps`, in order.
-    async fn apply(&self, shard: ShardId, steps: &[Install]) -> Result<(), Error> {
-        for step in steps {
-            let command = Command::Install(step.clone());
-            match self.shards.call(shard, Call::Propose(command)).await {
-                Some(Reply::Applied(Outcome::Committed(_))) => {}
-                Some(Reply::Discarded(_)) | None => return Err(Error::Uncertain),
-                Some(other) => return Err(Error::of(other)),
+    /// Has `shard` apply `install`: an app's in its steps, the last of
+    /// them once its members are ready for it.
+    async fn apply(&self, shard: ShardId, install: &Install) -> Result<(), Error> {
+        let Install::App { app, body } = install else {
+            return self.propose(shard, install.clone()).await;
+        };
+        for step in Install::in_parts(app.clone(), body) {
+            let prepares = matches!(step, Install::Preparation(_));
+            self.propose(shard, step).await?;
+            if prepares {
+                readying::readied(self.shards, shard, Digest::component(body)).await?;
             }
         }
         Ok(())
+    }
+
+    /// Has `shard` apply `step`.
+    async fn propose(&self, shard: ShardId, step: Install) -> Result<(), Error> {
+        let command = Command::Install(step);
+        match self.shards.call(shard, Call::Propose(command)).await {
+            Some(Reply::Applied(Outcome::Committed(_))) => Ok(()),
+            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
+            Some(other) => Err(Error::of(other)),
+        }
     }
 }

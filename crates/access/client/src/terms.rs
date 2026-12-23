@@ -36,6 +36,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
+        | Call::Readiness(_)
         | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)

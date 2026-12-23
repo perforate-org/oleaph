@@ -1,0 +1,31 @@
+[package]
+name = "oleaph-query"
+description = "Queries over a namespace's graph and keys: the names its labels and properties go by"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+oleaph-client.workspace = true
+oleaph-codec.workspace = true
+oleaph-data.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+oleaph-raft.workspace = true
+oleaph-sdk.workspace = true
+oleaph-sim.workspace = true
+openraft-rt-sim.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

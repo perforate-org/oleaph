@@ -15,8 +15,8 @@ use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
     Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends,
-    Failure, Found, GlobalVertexId, GraphRead, Neighbors, PropertyValue, Refusal, Removal,
-    ValueType, Vgp,
+    Failure, Found, GlobalVertexId, GraphRead, Neighbors, PropertyType, PropertyValue, Refusal,
+    Removal, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::group::Slot;
@@ -831,7 +831,7 @@ fn a_vertex_being_removed_is_left_as_it_is() {
         Change::RemoveProperty {
             vertex: from,
             property: column,
-            of: ValueType::of::<u32>().unwrap(),
+            of: PropertyType::of::<u32>().unwrap(),
         },
         Change::AddEdge(Ends::new(from, FOLLOWS, to)),
         Change::RemoveEdge(Ends::new(to, FOLLOWS, from)),
