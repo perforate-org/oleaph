@@ -3,13 +3,33 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{CowMap, FEWEST, FILL, Keep, MOST, Weigh, Weight};
+use super::{CowMap, FEWEST, FILL, Keep, MOST, Pack, Parts, Weigh, Weight};
 
 /// An odd value counts as one, an even one as nothing; a key takes its
 /// length and the value's.
 impl Weigh for u32 {
     fn weight(&self, key: &[u8]) -> Weight {
         Weight::new(u64::from(self % 2), bytes(key, *self))
+    }
+}
+
+/// A multiple of three packs, to as many bytes after its head as it leaves
+/// divided by seven; the others are kept apart.
+impl Pack for u32 {
+    fn pack(&self) -> Option<Parts<'_>> {
+        let rest = usize::try_from(self % 7).unwrap();
+        self.is_multiple_of(3)
+            .then(|| (u64::from(*self).to_le_bytes(), &[7; 7][..rest]))
+    }
+
+    fn unpack((head, rest): Parts<'_>) -> Self {
+        let value = Self::try_from(u64::from_le_bytes(head)).unwrap();
+        assert_eq!(value.pack(), Some((head, rest)), "as it was packed");
+        value
+    }
+
+    fn weight_of(parts: Parts<'_>, key: &[u8]) -> Weight {
+        Self::unpack(parts).weight(key)
     }
 }
 
@@ -86,7 +106,7 @@ fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
 
 fn all(map: &CowMap<u32>) -> Vec<(Vec<u8>, u32)> {
     map.range(Unbounded, Unbounded)
-        .map(|(key, value)| (key.to_vec(), *value))
+        .map(|(key, value)| (key.to_vec(), value.whole().into_owned()))
         .collect()
 }
 
@@ -108,6 +128,11 @@ fn ordered(start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> bool {
         }
         _ => true,
     }
+}
+
+/// The value `map` holds of `key`.
+fn read(map: &CowMap<u32>, key: &[u8]) -> Option<u32> {
+    map.get(key).map(|value| value.whole().into_owned())
 }
 
 proptest! {
@@ -185,11 +210,11 @@ proptest! {
         }
         prop_assert_eq!(all(&map), model(&expected));
         for (key, value) in &expected {
-            prop_assert_eq!(map.get(key), Some(value));
+            prop_assert_eq!(read(&map, key), Some(*value));
         }
-        prop_assert_eq!(map.get(&[7, 7, 7, 7, 7]), None);
+        prop_assert!(map.get(&[7, 7, 7, 7, 7]).is_none());
         for (start, end) in &ranges {
-            let read: Vec<_> = map.range(as_ref(start), as_ref(end)).map(|(key, value)| (key.to_vec(), *value)).collect();
+            let read: Vec<_> = map.range(as_ref(start), as_ref(end)).map(|(key, value)| (key.to_vec(), value.whole().into_owned())).collect();
             let wanted: Vec<_> = if ordered(start, end) {
                 expected.range::<Vec<u8>, _>((start.clone(), end.clone())).map(|(key, value)| (key.clone(), *value)).collect()
             } else {
@@ -209,6 +234,16 @@ proptest! {
         }
         let rebuilt = CowMap::build(map.clone().into_entries());
         prop_assert_eq!(&rebuilt, &map);
+    }
+}
+
+#[test]
+fn maps_of_the_same_keys_with_other_values_differ() {
+    // One value packs and the other does not, or both do.
+    for (one, other) in [(3, 4), (3, 6), (4, 5)] {
+        let map = |value| CowMap::build(vec![(b"a".to_vec(), value)]);
+        assert_ne!(map(one), map(other), "{one} and {other}");
+        assert_eq!(map(one), map(one));
     }
 }
 
@@ -246,7 +281,7 @@ fn many_keys_grow_and_shrink_the_tree() {
     }
     assert_eq!(map.len(), 0);
     assert_eq!(depth(&map), 1, "it folded back to a leaf");
-    assert_eq!(shared.get(&keys[123]), Some(&123));
+    assert_eq!(read(&shared, &keys[123]), Some(123));
 }
 
 #[test]
@@ -295,7 +330,7 @@ fn a_retain_leaves_no_empty_node() {
     map.retain(|_, _| false);
     assert_eq!((depth(&map), map.len()), (1, 0));
     map.update(b"a", |kept| *kept = 1);
-    assert_eq!(map.get(b"a"), Some(&1));
+    assert_eq!(read(&map, b"a"), Some(1));
 }
 
 #[test]
@@ -454,15 +489,13 @@ fn widest(node: &super::Node<u32>) -> usize {
 #[test]
 fn a_write_to_a_shared_leaf_shares_the_values_it_leaves() {
     let key = |n: usize| n.to_be_bytes().to_vec();
-    let mut map = CowMap::build((0..FILL).map(|n| (key(n), 0_u32)).collect());
+    let mut map = CowMap::build((0..FILL).map(|n| (key(n), 1_u32)).collect());
     let clone = map.clone();
-    map.update(&key(0), |kept| *kept = 1);
+    map.update(&key(0), |kept| *kept = 2);
     let (super::Node::Leaf(now), super::Node::Leaf(was)) = (&*map.root, &*clone.root) else {
         panic!("one leaf");
     };
-    assert!(!std::sync::Arc::ptr_eq(&now.values[0], &was.values[0]));
-    for (after, before) in now.values.iter().zip(&was.values).skip(1) {
-        assert!(std::sync::Arc::ptr_eq(after, before), "a value copied");
-    }
-    assert_eq!((map.get(&key(0)), clone.get(&key(0))), (Some(&1), Some(&0)));
+    assert_eq!(now.values.shares(&was.values), FILL - 1, "one value copied");
+    let found = (read(&map, &key(0)), read(&clone, &key(0)));
+    assert_eq!(found, (Some(2), Some(1)));
 }

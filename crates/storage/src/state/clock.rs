@@ -21,7 +21,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::Versions;
+use super::History;
 use crate::across::Deadline;
 use crate::version::Version;
 
@@ -283,7 +283,7 @@ impl<'c> Seen<'c> {
     /// The version it sees the key of `history` at: the last late one it
     /// sees that wrote the key, which was locked from before the read's
     /// moment until then, so nothing it sees wrote it in between.
-    pub(super) fn last_of(self, history: &Versions) -> Version {
+    pub(super) fn last_of(self, history: &History<'_>) -> Version {
         self.late()
             .find(|made| history.wrote_at(*made))
             .map_or(self.at, |made| made.max(self.at))

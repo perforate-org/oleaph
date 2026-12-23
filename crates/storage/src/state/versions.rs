@@ -158,6 +158,15 @@ impl Versions {
         self.0.len()
     }
 
+    /// The only version and its value, if it is one.
+    #[verifier::external]
+    pub(super) fn lone(&self) -> Option<(Version, &[u8])> {
+        match self.0.as_slice() {
+            [(version, Some(value))] => Some((*version, value)),
+            _ => None,
+        }
+    }
+
     /// Whether the key was written at `version`.
     #[verifier::external]
     pub(super) fn wrote_at(&self, version: Version) -> bool {
@@ -187,6 +196,12 @@ impl Versions {
         entries.shrink_to_fit();
         let load = Footprint::of_versions(&entries);
         Self(entries, load)
+    }
+
+    /// The history of a key written once, at `version`, with `value`.
+    #[verifier::external]
+    pub(super) fn once(version: Version, value: &[u8]) -> Self {
+        Self::holding(vec![(version, Some(value.into()))])
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
@@ -461,14 +476,6 @@ pub(super) enum Forgot {
 
 } // verus!
 
-/// The value `history` reads at `at`, lent when `history` is.
-pub(super) fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
-    match history {
-        Cow::Borrowed(history) => history.at(at).map(Cow::Borrowed),
-        Cow::Owned(history) => history.at(at).map(|value| Cow::Owned(value.to_vec())),
-    }
-}
-
 /// The bytes a state's keys take as [`KvState::encode`] writes them.
 ///
 /// It counts each key with every version of its value the state still
@@ -505,6 +512,15 @@ impl Footprint {
         Self(
             prefixed(key.len())
                 .saturating_add(history.1)
+                .saturating_add(COUNT),
+        )
+    }
+
+    /// The footprint of one key written once, with `value`.
+    pub(super) fn of_lone(key: &[u8], value: &[u8]) -> Self {
+        Self(
+            prefixed(key.len())
+                .saturating_add(Self::of_version(Some(value)))
                 .saturating_add(COUNT),
         )
     }
@@ -755,7 +771,7 @@ mod tests {
             let mut walked = Footprint::ZERO;
             for record in keys.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded, newest) {
                 let (key, versions) = record.sure();
-                walked = walked.saturating_add(Footprint::of(&key, &versions));
+                walked = walked.saturating_add(versions.footprint(&key));
             }
             prop_assert_eq!(keys.footprint(newest).sure(), walked);
             // Up to all it takes, and one byte past that.

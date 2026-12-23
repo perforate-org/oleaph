@@ -14,6 +14,7 @@ use super::{
     AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
+use super::{History, Record};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::script::{Script, Watch, When};
@@ -660,7 +661,7 @@ proptest! {
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
                 }
             };
-            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(Cow::into_owned)).collect();
+            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(History::into_owned)).collect();
             let mut noted = BTreeMap::new();
             let outcome = state.apply_noting(Version::new(version), Deadline::new(0), command, |change| {
                 if let Noted::Key(key, versions) = change {
@@ -669,13 +670,13 @@ proptest! {
             }).sure();
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
             let changed: BTreeSet<Vec<u8>> = (0..5_u8)
-                .filter(|key| state.versions(&[*key]).sure().as_deref() != before[usize::from(*key)].as_ref())
+                .filter(|key| state.versions(&[*key]).sure().map(History::into_owned) != before[usize::from(*key)])
                 .map(|key| vec![key])
                 .collect();
             prop_assert_eq!(noted.keys().cloned().collect::<BTreeSet<_>>(), changed, "noted exactly what changed at {}", version);
             for (key, versions) in noted {
                 let held = state.versions(&key).sure();
-                prop_assert_eq!(held.as_deref(), versions.as_ref(), "with what it holds now, at {}", version);
+                prop_assert_eq!(held.map(History::into_owned), versions, "with what it holds now, at {}", version);
             }
             for key in 0..5_u8 {
                 if let Some(versions) = state.versions(&[key]).sure() {
@@ -684,7 +685,7 @@ proptest! {
                     let mut reader = Reader::new(&encoded);
                     let read = Versions::decode(&mut reader, state.version()).unwrap();
                     reader.finish().unwrap();
-                    prop_assert_eq!(&read, &*versions, "versions round trip");
+                    prop_assert_eq!(&read, &versions.into_owned(), "versions round trip");
                     prop_assert_eq!(read.newest() <= state.version(), true, "none newer");
                     let past = Versions::decode(&mut Reader::new(&encoded), Version::ZERO);
                     prop_assert_eq!(past.is_err(), read.newest() > Version::ZERO, "newer than allowed");
@@ -1143,8 +1144,7 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
 #[test]
 fn every_key_lists_the_versions_it_still_reads() {
     let state = state();
-    let all: Vec<(Cow<'_, [u8]>, Cow<'_, Versions>)> =
-        state.all_versions().map(Sure::sure).collect();
+    let all: Vec<Record<'_>> = state.all_versions().map(Sure::sure).collect();
     let listed: Vec<&[u8]> = all.iter().map(|(key, _)| &**key).collect();
     assert_eq!(
         listed,
@@ -1570,8 +1570,8 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
     for key in [0_u16, 75, 150, 299, 400, 1000] {
         let key = key.to_be_bytes();
         assert_eq!(
-            taken.versions(&key).unwrap().map(Cow::into_owned),
-            then.versions(&key).unwrap().map(Cow::into_owned),
+            taken.versions(&key).unwrap(),
+            then.versions(&key).unwrap(),
             "{key:?}"
         );
     }

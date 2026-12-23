@@ -15,7 +15,7 @@ use super::medium::Shift;
 use super::medium::{
     Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept, reaching_of_all,
 };
-use super::{Footprint, Version, Versions};
+use super::{Footprint, History, Version, Versions};
 use super::{Paged, PagedError, PagedRange};
 use crate::span::{End, Span, Spans};
 
@@ -246,6 +246,7 @@ impl Strata {
     /// Has the pages hold the resident `key` as memory does.
     fn settle_key(&mut self, key: &[u8]) -> Result<(), PagedError> {
         let versions = self.memory.versions(key, IN_MEMORY).sure();
+        let versions = versions.map(History::into_versions);
         let shift = self.pages.set(key, versions.as_deref())?;
         self.shifted(shift);
         Ok(())
@@ -265,7 +266,7 @@ impl Strata {
             .take(budget)
         {
             let (key, versions) = record.sure();
-            match self.pages.set(&key, Some(&versions)) {
+            match self.pages.set(&key, Some(&versions.into_versions())) {
                 Ok(shift) => {
                     self.shadowed = self
                         .shadowed
@@ -361,11 +362,7 @@ impl Keys for Strata {
     type Error = PagedError;
     type Range<'a> = StrataRange<'a>;
 
-    fn versions(
-        &self,
-        key: &[u8],
-        newest: Version,
-    ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
+    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
         if self.resident.contains(key) {
             Ok(self.memory.versions(key, newest).sure())
         } else {
@@ -406,7 +403,7 @@ impl Keys for Strata {
             let (start, end) = bounds(&span);
             for record in self.pages.range(start, end, newest) {
                 let (key, versions) = record?;
-                shadowed = shadowed.saturating_add(Footprint::of(&key, &versions));
+                shadowed = shadowed.saturating_add(versions.footprint(&key));
             }
         }
         Ok(self
