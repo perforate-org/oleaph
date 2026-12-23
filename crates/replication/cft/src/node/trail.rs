@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::log::{Entry, Payload};
-use crate::position::Index;
+use crate::position::{Index, Term};
 
 /// The last entries a replica applied, in log order with none left out.
 /// Clones share them.
@@ -72,6 +72,14 @@ impl Trail {
             .collect();
         drop(kept);
         Trailed::Entries(entries)
+    }
+
+    /// The term of the entry at `index`, if it keeps it.
+    #[must_use]
+    pub fn term(&self, index: Index) -> Option<Term> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let after = index.since(kept.before).checked_sub(1)?;
+        kept.entries.get(after).map(Entry::term)
     }
 
     /// Forgets the entries up to `index`, which were copied.
@@ -171,6 +179,9 @@ mod tests {
         assert_eq!(trail.after(Index::new(4), 1000), entries([]), "no more");
         assert_eq!(trail.after(Index::new(9), 1000), entries([]), "ahead");
         assert_eq!(trail.after(Index::ZERO, 40), entries(1..=2), "two fit");
+        assert_eq!(trail.term(Index::new(4)), Some(Term::new(1)));
+        assert_eq!(trail.term(Index::ZERO), None, "none");
+        assert_eq!(trail.term(Index::new(5)), None, "not yet");
         assert_eq!(trail.after(Index::ZERO, 39), entries([1]), "one does");
         assert_eq!(trail.after(Index::ZERO, 1), entries([1]), "at least one");
     }

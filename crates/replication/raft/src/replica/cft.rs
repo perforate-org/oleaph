@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
-    Part, Patience, Record, Standing, Start, Status, Syncs, Time, Trail, Trailed,
+    Part, Patience, Record, Standing, Start, Status, Syncs, Term, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -454,6 +454,12 @@ impl<C: Config> Replica<C> {
     /// settings have it keep that ([`Settings::trailing`]).
     pub(crate) fn trailed(&self, index: Index, bytes: u64) -> Option<Trailed> {
         self.trail.as_ref().map(|trail| trail.after(index, bytes))
+    }
+
+    /// The term of the entry it applied at `index`, if it keeps it still
+    /// ([`Settings::trailing`]).
+    pub(crate) fn trailed_term(&self, index: Index) -> Option<Term> {
+        self.trail.as_ref()?.term(index)
     }
 
     /// Lets go of what it keeps of the entries up to `index`: the archive

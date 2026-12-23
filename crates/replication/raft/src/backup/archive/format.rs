@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use oleaph_cft::{Entry, Index, Payload};
+use oleaph_cft::{Entry, Index, Payload, Term};
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
@@ -44,6 +44,11 @@ impl Section {
     /// there is none.
     pub(super) fn last(&self) -> Index {
         self.before.plus(self.entries.len()).unwrap_or(self.before)
+    }
+
+    /// The term of the last entry.
+    fn term(&self) -> Term {
+        self.entries.last().map_or(Term::ZERO, Entry::term)
     }
 
     /// Each entry, with its index.
@@ -159,8 +164,9 @@ impl Manifest {
 /// How far the archive holds a shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Mark {
-    /// The last entry it holds.
+    /// The last entry it holds, and its term.
     last: Index,
+    term: Term,
     /// The latest moment an entry it holds moved the shard's clock to.
     closed: Deadline,
     /// The base the entries since follow, unless some are missing between.
@@ -193,6 +199,7 @@ impl Mark {
     pub(super) const fn none() -> Self {
         Self {
             last: Index::ZERO,
+            term: Term::ZERO,
             closed: Deadline::new(0),
             base: None,
         }
@@ -203,6 +210,11 @@ impl Mark {
         self.last
     }
 
+    /// The term of the last entry it holds.
+    pub(super) const fn term(&self) -> Term {
+        self.term
+    }
+
     /// The latest moment an entry it holds moved the shard's clock to.
     pub(super) const fn closed(&self) -> Deadline {
         self.closed
@@ -211,12 +223,14 @@ impl Mark {
     /// The archive goes on after `before`, the entries up to it lost.
     pub(super) const fn skip(&mut self, before: Index) {
         self.last = before;
+        self.term = Term::ZERO;
         self.base = None;
     }
 
     /// The archive holds `section` too, which takes `bytes` bytes.
     pub(super) fn reach(&mut self, section: &Section, bytes: u64) {
         self.last = section.last();
+        self.term = section.term();
         self.closed = section
             .closes()
             .map_or(self.closed, |at| at.max(self.closed));
@@ -247,6 +261,7 @@ impl Mark {
     pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
         MARK.write(Vec::new(), |out| {
             out.write_all(&self.last.get().to_le_bytes())?;
+            out.write_all(&self.term.get().to_le_bytes())?;
             out.write_all(&self.closed.millis().to_le_bytes())?;
             let Some(base) = self.base else {
                 return out.write_all(&[AFLOAT]);
@@ -261,6 +276,7 @@ impl Mark {
     pub(super) fn decode(framed: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = MARK.read(framed)?;
         let last = Index::new(reader.read()?);
+        let term = Term::new(reader.read()?);
         let closed = Deadline::new(reader.read()?);
         let base = match reader.read::<u8>()? {
             AFLOAT => None,
@@ -272,6 +288,87 @@ impl Mark {
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
-        Ok(Self { last, closed, base })
+        Ok(Self {
+            last,
+            term,
+            closed,
+            base,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_cft::{Entry, Index, Payload, Term};
+    use oleaph_shard::ShardId;
+    use oleaph_storage::{Command, Deadline};
+
+    use super::{DAY, LEAST, Manifest, Mark, Section, page, sections};
+    use crate::proposal::Proposal;
+    use crate::replica::cft::order::Order;
+
+    /// A tick at `millis`, in term 3.
+    fn tick(millis: u64) -> Entry {
+        let proposal = Proposal::new(Command::Tick, Deadline::new(millis)).unwrap();
+        let order = Order::Command(proposal).encode().unwrap();
+        Entry::new(Term::new(3), Payload::Command(order))
+    }
+
+    fn section(before: u64, entries: Vec<Entry>) -> Section {
+        Section::new(ShardId::new(5), Index::new(before), entries)
+    }
+
+    #[test]
+    fn a_page_reads_back_as_it_was_written() {
+        let blank = Entry::new(Term::new(4), Payload::Blank);
+        let held = [
+            section(7, vec![tick(50), tick(40), blank]),
+            section(0, Vec::new()),
+        ];
+        let mut encoded = Vec::new();
+        for section in &held {
+            section.encode(&mut encoded).unwrap();
+        }
+        let framed = page(2, &encoded).unwrap();
+        assert_eq!(sections(&framed).unwrap(), held);
+        assert!(sections(&page(1, &encoded).unwrap()).is_err(), "too few");
+        let [first, _] = &held;
+        assert_eq!(first.closes(), Some(Deadline::new(50)), "the latest");
+        assert_eq!(first.last(), Index::new(10));
+        let indices: Vec<u64> = first.entries().map(|(index, _)| index.get()).collect();
+        assert_eq!(indices, [8, 9, 10]);
+        let manifest = Manifest::new(vec![1, 2], vec![[3; 32], [4; 32]]);
+        let decoded = Manifest::decode(&manifest.encode().unwrap());
+        assert_eq!(decoded, Ok(manifest));
+    }
+
+    #[test]
+    fn a_mark_moves_with_what_the_archive_holds() {
+        let mut mark = Mark::none();
+        let read = |held: &Mark| Mark::decode(&held.encode().unwrap()).unwrap();
+        assert_eq!(read(&mark), mark, "without a base");
+        assert!(mark.is_afloat(Deadline::new(0)), "nothing to play from");
+        mark.reach(&section(7, vec![tick(50)]), 9);
+        assert!(mark.is_afloat(Deadline::new(0)), "still");
+        mark.ground(Deadline::new(60), 2 * LEAST);
+        assert_eq!((mark.last(), mark.term()), (Index::new(8), Term::new(3)));
+        assert_eq!(mark.closed(), Deadline::new(50));
+        assert!(!mark.is_afloat(Deadline::new(60)));
+        // The clock of a later leader may be behind.
+        mark.reach(&section(8, vec![tick(40)]), 2 * LEAST);
+        assert_eq!(mark.closed(), Deadline::new(50), "never back");
+        assert!(!mark.is_afloat(Deadline::new(60)), "as long as the base");
+        assert_eq!(read(&mark), mark, "with a base");
+        let day = u64::try_from(DAY.as_millis()).unwrap();
+        assert!(!mark.is_afloat(Deadline::new(59 + day)));
+        assert!(mark.is_afloat(Deadline::new(60 + day)), "a day old");
+        mark.reach(&section(9, Vec::new()), 1);
+        assert!(mark.is_afloat(Deadline::new(60)), "longer than the base");
+        mark.ground(Deadline::new(60), 3);
+        mark.reach(&section(9, Vec::new()), LEAST);
+        assert!(!mark.is_afloat(Deadline::new(60)), "little enough to play");
+        mark.skip(Index::new(20));
+        assert_eq!((mark.last(), mark.term()), (Index::new(20), Term::ZERO));
+        assert!(mark.is_afloat(Deadline::new(60)), "entries are missing");
     }
 }

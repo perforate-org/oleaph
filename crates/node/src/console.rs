@@ -144,9 +144,10 @@ use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::anchors::Anchors;
 use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
-use crate::chores::convey::Wanted;
+use crate::chores::committees::convey::Wanted;
+use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
-use crate::chores::{follow, report};
+use crate::chores::report;
 use crate::installation::Installation;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
@@ -328,7 +329,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
                     | collect | reap | backup <dir> \
-                    | after beat|keep|reap|sweep|check|follow|endorse|index|record|send | quit";
+                    | after beat|keep|reap|sweep|check|follow|endorse|index|record|send|archive | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -868,7 +869,7 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
 /// member that clearly stopped, reading the registry its terms follow
 /// from this node's replica of it or else from its members.
 async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::endorse::replace(store, committees, quic, shard).await {
+    match crate::chores::committees::endorse::replace(store, committees, quic, shard).await {
         Ok(None) => "none to replace".to_owned(),
         Ok(Some(change)) => format!(
             "ok: endorsed {shard} going on in {} with members {}",
@@ -882,7 +883,7 @@ async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: Sha
 /// Has this node endorse, through `shard`'s blocks, a split of the shard
 /// if it grew past the ceiling the registry its terms follow sets.
 async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::endorse::divide(store, committees, quic, shard).await {
+    match crate::chores::committees::endorse::divide(store, committees, quic, shard).await {
         Ok(None) => "none to split".to_owned(),
         Ok(Some(division)) => format!(
             "ok: endorsed splitting {shard} at {}",
@@ -895,7 +896,7 @@ async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: Shar
 /// Has this node consent to the handover `wanted` through the blocks of
 /// each of its shards that this node is a member of.
 async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wanted) -> String {
-    match crate::chores::convey::consent(store, committees, quic, wanted).await {
+    match crate::chores::committees::convey::consent(store, committees, quic, wanted).await {
         Ok((shards, _)) if shards.is_empty() => "none to consent to".to_owned(),
         Ok((shards, until)) => {
             let shards: Vec<String> = shards.iter().map(ToString::to_string).collect();
@@ -915,7 +916,7 @@ async fn carry(
     (quic, anchors, caller): (&Quic, &Anchors, &SigningKey),
     of: (&NamespaceName, ShardId),
 ) -> String {
-    let carried = crate::chores::convey::carry(held, quic, (anchors, caller), of);
+    let carried = crate::chores::committees::convey::carry(held, quic, (anchors, caller), of);
     match Box::pin(carried).await {
         Ok((conveyance, at)) => format!("ok: handed over {conveyance} at {at}"),
         Err(error) => format!("error: {error}"),

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <dir>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph archive <dir>
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
@@ -119,6 +120,13 @@
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
+//!
+//! `--archive` has the node send what the CFT shards it leads apply, and
+//! images of them, to `<dir>`, which every node of the cluster names and
+//! reaches ([`oleaph_raft::Archive`]). `--restore` with `--at` founds a new
+//! cluster from such an archive, every shard as it was at `<moment>`, such
+//! as `2026-12-23T15:00:00+09:00`; it archives, if at all, to another one.
+//! `oleaph archive` shows which moments an archive gives back.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -138,6 +146,7 @@ use oleaph_shard::{Ceiling, Reading};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::installation::Installation;
+use crate::restore::Moment;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +164,8 @@ pub enum Invocation {
     /// Sign a registration's statement, in hex as a node's console prints
     /// it, with the operator's secret in a file.
     OperatorSign(PathBuf, Vec<u8>),
+    /// Show the moments the archive in a directory gives back.
+    Archive(PathBuf),
     /// Run a replica.
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
@@ -435,6 +446,7 @@ pub struct Settings {
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
     waiting: Waiting,
+    archive: Option<PathBuf>,
     start: Start,
 }
 
@@ -528,6 +540,9 @@ pub enum Start {
     /// Found the cluster from the backup in this directory, with this node
     /// as the only voter.
     Restore(PathBuf),
+    /// Found the cluster from the archive in this directory, as it was at
+    /// this moment, with this node as the only voter.
+    Rewind(PathBuf, Moment),
 }
 
 impl Settings {
@@ -541,6 +556,12 @@ impl Settings {
     #[must_use]
     pub const fn dir(&self) -> &PathBuf {
         &self.dir
+    }
+
+    /// Where the cluster's archive is, if it keeps one.
+    #[must_use]
+    pub fn archive(&self) -> Option<&Path> {
+        self.archive.as_deref()
     }
 
     /// Where it listens.
@@ -709,6 +730,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("archive") => {
+            let dir = args.next().ok_or(UsageError::Missing("archive"))?;
+            let invocation = Invocation::Archive(dir.into());
+            args.next()
+                .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
+        }
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
@@ -739,6 +766,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
+    let (mut archive, mut moment) = (None, None);
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
@@ -783,6 +811,8 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
+            "--archive" => archive = Some(PathBuf::from(value("--archive")?)),
+            "--at" => moment = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
             _ => return Err(UsageError::Option(arg)),
@@ -812,8 +842,19 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         embedder,
         judge: judged(judge, judge_server)?,
         waiting,
-        start,
+        archive,
+        start: started(start, moment)?,
     })
+}
+
+/// How a node comes into its cluster as `start` says, as of `moment`,
+/// which only a restored one takes.
+fn started(start: Start, moment: Option<Moment>) -> Result<Start, UsageError> {
+    match (start, moment) {
+        (Start::Restore(from), Some(moment)) => Ok(Start::Rewind(from, moment)),
+        (_, Some(_)) => Err(UsageError::Without("--at", "--restore")),
+        (start, None) => Ok(start),
+    }
 }
 
 /// How the node launches the judge of `model` with `server`, the default
@@ -1533,6 +1574,15 @@ mod tests {
             &Start::Restore("b".into()),
             "restores a backup"
         );
+        let rewind =
+            "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c";
+        let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
+            panic!("parses");
+        };
+        let epoch = "1970-01-01T00:00Z".parse().unwrap();
+        assert_eq!(rewinding.start(), &Start::Rewind("b".into(), epoch));
+        assert_eq!(rewinding.archive(), Some(Path::new("c")));
+        assert_eq!(waiting.archive(), None, "keeps none by default");
         assert!(waiting.peers().is_empty(), "no peers");
         assert!(waiting.clients().is_empty(), "no clients");
         assert!(waiting.charters().is_empty(), "no BFT shards");
@@ -1800,6 +1850,24 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_archive_is_looked_at_alone() {
+        assert_eq!(
+            parse(args("archive a")),
+            Ok(Invocation::Archive("a".into()))
+        );
+        for (bad, error) in [
+            ("archive", UsageError::Missing("archive")),
+            ("archive a b", UsageError::Option("b".to_owned())),
+            (
+                "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z",
+                UsageError::Without("--at", "--restore"),
+            ),
+        ] {
+            assert_eq!(parse(args(bad)), Err(error), "{bad}");
         }
     }
 

@@ -33,9 +33,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_cft::{Index, Trailed};
+use oleaph_cft::{Index, Term, Trailed};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_shard::ShardId;
@@ -44,9 +45,7 @@ use oleaph_storage::Deadline;
 use crate::backup::Backup;
 use crate::backup::rewind::{Played, Rewind, Unplayable};
 use crate::config::Config;
-use crate::network::Transport;
 use crate::replica::cft::Replica;
-use crate::replica::cft::store::Store;
 use crate::snapshot::SnapshotBytes;
 use crate::types::NodeId;
 
@@ -90,6 +89,11 @@ pub enum Broken {
         /// What is wrong.
         error: DecodeError,
     },
+    /// It holds entries of the shard that the shard's log does not: it is
+    /// another cluster's, or this one's from before it lost its last
+    /// entries, or was restored. Archive to a new directory.
+    #[error("the archive holds another log of {0}: archive to a new directory")]
+    Foreign(ShardId),
     /// It does not cover the moment asked for.
     #[error(transparent)]
     Unplayable(#[from] Unplayable),
@@ -125,9 +129,10 @@ impl Archive {
         Ok(self.vault.names(MARKS)?.is_empty())
     }
 
-    /// Sends what the shards `store` leads applied since the last round,
-    /// which must keep it ([`Settings::trailing`]), at `now` on this node's
-    /// clock, then lets go of what the archive holds.
+    /// Sends what the shards that `replicas`, those of `node`, lead applied
+    /// since the last round, which they must keep ([`Settings::trailing`]),
+    /// at `now` on this node's clock, then lets go of what the archive
+    /// holds.
     ///
     /// It reads and writes files, and bases take long: run it where that
     /// holds up nothing.
@@ -138,32 +143,47 @@ impl Archive {
     ///
     /// When the archive cannot be read or written, or a shard's state
     /// cannot be read. What was not sent goes with the next round.
-    pub fn round<C: Config, T: Transport>(
+    /// [`Broken::Foreign`] when the archive holds entries that a shard's
+    /// log does not.
+    pub fn round<C: Config>(
         &self,
-        store: &Store<C, T>,
+        node: NodeId,
+        replicas: &[Arc<Replica<C>>],
         now: Deadline,
     ) -> Result<Sent> {
         let mut round = Round {
             archive: self,
-            node: store.id(),
+            node,
             now,
             part: 0,
             page: Page::default(),
             sent: Sent::default(),
         };
-        for replica in store.replicas() {
+        for replica in replicas {
             if replica.duty() == Duty::Mine {
-                round.shard(&replica)?;
+                round.shard(replica)?;
             }
         }
         round.send()?;
         let sent = round.sent;
-        for replica in store.replicas() {
+        for replica in replicas {
             if let Some(mark) = self.mark(replica.shard_id())? {
+                same(replica, &mark)?;
                 replica.archived(mark.last());
             }
         }
         Ok(sent)
+    }
+
+    /// The first moment `shard` can be restored at from an image of its
+    /// own: `None` when the archive holds none.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn since(&self, shard: ShardId) -> Result<Option<Deadline>> {
+        let bases = self.vault.names(&bases(shard))?;
+        Ok(bases.iter().find_map(|name| moment(name)))
     }
 
     /// The last moment every shard can be restored at, as far as the
@@ -314,8 +334,14 @@ impl Round<'_> {
     fn shard<C: Config>(&mut self, replica: &Replica<C>) -> Result<()> {
         let shard = replica.shard_id();
         // What applies while it sends waits for the next round.
-        let applied = Index::new(replica.status().applied().unwrap_or_default());
+        let status = replica.status();
+        let applied = Index::new(status.applied().unwrap_or_default());
         let mut mark = self.archive.mark(shard)?.unwrap_or(Mark::none());
+        // A leader's log holds every entry that was ever applied.
+        if mark.last().get() > status.last_log().unwrap_or_default() {
+            return Err(Broken::Foreign(shard));
+        }
+        same(replica, &mark)?;
         while mark.last() < applied {
             let entries = match replica.trailed(mark.last(), PAGE) {
                 Some(Trailed::Entries(entries)) if !entries.is_empty() => entries,
@@ -365,7 +391,7 @@ impl Round<'_> {
             named(picture.clock().millis()),
             named(picture.applied().get())
         );
-        let folder = format!("base/{}", named(shard.get()));
+        let folder = bases(shard);
         let manifest = Manifest::new(picture.into_meta(), pile.chunks);
         vault.put(&folder, &name, &manifest.encode()?)?;
         Ok(pile.bytes)
@@ -455,6 +481,22 @@ fn play(rewind: &mut Rewind, section: &Section) -> Result<Played, Unplayable> {
         }
     }
     Ok(last)
+}
+
+/// Fails when `replica` applied another entry than the last `mark` says the
+/// archive holds, as far as it still knows.
+fn same<C: Config>(replica: &Replica<C>, mark: &Mark) -> Result<()> {
+    match replica.trailed_term(mark.last()) {
+        Some(term) if mark.term() != Term::ZERO && mark.term() != term => {
+            Err(Broken::Foreign(replica.shard_id()))
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// The folder of the bases of `shard`.
+fn bases(shard: ShardId) -> String {
+    format!("base/{}", named(shard.get()))
 }
 
 /// `number` in the name of a file.

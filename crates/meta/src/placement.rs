@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Replicated};
-use oleaph_shard::{Epoch, Shard, ShardId};
+use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 
 /// A shard as the registry records it: the shard, the nodes in its
 /// membership, and the log entry of that membership in the shard's own
@@ -59,6 +59,11 @@ impl Placement {
     #[must_use]
     pub const fn id(&self) -> ShardId {
         self.shard.id()
+    }
+
+    /// Whether the shard is of one of `namespaces`.
+    pub(crate) fn is_among(&self, namespaces: &BTreeSet<NamespaceId>) -> bool {
+        namespaces.contains(&self.shard.namespace())
     }
 
     /// The nodes that hold a replica of it, voters and learners.

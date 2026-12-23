@@ -15,16 +15,17 @@ pub mod chores;
 pub mod client;
 pub mod console;
 pub mod installation;
-pub mod lineage;
 pub mod metrics;
 pub mod namespace;
 pub mod registration;
+pub mod restore;
 pub mod secret;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
-use oleaph_raft::{Backup, Member, NodeId, Peer};
+use oleaph_raft::{Archive, Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
@@ -43,12 +44,11 @@ use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::anchors::Anchors;
+use crate::charter::lineage::{self, Lineage};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{
-    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
-};
+use crate::chores::committees::{convey, endorse, follow, record};
+use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
-use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
 
 /// Why a node stopped.
@@ -81,6 +81,16 @@ pub enum NodeError {
     /// The worker cannot go on without its operator.
     #[error("the worker stopped: {0}")]
     Worker(#[from] lenticel_runner::Stopped),
+    /// The cluster could not be founded from what another left.
+    #[error(transparent)]
+    Unrestored(#[from] restore::Unrestored),
+    /// The archive could not be read.
+    #[error(transparent)]
+    Archive(#[from] oleaph_raft::Broken),
+    /// A cluster founded from what another left would send to an archive
+    /// that holds something already.
+    #[error("--archive names an archive in use: a restored cluster needs a new one")]
+    Archived,
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
@@ -356,6 +366,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         anchors.give(client(&store, &quic)),
     );
     let waking = outcall::wake::Waking::default();
+    let mut archives = tokio::time::interval(archive::EVERY);
+    let mut archiving = settings
+        .archive()
+        .map(|dir| archive::Archiving::new(Archive::new(dir.to_owned())));
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -396,6 +410,20 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 // A value left unreaped is found again on the next pass.
                 let _proposed = reaping.next(&store).await;
                 awaited.ran(Chore::Reap, &mut out).await?;
+                continue;
+            }
+            _ = archives.tick(), if archiving.is_some() => {
+                let looked = match &mut archiving {
+                    Some(archiving) => archiving.next(&store).await,
+                    None => archive::Looked::Busy,
+                };
+                if let archive::Looked::Began(said) = looked {
+                    if let Some(said) = said {
+                        say(&mut out, &said).await?;
+                    }
+                    awaited.ran(Chore::Archive, &mut out).await?;
+                    awaited.began(Chore::Archive);
+                }
                 continue;
             }
             _ = sweeps.tick() => {
@@ -516,7 +544,7 @@ impl Awaited {
     async fn ran(&mut self, chore: Chore, out: &mut tokio::io::Stdout) -> io::Result<()> {
         let ended = match *self {
             Self::Begun(begun) => begun == chore,
-            Self::Next(next) => next == chore && chore != Chore::Index,
+            Self::Next(next) => next == chore && !matches!(chore, Chore::Index | Chore::Archive),
             Self::Nothing => false,
         };
         if ended {
@@ -778,10 +806,10 @@ async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
         // A shard left too large is looked at on the next round.
         drop(endorse::divide(store, &committees, quic, *shard).await);
         // A registry records the changes it misses on the next round.
-        drop(chores::record::record(store, &committees, quic, *shard).await);
+        drop(record::record(store, &committees, quic, *shard).await);
         // And the splits and handovers its shards' committees endorsed.
-        drop(chores::record::reshape(store, &committees, quic, *shard).await);
-        chores::convey::keep_up(&committees, *shard).await;
+        drop(record::reshape(store, &committees, quic, *shard).await);
+        convey::keep_up(&committees, *shard).await;
     }
 }
 
@@ -874,13 +902,15 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    if let Start::Restore(from) = settings.start() {
-        restore(from, settings.dir(), settings.id(), me.clone())?;
-    }
+    restored(settings, &me)?;
+    let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        oleaph_raft::Settings::default().awaiting(settings.waiting()),
+        match (settings.archive(), NonZeroU64::new(archive::KEPT)) {
+            (Some(_), Some(bytes)) => timing.trailing(bytes),
+            (Some(_) | None, _) => timing,
+        },
         endpoint.transport(),
     )?;
     // A node that waits to be added trusts only its peers until then: with
@@ -915,7 +945,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
                 Err(error) => return Err(error.into()),
             }
         }
-        Start::Wait | Start::Restore(_) => {}
+        Start::Wait | Start::Restore(_) | Start::Rewind(..) => {}
     }
     Ok(Opened {
         store,
@@ -961,14 +991,24 @@ fn bft(
     Ok((shard, replica, kin, chartered))
 }
 
-/// Plants the backup in `from` in the node directory `dir`, with `node`,
-/// reached as `peer`, as the only voter of every shard. A node that
-/// restored before holds its shards already, and goes on from them.
-fn restore(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), NodeError> {
-    match Backup::read(from)?.plant(dir, node, peer) {
-        Ok(()) | Err(oleaph_raft::Error::Initialized) => Ok(()),
-        Err(error) => Err(error.into()),
+/// Plants what `settings` have the node, reached as `me`, found a new
+/// cluster from, if anything. A node that did so before goes on from what
+/// it holds.
+fn restored(settings: &Settings, me: &Peer) -> Result<(), NodeError> {
+    let (dir, node, me) = (settings.dir(), settings.id(), me.clone());
+    if matches!(settings.start(), Start::Restore(_) | Start::Rewind(..))
+        && let Some(archive) = settings.archive()
+        && !Backup::is_planted(dir)?
+        && !Archive::new(archive.to_owned()).is_empty()?
+    {
+        return Err(NodeError::Archived);
     }
+    match settings.start() {
+        Start::Restore(from) => restore::backup(from, dir, node, me)?,
+        Start::Rewind(from, at) => restore::rewound(from, *at, dir, node, me)?,
+        Start::Wait | Start::Found => {}
+    }
+    Ok(())
 }
 
 /// Proofs of what the registry `shard` follows lists for it that

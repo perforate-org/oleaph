@@ -99,6 +99,7 @@ use crate::args::{addr, key, node_id};
 
 pub mod amendment;
 pub mod anchors;
+pub mod lineage;
 pub mod proposal;
 
 /// This node's replicas of BFT shards, by shard.

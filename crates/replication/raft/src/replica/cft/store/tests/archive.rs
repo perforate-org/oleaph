@@ -60,7 +60,10 @@ async fn round(stores: &[Store<Test, Posts>], archive: &Archive, millis: u64) ->
     }
     stores
         .iter()
-        .map(|store| archive.round(store, Deadline::new(millis)).unwrap())
+        .map(|store| {
+            let now = Deadline::new(millis);
+            archive.round(store.id(), &store.replicas(), now).unwrap()
+        })
         .map(|sent| sent.bases)
         .sum()
 }
@@ -255,5 +258,39 @@ fn a_damaged_archive_is_refused() {
         for store in stores {
             store.shutdown().unwrap();
         }
+    });
+}
+
+#[test]
+fn an_archive_of_another_log_is_refused() {
+    SimRuntime::with_seed(14).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let mut refused = Vec::new();
+        // The second cluster's log is shorter at first, then of other terms.
+        for writes in [9, 0, 30] {
+            let own = tempfile::tempdir().unwrap();
+            let posts = Posts::default();
+            let mut stores = trailing(&own, &posts, &[1], 1 << 20);
+            at(1_000);
+            stores[0].found([(id(1), peer(1))]).unwrap();
+            let _index = leader(&stores, ShardId::META).await;
+            if writes == 30 {
+                // Elected again, it leads in a later term.
+                let store = stores.remove(0);
+                store.shutdown().unwrap();
+                stores = trailing(&own, &posts, &[1], 1 << 20);
+            }
+            for each in 0..writes {
+                put(&stores, ShardId::FIRST, "k", &each.to_string()).await;
+            }
+            let led = leader(&stores, ShardId::FIRST).await;
+            let sent = archive.round(id(1), &[led], Deadline::new(2_000));
+            refused.push(matches!(sent, Err(Broken::Foreign(ShardId::FIRST))));
+            for store in stores {
+                store.shutdown().unwrap();
+            }
+        }
+        assert_eq!(refused, [false, true, true]);
     });
 }
