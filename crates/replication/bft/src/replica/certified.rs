@@ -55,8 +55,8 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Call, Command, Deadline, End, KvState, Message, MessageId, OutcallId, Outcalled, Retention,
-    Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
+    Call, Command, Deadline, End, History, KvState, Message, MessageId, OutcallId, Outcalled,
+    Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -201,7 +201,7 @@ fn moment_content(moment: Deadline) -> Vec<u8> {
 }
 
 /// The content of a key's leaf.
-fn versions_content(versions: &Versions) -> Vec<u8> {
+fn versions_content(versions: &History<'_>) -> Vec<u8> {
     let mut content = Vec::new();
     // Versions that do not encode could not have been written.
     let _encoded = versions.encode(&mut content);
@@ -1095,7 +1095,11 @@ mod tests {
             } else {
                 Known::Unread
             };
-            assert_eq!(Known::of(Some(&versions)), known, "{version} versions");
+            assert_eq!(
+                Known::of(Some(&versions.clone().into_versions())),
+                known,
+                "{version} versions"
+            );
         }
         assert_eq!(Known::of(None), Known::Gone);
     }

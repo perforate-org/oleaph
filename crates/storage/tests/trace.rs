@@ -946,7 +946,7 @@ impl Replay {
             let versions = shard.state.versions(k.as_bytes()).sure();
             let newest = versions
                 .as_ref()
-                .map_or(Version::ZERO, |versions| versions.newest());
+                .map_or(Version::ZERO, oleaph_storage::History::newest);
             let expected = writes
                 .last()
                 .map_or(Version::ZERO, |(last, ..)| real(*last));
