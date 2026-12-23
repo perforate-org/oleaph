@@ -25,7 +25,7 @@
 use std::cmp::Ordering;
 use std::ops::Bound;
 
-use crate::merkle::arena::{Arena, At, Generation};
+use crate::merkle::arena::{Arena, At, Generation, Node};
 use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::bunch::{Bunch, Cut};
 use crate::merkle::witness::{Item, Witness};
@@ -102,20 +102,23 @@ impl Fork {
     }
 }
 
-/// What a write replaced in a bunch: the digest of one of its leaves. A
-/// write that changes which keys it holds makes another bunch.
-#[derive(Debug, Clone, Copy)]
-struct Replaced {
-    leaf: usize,
-    digest: Digest,
+/// A write changes one child of a branch at a time: most branches are near
+/// the leaves, where only one side of them changes from one seal to the
+/// next.
+impl Node for Fork {
+    type Part = (Side, Child);
+
+    fn swap(&mut self, (went, child): Self::Part) -> Option<Self::Part> {
+        Some((went, std::mem::replace(self.child_mut(went), child)))
+    }
 }
 
 /// An ordered Merkle tree: keys, each with the [`Digest`] of its content,
 /// named all together by [`Tree::root`].
 #[derive(Debug, Clone, Default)]
 pub struct Tree {
-    bunches: Arena<Bunch, Replaced>,
-    forks: Arena<Fork, Fork>,
+    bunches: Arena<Bunch>,
+    forks: Arena<Fork>,
     /// The root and its hash.
     root: Option<(Place, Digest)>,
     len: usize,
@@ -288,7 +291,7 @@ impl Tree {
             let Some(fork) = self.forks.held(at, then) else {
                 continue;
             };
-            let ends = self.ends(fork);
+            let ends = self.ends(&fork);
             if ends.is_some_and(|(first, last)| !shown.meets(first, last)) {
                 items.push(Item::Pruned(hash));
                 continue;
@@ -303,7 +306,8 @@ impl Tree {
     /// The part of a witness that shows what is `shown` of the bunch at
     /// `at`, as it was at a generation.
     fn shown(&self, at: At, then: Generation, shown: &Shown<'_>) -> Vec<Item> {
-        self.bunch(at, then)
+        self.bunches
+            .held(at, then)
             .and_then(|bunch| bunch.witness(|key| shown.meets(key, key)))
             .unwrap_or_default()
     }
@@ -324,7 +328,7 @@ impl Tree {
                 Place::Bunch(at) => return self.bunches.get(at)?.furthest(outside, toward),
                 Place::Fork(node) => {
                     let fork = self.forks.held(node, then)?;
-                    at = self.nearer((fork, then), &outside, toward)?;
+                    at = self.nearer((&fork, then), &outside, toward)?;
                 }
             }
         }
@@ -367,15 +371,6 @@ impl Tree {
         Some((first, self.key(fork.right.node.edge(), Side::Right)?))
     }
 
-    /// The bunch at `at` as the seal of generation `then` names it.
-    fn bunch(&self, at: At, then: Generation) -> Option<Bunch> {
-        let mut bunch = self.bunches.get(at)?.clone();
-        for was in self.bunches.since(at, then) {
-            bunch.set(was.leaf, was.digest);
-        }
-        Some(bunch)
-    }
-
     /// What a branch knows of the node at `place`, whose hash is `hash`,
     /// on its side `went`.
     fn child(&self, went: Side, (place, hash): (Place, Digest)) -> Option<Child> {
@@ -395,10 +390,9 @@ impl Tree {
             self.root = Some(node);
             return;
         };
-        if let Some(child) = self.child(parent.went, node)
-            && let Some(fork) = self.forks.change(parent.node, self.generation)
-        {
-            *fork.child_mut(parent.went) = child;
+        if let Some(child) = self.child(parent.went, node) {
+            let part = (parent.went, child);
+            let _was = self.forks.change(parent.node, self.generation, part);
         }
     }
 
@@ -482,14 +476,10 @@ impl Batch<'_> {
     /// Sets the digest of a leaf of the bunch the path leads to, and gives
     /// the one it replaced.
     fn replace(&mut self, at: At, leaf: usize, digest: Digest) -> Option<Digest> {
-        let was = Replaced {
-            leaf,
-            digest: self.tree.bunches.get(at)?.digest(leaf)?,
-        };
-        let bunch = self.tree.bunches.replace(at, self.tree.generation, was)?;
-        bunch.set(leaf, digest);
+        let now = self.tree.generation;
+        let (_, was) = self.tree.bunches.change(at, now, (leaf, digest))?;
         self.touch();
-        Some(was.digest)
+        Some(was)
     }
 
     /// Puts `bunch` in the tree, where the path leads.
@@ -734,6 +724,7 @@ mod tests {
 
     use super::{Below, Fork, Place, Tree};
     use crate::merkle::Digest;
+    use crate::merkle::bits::Side;
 
     /// Writes to a tree: a key and its new digest, or none to remove it.
     fn writes() -> impl Strategy<Value = Vec<(Vec<u8>, Option<u8>)>> {
@@ -806,7 +797,9 @@ mod tests {
         let Some((Place::Fork(root), _)) = tree.root else {
             panic!("the root is a branch");
         };
-        tree.forks.change(root, 0).unwrap().right.hash = marked;
+        let mut child = tree.forks.get(root).unwrap().right;
+        child.hash = marked;
+        let _was = tree.forks.change(root, 0, (Side::Right, child));
         let _old = tree.batch().insert(&[b'a', 0], digest(1));
         let kept: &Fork = tree.forks.get(root).unwrap();
         assert_eq!(kept.right.hash, marked, "left as it was");
@@ -828,7 +821,9 @@ mod tests {
         let Place::Fork(left) = tree.forks.get(root).unwrap().left.node.place() else {
             panic!("a branch over the first key");
         };
-        tree.forks.change(left, 0).unwrap().right.hash = marked;
+        let mut child = tree.forks.get(left).unwrap().right;
+        child.hash = marked;
+        let _was = tree.forks.change(left, 0, (Side::Right, child));
         assert_eq!(tree.remove(&[0]), Some(digest(0)), "removed");
         let kept = tree.forks.get(root).unwrap().left;
         assert!(matches!(kept.node, Below::Bunch(_)), "moved up");

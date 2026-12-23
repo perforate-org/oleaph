@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 
+use crate::merkle::arena::Node;
 use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::witness::Item;
 use crate::merkle::{Digest, fork, leaf};
@@ -155,14 +156,6 @@ impl Bunch {
         Some(Digest::new(*digest))
     }
 
-    /// Sets the digest of the leaf at `at`.
-    pub(super) fn set(&mut self, at: usize, digest: Digest) {
-        let place = self.place(at);
-        if let Some(held) = self.0.get_mut(place..).and_then(<[u8]>::first_chunk_mut) {
-            *held = *digest.as_bytes();
-        }
-    }
-
     /// The keys of its leaves, in their order.
     fn names(&self) -> impl DoubleEndedIterator<Item = &[u8]> {
         (0..self.len()).filter_map(|at| self.key(at))
@@ -301,10 +294,23 @@ impl Bunch {
     }
 }
 
+/// A write changes the digest of one leaf: one that changes which keys it
+/// holds makes another bunch.
+impl Node for Bunch {
+    type Part = (usize, Digest);
+
+    fn swap(&mut self, (at, digest): Self::Part) -> Option<Self::Part> {
+        let place = self.place(at);
+        let held = self.0.get_mut(place..)?.first_chunk_mut()?;
+        Some((at, Digest::new(std::mem::replace(held, *digest.as_bytes()))))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Bunch, FEW, KEYS, MOST, SHORT};
     use crate::merkle::Digest;
+    use crate::merkle::arena::Node as _;
     use crate::merkle::bits::Side;
     use crate::merkle::witness::Item;
 
@@ -335,7 +341,7 @@ mod tests {
         assert_eq!([held.find(b"a"), held.find(b"b")], [Ok(1), Ok(3)]);
         let missing = [held.find(b"ab"), held.find(b"ba")];
         assert_eq!(missing, [Err(2), Err(4)], "where they would go");
-        held.set(2, digest(9));
+        assert_eq!(held.swap((2, digest(9))), Some((2, digest(2))));
         let digests: Vec<_> = (0..5).map(|at| held.digest(at)).collect();
         let expected = [
             Some(digest(0)),
