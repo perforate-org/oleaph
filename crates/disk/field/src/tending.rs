@@ -5,24 +5,10 @@ use std::num::NonZeroUsize;
 use std::panic::resume_unwind;
 use std::thread;
 
-use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Tree};
+use oleaph_crypto::merkle::{Batch, Leaves, Plot, Tree};
 
 use crate::since::{Since, Written};
-use crate::{Bounds, FieldError, Fields, Merged, Page};
-
-/// `since`, what changed in `plot` since `page` was written, with the leaves
-/// of `page` that no longer belong in `plot` as gone.
-///
-/// Keys that went may have left the plot smaller than the page, and others
-/// written where they were since are leaves of their own.
-fn own<'p>(plot: &Plot, page: &'p Page, since: &Since<'p>) -> Vec<(&'p [u8], Option<Digest>)> {
-    let reach = plot.stand().reach();
-    let out = page.leaves().filter(|(key, _)| !reach.takes(key));
-    let mut own: Vec<_> = out.map(|(key, _)| (key, None)).collect();
-    own.extend(since.iter());
-    own.sort_unstable();
-    own
-}
+use crate::{Bounds, FieldError, Fields, Merged};
 
 /// The leaves of `plot`, of a tree kept up to date by [`tend`] with
 /// `fields`: what its witnesses are made of.
@@ -35,8 +21,7 @@ fn own<'p>(plot: &Plot, page: &'p Page, since: &Since<'p>) -> Vec<(&'p [u8], Opt
 /// When the page of the plot cannot be read.
 pub fn leaves(plot: &Plot, fields: &Fields) -> Result<Leaves, FieldError> {
     let page = fields.page(plot.place())?;
-    let since = Since::read(plot.note())?;
-    Ok(page.digests(&own(plot, &page, &since)))
+    Ok(Since::of(plot)?.leaves(plot, &page))
 }
 
 /// How many pages are read in one thread at least: fewer take less time than
@@ -81,14 +66,7 @@ impl<'k> Bed<'k> {
         };
         let page = fields.page(plot.place())?;
         let written = std::iter::once(self.first).chain(within);
-        let since = Since::read(plot.note())?.with(written);
-        let stand = page.becomes(&own(&plot, &page, &since));
-        let becomes = stand
-            .map(|stand| {
-                let note = since.note(&stand.reach())?;
-                Ok::<_, FieldError>(Plot::new(&stand, plot.place()).noted(note))
-            })
-            .transpose()?;
+        let becomes = Since::of(&plot)?.with(written).plot(&plot, &page)?;
         Ok(Turned::Plot(&self.first.0, becomes))
     }
 }

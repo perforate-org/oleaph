@@ -42,12 +42,11 @@
 //! assert_eq!(tree.root(), whole.root());
 //!
 //! // A read opens the plot of its key.
-//! let place = tree.plot(b"grape").unwrap().place();
-//! let page = field.read(place)?;
-//! assert_eq!(field.content(page.get(b"grape").unwrap())?.as_ref(), b"blue");
+//! assert_eq!(field.get(b"grape")?.as_deref(), Some(&b"blue"[..]));
 //!
 //! // So does a write, for the hash of the plot after it.
 //! let green = Digest::of(b"green");
+//! let page = field.read(tree.plot(b"apple").unwrap().place())?;
 //! let becomes = page.becomes(&[(b"apple", Some(green))]).unwrap();
 //! whole.insert(b"apple", green);
 //! assert_eq!(becomes.hash(), whole.root());

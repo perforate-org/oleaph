@@ -13,6 +13,7 @@
 //! one after another. A group is a subtree of a few leaves: its hash saves
 //! making those of its leaves again when none of them changed.
 
+use std::cmp::Ordering;
 use std::io;
 use std::ops::Range;
 
@@ -225,6 +226,116 @@ struct Group {
     hash: Digest,
 }
 
+/// A leaf as a page has it.
+struct Cell<'b> {
+    /// How many bytes its key shares with the one before it.
+    alike: usize,
+    rest: &'b [u8],
+    held: Held<'b>,
+}
+
+/// The leaves of a page, read one after another.
+struct Cells<'b> {
+    /// The page less its checksum.
+    body: &'b [u8],
+    reader: Reader<'b>,
+    /// How many leaves are still to read.
+    left: usize,
+    /// Where the next long content starts in the file.
+    long: u64,
+}
+
+impl<'b> Cells<'b> {
+    /// Those of the page `bytes`, whose long contents start at `long` in
+    /// their file, and the groups they are in.
+    fn of(bytes: &'b [u8], long: u64) -> Result<(Self, Vec<Group>), DecodeError> {
+        let end = bytes.len().checked_sub(4).ok_or(DecodeError::Truncated)?;
+        let (body, crc) = bytes.split_at_checked(end).ok_or(DecodeError::Truncated)?;
+        if crc32c::crc32c(body).to_le_bytes() != crc {
+            return Err(DecodeError::Checksum);
+        }
+        let mut reader = Reader::new(body);
+        let mut left = 0_usize;
+        let mut groups = Vec::new();
+        for _ in 0..reader.read::<u16>()? {
+            let leaves = reader.read::<u8>()?;
+            if leaves == 0 {
+                return Err(DecodeError::Invalid);
+            }
+            left = left.saturating_add(usize::from(leaves));
+            let hash = Digest::new(reader.read()?);
+            groups.push(Group { end: left, hash });
+        }
+        let cells = Self {
+            body,
+            reader,
+            left,
+            long,
+        };
+        Ok((cells, groups))
+    }
+
+    /// How many bytes of the page are read.
+    const fn at(&self) -> usize {
+        self.body.len().saturating_sub(self.reader.remaining())
+    }
+
+    /// The next leaf, or none at the end of the page.
+    fn next(&mut self) -> Result<Option<Cell<'b>>, DecodeError> {
+        let Some(left) = self.left.checked_sub(1) else {
+            return match self.reader.remaining() {
+                0 => Ok(None),
+                _ => Err(DecodeError::Trailing),
+            };
+        };
+        self.left = left;
+        let alike = read_len(&mut self.reader)?;
+        let rest = read_len(&mut self.reader)?;
+        let rest = self.reader.take(rest)?;
+        let len = read_len(&mut self.reader)?;
+        let held = if is_long(len) {
+            let digest = Digest::new(self.reader.read()?);
+            let at = self.long;
+            let size = u64::try_from(len).map_err(|_| DecodeError::Invalid)?;
+            self.long = at.checked_add(size).ok_or(DecodeError::Invalid)?;
+            Held::Long(Long { at, len, digest })
+        } else {
+            Held::Short(self.reader.take(len)?)
+        };
+        Ok(Some(Cell { alike, rest, held }))
+    }
+}
+
+/// What the page `bytes`, whose long contents start at `after` in their
+/// file, holds under `key`. It puts no other key together, so it is much
+/// less work than a [`Page`].
+pub(crate) fn find<'b>(
+    bytes: &'b [u8],
+    after: u64,
+    key: &[u8],
+) -> Result<Option<Held<'b>>, DecodeError> {
+    let (mut cells, _) = Cells::of(bytes, after)?;
+    // How many bytes `key` starts alike with the leaf before, which is less.
+    let mut same = 0_usize;
+    while let Some(Cell { alike, rest, held }) = cells.next()? {
+        match alike.cmp(&same) {
+            // It differs from `key` where the one before does.
+            Ordering::Greater => {}
+            Ordering::Less => return Ok(None),
+            Ordering::Equal => {
+                let wanted = key.get(same..).unwrap_or_default();
+                let more = shared(rest, wanted);
+                match rest.get(more).cmp(&wanted.get(more)) {
+                    Ordering::Less => same = same.saturating_add(more),
+                    Ordering::Equal => return Ok(Some(held)),
+                    Ordering::Greater => return Ok(None),
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A plot read from a [`Field`](crate::Field): its leaves, in the order of
 /// their keys.
 #[derive(Debug, Clone)]
@@ -240,53 +351,29 @@ impl Page {
     /// Reads the page `bytes`, whose long contents start at `after` in
     /// their file.
     pub(crate) fn decode(bytes: Vec<u8>, after: u64) -> Result<Self, DecodeError> {
-        let end = bytes.len().checked_sub(4).ok_or(DecodeError::Truncated)?;
-        let (body, crc) = bytes.split_at_checked(end).ok_or(DecodeError::Truncated)?;
-        if crc32c::crc32c(body).to_le_bytes() != crc {
-            return Err(DecodeError::Checksum);
-        }
-        let mut reader = Reader::new(body);
-        let mut count = 0_usize;
-        let mut groups = Vec::new();
-        for _ in 0..reader.read::<u16>()? {
-            let leaves = reader.read::<u8>()?;
-            if leaves == 0 {
-                return Err(DecodeError::Invalid);
-            }
-            count = count.saturating_add(usize::from(leaves));
-            let hash = Digest::new(reader.read()?);
-            groups.push(Group { end: count, hash });
-        }
+        let (mut cells, groups) = Cells::of(&bytes, after)?;
         let mut keys = Vec::new();
-        let mut spots = Vec::with_capacity(count);
-        let (mut before, mut at) = (0_usize, after);
-        for _ in 0..count {
+        let mut spots = Vec::with_capacity(cells.left);
+        let mut before = 0_usize;
+        while let Some(Cell { alike, rest, held }) = cells.next()? {
             let start = keys.len();
-            let alike = before.checked_add(read_len(&mut reader)?);
-            let alike = alike.filter(|alike| *alike <= start);
+            let alike = before.checked_add(alike).filter(|alike| *alike <= start);
             keys.extend_from_within(before..alike.ok_or(DecodeError::Invalid)?);
-            let rest = read_len(&mut reader)?;
-            keys.extend_from_slice(reader.take(rest)?);
+            keys.extend_from_slice(rest);
             if start > 0 && keys.get(before..start) >= keys.get(start..) {
                 return Err(DecodeError::Invalid);
             }
             before = start;
-            let len = read_len(&mut reader)?;
-            let content = if is_long(len) {
-                let digest = Digest::new(reader.read()?);
-                let long = Long { at, len, digest };
-                let len = u64::try_from(len).map_err(|_| DecodeError::Invalid)?;
-                at = at.checked_add(len).ok_or(DecodeError::Invalid)?;
-                Content::Long(long)
-            } else {
-                let from = end.saturating_sub(reader.remaining());
-                let _content = reader.take(len)?;
-                Content::Short(from..from.saturating_add(len))
+            let content = match held {
+                Held::Short(content) => {
+                    let end = cells.at();
+                    Content::Short(end.saturating_sub(content.len())..end)
+                }
+                Held::Long(long) => Content::Long(long),
             };
             let key = keys.len();
             spots.push(Spot { key, content });
         }
-        reader.finish()?;
         Ok(Self {
             bytes,
             keys,
@@ -315,22 +402,14 @@ impl Page {
         (0..self.spots.len()).filter_map(|at| self.leaf(at))
     }
 
-    /// What it holds under `key`.
-    #[must_use]
-    pub fn get(&self, key: &[u8]) -> Option<Held<'_>> {
-        let (_, held) = self
-            .leaves()
-            .find(|(held, _)| *held >= key)
-            .filter(|(held, _)| *held == key)?;
-        Some(held)
-    }
-
     /// Its leaves with `changes`: some keys, in order, each with the digest
     /// of what it holds instead, or none for one that holds nothing.
     #[must_use]
     pub fn digests(&self, changes: &[(&[u8], Option<Digest>)]) -> Leaves {
         let leaves = self.merged(0..self.spots.len(), changes);
-        leaves.map(|(key, digest)| (key.to_vec(), digest)).collect()
+        leaves
+            .map(|(key, named)| (key.to_vec(), named.digest()))
+            .collect()
     }
 
     /// The subtree of its leaves with `changes`, as [`Page::digests`] takes
@@ -338,10 +417,25 @@ impl Page {
     /// close to a change alone.
     #[must_use]
     pub fn becomes<'p>(&'p self, changes: &[(&'p [u8], Option<Digest>)]) -> Option<Stand<'p>> {
+        let (stand, _) = self.goes_on(changes, &[], |_| true)?;
+        Some(stand)
+    }
+
+    /// The same, when `known` says what groups with a change became before,
+    /// and only the changes that `is_new` says are later than that.
+    ///
+    /// It gives what to know the next time, too.
+    pub(crate) fn goes_on<'p>(
+        &'p self,
+        changes: &[(&'p [u8], Option<Digest>)],
+        known: &[Known],
+        is_new: impl Fn(&[u8]) -> bool,
+    ) -> Option<(Stand<'p>, Vec<Known>)> {
         let mut parts = Vec::with_capacity(self.groups.len().saturating_add(changes.len()));
+        let mut became = Vec::with_capacity(self.groups.len());
         let mut left = changes;
         let mut start = 0;
-        for group in &self.groups {
+        for (at, group) in self.groups.iter().enumerate() {
             let leaves = start..group.end;
             start = group.end;
             let last = leaves.end.checked_sub(1)?;
@@ -357,12 +451,20 @@ impl Page {
             parts.extend(self.merged(0..0, before).map(leaf));
             if within.is_empty() {
                 parts.push(stand);
-            } else {
-                parts.extend(self.merged(leaves, within).map(leaf));
+                continue;
             }
+            let is_as_known = !within.iter().any(|(key, _)| is_new(key));
+            let was = known.iter().find(|(place, _)| *place == at);
+            let merged = self.merged(leaves, within);
+            let becomes = match was {
+                Some((_, hash)) if is_as_known => hashed(merged, *hash),
+                _ => Stand::over(merged.map(leaf)),
+            };
+            became.extend(becomes.as_ref().map(|of| (at, of.hash())));
+            parts.extend(becomes);
         }
         parts.extend(self.merged(0..0, left).map(leaf));
-        Stand::over(parts)
+        Some((Stand::over(parts)?, became))
     }
 
     /// The leaves at `within`, with `changes` over them.
@@ -370,30 +472,65 @@ impl Page {
         &'p self,
         within: Range<usize>,
         changes: &[(&'p [u8], Option<Digest>)],
-    ) -> impl Iterator<Item = (&'p [u8], Digest)> {
+    ) -> impl Iterator<Item = (&'p [u8], Named<'p>)> {
         let place = |key: &[u8]| changes.binary_search_by(|(other, _)| (*other).cmp(key));
         let held = within
             .filter_map(|at| self.leaf(at))
             .filter(|(key, _)| place(key).is_err())
-            .map(|(key, held)| (key, Some(held.digest())));
-        let mut merged: Vec<_> = held.chain(changes.iter().copied()).collect();
+            .map(|(key, held)| (key, Some(Named::Held(held))));
+        let changes = changes.iter();
+        let changes = changes.map(|(key, digest)| (*key, digest.map(Named::Digest)));
+        let mut merged: Vec<_> = held.chain(changes).collect();
         merged.sort_unstable_by_key(|(key, _)| *key);
         merged
             .into_iter()
-            .filter_map(|(key, digest)| Some((key, digest?)))
+            .filter_map(|(key, named)| Some((key, named?)))
     }
 }
 
+/// What a group of a page with a change became: its place among them, and
+/// the hash of its leaves since.
+pub(crate) type Known = (usize, Digest);
+
+/// What names a leaf in the hashes over it.
+#[derive(Clone, Copy)]
+enum Named<'p> {
+    /// The digest of this, not made yet.
+    Held(Held<'p>),
+    Digest(Digest),
+}
+
+impl Named<'_> {
+    fn digest(self) -> Digest {
+        match self {
+            Self::Held(held) => held.digest(),
+            Self::Digest(digest) => digest,
+        }
+    }
+}
+
+/// The subtree of `leaves`, in the order of their keys, whose hash is `hash`.
+fn hashed<'p, T>(
+    mut leaves: impl Iterator<Item = (&'p [u8], T)>,
+    hash: Digest,
+) -> Option<Stand<'p>> {
+    let (first, _) = leaves.next()?;
+    let (last, count) = leaves.fold((first, 1_usize), |(_, count), (key, _)| {
+        (key, count.saturating_add(1))
+    });
+    Some(Stand::known((first, last), count, hash))
+}
+
 /// The subtree of one leaf.
-fn leaf((key, digest): (&[u8], Digest)) -> Stand<'_> {
-    Stand::leaf(key, digest)
+fn leaf<'p>((key, named): (&'p [u8], Named<'p>)) -> Stand<'p> {
+    Stand::leaf(key, named.digest())
 }
 
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
 
-    use super::{DIGEST, GROUP, Leaf, Page, SHORT, encode, size};
+    use super::{DIGEST, GROUP, Held, Leaf, Page, SHORT, encode, find, size};
 
     /// The page of `leaves`, with a checksum over what `damage` made of it.
     fn altered(leaves: &[Leaf<'_>], damage: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -439,6 +576,35 @@ mod tests {
         assert!(groups <= 25, "{groups} of them");
         assert_eq!(sizes.iter().sum::<usize>(), 100);
         assert_eq!(stand.leaves(), 100);
+    }
+
+    /// Every key of up to four letters, each an `a` or a `b`: a page of some
+    /// of them finds those and no other.
+    #[test]
+    fn a_page_finds_the_keys_it_has() {
+        let mut keys = vec![Vec::new()];
+        for at in 0..15 {
+            let key: Vec<u8> = keys[at].clone();
+            keys.extend(b"ab".map(|letter| [&key[..], &[letter]].concat()));
+        }
+        keys.sort();
+        for (step, from) in (1..=5).flat_map(|step| (0..step).map(move |from| (step, from))) {
+            let some = keys.iter().skip(from).step_by(step);
+            let leaves: Vec<Leaf<'_>> = some.map(|key| (&key[..], &key[..])).collect();
+            let (page, _) = encode(&leaves).unwrap();
+            for key in &keys {
+                let leaf: Leaf<'_> = (key, key);
+                let held = leaves.contains(&leaf).then_some(Held::Short(key));
+                assert_eq!(find(&page, 0, key), Ok(held), "{key:?} of {leaves:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_with_more_after_its_leaves_does_not_read() {
+        let page = altered(&[(b"b", b"")], |page| page.push(0));
+        assert_eq!(find(&page, 0, b"c"), Err(DecodeError::Trailing));
+        assert_eq!(Page::decode(page, 0).err(), Some(DecodeError::Trailing));
     }
 
     #[test]

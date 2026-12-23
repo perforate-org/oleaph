@@ -22,7 +22,7 @@ use oleaph_wal::disk;
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::page::{Held, Page, encode, long, plots};
+use crate::page::{Held, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -350,9 +350,9 @@ impl Field {
         let Some(plot) = plot else {
             return Ok(None);
         };
-        let page = self.read(self.id.place(plot))?;
-        page.get(key)
-            .map(|held| Ok(self.content(held)?.into_owned()))
+        let (page, after) = self.page(self.id.place(plot))?;
+        let held = find(&page, after, key).map_err(|error| self.damaged(error))?;
+        held.map(|held| Ok(self.content(held)?.into_owned()))
             .transpose()
     }
 
@@ -369,6 +369,21 @@ impl Field {
     ///
     /// When the file cannot be read, is damaged there, or has no such plot.
     pub fn read(&self, place: u64) -> Result<Page, FieldError> {
+        let (page, after) = self.page(place)?;
+        Page::decode(page, after).map_err(|error| self.damaged(error))
+    }
+
+    /// What there is to say of `error` in the file.
+    fn damaged(&self, error: DecodeError) -> FieldError {
+        FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        }
+    }
+
+    /// The bytes of the page of the plot at `place`, and where the file
+    /// goes on after it.
+    fn page(&self, place: u64) -> Result<(Vec<u8>, u64), FieldError> {
         let missing = || FieldError::Missing {
             path: self.path.clone(),
             place,
@@ -381,10 +396,7 @@ impl Field {
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         self.file.read_exact_at(&mut page, spot.at)?;
         let after = spot.at.saturating_add(u64::from(spot.len));
-        Page::decode(page, after).map_err(|error| FieldError::Damaged {
-            path: self.path.clone(),
-            error,
-        })
+        Ok((page, after))
     }
 
     /// The content that `held`, of a page of this field, names.
@@ -400,10 +412,7 @@ impl Field {
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
         if Digest::of(&content) != held.digest() {
-            return Err(FieldError::Damaged {
-                path: self.path.clone(),
-                error: DecodeError::Checksum,
-            });
+            return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))
     }
