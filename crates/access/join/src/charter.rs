@@ -15,7 +15,7 @@
 //!
 //! A charter with a `registry` line charters the global meta shard: the
 //! shard keeps the registry of every BFT shard's committee, and takes
-//! only the changes its rules allow (see [`crate::registration`]), not
+//! only the changes its rules allow (see `oleaph-node`'s registrations), not
 //! data. Every member must read the same line.
 //!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
@@ -65,7 +65,7 @@
 //! across shards only on proof of how the transaction stands elsewhere,
 //! from shards whose committees its terms name as peers. Its committee
 //! amends the terms as other shards are chartered and namespaces are let
-//! mix; see [`crate::charter::amendment`].
+//! mix; see `oleaph-node`'s amendments.
 //!
 //! A charter names the shard's first committee, and stays the same
 //! however the committee changes: the committee decides each change, with
@@ -131,7 +131,7 @@ pub enum CharterError {
 }
 
 /// What is wrong with one line of a charter, a
-/// [proposal] or an [amendment].
+/// proposal or an amendment.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Problem {
@@ -209,11 +209,11 @@ pub enum Keeps {
 pub enum Form {
     /// A [`Charter`].
     Charter,
-    /// A [proposal](crate::charter::proposal::Proposal).
+    /// A proposal.
     Proposal,
-    /// An [amendment](crate::charter::amendment::AmendmentFile).
+    /// An amendment.
     Amendment,
-    /// A [registration](crate::registration::Registration).
+    /// A registration.
     Registration,
 }
 
