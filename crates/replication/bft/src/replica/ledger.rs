@@ -999,35 +999,22 @@ impl Ledger {
     /// match; `None` when the shard used every version there is.
     fn write(&mut self, command: Command) -> Option<Applied> {
         let next = self.state.kv().version().get().checked_add(1)?;
-        let mut keys = BTreeSet::new();
-        let mut txns = BTreeSet::new();
-        let mut moments = BTreeSet::new();
-        let mut partitions = BTreeSet::new();
+        let Self { touched, recut, .. } = self;
         let now = moment(self.receipts.now());
         let applied = self
             .state
             .apply_noting(Version::new(next), now, command, |change| match change {
-                Noted::Key(key) => drop(keys.insert(key.to_vec())),
-                Noted::Txn(txn) => drop(txns.insert(txn)),
-                Noted::Moment(version) => drop(moments.insert(version)),
-                Noted::Partition(vgp) => drop(partitions.insert(vgp)),
+                Noted::Key(key, versions) => {
+                    touched.key(key, versions);
+                    recut.write(key);
+                }
+                Noted::Txn(txn) => touched.txn(txn),
+                Noted::Moment(version) => touched.moment(version),
+                Noted::Partition(vgp) => touched.partition(vgp),
                 // No app runs on this shard: none publishes.
                 Noted::Published(..) | _ => {}
             })
             .sure();
-        for version in moments {
-            self.touched.moment(version);
-        }
-        for key in &keys {
-            self.touched.key(key);
-            self.recut.write(key);
-        }
-        for txn in txns {
-            self.touched.txn(txn);
-        }
-        for vgp in partitions {
-            self.touched.partition(vgp);
-        }
         Some(applied)
     }
 
@@ -1142,7 +1129,7 @@ fn part(
     match state.split(split, Memory::default()).sure() {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions().map(Sure::sure) {
-                touched.key(&key);
+                touched.key(&key, None);
                 recut.write(&key);
             }
             // The partitions the right half took are gone from this one.
@@ -1232,6 +1219,17 @@ mod tests {
             );
             roots.push(root);
         }
+    }
+
+    #[test]
+    fn the_tree_follows_a_key_written_often_in_a_block() {
+        let values = ["1", "2", "3", "4", "5", "6"];
+        let block = Tick::untimed(values.map(|value| put("a", value)).to_vec());
+        let mut ledger = Ledger::new(ShardState::default());
+        let _settled = ledger.apply(&block, &vouchers());
+        let versions = ledger.kv().versions(b"a").sure().unwrap();
+        assert_eq!(versions.count(), 6, "more than are hashed as they change");
+        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
     }
 
     #[test]

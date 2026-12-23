@@ -59,8 +59,9 @@ mod versions;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Noted<'key> {
-    /// The versions of this key.
-    Key(&'key [u8]),
+    /// The versions of this key, with those it holds now: none when it
+    /// went.
+    Key(&'key [u8], Option<&'key Versions>),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),
@@ -530,7 +531,6 @@ impl<M: Keys> KvStateOn<M> {
             let Some((key, value)) = self.written(op)? else {
                 continue;
             };
-            noted(Noted::Key(&key));
             let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
@@ -539,6 +539,7 @@ impl<M: Keys> KvStateOn<M> {
                 history.write(version, value);
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());
+                noted(Noted::Key(&key, Some(history)));
             })?;
         }
         self.forget_due(forgetting, noted)?;

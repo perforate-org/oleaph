@@ -277,7 +277,7 @@ mod tests {
         let version = Version::new(state.version().get().checked_add(1).unwrap());
         let _applied = state
             .apply_noting(version, state.now(), Command::Kv(batch), |noted| {
-                if let Noted::Key(key) = noted {
+                if let Noted::Key(key, _) = noted {
                     recut.write(key);
                 }
             })

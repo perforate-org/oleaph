@@ -1320,7 +1320,7 @@ mod tests {
     /// The key `change` noted.
     fn change_key(change: Noted<'_>) -> Vec<u8> {
         match change {
-            Noted::Key(key) => key.to_vec(),
+            Noted::Key(key, _) => key.to_vec(),
             other @ (Noted::Txn(_) | _) => panic!("a key: {other:?}"),
         }
     }

@@ -181,6 +181,24 @@ pub enum Receipt {
 }
 
 impl Receipt {
+    /// The receipt of ingress `id` in `content`, which is what
+    /// [`Receipts::content`] gives of a page, if it is there.
+    pub(crate) fn on_page(content: &[u8], id: IngressId) -> Result<Option<Self>, DecodeError> {
+        let mut reader = Reader::new(content);
+        let count: u32 = reader.read()?;
+        let mut found = None;
+        for _ in 0..count {
+            let listed = IngressId::new(reader.read()?);
+            let _expiry: u64 = reader.read()?;
+            let receipt = Self::decode(&mut reader)?;
+            if listed == id {
+                found = Some(receipt);
+            }
+        }
+        reader.finish()?;
+        Ok(found)
+    }
+
     /// The receipt of a command that applied as `applied`.
     pub(crate) fn of(applied: &Applied) -> Self {
         match applied {
@@ -404,11 +422,29 @@ impl Receipts {
 
     /// The receipts on `page`, with their ingresses and expiries, in
     /// order of id.
-    pub(crate) fn page(&self, page: Page) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
+    fn page(&self, page: Page) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
         self.slots
             .get(&page.slot())
             .into_iter()
             .flat_map(move |filed| filed.within(page.ids()))
+    }
+
+    /// What the state tree holds of `page`: the receipts on it. `None`
+    /// when there are none.
+    pub(crate) fn content(&self, page: Page) -> Option<Vec<u8>> {
+        let mut count: u32 = 0;
+        let mut content = vec![0; 4];
+        for (id, expiry, receipt) in self.page(page) {
+            count = count.saturating_add(1);
+            content.extend_from_slice(id.as_bytes());
+            content.extend_from_slice(&expiry.get().to_le_bytes());
+            // A receipt that did not encode could not have been decoded or
+            // kept.
+            let _encoded = receipt.encode(&mut content);
+        }
+        let head = content.get_mut(..4)?;
+        head.copy_from_slice(&count.to_le_bytes());
+        (count > 0).then_some(content)
     }
 
     /// Every receipt kept, with its ingress and expiry, in order of slot
@@ -543,6 +579,39 @@ mod tests {
 
     fn committed(version: u64) -> Receipt {
         Receipt::Data(Outcome::Committed(Version::new(version)))
+    }
+
+    #[test]
+    fn a_page_s_leaf_lists_each_receipt_on_it() {
+        let id = |last: u8| {
+            let mut bytes = [4; 32];
+            bytes[31] = last;
+            IngressId::new(bytes)
+        };
+        let mut receipts = Receipts::new();
+        let page = receipts.keep(id(1), Time::new(5), Receipt::Unapplied);
+        let _same = receipts.keep(id(2), Time::new(6), Receipt::Forbidden);
+        let content = receipts.content(page).unwrap();
+        assert_eq!(
+            Receipt::on_page(&content, id(1)),
+            Ok(Some(Receipt::Unapplied)),
+            "one"
+        );
+        assert_eq!(
+            Receipt::on_page(&content, id(2)),
+            Ok(Some(Receipt::Forbidden)),
+            "the other"
+        );
+        assert_eq!(Receipt::on_page(&content, id(3)), Ok(None), "not on it");
+        assert!(
+            Receipt::on_page(&content[..content.len() - 1], id(1)).is_err(),
+            "cut short"
+        );
+        assert!(
+            Receipt::on_page(&[content.as_slice(), &[0]].concat(), id(1)).is_err(),
+            "too long"
+        );
+        assert_eq!(Receipts::new().content(page), None, "an empty page");
     }
 
     #[test]

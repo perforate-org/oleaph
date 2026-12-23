@@ -148,6 +148,13 @@ impl Versions {
         }
     }
 
+    /// How many versions there are.
+    #[verifier::external]
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.0.len()
+    }
+
     /// Whether the key was written at `version`.
     #[verifier::external]
     pub(super) fn wrote_at(&self, version: Version) -> bool {
@@ -572,6 +579,13 @@ mod tests {
             let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
         }
         state
+    }
+
+    #[test]
+    fn versions_are_counted_removals_included() {
+        let state = written(&[(1, Some(3)), (1, None), (1, Some(2))]);
+        let versions = state.versions(&[1]).sure().unwrap();
+        assert_eq!(versions.count(), 3);
     }
 
     #[test]
