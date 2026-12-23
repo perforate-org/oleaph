@@ -152,8 +152,9 @@ impl Graphing for Afar<'_> {
     /// Near `near`, or where the call's last vertex went, as those one call
     /// adds are likely to be joined; the first goes anywhere.
     ///
-    /// Only where a vertex goes near `near` do calls meet: the partition drawn
-    /// is another for each.
+    /// Calls that add one at once to the same partition meet, as they number
+    /// it alike: near `near`, or by chance where it goes anywhere. The next
+    /// try draws another.
     fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
         let drawn = self.drawn()?;
         let anywhere = |_vgp: Vgp| true;
@@ -165,7 +166,7 @@ impl Graphing for Afar<'_> {
         });
         Ok(near
             .or_else(|| Place::among(last, drawn, anywhere))
-            .unwrap_or_else(|| Place::from(drawn)))
+            .unwrap_or_else(|| Place::anywhere(drawn, anywhere)))
     }
 
     /// Nothing: each shard finds what stands in the way of its part.

@@ -105,7 +105,7 @@ impl Graphing for Sketch<'_> {
         let near = near.iter().map(|vertex| vertex.vgp());
         Ok(Place::among(near.filter(|vgp| holds(*vgp)), drawn, holds)
             .or_else(|| Place::among(self.last, drawn, holds))
-            .unwrap_or_else(|| Place::from(drawn)))
+            .unwrap_or_else(|| Place::anywhere(drawn, holds)))
     }
 
     fn touched(&self) -> &Touched {
