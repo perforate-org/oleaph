@@ -27,12 +27,14 @@ use parking_lot::Mutex;
 use proptest::prelude::*;
 use tokio::runtime::Runtime;
 
-/// What becomes of the next write.
+/// What becomes of the next writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
     Answered,
     /// It applies, but its answer is lost.
     Unanswered,
+    /// So do all after it.
+    Silent,
 }
 
 /// One shard that applies each write at once, as its leader does once a
@@ -56,12 +58,19 @@ impl OneShard {
         self.state.lock().1 = Fate::Unanswered;
     }
 
+    fn lose_every_answer(&self) {
+        self.state.lock().1 = Fate::Silent;
+    }
+
     fn apply(&self, command: Command) -> Option<Outcome> {
         let now = self.now();
         let (state, fate) = &mut *self.state.lock();
         let next = Version::new(state.version().get().checked_add(1)?);
         let outcome = state.apply_at(next, now, command).unwrap();
-        let answered = std::mem::replace(fate, Fate::Answered) == Fate::Answered;
+        let answered = *fate == Fate::Answered;
+        if *fate == Fate::Unanswered {
+            *fate = Fate::Answered;
+        }
         answered.then_some(outcome)
     }
 
@@ -232,6 +241,24 @@ fn a_write_whose_answer_is_lost_ends_the_ownership() {
     let again = plot.claim().unwrap();
     assert_eq!(Some(again.generation()), Generation::from_raw(2), "fenced");
     assert_eq!(again.session_bootstrap(), Some(&session), "it had applied");
+}
+
+#[test]
+fn a_claim_whose_answer_is_lost_is_sent_again() {
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    cluster.shard.lose_next_answer();
+    let claimed = plot.claim().unwrap().generation();
+    assert_eq!(Some(claimed), Generation::from_raw(2), "one was skipped");
+    assert_eq!(plot.verify_generation(claimed), Ok(()), "the owner");
+}
+
+#[test]
+fn a_claim_that_nobody_answers_fails() {
+    let cluster = Cluster::new();
+    cluster.shard.lose_every_answer();
+    let refused = cluster.plot("bot").claim();
+    assert!(matches!(refused, Err(PlotError::Backend(_))), "{refused:?}");
 }
 
 #[test]

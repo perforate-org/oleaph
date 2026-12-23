@@ -20,6 +20,10 @@ use crate::reached::Reached;
 /// Version of the keys and of the `postcard` encoding of their values.
 const FORMAT: &[u8] = b"1";
 
+/// How often a claim is sent before it fails: enough for a shard whose leader
+/// died to elect another.
+const CLAIMS: usize = 5;
+
 /// Plot of one worker in a namespace.
 ///
 /// When a write may or may not have applied, as when no leader answered in
@@ -68,7 +72,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 when: When::Absent,
                 lives: Lives::Ending(Ends::Never),
             });
-        let answers = self.reached.run(script).map_err(|error| {
+        let answers = self.sent_again(&script).map_err(|error| {
             if matches!(error, Error::Refused(Abort::Failed(Failure::Overflow(_)))) {
                 PlotError::GenerationOverflow
             } else {
@@ -89,6 +93,14 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             .ok()
             .and_then(Generation::from_raw)
             .ok_or_else(|| unexpected(&answers))
+    }
+
+    /// Runs the script of a claim, again if no answer says whether it
+    /// applied: one that did only skips a generation.
+    fn sent_again(&self, script: &Script) -> Result<Vec<Answer>, Error> {
+        let mut sent = (0..CLAIMS).map(|_| self.reached.run(script.clone()));
+        let answered = sent.find(|ran| !matches!(ran, Err(Error::Uncertain | Error::Unanswered)));
+        answered.unwrap_or(Err(Error::Uncertain))
     }
 
     /// Decides a change on the state, then writes it, or only checks the
