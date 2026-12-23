@@ -109,7 +109,7 @@ fn gripped(body: &[u8]) -> Interpreted {
 /// A server of `apps`, and a client's connection to it that asked to
 /// open a WebSocket to `chat` with `headers`: the server's answer to the
 /// upgrade, and the stream after it.
-async fn opened(apps: &Arc<Echo>, headers: &str) -> (String, TcpStream) {
+pub(super) async fn opened(apps: &Arc<Echo>, headers: &str) -> (String, TcpStream) {
     opened_at(served(apps).await, headers).await
 }
 
@@ -154,7 +154,7 @@ async fn asked_at(addr: std::net::SocketAddr, request: &str) -> (String, TcpStre
 
 /// The next message on `socket`, which must be text and come within ten
 /// seconds.
-async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
+pub(super) async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
     let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next());
     match next.await.expect("no message in time").unwrap().unwrap() {
         Message::Text(text) => text.as_str().to_owned(),
