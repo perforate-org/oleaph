@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_shard::ShardState;
+use oleaph_shard::{FieldedShard, ShardState};
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
@@ -52,7 +52,7 @@ const CHUNKS: &str = "chunks";
 /// keeps for its apps, its terms and the turns of its leaders on record.
 #[cfg(test)]
 pub(crate) type Parts<'kept> = (
-    &'kept ShardState,
+    &'kept FieldedShard,
     &'kept Receipts,
     &'kept Imports,
     &'kept Apps,
@@ -64,7 +64,7 @@ pub(crate) type Parts<'kept> = (
 /// reads it back: the shard's state, the receipts of its recent ingress,
 /// its open imports, what it keeps for its apps, its terms and the turns of
 /// its leaders on record.
-pub(crate) type Kept = (ShardState, Receipts, Imports, Apps, Terms, Annals);
+pub(crate) type Kept = (FieldedShard, Receipts, Imports, Apps, Terms, Annals);
 
 /// A replica's state at one of its checkpoints, named by its manifest,
 /// with the chunks it cut afresh, which the store may lack.
@@ -207,7 +207,7 @@ pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
     let terms = Terms::decode(&mut own)?;
     let kept = Milestone::decode(&mut own)?;
     own.finish()?;
-    let state = ShardState::assemble(chunks)?;
+    let state = ShardState::assemble(chunks)?.into_medium();
     Ok(((state, receipts, imports, apps, terms, annals), kept))
 }
 
@@ -691,7 +691,7 @@ impl Depot {
 #[cfg(test)]
 mod tests {
 
-    use oleaph_shard::ShardState;
+    use oleaph_shard::FieldedShard;
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::super::imports::Imports;
@@ -704,7 +704,7 @@ mod tests {
 
     /// `state`, with no receipts or imports, on the first terms, at
     /// `height`.
-    fn snapshot(height: u64, state: &ShardState) -> Snapshot {
+    fn snapshot(height: u64, state: &FieldedShard) -> Snapshot {
         let parts = (
             state,
             &Receipts::default(),
@@ -717,8 +717,8 @@ mod tests {
     }
 
     /// A state of `keys` keys of 64 bytes each, all written at version 1.
-    fn state(keys: u32) -> ShardState {
-        let mut state = ShardState::default();
+    fn state(keys: u32) -> FieldedShard {
+        let mut state = FieldedShard::default();
         let batch = (0..keys).fold(WriteBatch::new(), |batch, key| {
             batch.put(key.to_be_bytes(), [7; 64])
         });

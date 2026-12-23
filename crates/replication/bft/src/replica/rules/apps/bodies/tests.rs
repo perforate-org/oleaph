@@ -1,3 +1,4 @@
+use oleaph_shard::FieldedShard;
 use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -287,12 +288,13 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     let _removed = fresh.apply(&tick(9, vec![removal]), &vouchers());
     let bodies: BTreeSet<_> = fresh.apps().bodies.kept.keys().collect();
     assert!(bodies.is_empty(), "gone with the app");
-    let parted = Parted::new(ShardState::default(), Terms::first()).with(ledger.apps().split_off());
+    let parted =
+        Parted::new(FieldedShard::default(), Terms::first()).with(ledger.apps().split_off());
     let mut bytes = Vec::new();
     parted.encode(&mut bytes).unwrap();
     assert_eq!(Parted::decode(&bytes), Ok(parted.clone()));
     assert_eq!(
-        Ledger::born(parted).apps().bodies.kept,
+        Ledger::born(parted).unwrap().apps().bodies.kept,
         ledger.apps().bodies.kept,
         "a split hands the body on"
     );

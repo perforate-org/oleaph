@@ -20,7 +20,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_storage::{
-    Deadline, Digest, KvState, OutcallId, Outcalled, Recipient, Request, Unanswered,
+    Deadline, Digest, FieldedState, OutcallId, Outcalled, Recipient, Request, Unanswered,
 };
 
 use super::super::Disallowed;
@@ -60,7 +60,7 @@ pub(crate) fn given(outcalled: &Outcalled) -> Vec<u8> {
 }
 
 /// The requests to the web the apps of `kv` await answers to.
-pub(super) fn requests(kv: &KvState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
+pub(super) fn requests(kv: &FieldedState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
     kv.outbox().filter_map(
         |(id, sent)| match sent.outcall().sending(Deadline::new(u64::MAX))? {
             Recipient::Web(request) => Some((id, request)),
@@ -205,7 +205,7 @@ impl Answers {
     }
 
     /// Drops the answers to the requests no app of `kv` awaits.
-    pub(super) fn clear_but(&mut self, kv: &KvState) {
+    pub(super) fn clear_but(&mut self, kv: &FieldedState) {
         if self.0.is_empty() {
             return;
         }
@@ -221,7 +221,7 @@ impl Answers {
     /// Why it does not count. Nothing changed then.
     pub(super) fn take(
         &mut self,
-        (kv, now): (&KvState, Deadline),
+        (kv, now): (&FieldedState, Deadline),
         member: NodeId,
         bytes: &[u8],
     ) -> Result<(), Disallowed> {

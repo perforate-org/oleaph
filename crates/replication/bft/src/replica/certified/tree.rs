@@ -2,13 +2,15 @@
 //! the state by its root and to prove what it holds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
-use oleaph_shard::ShardState;
+use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    History, KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version, Versions,
+    FieldedState, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError, Span,
+    Sure as _, TxnId, Version, Versions,
 };
 
 use super::{
@@ -152,15 +154,20 @@ impl Eq for StateTree {}
 impl StateTree {
     /// The tree of everything `state`, `receipts` and `imports` hold, and
     /// of `taken`, what messages from other shards came to.
-    pub(crate) fn of(
-        state: &ShardState,
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn of<M: Medium>(
+        state: &ShardStateOn<M>,
         (receipts, imports): (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
-    ) -> Self {
+    ) -> Result<Self, M::Error> {
         let kv = state.kv();
         let mut tree = Tree::new();
         let mut batch = tree.batch();
-        for (key, versions) in kv.all_versions().map(Sure::sure) {
+        for record in kv.all_versions() {
+            let (key, versions) = record?;
             let _new = batch.insert(&key_label(&key), versions.digest());
         }
         for page in receipts.pages() {
@@ -184,12 +191,12 @@ impl StateTree {
             let _new = sent.insert(id);
         }
         drop(batch);
-        Self {
+        Ok(Self {
             tree,
             graph: GraphRoots::of(state.graph()),
             sent,
             recent: VecDeque::new(),
-        }
+        })
     }
 
     /// Keeps the tree as it is now, the tree of `height`, whose attested
@@ -211,18 +218,24 @@ impl StateTree {
     /// it no longer keeps that tree, or `kv` forgot what it held there.
     /// It proves `span` at version `at`, or at the version of that height
     /// without one.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
     pub(crate) fn prove_keys_back(
         &self,
         height: Height,
-        kv: &KvState,
+        kv: &FieldedState,
         span: &Span,
         at: Option<Version>,
-    ) -> Option<Proof> {
-        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+    ) -> Result<Option<Proof>, PagedError> {
+        let Some((sealed, graph, summary)) = self.kept(height) else {
+            return Ok(None);
+        };
         let then = summary.version();
         let at = at.unwrap_or(then);
         if at > then {
-            return None;
+            return Ok(None);
         }
         let (start, end) = span_labels(span);
         let range = (
@@ -230,33 +243,52 @@ impl StateTree {
             end.as_ref().map(Vec::as_slice),
         );
         let content = |label: &[u8]| {
-            let versions = kv.versions(label.get(1..)?).sure()?;
-            Some(versions_content(&versions.as_of(then)?))
+            let now = versions_of(kv, label)?;
+            let held = now.as_ref().and_then(|versions| versions.as_of(then));
+            Ok(held.map(|versions| versions_content(&versions)))
         };
-        let shown = self.show_back(sealed, range, content)?;
         let (from, first, last) = clock_span(kv, at);
         let moments = (
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        let clock = self.show_back(sealed, moments, |label| marked(kv, label))?;
-        Some(Proof {
+        let Some(shown) = self.show_back::<PagedError>(sealed, range, content)? else {
+            return Ok(None);
+        };
+        let clock = self
+            .show_back::<Infallible>(sealed, moments, |label| Ok(marked(kv, label)))
+            .sure();
+        Ok(clock.map(|clock| Proof {
             summary: summary.clone(),
             roots: Roots {
                 tree: sealed.root(),
-                graph: *graph,
+                graph,
             },
             shows: Shows::Leaves {
                 shown,
                 clock: Some((from, clock)),
             },
-        })
+        }))
+    }
+
+    /// The tree of `height`, one of the last it kept, with the root of its
+    /// graph and what its attested root says besides.
+    fn kept(&self, height: Height) -> Option<(&Sealed, Digest, &Summary)> {
+        self.recent
+            .iter()
+            .find(|(kept, ..)| *kept == height)
+            .map(|(_, sealed, graph, summary)| (sealed, *graph, summary))
     }
 
     /// [`StateTree::prove_txn`] against the tree of `height`, one of the
     /// last it kept: unless it no longer keeps that tree, or the
     /// transaction came further since.
-    pub(crate) fn prove_txn_back(&self, height: Height, kv: &KvState, id: TxnId) -> Option<Proof> {
+    pub(crate) fn prove_txn_back(
+        &self,
+        height: Height,
+        kv: &FieldedState,
+        id: TxnId,
+    ) -> Option<Proof> {
         let content = kv.standing(id).map(|standing| standing_content(&standing));
         self.prove_one_back(height, &txn_label(id), content)
     }
@@ -266,7 +298,7 @@ impl StateTree {
     pub(crate) fn prove_sent_back(
         &self,
         height: Height,
-        kv: &KvState,
+        kv: &FieldedState,
         id: OutcallId,
     ) -> Option<Proof> {
         self.prove_one_back(height, &sent_label(id), sent_content(kv, id))
@@ -291,16 +323,18 @@ impl StateTree {
         label: &[u8],
         content: Option<Vec<u8>>,
     ) -> Option<Proof> {
-        let (_, sealed, graph, summary) = self.recent.iter().find(|(kept, ..)| *kept == height)?;
+        let (sealed, graph, summary) = self.kept(height)?;
         let range = (Bound::Included(label), Bound::Included(label));
         // One gone since has no content, which is not what it held.
         let content = content.unwrap_or_default();
-        let shown = self.show_back(sealed, range, |_| Some(content.clone()))?;
+        let shown = self
+            .show_back::<Infallible>(sealed, range, |_| Ok(Some(content.clone())))
+            .sure()?;
         Some(Proof {
             summary: summary.clone(),
             roots: Roots {
                 tree: sealed.root(),
-                graph: *graph,
+                graph,
             },
             shows: Shows::Leaves { shown, clock: None },
         })
@@ -308,32 +342,47 @@ impl StateTree {
 
     /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
     /// gives a leaf is not what that tree held.
-    fn show_back(
+    fn show_back<E>(
         &self,
         sealed: &Sealed,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Option<Shown> {
-        let witness = self.tree.witness_at(sealed, range)?;
-        let leaves = witness.verify(sealed.root(), range).ok()?;
-        let contents = leaves
-            .into_iter()
-            .filter_map(|(label, digest)| {
-                contents(label).map(|content| (Digest::of(&content) == digest).then_some(content))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Shown { witness, contents })
+        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<Option<Shown>, E> {
+        let Some(witness) = self.tree.witness_at(sealed, range) else {
+            return Ok(None);
+        };
+        let Ok(leaves) = witness.verify(sealed.root(), range) else {
+            return Ok(None);
+        };
+        let mut held = Vec::new();
+        for (label, digest) in leaves {
+            let Some(content) = contents(label)? else {
+                continue;
+            };
+            if Digest::of(&content) != digest {
+                return Ok(None);
+            }
+            held.push(content);
+        }
+        Ok(Some(Shown {
+            witness,
+            contents: held,
+        }))
     }
 
     /// Brings every leaf `touched` names up to date with `state`,
     /// `receipts` and `imports`, all together: a branch above many of them
     /// is hashed once.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
     pub(crate) fn update(
         &mut self,
         touched: Touched,
-        state: &ShardState,
+        state: &FieldedShard,
         (receipts, imports): (&Receipts, &Imports),
-    ) {
+    ) -> Result<(), PagedError> {
         let Touched {
             keys,
             pages,
@@ -350,7 +399,7 @@ impl StateTree {
             let digest = match known {
                 Known::Digest(digest) => Some(digest),
                 Known::Gone => None,
-                Known::Unread => kv.versions(&key).sure().as_ref().map(History::digest),
+                Known::Unread => kv.versions(&key)?.as_ref().map(History::digest),
             };
             put(&mut batch, &key_label(&key), digest);
         }
@@ -385,6 +434,7 @@ impl StateTree {
         for id in answered {
             let _old = batch.remove(&sent_label(id));
         }
+        Ok(())
     }
 
     /// The attested root of the state with `summary`.
@@ -410,11 +460,11 @@ impl StateTree {
 
     /// The leaves of `range` of labels, as `contents` gives each label's
     /// content.
-    pub(super) fn show(
+    pub(super) fn show<E>(
         &self,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Shown {
+        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<Shown, E> {
         let witness = self.tree.witness(range);
         // The witness shows what the tree holds: its contents are the
         // ledger's own.
@@ -422,9 +472,9 @@ impl StateTree {
             .verify(self.tree.root(), range)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(label, _)| contents(label))
-            .collect();
-        Shown { witness, contents }
+            .filter_map(|(label, _)| contents(label).transpose())
+            .collect::<Result<_, E>>()?;
+        Ok(Shown { witness, contents })
     }
 
     /// A proof of `range` of labels, with `summary`, as `contents` gives
@@ -439,7 +489,9 @@ impl StateTree {
             summary,
             roots: self.roots(),
             shows: Shows::Leaves {
-                shown: self.show(range, contents),
+                shown: self
+                    .show::<Infallible>(range, |label| Ok(contents(label)))
+                    .sure(),
                 clock: None,
             },
         }
@@ -462,15 +514,22 @@ impl StateTree {
 
     /// A proof of what `kv` holds in `span`, or of `key` alone, at
     /// version `at`: with the moment `at` was made at.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
     pub(crate) fn prove_keys(
         &self,
         summary: Summary,
-        kv: &KvState,
+        kv: &FieldedState,
         span: &Span,
         at: Version,
-    ) -> Proof {
+    ) -> Result<Proof, PagedError> {
         let (start, end) = span_labels(span);
-        let content = |label: &[u8]| Some(versions_content(&kv.versions(label.get(1..)?).sure()?));
+        let content = |label: &[u8]| {
+            let versions = versions_of(kv, label)?;
+            Ok(versions.map(|versions| versions_content(&versions)))
+        };
         let range = (
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
@@ -480,24 +539,25 @@ impl StateTree {
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        Proof {
+        let moments = self.show::<Infallible>(moments, |label| Ok(marked(kv, label)));
+        Ok(Proof {
             summary,
             roots: self.roots(),
             shows: Shows::Leaves {
-                shown: self.show(range, content),
-                clock: Some((from, self.show(moments, |label| marked(kv, label)))),
+                shown: self.show::<PagedError>(range, content)?,
+                clock: Some((from, moments.sure())),
             },
-        }
+        })
     }
 
     /// A proof of where the transaction across shards `id` stands.
-    pub(crate) fn prove_txn(&self, summary: Summary, kv: &KvState, id: TxnId) -> Proof {
+    pub(crate) fn prove_txn(&self, summary: Summary, kv: &FieldedState, id: TxnId) -> Proof {
         let content = kv.standing(id).map(|standing| standing_content(&standing));
         self.prove_one(summary, &txn_label(id), content.as_deref())
     }
 
     /// A proof of the message an app of the shard sent as `id`.
-    pub(crate) fn prove_sent(&self, summary: Summary, kv: &KvState, id: OutcallId) -> Proof {
+    pub(crate) fn prove_sent(&self, summary: Summary, kv: &FieldedState, id: OutcallId) -> Proof {
         self.prove_one(summary, &sent_label(id), sent_content(kv, id).as_deref())
     }
 
@@ -535,13 +595,18 @@ impl StateTree {
 }
 
 /// The messages the apps of `kv` sent and await the replies to.
-fn messages(kv: &KvState) -> impl Iterator<Item = (OutcallId, &Message)> {
+fn messages<M: Medium>(kv: &KvStateOn<M>) -> impl Iterator<Item = (OutcallId, &Message)> {
     kv.outbox()
         .filter_map(|(id, sent)| Some((id, sent.outcall().message()?)))
 }
 
+/// The versions `kv` holds of the key whose leaf `label` labels.
+fn versions_of<'k>(kv: &'k FieldedState, label: &[u8]) -> Result<Option<History<'k>>, PagedError> {
+    label.get(1..).map_or(Ok(None), |key| kv.versions(key))
+}
+
 /// What the leaf of the message sent as `id` holds in `kv`.
-fn sent_content(kv: &KvState, id: OutcallId) -> Option<Vec<u8>> {
+fn sent_content(kv: &FieldedState, id: OutcallId) -> Option<Vec<u8>> {
     let (_, message) = messages(kv).find(|(sent, _)| *sent == id)?;
     Some(message_content(message))
 }

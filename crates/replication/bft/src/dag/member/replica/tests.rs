@@ -16,9 +16,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::SigningKey;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{
-    Command as Write, End, KvState, NamespaceId, Span, Sure as _, Version, WriteBatch,
-};
+use oleaph_storage::{Command as Write, End, KvState, NamespaceId, Span, Version, WriteBatch};
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -1035,7 +1033,7 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
     let taken = apply(&mut there, Order::Carry(sent).encode());
     assert_eq!(taken, Settled::Carried);
     let claim = Claim::Taken(letter.message());
-    let reply = vouched(&there, 2, there.prove(&claim));
+    let reply = vouched(&there, 2, there.prove(&claim).unwrap());
 
     assert_eq!(cluster.read(1, "app/shop/count"), None, "it waits");
     cluster
@@ -1306,7 +1304,7 @@ impl Directory for Splitting {
 fn holding(id: ShardId, key: &str) -> ShardState {
     let mut kv = KvState::default();
     let write = Write::Kv(WriteBatch::new().put(key, "2"));
-    let _applied = kv.apply(Version::new(1), write).sure();
+    let _applied = kv.apply(Version::new(1), write).unwrap();
     ShardState::new(Shard::whole(NamespaceId::DEFAULT, id), kv)
 }
 
@@ -1364,8 +1362,8 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
     for (node, made) in &parted {
         assert_eq!(made.shard(), ShardId::new(8), "{node}");
         assert_eq!(made.vouchers(), Some(&vouchers()), "as listed");
-        let mut born = Ledger::born(made.clone());
-        let kept = born.kv().get(b"z").sure();
+        let mut born = Ledger::born(made.clone()).unwrap();
+        let kept = born.kv().get(b"z").unwrap();
         assert_eq!(kept.as_deref(), Some(b"2".as_slice()), "its keys");
         let _none = born.apply(&crate::fixture::tick(1, Vec::new()), &vouchers());
         assert!(born.falls(), "a checkpoint at its first height");
@@ -1511,8 +1509,8 @@ fn a_replica_takes_commands_and_transactions_as_any_shard_does() {
     let write = Write::Kv(WriteBatch::new().put("a", "1"));
     let _put = cluster.finish(replica.propose(write)).unwrap();
     cluster.carry();
-    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Memory>| {
-        state.kv().get(b"a").sure().map(|value| value.to_vec())
+    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Fielded>| {
+        state.kv().get(b"a").unwrap().map(|value| value.to_vec())
     };
     let read = cluster.finish(cluster.replica(3).read(held)).unwrap();
     assert_eq!(read.as_deref(), Some(b"1".as_slice()));
@@ -1574,8 +1572,8 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     }
     let round = replica.inner.lock().member.core.round();
     assert!(round < Round::new(16), "{round:?}");
-    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Memory>| {
-        state.kv().get(b"b").sure().map(|value| value.to_vec())
+    let held = |state: oleaph_shard::Reading<'_, oleaph_storage::Fielded>| {
+        state.kv().get(b"b").unwrap().map(|value| value.to_vec())
     };
     let mut read = std::pin::pin!(replica.read(held));
     let mut context = Context::from_waker(noop_waker_ref());

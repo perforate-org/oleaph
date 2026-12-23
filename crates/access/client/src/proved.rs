@@ -327,7 +327,7 @@ pub(crate) mod fixture {
     pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
         let signers = [1, 2].map(|member| (NodeId::new(u64::from(member)), key(member)));
         let certificate = certificate(ledger, signers, DOMAIN, time);
-        Certified::new(ledger.prove(claim), certificate)
+        Certified::new(ledger.prove(claim).unwrap(), certificate)
     }
 
     /// `certified`, as a member sends it.

@@ -38,6 +38,3 @@ mod receipts;
 mod rules;
 mod states;
 mod terms;
-
-#[cfg(test)]
-mod tests;

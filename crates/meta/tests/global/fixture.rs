@@ -139,7 +139,9 @@ pub(crate) fn settle(
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
     let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
     let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
-    let mut settled = ledger.advance(Time::ZERO, [order.as_slice()], vouchers);
+    let mut settled = ledger
+        .advance(Time::ZERO, [order.as_slice()], vouchers)
+        .unwrap();
     assert_eq!(settled.len(), 1, "one command");
     settled.pop().unwrap()
 }
@@ -172,7 +174,7 @@ pub(crate) fn listed(meta: &Ledger, here: ShardId, attesters: &[u64], domain: Do
     let proofs = Listings::new()
         .spans(here)
         .iter()
-        .map(|span| Certified::new(meta.prove_keys(span), certificate.clone()))
+        .map(|span| Certified::new(meta.prove_keys(span).unwrap(), certificate.clone()))
         .collect();
     Listed::new(proofs).unwrap()
 }
