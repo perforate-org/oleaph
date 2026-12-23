@@ -981,16 +981,31 @@ mod tests {
 
     use oleaph_crypto::merkle::{Path as Way, Twig};
     use oleaph_shard::{FieldedShard, ShardState};
-    use oleaph_storage::{Command, Housing as _, Version, WriteBatch};
+    use oleaph_storage::{Command, Gathers as _, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
     use super::super::pieces::{GRAIN, Helping};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
-    use super::{Depot, Height, Keeps, Piece, Snapshot, States, leading, leaves, name, parse};
+    use super::{
+        Depot, Height, Keeps, Piece, Snapshot, States, Writing, leading, leaves, name, parse,
+    };
     use crate::checkpoint::{ChunkHash, Milestone, cut};
     use crate::replica::terms::Terms;
     use crate::replica::{Annals, Ledger};
+
+    /// The member goes on with what it has while a thread still writes.
+    #[test]
+    fn what_a_thread_writes_is_finished_once_it_is_written() {
+        let (written, waits) = std::sync::mpsc::channel();
+        let write = move || waits.recv().map_err(std::io::Error::other);
+        let mut writing = Writing::start("writes".to_owned(), write).unwrap();
+        assert!(!writing.is_finished());
+        written.send(7).unwrap();
+        writing.wait();
+        assert!(writing.is_finished());
+        assert_eq!(writing.finish().unwrap(), 7);
+    }
 
     /// `state`, with no receipts or imports, on the first terms, at
     /// `height`: all of it fresh.
@@ -1049,6 +1064,17 @@ mod tests {
         let sizes = sizes(20_000);
         assert!(sizes.iter().all(|size| *size <= GRAIN), "{sizes:?}");
         assert!(sizes.len() >= 8 && sizes.len() <= 32, "{sizes:?}");
+    }
+
+    /// Keys are written into files one gathering at a time.
+    #[test]
+    fn a_depot_gathers_until_what_it_wrote_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut depot = Depot::open(dir.path().join("states")).unwrap();
+        assert!(!depot.is_gathering());
+        let held = state(10, &depot.keys());
+        depot.gather(held.gathering().unwrap()).unwrap();
+        assert!(depot.is_gathering(), "written or not");
     }
 
     #[test]

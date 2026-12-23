@@ -153,9 +153,20 @@ fn a_ledger_writes_keys_into_files_only_if_it_keeps_them_there() {
     assert!(ledger.gathering().unwrap().is_none(), "in memory");
     let ledger = ledger.keeping_in(KeysIn::Files(Slack::DEFAULT));
     assert!(ledger.gathering().unwrap().is_none(), "too few");
+    let changed = |of: &Ledger| of.state().changed().bytes();
+    let waiting = changed(&ledger);
+    let ledger = ledger.keeping_in(KeysIn::Files(Slack::at_least(waiting)));
+    assert!(
+        ledger.gathering().unwrap().is_none(),
+        "all of them may wait"
+    );
+    let ledger = ledger.keeping_in(KeysIn::Files(Slack::at_least(waiting - 1)));
+    assert!(
+        ledger.gathering().unwrap().is_some(),
+        "all but one byte may"
+    );
     let mut ledger = ledger.keeping_in(FILES);
     settle(&mut ledger);
-    let changed = |of: &Ledger| of.state().changed().bytes();
     assert_eq!(changed(&ledger), 0, "all of them in files");
     apply(&mut ledger, 2, &[7]);
     assert!(changed(&ledger) > 0);
