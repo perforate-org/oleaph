@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use crate::merkle::bits::{Position, Side, side, split};
-use crate::merkle::stand::{Stand, grow};
+use crate::merkle::stand::{Stand, grow, halves};
 use crate::merkle::witness::Item;
 use crate::merkle::{Digest, fork, leaf};
 
@@ -66,11 +66,7 @@ impl Run<'_> {
 
     /// It in two where its keys first part, unless it is one leaf.
     fn parted(&self) -> Option<(Position, Self, Self)> {
-        let ((first, _), (last, _)) = (self.0.first()?, self.0.last()?);
-        let at = split(first, last)?;
-        let left = self
-            .0
-            .partition_point(|(key, _)| side(key, at) == Side::Left);
+        let (at, left) = halves(&self.0, |(key, _)| key)?;
         let (left, right) = self.0.split_at_checked(left)?;
         Some((at, Self(left.to_vec()), Self(right.to_vec())))
     }

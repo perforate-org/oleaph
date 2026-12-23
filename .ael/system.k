@@ -51,6 +51,12 @@ ael.Component("tree") {
     statement = "Byte keys to byte values in 4 KiB pages of the page store."
 }
 
+ael.Component("field") {
+    parent = ref.component("disk")
+    title = "Files of plots"
+    statement = "Subtrees of a shard's state tree on disk, values and hashes together, in files written once."
+}
+
 # --- State and replication --------------------------------------------------
 
 ael.Component("storage") {
@@ -266,6 +272,7 @@ impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/metrics/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
+impl.Bind(ref.component("field")) { owns = [impl.glob("crates/disk/field/**")] }
 impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
 impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
 impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }

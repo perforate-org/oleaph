@@ -62,6 +62,7 @@ oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }
+oleaph-field = { path = "crates/disk/field" }
 oleaph-infer = { path = "crates/search/infer" }
 oleaph-judge = { path = "crates/search/judge" }
 oleaph-index = { path = "crates/search/index" }

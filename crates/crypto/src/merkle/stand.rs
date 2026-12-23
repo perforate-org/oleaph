@@ -1,7 +1,7 @@
 //! Subtrees named by what a tree over them needs to know: their outermost
 //! keys and their hash.
 
-use crate::merkle::bits::{Position, split};
+use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::{Digest, fork, leaf};
 
 /// A subtree of a [`Tree`](super::Tree), or a whole one, without its
@@ -110,6 +110,23 @@ impl<'a> Stand<'a> {
     }
 }
 
+/// How many of `leaves`, in the order of the keys that `key` gives them,
+/// are on the left of the branch at the top of a tree over them: `None`
+/// when they are one or none, below no branch.
+///
+/// A run of leaves cut there again and again falls into the subtrees of
+/// the tree, whatever size each part is to have.
+pub fn parting<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<usize> {
+    halves(leaves, key).map(|(_, left)| left)
+}
+
+/// [`parting`], with the bit the branch splits.
+pub(super) fn halves<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<(Position, usize)> {
+    let at = split(key(leaves.first()?), key(leaves.last()?))?;
+    let left = leaves.partition_point(|leaf| side(key(leaf), at) == Side::Left);
+    Some((at, left))
+}
+
 /// Builds something of the tree over `parts` of it, each with its smallest
 /// and its largest key, that lie side by side in the order of their keys:
 /// from the parts up, `fork` making it of a branch from that of its two
@@ -143,7 +160,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::Stand;
+    use super::{Stand, parting};
     use crate::merkle::{Digest, Tree};
 
     fn digest(content: u8) -> Digest {
@@ -201,20 +218,18 @@ mod tests {
                 let _new = tree.insert(key, *of);
             }
             prop_assert_eq!(over(&leaves).unwrap().hash(), tree.root());
-            // As many leaves in each part as lie below one branch, up to `most`.
-            let mut parts: Vec<Stand<'_>> = Vec::new();
-            let mut rest = leaves.as_slice();
-            while !rest.is_empty() {
-                let part = (1..=most.min(rest.len())).rev().find_map(|len| {
-                    let part = over(&rest[..len])?;
-                    let next = rest.get(len).is_none_or(|(key, _)| !part.takes(key));
-                    let before = parts.last().is_none_or(|before| !part.takes(before.last()));
-                    (next && before).then_some((part, len))
-                });
-                let (part, len) = part.unwrap();
-                parts.push(part);
-                rest = &rest[len..];
+            let mut parts = Vec::new();
+            let mut pending = vec![leaves.as_slice()];
+            while let Some(run) = pending.pop() {
+                match parting(run, |(key, _)| key) {
+                    Some(left) if run.len() > most => {
+                        let (left, right) = run.split_at(left);
+                        pending.extend([right, left]);
+                    }
+                    Some(_) | None => parts.push(over(run).unwrap()),
+                }
             }
+            prop_assert!(parts.iter().all(|part| part.leaves() <= most), "small");
             let whole = Stand::over(parts).unwrap();
             prop_assert_eq!(whole.hash(), tree.root());
             prop_assert_eq!(whole.leaves(), leaves.len());
