@@ -2,9 +2,12 @@
 //! namespace, against shards that answer from a script.
 
 use futures_util::FutureExt as _;
+use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Command, Digest, Fuel, Install, Limits, Outcome, Sizes, Version, Writers};
+use oleaph_storage::{
+    Command, Digest, Fuel, Install, Limits, Outcome, Readiness, Sizes, Version, Writers,
+};
 use parking_lot::Mutex;
 
 use super::{Scripted, TRIES};
@@ -55,20 +58,19 @@ fn installing(
 fn a_body_goes_to_every_shard_in_parts() {
     let app = || "shop".parse().unwrap();
     let body: Vec<u8> = [vec![1; Install::PART], vec![2; 3]].concat();
+    let parts = vec![
+        Digest::component(&vec![1; Install::PART]),
+        Digest::component(&[2; 3]),
+    ];
     let steps = [
         Install::Part(vec![1; Install::PART]),
         Install::Part(vec![2; 3]),
-        Install::Assembly {
-            app: app(),
-            parts: vec![
-                Digest::component(&vec![1; Install::PART]),
-                Digest::component(&[2; 3]),
-            ],
-        },
+        Install::Preparation(parts.clone()),
+        Install::Assembly { app: app(), parts },
     ];
     let on = |shard| steps.clone().map(|step| (ShardId::new(shard), step));
     // The second shard split off the first before the first was told.
-    let shards = committees(&[&[1], &[1, 2], &[1, 2]], vec![applied(); 6]);
+    let shards = committees(&[&[1], &[1, 2], &[1, 2]], vec![applied(); 8]);
     let install = Install::App { app: app(), body };
     let (ended, told) = installing(&shards, &install);
     assert_eq!(ended, Ok(()), "installed");
@@ -82,12 +84,109 @@ fn an_install_whose_end_is_not_told_starts_over() {
         body: b"body".to_vec(),
     };
     let lost = Reply::Discarded(None);
-    let replies = vec![applied(), lost, applied(), applied()];
+    let replies = vec![applied(), lost, applied(), applied(), applied()];
     let (ended, told) = installing(&committees(&[&[1], &[1]], replies), &install);
     assert_eq!(ended, Ok(()), "in the end");
     let steps = told.iter().map(|(_, step)| step).collect::<Vec<_>>();
     let parted = Install::in_parts("shop".parse().unwrap(), b"body");
-    assert_eq!(steps, [&parted[0], &parted[1], &parted[0], &parted[1]]);
+    let [part, ready, assembly] = parted.as_slice() else {
+        panic!("{} steps", parted.len());
+    };
+    assert_eq!(steps, [part, ready, part, ready, assembly]);
+}
+
+/// A member's answer to how ready it is.
+const fn says(readiness: Readiness) -> Reply {
+    Reply::Readiness(Some(readiness))
+}
+
+/// What installing an app's body came to on one shard whose members say
+/// each look what `members` has them say: whether the shard switched, and
+/// how many times the controller waited.
+fn switching(members: &[&[Reply]]) -> (Result<(), Error>, bool, usize) {
+    let readiness = members.iter().zip(1..).map(|(says, id)| {
+        let says = Mutex::new(says.iter().cloned().collect());
+        (NodeId::new(id), says)
+    });
+    let shards = Scripted {
+        readiness: Some(readiness.collect()),
+        ..committees(&[&[1], &[1]], vec![applied(); 3])
+    };
+    let install = Install::App {
+        app: "shop".parse().unwrap(),
+        body: b"body".to_vec(),
+    };
+    let ended = Controller::new(&shards)
+        .install(NamespaceId::DEFAULT, &install)
+        .now_or_never()
+        .expect("ends");
+    let calls = shards.calls.lock();
+    let asked = Call::Readiness(Digest::component(b"body"));
+    let asks = calls
+        .iter()
+        .filter(|call| matches!(call, Call::Readiness(_)));
+    assert!(asks.clone().count() > 0 && asks.clone().all(|call| *call == asked));
+    let switched = matches!(
+        calls.last(),
+        Some(Call::Propose(Command::Install(Install::Assembly { .. })))
+    );
+    drop(calls);
+    let waited = shards.pauses.lock().len();
+    (ended, switched, waited)
+}
+
+#[test]
+fn a_shard_switches_once_its_members_are_ready() {
+    let (ready, slow) = (says(Readiness::Ready), says(Readiness::Preparing));
+    let behind = Reply::Readiness(None);
+    let coming = [behind, slow.clone(), ready.clone()];
+    let ready = [ready];
+    assert_eq!(
+        switching(&[&ready, &ready, &ready, &ready]),
+        (Ok(()), true, 0),
+        "at once"
+    );
+    assert_eq!(
+        switching(&[&ready, &coming, &coming, &ready]),
+        (Ok(()), true, 2),
+        "once a quorum is"
+    );
+    assert_eq!(
+        switching(&[&ready, &ready, &ready, &coming]),
+        (Ok(()), true, 2),
+        "and the last"
+    );
+    assert_eq!(
+        switching(&[&ready, &ready, &ready, &[Reply::NoReplica]]),
+        (Ok(()), true, 0),
+        "one that is down is not waited for"
+    );
+    assert_eq!(
+        switching(&[&ready, &ready, &ready, &[slow]]),
+        (Ok(()), true, 60),
+        "nor one that never is, for long"
+    );
+}
+
+#[test]
+fn a_shard_whose_members_are_not_ready_does_not_switch() {
+    let (ready, slow) = ([says(Readiness::Ready)], [says(Readiness::Preparing)]);
+    let unfit = [says(Readiness::Unfit)];
+    let failed = |members: &[&[Reply]], word: &str| {
+        let (ended, switched, waited) = switching(members);
+        let Err(Error::Failed(why)) = ended else {
+            panic!("{ended:?}");
+        };
+        assert!(why.contains(word) && !switched, "{why}");
+        waited
+    };
+    assert_eq!(failed(&[&ready, &ready, &slow, &slow], "in time"), 600);
+    assert_eq!(failed(&[&unfit, &unfit, &ready, &ready], "cannot run"), 0);
+    assert_eq!(
+        switching(&[&unfit, &ready, &ready, &ready]),
+        (Ok(()), true, 60),
+        "one alone may lie"
+    );
 }
 
 #[test]
