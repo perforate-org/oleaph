@@ -120,10 +120,14 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert_eq!(first, 2, "each shard's first");
         assert!(!archive.is_empty().unwrap());
         assert_eq!(archive.until().unwrap(), Some(Deadline::new(1_999)));
-        let trailed = leader(&stores, ShardId::FIRST)
-            .await
-            .trailed(Index::ZERO, u64::MAX);
-        assert!(matches!(trailed, Some(Trailed::Gone(_))), "let go of");
+        let sender = leader(&stores, ShardId::FIRST).await;
+        let applied = Index::new(sender.status().applied().unwrap());
+        assert_eq!(
+            sender.trailed(Index::ZERO, u64::MAX),
+            Some(Trailed::Gone(applied)),
+            "let go of"
+        );
+        drop(sender);
 
         at(3_000);
         put(&stores, ShardId::FIRST, "b", "two").await;
