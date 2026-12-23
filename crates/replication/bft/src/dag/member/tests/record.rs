@@ -8,12 +8,14 @@ use oleaph_shard::ShardState;
 use oleaph_storage::{KvState, Retention};
 
 use super::{Table, keeping, put, unwritten};
-use crate::checkpoint::{Height, Milestone};
-use crate::dag::{Certificate, Lineage, Passed, Replay, Settling, Unfounded};
+use crate::checkpoint::{Framed, Height, Milestone};
+use crate::dag::{
+    Certificate, Lineage, Passed, Replay, Rewind, Settling, Stretch, Trailed, Unfounded,
+};
 use crate::fixture::{change_to, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::Ledger;
+use crate::replica::{Ledger, Settled};
 use crate::view::Epoch;
 
 /// What the member at `seat` told of its heights, as a record keeps it.
@@ -80,13 +82,19 @@ fn halfway(table: &mut Table) -> (Milestone, Vec<u8>, Vec<Passed>) {
     (state, encoded, record)
 }
 
+/// The chunks of the framed state `encoded`.
+fn chunks(encoded: &[u8]) -> Vec<Vec<u8>> {
+    let framed = Framed::read(encoded).unwrap();
+    framed.chunks().map(<[u8]>::to_vec).collect()
+}
+
 #[test]
 fn a_record_plays_on_from_a_state_the_shard_kept() {
     let mut table = Table::of(keeping);
     write(&mut table, 7);
     let (state, encoded, later) = halfway(&mut table);
     let mut replay = replay(keeping());
-    replay.leap(state, &encoded).unwrap();
+    replay.leap(state, &chunks(&encoded)).unwrap();
     assert_eq!(state.height(), Height::new(6));
     let loose = Err(Unfounded::Loose(6));
     let early = word(&table, Height::new(6));
@@ -98,8 +106,7 @@ fn a_record_plays_on_from_a_state_the_shard_kept() {
 
     // A state that is not the one named is none to start from.
     let mut other = Replay::new(keeping(), Lineage::new(vouchers()));
-    let named = Milestone::new(Height::new(5), state.root());
-    assert!(other.leap(named, b"garbage").is_err());
+    assert!(other.leap(state, &[b"garbage".to_vec()]).is_err());
 }
 
 #[test]
@@ -202,4 +209,118 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
         replay.pass(passed).unwrap();
     }
     replay.show(word(&table, last.height())).unwrap();
+}
+
+/// What the trail of the member at seat 0 holds past `after`, and past the
+/// certificate of `shown`.
+fn past(table: &Table, after: u64, shown: u64, bytes: u64) -> Stretch {
+    let trailed = table.members[0].trailed(Height::new(after), Height::new(shown), bytes);
+    match trailed.unwrap() {
+        Trailed::Heights(stretch) => stretch,
+        Trailed::Gone(height) => panic!("gone up to {height:?}"),
+    }
+}
+
+/// The heights of the heights and of the certificates in `stretch`.
+fn heights(stretch: &Stretch) -> (Vec<u64>, Vec<u64>) {
+    let passed = stretch.passed().iter().map(|one| one.height().get());
+    let words = stretch.words().iter();
+    let words = words.map(|word| word.applied().height().get());
+    (passed.collect(), words.collect())
+}
+
+#[test]
+fn a_trail_holds_the_heights_until_they_are_recorded() {
+    let mut table = Table::of(unwritten);
+    write(&mut table, 4);
+    let all = past(&table, 0, 0, u64::MAX);
+    assert_eq!(heights(&all), (vec![1, 2, 3, 4], vec![1, 4]), "few words");
+    assert_eq!(all.passed(), record(&table, 0));
+    let one = past(&table, 1, 1, 1);
+    assert_eq!(heights(&one), (vec![2], vec![]), "one at least");
+    assert_eq!(
+        heights(&past(&table, 4, 1, 1)),
+        (vec![], vec![4]),
+        "a word alone"
+    );
+    assert!(past(&table, 4, 4, 1).is_empty());
+
+    table.members[0].release(Height::new(2), Height::new(1));
+    let gone = table.members[0].trailed(Height::new(1), Height::ZERO, 1);
+    assert_eq!(gone, Some(Trailed::Gone(Height::new(2))));
+    assert_eq!(
+        heights(&past(&table, 2, 1, u64::MAX)),
+        (vec![3, 4], vec![4])
+    );
+    table.members[0].release(Height::new(4), Height::new(4));
+    assert!(
+        past(&table, 4, 4, u64::MAX).is_empty(),
+        "nothing said twice"
+    );
+
+    // More than it holds: the first go.
+    for nonce in 5..=40 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    let full = table.members[0].trailed(Height::new(4), Height::ZERO, 1);
+    let Some(Trailed::Gone(before)) = full else {
+        panic!("{full:?}");
+    };
+    assert!((5..40).contains(&before.get()), "{before:?}");
+}
+
+#[test]
+fn a_member_shows_the_state_its_trail_goes_on_from() {
+    let mut table = Table::of(keeping);
+    assert_eq!(table.members[0].picture(), None, "none kept yet");
+    write(&mut table, 7);
+    let all = past(&table, 0, 0, u64::MAX);
+    assert_eq!(heights(&all).1, [1, 2, 3, 4, 5, 6, 7], "one for each state");
+    let member = &table.members[0];
+    let picture = member.picture().unwrap();
+    // The one at six is written, but the member does not know yet.
+    assert_eq!(picture.state().height(), Height::new(4));
+    let chunks = picture.chunks().iter();
+    let chunks: Vec<Vec<u8>> = chunks.map(|hash| member.chunk(hash).unwrap()).collect();
+    let mut replay = replay(keeping());
+    replay.leap(picture.state(), &chunks).unwrap();
+    assert_eq!(replay.ledger().now(), picture.time());
+    let mut rewind = Rewind::new(replay, picture.time());
+    rewind.play(&past(&table, 0, 0, u64::MAX)).unwrap();
+    assert_eq!(rewind.finish().unwrap().height(), Height::new(4));
+}
+
+#[test]
+fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
+    let mut table = Table::of(unwritten);
+    write(&mut table, 5);
+    let stretch = past(&table, 0, 0, u64::MAX);
+    let at = |height: usize| stretch.passed()[height - 1].time();
+    let rewind = |to| Rewind::new(replay(unwritten()), to);
+
+    let mut third = rewind(at(3));
+    assert!(!third.is_there());
+    third.play(&stretch).unwrap();
+    assert!(third.is_there());
+    third.play(&stretch).unwrap();
+    let ledger = third.finish().unwrap();
+    assert_eq!(ledger.height(), Height::new(3), "with its own height");
+    assert!(ledger.kv().get(b"3").unwrap().is_some());
+    assert!(ledger.kv().get(b"4").unwrap().is_none());
+
+    // Nothing shows that the last height is the last at its moment.
+    let mut last = rewind(at(5));
+    last.play(&stretch).unwrap();
+    let short = Unfounded::Short(at(5).get());
+    assert_eq!(last.finish().map(|there| there.height()), Err(short));
+
+    // A tick does, once the committee signed it.
+    let mut idle = rewind(at(5));
+    table.submit(0, Order::Tick.encode());
+    table.carry();
+    idle.play(&stretch).unwrap();
+    idle.play(&past(&table, 3, 5, u64::MAX)).unwrap();
+    assert_eq!(idle.finish().unwrap().height(), Height::new(5));
+    assert_eq!(table.ran(0).last(), Some(&Settled::Ticked));
 }

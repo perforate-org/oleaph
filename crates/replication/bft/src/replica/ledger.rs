@@ -72,6 +72,8 @@ pub enum Settled {
     /// A proof from another shard that brought a message to an app or the
     /// reply to one.
     Carried,
+    /// Nothing but the time passed: it takes no version.
+    Ticked,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -1056,6 +1058,7 @@ impl Ledger {
             Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
             Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
+            Ok(Order::Tick) => return Settled::Ticked,
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)

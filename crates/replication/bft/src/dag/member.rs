@@ -36,7 +36,8 @@ use oleaph_shard::{Ceiling, Reading, Shard, Split};
 use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
 use oleaph_wal::Options;
 
-use super::past::Passed;
+use super::past::trail::Trail;
+use super::past::{Passed, Picture, Trailed};
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Config, Core, Event, Given, Handover,
@@ -157,10 +158,8 @@ impl Settling {
         &self.posted
     }
 
-    /// All it takes to apply the height again, for whoever keeps a record
-    /// of the shard.
-    #[must_use]
-    pub fn passed(&self) -> Passed {
+    /// All it takes to apply the height again.
+    fn passed(&self) -> Passed {
         let commands = self.ran.iter().map(|ran| ran.command.clone());
         let place = (self.height, self.time, self.epoch);
         Passed::new(place, commands.collect(), self.kept)
@@ -275,6 +274,8 @@ pub struct Member {
     eras: Eras,
     /// How each member keeps up in the sub-DAGs of its epoch.
     tracks: Tracks,
+    /// The heights it applied lately, if its node keeps a record of them.
+    trail: Option<Trail>,
 }
 
 impl Member {
@@ -356,8 +357,47 @@ impl Member {
             consents,
             eras,
             tracks: Tracks::default(),
+            trail: None,
             config,
         })
+    }
+
+    /// The same member, which holds the heights it applies, up to `bytes`
+    /// of them, until its node has a record of them
+    /// ([`Replica::release`]).
+    #[must_use]
+    pub fn trailing(self, bytes: u64) -> Self {
+        let (height, time) = (self.ledger.height(), self.ledger.now());
+        Self {
+            trail: Some(Trail::new(bytes, height, time)),
+            ..self
+        }
+    }
+
+    /// What its trail holds past `after` ([`Replica::trailed`]).
+    pub(super) fn trailed(&self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
+        Some(self.trail.as_ref()?.past(after, shown, bytes))
+    }
+
+    /// Has its trail let go of what the node has a record of
+    /// ([`Replica::release`]).
+    pub(super) fn release(&mut self, height: Height, shown: Height) {
+        if let Some(trail) = &mut self.trail {
+            trail.release(height, shown);
+        }
+    }
+
+    /// The chunk `hash` of a state it keeps.
+    pub(super) fn chunk(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.depot.held(hash)
+    }
+
+    /// The state the member kept last: when the shard kept it, and the name
+    /// of each chunk of it, if it holds a trail that goes on from there.
+    pub(super) fn picture(&self) -> Option<Picture> {
+        let height = self.depot.written()?;
+        let time = self.trail.as_ref()?.kept(height)?;
+        Some(Picture::new((height, time), self.depot.manifest(height)?))
     }
 
     /// The member.
@@ -815,6 +855,9 @@ impl Member {
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(said, Applied::NONE)));
+        if let Some(trail) = &mut self.trail {
+            trail.leap(state.height(), self.ledger.now());
+        }
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
@@ -892,6 +935,9 @@ impl Member {
         self.enter(handover, &start, done)?;
         // What the next committee consented to up to the state.
         self.consents = Consents::kept(haul.framed());
+        if let Some(trail) = &mut self.trail {
+            trail.leap(state.height(), self.ledger.now());
+        }
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
@@ -1009,6 +1055,13 @@ impl Member {
         done.certified = step.certified().cloned().or_else(|| done.certified.take());
         if let Some(certificate) = step.certified() {
             self.transfer.certified(certificate);
+            if let Some(trail) = &mut self.trail {
+                trail.word(
+                    certificate,
+                    self.ledger.height(),
+                    self.ledger.kv().version(),
+                );
+            }
             if let Some(handover) = &self.handover {
                 self.eras.entered(handover, certificate)?;
             }
@@ -1027,14 +1080,19 @@ impl Member {
                 continue;
             }
             let (ran, ended) = self.run(subdag, time, &named)?;
-            done.settled.push(Settling {
+            let settling = Settling {
                 height,
                 time,
                 epoch: self.config.epoch(),
                 ran,
                 posted: self.ledger.take_posted(),
                 kept: self.ledger.keeping(),
-            });
+            };
+            if let Some(trail) = &mut self.trail {
+                trail.pass(settling.passed());
+                trail.reach(height, self.ledger.kv().version());
+            }
+            done.settled.push(settling);
             // The heights the committee commits after the one that ends
             // its epoch are no heights: the next committee goes on.
             if let Some(handover) = ended {

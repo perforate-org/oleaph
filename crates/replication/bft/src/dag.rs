@@ -49,7 +49,7 @@ pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
     Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Settling, Told, Track, Txn,
 };
-pub use self::past::{Lineage, Passed, Replay, Unfounded};
+pub use self::past::{Lineage, Passed, Picture, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;

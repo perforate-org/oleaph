@@ -104,6 +104,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         | Settled::Endorsed
         | Settled::Answered
         | Settled::Carried
+        | Settled::Ticked
         | Settled::Refused(_)
         | Settled::Untimely
         | Settled::Forged(_)

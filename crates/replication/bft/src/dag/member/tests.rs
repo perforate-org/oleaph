@@ -26,6 +26,9 @@ use oleaph_codec::Reader;
 
 mod record;
 
+/// How many bytes of heights each member's trail holds: a few.
+const TRAIL: u64 = 60_000;
+
 const BEAT: Duration = Duration::from_nanos(8);
 
 /// The committee of the fixture, each member with a journal of its own,
@@ -63,7 +66,8 @@ struct Table {
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
     let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
     let config = shape(config);
-    Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap()
+    let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT);
+    member.unwrap().trailing(TRAIL)
 }
 
 /// The configuration as it is.
