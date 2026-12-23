@@ -11,7 +11,7 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::change::place::Place;
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::EdgeIntent;
-use crate::value::{AnyProperty, EdgeValue, PropertyValue, ValueType};
+use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
 const ADD_NODE: u8 = 1;
 const ADD_EDGE: u8 = 2;
@@ -79,7 +79,7 @@ pub enum Change {
         /// The property.
         property: AnyProperty,
         /// The type its value is read as.
-        of: ValueType,
+        of: PropertyType,
     },
     /// A label for a vertex.
     AddNodeLabel {
@@ -254,7 +254,7 @@ impl Change {
             REMOVE_PROPERTY => Ok(Self::RemoveProperty {
                 vertex: GlobalVertexId::decode(reader)?,
                 property: AnyProperty::new(reader.read::<u16>()?),
-                of: ValueType::decode(reader)?,
+                of: PropertyType::decode(reader)?,
             }),
             ADD_NODE_LABEL => Ok(Self::AddNodeLabel {
                 vertex: GlobalVertexId::decode(reader)?,

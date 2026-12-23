@@ -35,7 +35,7 @@ use crate::read::found::{Finding, Found, TooMany};
 use crate::read::gathered::Gathered;
 use crate::refusal::{Failure, Refusal};
 use crate::removal::Removal;
-use crate::value::{AnyProperty, EdgeValue, ValueType};
+use crate::value::{AnyProperty, EdgeValue, PropertyType};
 
 /// The changes a call made to a graph it runs away from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -340,7 +340,7 @@ impl Apart {
         gathered: &Gathered,
         change: &Change,
         (vertex, property): (GlobalVertexId, AnyProperty),
-        of: Option<ValueType>,
+        of: Option<PropertyType>,
     ) -> Result<Result<Applied, Refusal>, GraphRead> {
         let was = match self.read(gathered, &GraphRead::Property(vertex, property))? {
             Ok(Found::Property(was)) => was,
@@ -495,7 +495,7 @@ mod tests {
     use crate::read::gathered::Gathered;
     use crate::read::{GraphRead, Neighbors};
     use crate::refusal::{Failure, Refusal};
-    use crate::value::{AnyProperty, EdgeValue, PropertyValue, ValueType};
+    use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
     const LABEL: EdgeLabel = EdgeLabel::new(3);
 
@@ -669,7 +669,7 @@ mod tests {
                 2 => Change::RemoveProperty {
                     vertex,
                     property,
-                    of: ValueType::of::<u32>().unwrap(),
+                    of: PropertyType::of::<u32>().unwrap(),
                 },
                 more => Change::SetProperty {
                     vertex,
@@ -886,7 +886,7 @@ mod tests {
         }]);
         let mut gathered = Gathered::default();
         let mut apart = Apart::default();
-        let of = ValueType::of::<u64>().unwrap();
+        let of = PropertyType::of::<u64>().unwrap();
         let remove = |vertex| Change::RemoveProperty {
             vertex,
             property,

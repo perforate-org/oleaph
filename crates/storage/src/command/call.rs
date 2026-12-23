@@ -1039,6 +1039,13 @@ pub trait Interpret: Send + Sync {
         Readiness::Ready
     }
 
+    /// How ready the body of `digest` is, starting nothing, or `None` when
+    /// it was never to be prepared here, as far as it knows. Ready unless
+    /// the language says.
+    fn readiness(&self, _digest: Digest) -> Option<Readiness> {
+        Some(Readiness::Ready)
+    }
+
     /// How `body` meets the web: by its procedures, unless it exports an
     /// HTTP handler. A language with no handlers meets it by procedures.
     fn face(&self, _body: Body<'_>) -> Face {
@@ -1147,6 +1154,17 @@ pub enum Readiness {
 pub fn prepare(digest: Digest, body: Arc<[u8]>) -> Readiness {
     interpreter(Language::Wasm).map_or(Readiness::Ready, |interpreter| {
         interpreter.prepare(digest, body)
+    })
+}
+
+/// How ready the app's body of `digest` is to run in this process, or
+/// `None` when it was not told to [`prepare`] it, as
+/// [`Interpret::readiness`] says. A process that runs no app has nothing
+/// to prepare.
+#[must_use]
+pub fn readiness(digest: Digest) -> Option<Readiness> {
+    interpreter(Language::Wasm).map_or(Some(Readiness::Ready), |interpreter| {
+        interpreter.readiness(digest)
     })
 }
 

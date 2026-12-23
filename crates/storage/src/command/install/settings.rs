@@ -61,7 +61,8 @@ impl Settings {
             | Install::Limits { .. }
             | Install::Sizes(_)
             | Install::Part(_)
-            | Install::Assembly { .. } => {}
+            | Install::Assembly { .. }
+            | Install::Preparation(_) => {}
         }
     }
 

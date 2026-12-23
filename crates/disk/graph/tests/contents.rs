@@ -12,7 +12,7 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Change, Ends, Error, GHOST, GlobalVertexId, Labeled, Partitions,
-    PropertyValue, Removed, ValueType, Vgp,
+    PropertyType, PropertyValue, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest as _;
@@ -47,7 +47,7 @@ fn remove<V: Value>(vertex: GlobalVertexId, property: AnyProperty) -> Change {
     Change::RemoveProperty {
         vertex,
         property,
-        of: ValueType::of::<V>().unwrap(),
+        of: PropertyType::of::<V>().unwrap(),
     }
 }
 

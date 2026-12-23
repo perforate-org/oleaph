@@ -6,11 +6,29 @@ use lenticel_core::{
     Arrival, EffectRecord, EffectSlot, Generation, InputPos, OpenTurn, PlotError, PlotSnapshot,
     PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
 };
-use oleaph_storage::{Ends, KeyValue, Lives, Op, When};
+use oleaph_storage::{Deadline, Ends, KeyValue, Lives, Op, When};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::names::{Names, Part, Single};
+
+/// What a turn that runs again must find as its first run did, though time
+/// went on.
+#[derive(Debug, Clone)]
+pub(crate) struct FirstRun {
+    began: Deadline,
+    /// Values with a deadline that it read before it sent a request.
+    seen: Seen,
+}
+
+/// Values by the keys of the shard, and when they expire.
+pub(crate) type Seen = BTreeMap<Vec<u8>, (Vec<u8>, Deadline)>;
+
+impl FirstRun {
+    pub(crate) fn into_parts(self) -> (Deadline, Seen) {
+        (self.began, self.seen)
+    }
+}
 
 /// The state since the last claim, equal to what the shard holds, and the
 /// keys that hold it.
@@ -18,8 +36,10 @@ use crate::names::{Names, Part, Single};
 pub(crate) struct Owned {
     state: PlotState,
     names: Names,
-    /// Keys of the open turn's requests.
-    effects: BTreeSet<Vec<u8>>,
+    /// Keys that go when the open turn ends.
+    passing: BTreeSet<Vec<u8>>,
+    /// The first run of the open turn, if it is known.
+    first: Option<FirstRun>,
     /// Places of the events that wait, oldest first.
     places: VecDeque<u64>,
 }
@@ -51,7 +71,11 @@ impl Owned {
         let owned = Self {
             state: PlotState::claimed(snapshot.clone(), found.journal),
             names,
-            effects: found.effects,
+            passing: found.passing,
+            first: found.began.map(|began| FirstRun {
+                began,
+                seen: found.seen,
+            }),
             places,
         };
         Ok((owned, snapshot))
@@ -71,15 +95,43 @@ impl Owned {
         ])
     }
 
-    /// As [`Self::moved`], when a turn ended: forgets its requests, and the
-    /// events that no longer wait.
+    /// As [`Self::moved`], when a turn ended: forgets its requests, its
+    /// first run, and the events that no longer wait.
     pub(crate) fn ended(&mut self) -> Result<Vec<Op>, PlotError> {
         let mut ops = self.moved()?;
         let finished = self.places.len().saturating_sub(self.state.inbox().len());
         let events = self.places.drain(..finished);
         let events = events.map(|place| self.names.event(place));
-        let keys = events.chain(std::mem::take(&mut self.effects));
+        let keys = events.chain(std::mem::take(&mut self.passing));
         ops.extend(keys.map(|key| Op::Take { key }));
+        self.first = None;
+        Ok(ops)
+    }
+
+    /// The first run of the open turn, which is the one that starts `now` if
+    /// there was none before.
+    pub(crate) fn first_run(&mut self, now: Deadline) -> Result<(FirstRun, Vec<Op>), PlotError> {
+        if let Some(first) = &self.first {
+            return Ok((first.clone(), Vec::new()));
+        }
+        let first = FirstRun {
+            began: now,
+            seen: Seen::new(),
+        };
+        self.first = Some(first.clone());
+        let key = self.single(Single::Began);
+        let _new = self.passing.insert(key.clone());
+        Ok((first, vec![put(key, encoded(&now.millis())?)]))
+    }
+
+    /// Keeps what the open turn read, for when it runs again.
+    pub(crate) fn saw(&mut self, seen: Seen) -> Result<Vec<Op>, PlotError> {
+        let mut ops = Vec::new();
+        for (key, (value, deadline)) in seen {
+            let at = self.names.seen(&key);
+            let _new = self.passing.insert(at.clone());
+            ops.push(put(at, encoded(&(key, value, deadline.millis()))?));
+        }
         Ok(ops)
     }
 
@@ -110,7 +162,7 @@ impl Owned {
         record: &EffectRecord,
     ) -> Result<Vec<Op>, PlotError> {
         let key = self.names.effect(&encoded(slot)?);
-        let _known = self.effects.insert(key.clone());
+        let _known = self.passing.insert(key.clone());
         Ok(vec![put(key, encoded(&(slot, record))?)])
     }
 
@@ -139,7 +191,9 @@ struct Found {
     /// By place, so oldest first.
     inbox: BTreeMap<u64, ReceivedEvent>,
     journal: BTreeMap<EffectSlot, EffectRecord>,
-    effects: BTreeSet<Vec<u8>>,
+    began: Option<Deadline>,
+    seen: Seen,
+    passing: BTreeSet<Vec<u8>>,
 }
 
 impl Found {
@@ -154,13 +208,22 @@ impl Found {
             Part::Single(Single::OpenTurn) => self.open_turn = Some(decoded(value)?),
             Part::Single(Single::Cursor) => self.cursor = Some(decoded(value)?),
             Part::Single(Single::Session) => self.session = Some(decoded(value)?),
+            Part::Single(Single::Began) => {
+                self.began = Some(Deadline::new(decoded(value)?));
+                let _new = self.passing.insert(key);
+            }
+            Part::Seen => {
+                let (seen, value, deadline) = decoded(value)?;
+                let _none = self.seen.insert(seen, (value, Deadline::new(deadline)));
+                let _new = self.passing.insert(key);
+            }
             Part::Event(place) => {
                 let _none = self.inbox.insert(place, decoded(value)?);
             }
             Part::Effect => {
                 let (slot, record) = decoded(value)?;
                 let _none = self.journal.insert(slot, record);
-                let _new = self.effects.insert(key);
+                let _new = self.passing.insert(key);
             }
         }
         Ok(())

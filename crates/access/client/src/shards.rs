@@ -139,6 +139,10 @@ impl<S: Shards + Send> Shards for Arc<S> {
         S::fast(self, shard)
     }
 
+    fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        S::holders(self, shard)
+    }
+
     fn call_on(
         &self,
         shard: ShardId,
@@ -313,6 +317,7 @@ impl Error {
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Face(_)
+            | Reply::Readiness(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)
             | Reply::Chunk(_)
@@ -421,6 +426,11 @@ mod tests {
             Some(witnesses())
         }
 
+        fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {
+            self.note("holders");
+            Some(BTreeSet::from([NodeId::new(2)]))
+        }
+
         async fn call_on(&self, _shard: ShardId, _node: NodeId, _call: Call) -> Option<Reply> {
             self.note("call_on");
             Some(Reply::NoReplica)
@@ -450,6 +460,7 @@ mod tests {
             noted.fast(shard).map(|fast| fast.id()),
             Some(witnesses().id())
         );
+        assert_eq!(noted.holders(shard).map(|nodes| nodes.len()), Some(1));
         let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
         assert_eq!(on, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
@@ -464,6 +475,7 @@ mod tests {
                 "pause",
                 "next_txn",
                 "fast",
+                "holders",
                 "call_on",
                 "finished",
             ]

@@ -336,6 +336,12 @@ pub enum Install {
         /// The digest of each part of the body, in order.
         parts: Vec<Digest>,
     },
+    /// Each member of a Byzantine fault tolerant shard is to make ready
+    /// the body the parts of these digests make in this order, which it
+    /// holds and goes on holding: an [`Install::Assembly`] of them then
+    /// switches to a body that runs at once. It changes no app. Any other
+    /// shard takes no notice.
+    Preparation(Vec<Digest>),
 }
 
 /// The tag of [`Install::App`].
@@ -362,20 +368,25 @@ const SIZES: u8 = 9;
 const PART: u8 = 10;
 /// The tag of [`Install::Assembly`].
 const ASSEMBLY: u8 = 11;
+/// The tag of [`Install::Preparation`].
+const PREPARATION: u8 = 12;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
     pub const PART: usize = 1_048_576;
 
     /// What makes `body` the app's on a Byzantine fault tolerant shard:
-    /// each part of it, then what puts them together, to be applied in
-    /// this order.
+    /// each part of it, then what has the members make it ready, then what
+    /// puts it together, to be applied in this order.
     #[must_use]
     pub fn in_parts(app: AppName, body: &[u8]) -> Vec<Self> {
-        let parts = body.chunks(Self::PART).map(Digest::component).collect();
+        let parts: Vec<_> = body.chunks(Self::PART).map(Digest::component).collect();
         body.chunks(Self::PART)
             .map(|part| Self::Part(part.to_vec()))
-            .chain([Self::Assembly { app, parts }])
+            .chain([
+                Self::Preparation(parts.clone()),
+                Self::Assembly { app, parts },
+            ])
             .collect()
     }
 
@@ -386,8 +397,9 @@ impl Install {
     /// `6 | name | grants` for what an app may reach outside its space,
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
-    /// a body may be, `10 | part` for a part of a body, or
-    /// `11 | name | count u32 | digest*` for a body put together,
+    /// a body may be, `10 | part` for a part of a body,
+    /// `11 | name | count u32 | digest*` for a body put together, or
+    /// `12 | count u32 | digest*` for one to make ready,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -446,11 +458,11 @@ impl Install {
             Self::Assembly { app, parts } => {
                 out.push(ASSEMBLY);
                 app.encode(out)?;
-                let count = u32::try_from(parts.len()).map_err(|_| Error::BatchTooLarge)?;
-                out.extend_from_slice(&count.to_le_bytes());
-                for part in parts {
-                    part.encode(out);
-                }
+                put_parts(out, parts)?;
+            }
+            Self::Preparation(parts) => {
+                out.push(PREPARATION);
+                put_parts(out, parts)?;
             }
         }
         Ok(())
@@ -486,20 +498,36 @@ impl Install {
             }),
             SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
             PART => Ok(Self::Part(reader.bytes()?.to_vec())),
-            ASSEMBLY => {
-                let app = AppName::decode(reader)?;
-                let count = reader.read::<u32>()?;
-                // Nothing is set aside for the count: one past the bytes
-                // left ends at the first digest that is not there.
-                let mut parts = Vec::new();
-                for _ in 0..count {
-                    parts.push(Digest::decode(reader)?);
-                }
-                Ok(Self::Assembly { app, parts })
-            }
+            ASSEMBLY => Ok(Self::Assembly {
+                app: AppName::decode(reader)?,
+                parts: read_parts(reader)?,
+            }),
+            PREPARATION => Ok(Self::Preparation(read_parts(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// Appends `count u32 | digest*`.
+fn put_parts(out: &mut Vec<u8>, parts: &[Digest]) -> Result<()> {
+    let count = u32::try_from(parts.len()).map_err(|_| Error::BatchTooLarge)?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for part in parts {
+        part.encode(out);
+    }
+    Ok(())
+}
+
+/// Reads what [`put_parts`] wrote.
+fn read_parts(reader: &mut Reader<'_>) -> Result<Vec<Digest>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    // Nothing is set aside for the count: one past the bytes left ends at
+    // the first digest that is not there.
+    let mut parts = Vec::new();
+    for _ in 0..count {
+        parts.push(Digest::decode(reader)?);
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]

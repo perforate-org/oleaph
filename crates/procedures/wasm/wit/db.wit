@@ -108,9 +108,9 @@ interface graph {
     custom,
   }
 
-  /// A value: 1 to 16 bytes, as `lara-graph` keeps it. That of a property
-  /// is kept in bytes that sort as the values do, big-endian; that an edge
-  /// carries, little-endian.
+  /// A value, as `lara-graph` keeps it. That of a property is 1 to 16
+  /// bytes, which sort as the values do, big-endian; that an edge carries,
+  /// 1 to 16, 20, 24, 28 or 32, little-endian.
   record value {
     kind: kind,
     bytes: list<u8>,
@@ -128,7 +128,7 @@ interface graph {
     /// The property's values, or those the label's edges carry, are of
     /// another type.
     mistyped,
-    /// The value is no bytes wide, or more than 16.
+    /// The value is of a width that no property, or no edge, keeps.
     unkept,
     /// The label or the property is kept for the database.
     reserved,

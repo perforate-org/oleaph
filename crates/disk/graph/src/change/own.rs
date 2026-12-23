@@ -7,7 +7,7 @@
 use crate::change::Change;
 use crate::id::GlobalVertexId;
 use crate::read::GraphRead;
-use crate::value::ValueType;
+use crate::value::PropertyType;
 
 /// A [`Change`] to a label or a property of one vertex.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl OwnChange {
 
     /// The type it gives the values of its property in the vertex's
     /// partition, if it is the first to keep one there.
-    const fn declares(&self) -> Option<ValueType> {
+    const fn declares(&self) -> Option<PropertyType> {
         if let Change::SetProperty { value, .. } = &self.change {
             Some(value.value_type())
         } else {
@@ -127,7 +127,7 @@ mod tests {
     use crate::change::Change;
     use crate::id::{GlobalVertexId, Vgp};
     use crate::read::{GraphRead, Neighbors};
-    use crate::value::{AnyProperty, PropertyValue, ValueType};
+    use crate::value::{AnyProperty, PropertyType, PropertyValue};
 
     fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
@@ -147,7 +147,7 @@ mod tests {
     }
 
     fn unset(vertex: GlobalVertexId, property: u16) -> OwnChange {
-        let of = ValueType::of::<u32>().unwrap();
+        let of = PropertyType::of::<u32>().unwrap();
         let property = AnyProperty::new(property);
         own(&Change::RemoveProperty {
             vertex,

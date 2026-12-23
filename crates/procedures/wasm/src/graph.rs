@@ -7,7 +7,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel, ValueKind};
 use oleaph_graph::{
     Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
     Ends, Failure, Finding, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
-    PropertyValue, Removed, Unkept, ValueType,
+    PropertyType, PropertyValue, Removed, Unkept,
 };
 use oleaph_storage::{Access, Call, Calling, Unread};
 
@@ -156,7 +156,7 @@ fn unsetting(node: u64, property: u16, kind: Kind, width: u8) -> Result<Change, 
     Ok(Change::RemoveProperty {
         vertex: vertex(node)?,
         property: AnyProperty::new(property),
-        of: ValueType::sized(kind.into(), usize::from(width))?,
+        of: PropertyType::sized(kind.into(), usize::from(width))?,
     })
 }
 

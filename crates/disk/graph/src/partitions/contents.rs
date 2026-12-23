@@ -11,7 +11,7 @@ use lara_graph::{Graph, NodeLabel};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::partitions::removal::Lost;
 use crate::partitions::{Applied, Error, GHOST, Labeled, Removed, is_vertex};
-use crate::value::{AnyProperty, PropertyValue, ValueType};
+use crate::value::{AnyProperty, PropertyType, PropertyValue};
 
 /// Gives `vertex` of `graph` `value` under `property`. When it fails for want of
 /// room, the property may be left with the value's type.
@@ -37,7 +37,7 @@ pub(super) fn remove_property<M: Memory>(
     graph: &mut Graph<M>,
     vertex: GlobalVertexId,
     property: AnyProperty,
-    of: ValueType,
+    of: PropertyType,
 ) -> Result<Applied, Error> {
     let was = property_of(graph, vertex, property)?;
     if let Some(was) = was {
@@ -123,7 +123,7 @@ pub(super) fn property_of<M: Memory>(
     let graph = LowLevel::new(graph);
     let of = graph
         .column_width(kept)
-        .and_then(|width| ValueType::sized(graph.column_kind(kept), usize::from(width)).ok());
+        .and_then(|width| PropertyType::sized(graph.column_kind(kept), usize::from(width)).ok());
     // Nothing was ever kept under it.
     let Some(of) = of else { return Ok(None) };
     let mut value = PropertyValue::zero(of);
