@@ -407,14 +407,52 @@ fn an_app_changes_the_graph_across_shards_as_it_is_granted() {
     }
 }
 
-/// A message is taken by one shard, which runs its call alone.
+/// `call`, delivering a message.
+fn delivering(call: oleaph_storage::Call) -> oleaph_storage::Call {
+    let until = Deadline::new(NOW.checked_add(60_000).unwrap());
+    call.delivering(Delivery::new(MessageId::new([1; 20]), until))
+}
+
+/// A message whose call changes both shards does so once, however often it
+/// is delivered, and every delivery is told what the first replied.
 #[test]
-fn a_message_reaches_no_graph_of_another_shard() {
-    let (pair, [_, _, c, _]) = graphed(Assurance::Cft, "write-graph");
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(NOW));
-    let message = crate::fixture::call("reach", &[&c]).delivering(delivery);
-    assert_eq!(
-        pair.run_call(&message),
-        Err(Error::Refused(Abort::Ungraphed))
-    );
+fn a_message_is_taken_once_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let message = delivering(crate::fixture::call("tag", &[&a, &c]));
+        for _ in 0..2 {
+            assert_eq!(pair.run_call(&message), Ok(replied("1 1")));
+        }
+        let since = pair.run("tag", &[&a, &c]);
+        assert_eq!(since, Ok(replied("2 2")), "{assurance:?}: it ran once");
+    }
+}
+
+/// The shard of its first key tells what it came to, though the others hold
+/// the rest of its keys: nothing is prepared again.
+#[test]
+fn a_message_taken_across_shards_is_recalled_by_one() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("copy", &["app/shop/z", "app/shop/b"]));
+        assert_eq!(pair.run_call(&message), Ok(replied("26")));
+        let _changed = pair.run("put", &["app/shop/z"]).unwrap();
+        pair.sent.lock().clear();
+        assert_eq!(pair.run_call(&message), Ok(replied("26")), "{assurance:?}");
+        assert_eq!(pair.sent.lock().len(), 1, "{assurance:?}");
+        assert_eq!(pair.value("b"), b"26");
+    }
+}
+
+/// Of two deliveries at once, the later finds the message taken as it
+/// prepares, and is told what the other replied.
+#[test]
+fn a_message_delivered_twice_at_once_is_taken_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("put", &["app/shop/b", "app/shop/y"]));
+        *pair.late.lock() = Some(message.clone());
+        assert_eq!(pair.run_call(&message), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.late.lock().take(), None, "it was delivered between");
+    }
 }

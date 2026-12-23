@@ -128,6 +128,34 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
         assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
         assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken);
     }
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
+    let claims = ahead(burning(1).delivering(delivery));
+    let ended = settled(&mut installed(), 1, vec![claims]).remove(0);
+    assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
+}
+
+/// Handed over by itself or as a call across shards, a request that its
+/// caller signed is taken once.
+#[test]
+fn a_signed_request_is_taken_once_across_shards_too() {
+    let mut ledger = installed().named("games");
+    let request = || requested(5, "POST", 1);
+    let prepared = settled(&mut ledger, 1, vec![ahead(request())]).remove(0);
+    assert!(
+        matches!(
+            prepared,
+            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+        ),
+        "{prepared:?}"
+    );
+    let waits = settled(&mut ledger, 2, vec![Command::Call(request())]).remove(0);
+    assert!(
+        matches!(
+            waits,
+            Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Held { .. })))
+        ),
+        "{waits:?}"
+    );
 }
 
 #[test]
