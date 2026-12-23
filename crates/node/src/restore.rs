@@ -325,7 +325,7 @@ mod tests {
     use std::path::Path;
 
     use oleaph_consensus::NodeId;
-    use oleaph_raft::{Backup, Deadline};
+    use oleaph_raft::{Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
@@ -387,6 +387,19 @@ mod tests {
         assert_eq!(between(Some(59_999)), "nothing yet");
         let one = "1970-01-01T00:01:00.000Z to 1970-01-01T00:01:00.000Z";
         assert_eq!(between(Some(60_000)), one);
+    }
+
+    #[test]
+    fn a_check_that_found_nothing_wrong_says_nothing() {
+        let said = |verdict| {
+            let (from, to) = (Deadline::new(0), Deadline::new(60_000));
+            super::unsound(&Check::new(ShardId::FIRST, from, to, verdict))
+        };
+        assert_eq!(said(Verdict::Sound), None);
+        let told = said(Verdict::Unsound("a gap".to_owned())).unwrap();
+        let wanted = "s1 does not restore between 1970-01-01T00:00:00.000Z \
+                      and 1970-01-01T00:01:00.000Z: a gap";
+        assert_eq!(told, wanted);
     }
 
     /// The first shard split at `m`: both halves, as of entry 7.

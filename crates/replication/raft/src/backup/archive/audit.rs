@@ -47,6 +47,20 @@ pub struct Check {
     pub verdict: Verdict,
 }
 
+impl Check {
+    /// That of `shard` between bases of `from` and `to`, which found
+    /// `verdict`.
+    #[must_use]
+    pub const fn new(shard: ShardId, from: Deadline, to: Deadline, verdict: Verdict) -> Self {
+        Self {
+            shard,
+            from,
+            to,
+            verdict,
+        }
+    }
+}
+
 /// The checks of an archive.
 #[derive(Debug, Clone)]
 pub struct Audit(Archive);
@@ -92,12 +106,7 @@ impl Audit {
             Err(error) => Verdict::Unsound(error.to_string()),
         };
         self.0.vault.put(&checks, name, &verdict.encode(from)?)?;
-        Ok(Checkup::Checked(Check {
-            shard,
-            from,
-            to,
-            verdict,
-        }))
+        Ok(Checkup::Checked(Check::new(shard, from, to, verdict)))
     }
 
     /// The checks that found the archive unsound, by shard and moment.
@@ -122,12 +131,7 @@ impl Audit {
     /// The check of the base `name` of `shard`.
     fn checked(&self, shard: ShardId, name: &str) -> Result<Option<Check>> {
         let (from, verdict) = self.0.read(&checks(shard), name, Verdict::decode)?;
-        Ok(moment(name).map(|to| Check {
-            shard,
-            from,
-            to,
-            verdict,
-        }))
+        Ok(moment(name).map(|to| Check::new(shard, from, to, verdict)))
     }
 
     /// Whether the base `before` of `shard`, whose clock was at `from`, and
