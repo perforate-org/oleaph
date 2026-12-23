@@ -3,10 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value};
 use oleaph_client::{Direct, Shards, Step};
 use oleaph_data::NodeId;
-use oleaph_graph::{Answer, Applied, Change, Ends, GlobalVertexId, Neighbors, Removed, Vgp};
+use oleaph_graph::{
+    Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
+    Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf, PropertyValue,
+    Refusal, Removed, ValueType, Vgp,
+};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
@@ -21,11 +25,13 @@ use crate::error::Error;
 /// last; [`Graph::snapshot`] reads many as of one moment.
 ///
 /// ```no_run
-/// use oleaph_sdk::{Db, Direction, EdgeLabel, Error, NodeLabel};
+/// use oleaph_sdk::{Db, Direction, EdgeLabel, Error, NodeLabel, Property};
 /// use oleaph_shard::NamespaceId;
 ///
 /// const PERSON: NodeLabel = NodeLabel::new(0);
 /// const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+/// const RATED: EdgeLabel<f32> = EdgeLabel::new(1);
+/// const AGE: Property<u32> = Property::new(0);
 ///
 /// # async fn example(shards: &impl oleaph_client::Shards) -> Result<(), Error> {
 /// let graph = Db::new(shards).graph(NamespaceId::DEFAULT);
@@ -37,6 +43,11 @@ use crate::error::Error;
 /// let followers = graph.neighbors_directed(bob, FOLLOWS, Direction::Incoming);
 /// assert_eq!(followers.await?, [alice]);
 /// assert!(graph.remove_edge(alice, bob, FOLLOWS).await?);
+///
+/// graph.set_property(alice, AGE, 31).await?;
+/// assert_eq!(graph.property(alice, AGE).await?, Some(31));
+/// graph.add_edge_with_value(alice, bob, RATED, 4.5).await?;
+/// assert_eq!(graph.edge_value(alice, bob, RATED).await?, Some(4.5));
 /// # Ok(())
 /// # }
 /// ```
@@ -117,14 +128,45 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     /// applied.
     pub async fn add_edge(self, a: NodeId, b: NodeId, label: EdgeLabel) -> Result<(), Error> {
         let ends = Ends::new(vertex(a), label, vertex(b));
-        match self.change(Change::AddEdge(ends)).await? {
-            Applied::Linked => Ok(()),
-            other @ (Applied::Added(_) | Applied::Unlinked(_) | _) => Err(unexpected(other)),
-        }
+        let applied = self.change(Change::AddEdge(ends)).await?;
+        let Applied::Linked = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(())
+    }
+
+    /// Adds an edge from `a` to `b` that carries `value`, as
+    /// [`Graph::add_edge`] adds one that carries none.
+    ///
+    /// The edges of a label all carry values of one type, or all none, as
+    /// the first of each partition does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unkept`] when `V` is no bytes wide or more than 16, and as
+    /// [`Graph::add_edge`]: [`Error::Refused`] too when the label's edges
+    /// carry values of another type.
+    pub async fn add_edge_with_value<V: Value>(
+        self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+    ) -> Result<(), Error> {
+        let ends = Ends::new(vertex(a), plain(label), vertex(b));
+        let value = EdgeValue::of(&value)?;
+        let applied = self
+            .change(Change::AddEdgeWithValue { ends, value })
+            .await?;
+        let Applied::Linked = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(())
     }
 
     /// Removes one edge from `a` to `b`, returning whether there was one:
-    /// in as many round trips as [`Graph::add_edge`].
+    /// in as many round trips as [`Graph::add_edge`]. Of several, it removes
+    /// one that carries the least value, by its bytes.
     ///
     /// # Errors
     ///
@@ -136,10 +178,96 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         label: EdgeLabel<V>,
     ) -> Result<bool, Error> {
         let ends = Ends::new(vertex(a), plain(label), vertex(b));
-        match self.change(Change::RemoveEdge(ends)).await? {
-            Applied::Unlinked(removed) => Ok(removed == Removed::Gone),
-            other @ (Applied::Added(_) | Applied::Linked | _) => Err(unexpected(other)),
-        }
+        let applied = self.change(Change::RemoveEdge(ends)).await?;
+        let Applied::Unlinked(removed) = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(removed == Removed::Gone)
+    }
+
+    /// Gives `node` `value` under `property`, in place of any it had: one
+    /// round trip.
+    ///
+    /// The values of a property are all of one type, that of the first of
+    /// each partition.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unkept`] when `V` is no bytes wide or more than 16,
+    /// [`Error::Refused`] when `node` is not there or the property's values
+    /// are of another type, and [`Error::Client`] as [`Graph::add_edge`].
+    pub async fn set_property<V: Value>(
+        self,
+        node: NodeId,
+        property: Property<V>,
+        value: V,
+    ) -> Result<(), Error> {
+        let set = Change::SetProperty {
+            vertex: vertex(node),
+            property: any(property),
+            value: PropertyValue::of(&value)?,
+        };
+        let applied = self.change(set).await?;
+        let Applied::Valued(_) = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(())
+    }
+
+    /// Takes away what `node` has under `property`, returning what it was:
+    /// one round trip.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::set_property`].
+    pub async fn remove_property<V: Value>(
+        self,
+        node: NodeId,
+        property: Property<V>,
+    ) -> Result<Option<V>, Error> {
+        let remove = Change::RemoveProperty {
+            vertex: vertex(node),
+            property: any(property),
+            of: ValueType::of::<V>()?,
+        };
+        let applied = self.change(remove).await?;
+        let Applied::Valued(was) = applied else {
+            return Err(unexpected(applied));
+        };
+        property_value(node, was)
+    }
+
+    /// Gives `node` `label`, returning whether it is new to it: one round
+    /// trip.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when `node` is not there or full, or the label is
+    /// reserved, and [`Error::Client`] as [`Graph::add_edge`].
+    pub async fn add_node_label(self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        let vertex = vertex(node);
+        let applied = self.change(Change::AddNodeLabel { vertex, label }).await?;
+        let Applied::Labeled(labeled) = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(labeled == Labeled::New)
+    }
+
+    /// Takes `label` away from `node`, returning whether it had it: one round
+    /// trip.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::add_node_label`].
+    pub async fn remove_node_label(self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        let vertex = vertex(node);
+        let applied = self
+            .change(Change::RemoveNodeLabel { vertex, label })
+            .await?;
+        let Applied::Unlabeled(removed) = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(removed == Removed::Gone)
     }
 
     /// The nodes `a`'s edges of `label` lead to:
@@ -158,7 +286,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     /// # Errors
     ///
     /// [`Error::Refused`] when `a` is not there, and [`Error::Client`] as
-    /// [`Direct::neighbors`].
+    /// [`Direct::read_graph`].
     pub async fn neighbors_directed<V>(
         self,
         a: NodeId,
@@ -166,11 +294,115 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         direction: Direction,
     ) -> Result<Vec<NodeId>, Error> {
         let read = Neighbors::new(vertex(a), plain(label), direction);
-        let found = self.direct().neighbors(self.namespace, read).await??;
-        Ok(nodes(found))
+        Ok(nodes(self.ask(read).await?))
+    }
+
+    /// The nodes [`Graph::neighbors_directed`] finds, each with what its edge
+    /// carries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`], and [`Error::Refused`] when the edges carry no
+    /// `V`.
+    pub async fn edges_directed<V: Value>(
+        self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Vec<(NodeId, V)>, Error> {
+        let edges = Neighbors::new(vertex(a), plain(label), direction);
+        let found = self.ask(EdgesDirected::new(edges)).await?;
+        let edge = |(b, value)| Ok((node(b), edge_value(a, value)?));
+        found.into_iter().map(edge).collect()
+    }
+
+    /// What an edge from `a` to `b` carries, if there is one: the least
+    /// value, by its bytes, of several.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::edges_directed`].
+    pub async fn edge_value<V: Value>(
+        self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<Option<V>, Error> {
+        let ends = Ends::new(vertex(a), plain(label), vertex(b));
+        let found = self.ask(EdgesBetween::new(ends)).await?;
+        let least = found.into_iter().next();
+        least.map(|value| edge_value(a, value)).transpose()
+    }
+
+    /// Whether there is an edge from `a` to `b`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`].
+    pub async fn contains_edge<V>(
+        self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<bool, Error> {
+        let ends = Ends::new(vertex(a), plain(label), vertex(b));
+        let found = self.ask(EdgesBetween::new(ends)).await?;
+        Ok(!found.is_empty())
+    }
+
+    /// How many edges of `label` `a` has in `direction`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`].
+    pub async fn degree<V>(
+        self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<u32, Error> {
+        let edges = Neighbors::new(vertex(a), plain(label), direction);
+        self.ask(Degree::new(edges)).await
+    }
+
+    /// What `node` has under `property`, if anything.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`], and [`Error::Refused`] when it is no `V`.
+    pub async fn property<V: Value>(
+        self,
+        node: NodeId,
+        property: Property<V>,
+    ) -> Result<Option<V>, Error> {
+        let found = self
+            .ask(PropertyOf::new(vertex(node), any(property)))
+            .await?;
+        property_value(node, found)
+    }
+
+    /// `node`'s labels, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`].
+    pub async fn node_labels(self, node: NodeId) -> Result<Vec<NodeLabel>, Error> {
+        self.ask(NodeLabels::new(vertex(node))).await
+    }
+
+    /// Whether `node` has `label`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`].
+    pub async fn has_node_label(self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        Ok(self.node_labels(node).await?.contains(&label))
     }
 
     /// The graph as it is now, for reads that must agree with each other.
+    ///
+    /// Now is a millisecond: a change made after this but within it is seen,
+    /// by every read of the snapshot alike.
     #[must_use]
     pub fn snapshot(self) -> Snapshot<'shards, S> {
         Snapshot {
@@ -180,6 +412,11 @@ impl<'shards, S: Shards> Graph<'shards, S> {
 
     const fn direct(self) -> Direct<'shards, S> {
         Direct::new(self.shards)
+    }
+
+    /// What `ask` finds.
+    async fn ask<A: Ask>(self, ask: A) -> Result<A::Found, Error> {
+        Ok(self.direct().read_graph(self.namespace, ask).await??)
     }
 
     /// What `change` did.
@@ -241,7 +478,7 @@ impl<S: Shards> Snapshot<'_, S> {
     /// # Errors
     ///
     /// [`Error::Refused`] when one of them is not there, and
-    /// [`Error::Client`] as [`oleaph_client::Snapshot::neighbors`]:
+    /// [`Error::Client`] as [`oleaph_client::Snapshot::read`]:
     /// notably [`oleaph_client::Error::Unsettled`] when a shard no longer
     /// knows its graph at the moment, and a new snapshot may do.
     pub async fn neighbors_each<V>(
@@ -255,10 +492,133 @@ impl<S: Shards> Snapshot<'_, S> {
             .iter()
             .map(|a| Neighbors::new(vertex(*a), label, direction))
             .collect();
-        let found = self.reads.neighbors(&reads).await?;
+        let found = self.reads.read(&reads).await?;
         found
             .into_iter()
             .map(|found| Ok(self::nodes(found?)))
+            .collect()
+    }
+
+    /// The nodes [`Snapshot::neighbors_directed`] finds, each with what its edge
+    /// carries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`], and [`Error::Refused`] when the edges carry no
+    /// `V`.
+    pub async fn edges_directed<V: Value>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Vec<(NodeId, V)>, Error> {
+        let edges = Neighbors::new(vertex(a), plain(label), direction);
+        let found = self.ask(EdgesDirected::new(edges)).await?;
+        let edge = |(b, value)| Ok((node(b), edge_value(a, value)?));
+        found.into_iter().map(edge).collect()
+    }
+
+    /// What an edge from `a` to `b` carries, if there is one: the least
+    /// value, by its bytes, of several.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::edges_directed`].
+    pub async fn edge_value<V: Value>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<Option<V>, Error> {
+        let ends = Ends::new(vertex(a), plain(label), vertex(b));
+        let found = self.ask(EdgesBetween::new(ends)).await?;
+        let least = found.into_iter().next();
+        least.map(|value| edge_value(a, value)).transpose()
+    }
+
+    /// Whether there is an edge from `a` to `b`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn contains_edge<V>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<bool, Error> {
+        let ends = Ends::new(vertex(a), plain(label), vertex(b));
+        let found = self.ask(EdgesBetween::new(ends)).await?;
+        Ok(!found.is_empty())
+    }
+
+    /// How many edges of `label` `a` has in `direction`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn degree<V>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<u32, Error> {
+        let edges = Neighbors::new(vertex(a), plain(label), direction);
+        self.ask(Degree::new(edges)).await
+    }
+
+    /// What `node` has under `property`, if anything.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`], and [`Error::Refused`] when it is no `V`.
+    pub async fn property<V: Value>(
+        &self,
+        node: NodeId,
+        property: Property<V>,
+    ) -> Result<Option<V>, Error> {
+        let found = self
+            .ask(PropertyOf::new(vertex(node), any(property)))
+            .await?;
+        property_value(node, found)
+    }
+
+    /// `node`'s labels, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn node_labels(&self, node: NodeId) -> Result<Vec<NodeLabel>, Error> {
+        self.ask(NodeLabels::new(vertex(node))).await
+    }
+
+    /// Whether `node` has `label`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn has_node_label(&self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        Ok(self.node_labels(node).await?.contains(&label))
+    }
+
+    /// What [`Snapshot::property`] finds of each of `nodes`, in their order:
+    /// every shard that holds some is asked at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::property`].
+    pub async fn property_each<V: Value>(
+        &self,
+        nodes: &[NodeId],
+        property: Property<V>,
+    ) -> Result<Vec<Option<V>>, Error> {
+        let of = |node: &NodeId| PropertyOf::new(vertex(*node), any(property));
+        let asks: Vec<_> = nodes.iter().map(of).collect();
+        let found = self.reads.read(&asks).await?;
+        nodes
+            .iter()
+            .zip(found)
+            .map(|(node, found)| property_value(*node, found?))
             .collect()
     }
 
@@ -296,10 +656,44 @@ impl<S: Shards> Snapshot<'_, S> {
         let reached = self.reads.follow(starts, steps).await??;
         Ok(nodes(reached))
     }
+
+    /// What `ask` finds.
+    async fn ask<A: Ask + Sync>(&self, ask: A) -> Result<A::Found, Error> {
+        let found = self.reads.read(&[ask]).await?;
+        let found = found.into_iter().next();
+        Ok(found.ok_or_else(|| unexpected("no answer"))??)
+    }
 }
 
-/// `label` without the type of its edges' values, which a read of their
-/// ends does not touch.
+/// What an edge of `a` carries, as a `V`.
+fn edge_value<V: Value>(a: NodeId, value: Option<EdgeValue>) -> Result<V, Error> {
+    let value = value.and_then(|value| value.read());
+    value.ok_or_else(|| mistyped(a))
+}
+
+/// What `node` has under a property, as a `V`.
+fn property_value<V: Value>(
+    node: NodeId,
+    value: Option<PropertyValue>,
+) -> Result<Option<V>, Error> {
+    let read = |kept: PropertyValue| kept.read().ok_or_else(|| mistyped(node));
+    value.map(read).transpose()
+}
+
+/// What `node` or an edge of it has is of another type than asked for, as its
+/// partition would say of a change.
+fn mistyped(node: NodeId) -> Error {
+    let vgp = Vgp::new(node.partition());
+    let failure = Failure::Mistyped;
+    Refusal::Failed { vgp, failure }.into()
+}
+
+/// `property` without the type of its values, which travels with them.
+const fn any<V>(property: Property<V>) -> AnyProperty {
+    AnyProperty::new(property.id())
+}
+
+/// `label` without the type of its edges' values, which travels with them.
 const fn plain<V>(label: EdgeLabel<V>) -> EdgeLabel {
     EdgeLabel::new(label.id())
 }

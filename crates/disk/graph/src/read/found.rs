@@ -1,0 +1,235 @@
+//! What a read of a vertex found, as it travels.
+//!
+//! ```text
+//! finding = 1 count u32 | vertex u64 * count
+//!         | 2 count u32 | (vertex u64 | maybe) * count
+//!         | 3 degree u32
+//!         | 4 count u32 | maybe * count
+//!         | 5 maybe
+//!         | 6 count u32 | label u16 * count
+//!         | 7 refusal
+//! maybe   = 0 | 1 value
+//! ```
+//!
+//! `refusal` is as [`Answer`](crate::Answer) writes it, and `value` as a
+//! [`Change`](crate::Change) does.
+
+use lara_graph::NodeLabel;
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::answer::Refusal;
+use crate::id::GlobalVertexId;
+use crate::value::{EdgeValue, PropertyValue};
+
+const NEIGHBORS: u8 = 1;
+const EDGES: u8 = 2;
+const DEGREE: u8 = 3;
+const BETWEEN: u8 = 4;
+const PROPERTY: u8 = 5;
+const LABELS: u8 = 6;
+const REFUSED: u8 = 7;
+
+const NOTHING: u8 = 0;
+const SOMETHING: u8 = 1;
+
+/// A read found more than a `u32` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a read found more than a u32 counts")]
+#[non_exhaustive]
+pub struct TooMany;
+
+/// What a [`GraphRead`](crate::GraphRead) found, each by the read of its
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Found {
+    /// The vertices, once for each edge.
+    Neighbors(Vec<GlobalVertexId>),
+    /// The vertices, each with what its edge carries.
+    Edges(Vec<(GlobalVertexId, Option<EdgeValue>)>),
+    /// How many edges.
+    Degree(u32),
+    /// What each edge carries, the least first.
+    Between(Vec<Option<EdgeValue>>),
+    /// The value, if the vertex has one.
+    Property(Option<PropertyValue>),
+    /// The labels, ascending.
+    Labels(Vec<NodeLabel>),
+}
+
+/// What a read found, or why it read nothing.
+pub type Finding = Result<Found, Refusal>;
+
+/// Appends what a read found, as the module docs write it.
+///
+/// # Errors
+///
+/// [`TooMany`] when it found more than a `u32` counts; nothing is appended
+/// then.
+pub fn encode(finding: &Finding, out: &mut Vec<u8>) -> Result<(), TooMany> {
+    match finding {
+        Ok(Found::Neighbors(vertices)) => put_each(out, NEIGHBORS, vertices, |out, vertex| {
+            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+        })?,
+        Ok(Found::Edges(edges)) => put_each(out, EDGES, edges, |out, (vertex, value)| {
+            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+            put_maybe(out, value.as_ref(), EdgeValue::encode);
+        })?,
+        Ok(Found::Degree(degree)) => {
+            out.push(DEGREE);
+            out.extend_from_slice(&degree.to_le_bytes());
+        }
+        Ok(Found::Between(values)) => put_each(out, BETWEEN, values, |out, value| {
+            put_maybe(out, value.as_ref(), EdgeValue::encode);
+        })?,
+        Ok(Found::Property(value)) => {
+            out.push(PROPERTY);
+            put_maybe(out, value.as_ref(), PropertyValue::encode);
+        }
+        Ok(Found::Labels(labels)) => put_each(out, LABELS, labels, |out, label| {
+            out.extend_from_slice(&label.id().to_le_bytes());
+        })?,
+        Err(refusal) => {
+            out.push(REFUSED);
+            refusal.encode(out);
+        }
+    }
+    Ok(())
+}
+
+/// Takes what a read found off the front of `reader`.
+///
+/// # Errors
+///
+/// [`DecodeError::Tag`] for an answer or a refusal this build does not
+/// know, [`DecodeError::Invalid`] for a vertex with a reserved bit set or a
+/// value no graph keeps, and [`DecodeError::Truncated`] when the input ends
+/// inside it.
+pub fn decode(reader: &mut Reader<'_>) -> Result<Finding, DecodeError> {
+    Ok(Ok(match reader.read::<u8>()? {
+        NEIGHBORS => Found::Neighbors(each(reader, GlobalVertexId::decode)?),
+        EDGES => Found::Edges(each(reader, |reader| {
+            let vertex = GlobalVertexId::decode(reader)?;
+            Ok((vertex, maybe(reader, EdgeValue::decode)?))
+        })?),
+        DEGREE => Found::Degree(reader.read::<u32>()?),
+        BETWEEN => Found::Between(each(reader, |reader| maybe(reader, EdgeValue::decode))?),
+        PROPERTY => Found::Property(maybe(reader, PropertyValue::decode)?),
+        LABELS => Found::Labels(each(reader, |reader| {
+            Ok(NodeLabel::new(reader.read::<u16>()?))
+        })?),
+        REFUSED => return Ok(Err(Refusal::decode(reader)?)),
+        other => return Err(DecodeError::Tag(other)),
+    }))
+}
+
+/// Appends `tag`, how many `items` there are, and each by `put`.
+fn put_each<T>(
+    out: &mut Vec<u8>,
+    tag: u8,
+    items: &[T],
+    put: impl Fn(&mut Vec<u8>, &T),
+) -> Result<(), TooMany> {
+    let count = u32::try_from(items.len()).map_err(|_| TooMany)?;
+    out.push(tag);
+    out.extend_from_slice(&count.to_le_bytes());
+    for item in items {
+        put(out, item);
+    }
+    Ok(())
+}
+
+/// Takes items, as [`put_each`] wrote them after its tag, off the front of
+/// `reader`.
+fn each<T>(
+    reader: &mut Reader<'_>,
+    mut take: impl FnMut(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<Vec<T>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    // Nothing is reserved by the count alone: a count the input cannot hold
+    // fails once the input ends.
+    let mut items = Vec::new();
+    for _ in 0..count {
+        items.push(take(reader)?);
+    }
+    Ok(items)
+}
+
+/// Appends whether there is a `value`, and it by `put`.
+fn put_maybe<T>(out: &mut Vec<u8>, value: Option<&T>, put: impl Fn(&T, &mut Vec<u8>)) {
+    let Some(value) = value else {
+        return out.push(NOTHING);
+    };
+    out.push(SOMETHING);
+    put(value, out);
+}
+
+/// Takes what [`put_maybe`] wrote off the front of `reader`.
+fn maybe<T>(
+    reader: &mut Reader<'_>,
+    take: impl Fn(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<Option<T>, DecodeError> {
+    match reader.read::<u8>()? {
+        NOTHING => Ok(None),
+        SOMETHING => take(reader).map(Some),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use proptest::collection::vec;
+    use proptest::option;
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::answer::Failure;
+    use crate::id::Vgp;
+    use crate::value::tests::{carried, values};
+
+    fn findings() -> impl Strategy<Value = Finding> {
+        let vertices = || {
+            (any::<u16>(), any::<u32>())
+                .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)))
+        };
+        let edges = vec((vertices(), option::of(carried())), 0..8);
+        prop_oneof![
+            vec(vertices(), 0..8).prop_map(|found| Ok(Found::Neighbors(found))),
+            edges.prop_map(|found| Ok(Found::Edges(found))),
+            any::<u32>().prop_map(|found| Ok(Found::Degree(found))),
+            vec(option::of(carried()), 0..8).prop_map(|found| Ok(Found::Between(found))),
+            option::of(values()).prop_map(|found| Ok(Found::Property(found))),
+            vec(any::<u16>().prop_map(NodeLabel::new), 0..8)
+                .prop_map(|found| Ok(Found::Labels(found))),
+            any::<u16>().prop_map(|vgp| Err(Refusal::Unheld(Vgp::new(vgp)))),
+            any::<u16>().prop_map(|vgp| Err(Refusal::Failed {
+                vgp: Vgp::new(vgp),
+                failure: Failure::Missing,
+            })),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn what_a_read_found_comes_back_as_it_went(finding in findings()) {
+            let mut out = Vec::new();
+            prop_assert!(encode(&finding, &mut out).is_ok(), "encoded");
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(decode(&mut reader), Ok(finding));
+            prop_assert!(reader.finish().is_ok(), "read whole");
+        }
+
+        #[test]
+        fn any_bytes_decode_or_fail_without_panicking(bytes in vec(any::<u8>(), 0..64)) {
+            let _finding = decode(&mut Reader::new(&bytes));
+        }
+    }
+
+    #[test]
+    fn an_unknown_tag_is_refused() {
+        assert_eq!(decode(&mut Reader::new(&[9])), Err(DecodeError::Tag(9)));
+        let neither = [PROPERTY, 9];
+        assert_eq!(decode(&mut Reader::new(&neither)), Err(DecodeError::Tag(9)));
+    }
+}

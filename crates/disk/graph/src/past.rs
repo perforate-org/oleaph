@@ -20,11 +20,11 @@ use lara_graph::{Direction, NodeLabel};
 use crate::answer::{Failure, Refusal};
 use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent, Ends};
-use crate::neighbors::Neighbors;
-use crate::neighbors::found::Neighboring;
+use crate::intent::{Act, EdgeIntent};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
-use crate::value::{AnyProperty, EdgeValue, PropertyValue};
+use crate::read::found::{Finding, Found};
+use crate::read::{GraphRead, Neighbors};
+use crate::value::{EdgeValue, PropertyValue};
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -57,6 +57,35 @@ enum Done {
     Labeled(NodeLabel),
     /// It took away one it had.
     Unlabeled(NodeLabel),
+}
+
+impl Done {
+    /// The edge it added, if it did.
+    const fn added(&self) -> Option<&Side> {
+        if let Self::Added(side) = self {
+            Some(side)
+        } else {
+            None
+        }
+    }
+
+    /// The edge it removed, if it did.
+    const fn removed(&self) -> Option<&Side> {
+        if let Self::Removed(side) = self {
+            Some(side)
+        } else {
+            None
+        }
+    }
+
+    /// What the vertex had under `property` before it, if it changed that.
+    fn was_under(&self, property: u16) -> Option<&Option<PropertyValue>> {
+        if let Self::Valued { property: of, was } = self {
+            (*of == property).then_some(was)
+        } else {
+            None
+        }
+    }
 }
 
 /// An edge as one of its ends sees it.
@@ -194,153 +223,52 @@ impl Past {
         }
     }
 
-    /// Reads `neighbors` in `graph`, whose past this is, as it was once
-    /// the changes of the versions `sees` holds of had applied, and no
-    /// others: in the graph's order, then those whose edges are gone
-    /// since.
+    /// Runs `read` in `graph`, whose past this is, as it was once the changes
+    /// of the versions `sees` holds of had applied, and no others: what it
+    /// finds in the graph's order, then the edges gone since.
     ///
     /// It holds of a version past which this reaches ([`Past::reaches`])
     /// and of every one before it.
     ///
     /// # Errors
     ///
-    /// Why the graph read none, as [`Neighbors::read`] says; a vertex not
+    /// Why the graph read nothing, as [`Partitions::read`] says; a vertex not
     /// added yet is [`Failure::Missing`].
-    pub fn neighbors(
+    pub fn read(
         &self,
         graph: &Partitions,
-        neighbors: &Neighbors,
+        read: &GraphRead,
         sees: impl Fn(u64) -> bool,
-    ) -> Neighboring {
-        let mut found = neighbors.read(graph)?;
-        self.undo(neighbors, sees, &mut found, |side| side.other)?;
-        Ok(found)
-    }
-
-    /// The vertices [`Self::neighbors`] reads, each with what its edge
-    /// carried.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::neighbors`].
-    pub fn edges_directed(
-        &self,
-        graph: &Partitions,
-        neighbors: &Neighbors,
-        sees: impl Fn(u64) -> bool,
-    ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Refusal> {
-        let (vertex, label) = (neighbors.vertex(), neighbors.label());
-        let mut found = graph.edges_directed(vertex, label, neighbors.direction())?;
-        self.undo(neighbors, sees, &mut found, |side| (side.other, side.value))?;
-        Ok(found)
-    }
-
-    /// What each edge `ends` carried, the least first, as
-    /// [`Self::neighbors`] reads the neighbors of the vertex they leave.
-    ///
-    /// # Errors
-    ///
-    /// Why the graph read none, as [`Partitions::edges_between`] says; a
-    /// vertex they leave not added yet is [`Failure::Missing`].
-    pub fn edges_between(
-        &self,
-        graph: &Partitions,
-        ends: Ends,
-        sees: impl Fn(u64) -> bool,
-    ) -> Result<Vec<Option<EdgeValue>>, Refusal> {
-        let now = graph.edges_between(ends)?.into_iter();
-        let mut found: Vec<_> = now.map(|value| (ends.to(), value)).collect();
-        let leaving = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
-        self.undo(&leaving, sees, &mut found, |side| (side.other, side.value))?;
-        let between = found.into_iter().filter(|(to, _)| *to == ends.to());
-        let mut values: Vec<_> = between.map(|(_, value)| value).collect();
-        values.sort_unstable();
-        Ok(values)
-    }
-
-    /// Undoes in `found`, what a read of `neighbors` finds now with each
-    /// edge as `shown` tells it, the changes `sees` does not hold of.
-    fn undo<T: Ord>(
-        &self,
-        neighbors: &Neighbors,
-        sees: impl Fn(u64) -> bool,
-        found: &mut Vec<T>,
-        shown: impl Fn(&Side) -> T,
-    ) -> Result<(), Refusal> {
-        let mut unseen: BTreeMap<T, usize> = BTreeMap::new();
-        for done in self.unseen(neighbors.vertex(), sees)? {
-            match done {
-                Done::Added(side) if side.is_read_by(neighbors) => {
-                    let count = unseen.entry(shown(side)).or_default();
-                    *count = count.saturating_add(1);
-                }
-                Done::Removed(side) if side.is_read_by(neighbors) => found.push(shown(side)),
-                Done::Vertex
-                | Done::Added(_)
-                | Done::Removed(_)
-                | Done::Valued { .. }
-                | Done::Labeled(_)
-                | Done::Unlabeled(_) => {}
+    ) -> Finding {
+        let mut found = graph.read(read)?;
+        let unseen = self.unseen(read.vertex(), sees)?;
+        match (read, &mut found) {
+            (GraphRead::Neighbors(of), Found::Neighbors(found)) => {
+                undo(unseen, of, found, |side| side.other);
             }
+            (GraphRead::Edges(of), Found::Edges(found)) => {
+                undo(unseen, of, found, |side| (side.other, side.value));
+            }
+            (GraphRead::Degree(of), Found::Degree(degree)) => undo_count(unseen, of, degree),
+            (GraphRead::Between(ends), Found::Between(values)) => {
+                let of = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
+                let between = unseen.filter(|done| {
+                    let side = done.added().or_else(|| done.removed());
+                    side.is_some_and(|side| side.other == ends.to())
+                });
+                undo(between, &of, values, |side| side.value);
+                values.sort_unstable();
+            }
+            (GraphRead::Property(_, property), Found::Property(value)) => {
+                // The first change not seen found what the last one seen
+                // left.
+                let was = { unseen }.find_map(|done| done.was_under(property.id()));
+                *value = was.copied().unwrap_or(*value);
+            }
+            (GraphRead::Labels(_), Found::Labels(labels)) => undo_labels(unseen, labels),
+            _ => {}
         }
-        found.retain(|edge| {
-            let left = unseen
-                .get_mut(edge)
-                .and_then(|count| Some((count.checked_sub(1)?, count)));
-            left.map(|(left, count)| *count = left).is_none()
-        });
-        Ok(())
-    }
-
-    /// What `vertex` had under `property` in `graph`, as
-    /// [`Self::neighbors`] reads its neighbors.
-    ///
-    /// # Errors
-    ///
-    /// Why the graph read none, as [`Partitions::property`] says; a vertex
-    /// not added yet is [`Failure::Missing`].
-    pub fn property(
-        &self,
-        graph: &Partitions,
-        vertex: GlobalVertexId,
-        property: AnyProperty,
-        sees: impl Fn(u64) -> bool,
-    ) -> Result<Option<PropertyValue>, Refusal> {
-        let now = graph.property(vertex, property)?;
-        // The first change not seen found what the last one seen left.
-        let was = self.unseen(vertex, sees)?.find_map(|done| match done {
-            Done::Valued { property: of, was } if *of == property.id() => Some(*was),
-            Done::Vertex
-            | Done::Added(_)
-            | Done::Removed(_)
-            | Done::Valued { .. }
-            | Done::Labeled(_)
-            | Done::Unlabeled(_) => None,
-        });
-        Ok(was.unwrap_or(now))
-    }
-
-    /// The labels `vertex` had in `graph`, ascending, as
-    /// [`Self::neighbors`] reads its neighbors.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::property`].
-    pub fn node_labels(
-        &self,
-        graph: &Partitions,
-        vertex: GlobalVertexId,
-        sees: impl Fn(u64) -> bool,
-    ) -> Result<Vec<NodeLabel>, Refusal> {
-        let mut labels: BTreeSet<NodeLabel> = graph.node_labels(vertex)?.into_iter().collect();
-        for done in self.unseen(vertex, sees)?.rev() {
-            let _changed: bool = match done {
-                Done::Labeled(label) => labels.remove(label),
-                Done::Unlabeled(label) => labels.insert(*label),
-                Done::Vertex | Done::Added(_) | Done::Removed(_) | Done::Valued { .. } => false,
-            };
-        }
-        Ok(labels.into_iter().collect())
+        Ok(found)
     }
 
     /// What was done at `vertex` by the versions `sees` does not hold of,
@@ -367,6 +295,61 @@ impl Past {
         }
         Ok(unseen)
     }
+}
+
+/// Undoes in `found`, what a read of `neighbors` finds now with each edge as
+/// `shown` tells it, the changes `unseen` of its vertex.
+fn undo<'a, T: Ord>(
+    unseen: impl Iterator<Item = &'a Done>,
+    neighbors: &Neighbors,
+    found: &mut Vec<T>,
+    shown: impl Fn(&Side) -> T,
+) {
+    let mut added: BTreeMap<T, usize> = BTreeMap::new();
+    for done in unseen {
+        if let Some(side) = done.added().filter(|side| side.is_read_by(neighbors)) {
+            let count = added.entry(shown(side)).or_default();
+            *count = count.saturating_add(1);
+        }
+        let removed = done.removed().filter(|side| side.is_read_by(neighbors));
+        found.extend(removed.map(&shown));
+    }
+    found.retain(|edge| {
+        let left = added
+            .get_mut(edge)
+            .and_then(|count| Some((count.checked_sub(1)?, count)));
+        left.map(|(left, count)| *count = left).is_none()
+    });
+}
+
+/// Undoes in `degree`, how many edges `neighbors` follows now, the changes
+/// `unseen` of its vertex.
+fn undo_count<'a>(unseen: impl Iterator<Item = &'a Done>, neighbors: &Neighbors, degree: &mut u32) {
+    let is_read = |side: &Side| side.is_read_by(neighbors);
+    let (mut added, mut removed) = (0_u32, 0_u32);
+    for done in unseen {
+        if done.added().is_some_and(is_read) {
+            added = added.saturating_add(1);
+        }
+        if done.removed().is_some_and(is_read) {
+            removed = removed.saturating_add(1);
+        }
+    }
+    // Those removed first: an edge may have come and gone since.
+    *degree = degree.saturating_add(removed).saturating_sub(added);
+}
+
+/// Undoes in `labels`, those a vertex has now, the changes `unseen` of it.
+fn undo_labels<'a>(unseen: impl DoubleEndedIterator<Item = &'a Done>, labels: &mut Vec<NodeLabel>) {
+    let mut was: BTreeSet<NodeLabel> = labels.iter().copied().collect();
+    for done in unseen.rev() {
+        if let Done::Labeled(label) = done {
+            let _had: bool = was.remove(label);
+        } else if let Done::Unlabeled(label) = done {
+            let _new: bool = was.insert(*label);
+        }
+    }
+    *labels = was.into_iter().collect();
 }
 
 /// Forgets the first thing `done` at a vertex, and the vertex with the

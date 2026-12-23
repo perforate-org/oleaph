@@ -1,0 +1,116 @@
+//! A read of a vertex, from its partition's graph alone: what a replica
+//! runs on its own pages, and a client on those it is shown.
+
+use lara_graph::memory::Memory;
+use lara_graph::{Direction, Graph, NodeId};
+
+use super::edges::Joined;
+use super::{Error, contents, edges, is_vertex, neighbors_in, resolve};
+use crate::id::GlobalVertexId;
+use crate::intent::Ends;
+use crate::read::found::Found;
+use crate::read::{GraphRead, Neighbors};
+use crate::value::EdgeValue;
+
+/// The ghost of the vertex of another partition that a read of the edges
+/// between two names. Which node it is, only the partition that made it
+/// knows at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ghost {
+    /// It is this node, unless whoever says so is wrong.
+    Node(NodeId),
+    /// There is none, or the read names no such vertex.
+    Absent,
+    /// Whether there is one is not known: the edges themselves tell.
+    Unknown,
+}
+
+/// Why a read read nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// The graph refused it.
+    Refused(Error),
+    /// The node said to be a ghost is not the one of the vertex read.
+    NotGhost(NodeId),
+}
+
+impl From<Error> for Unread {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// Runs `read` in `graph`, that of its vertex's partition, where `ghost` is
+/// that of the vertex it names in another.
+pub(crate) fn read_in<M: Memory>(
+    graph: &Graph<M>,
+    read: &GraphRead,
+    ghost: Ghost,
+) -> Result<Found, Unread> {
+    Ok(match read {
+        GraphRead::Neighbors(of) => {
+            let (vertex, label) = (of.vertex(), of.label());
+            Found::Neighbors(neighbors_in(graph, vertex, label, of.direction())?)
+        }
+        GraphRead::Edges(of) => Found::Edges(edges_in(graph, of)?),
+        GraphRead::Degree(of) => Found::Degree(degree_in(graph, of)?),
+        GraphRead::Between(ends) => Found::Between(between(graph, *ends, ghost)?),
+        GraphRead::Property(vertex, property) => {
+            Found::Property(contents::property_of(graph, *vertex, *property)?)
+        }
+        GraphRead::Labels(vertex) => Found::Labels(contents::node_labels(graph, *vertex)?),
+    })
+}
+
+/// What [`Partitions::edges_directed`] reads, from the graph alone.
+pub(super) fn edges_in<M: Memory>(
+    graph: &Graph<M>,
+    of: &Neighbors,
+) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
+    let vertex = of.vertex();
+    is_vertex(graph, vertex)?;
+    edges::directed(graph, vertex.node(), of.label(), of.direction())
+        .into_iter()
+        .map(|(node, value)| Ok((resolve(graph, vertex.vgp(), node)?, value)))
+        .collect()
+}
+
+/// What [`Partitions::degree`] reads, from the graph alone.
+pub(super) fn degree_in<M: Memory>(graph: &Graph<M>, of: &Neighbors) -> Result<u32, Error> {
+    is_vertex(graph, of.vertex())?;
+    Ok(graph.degree(of.vertex().node(), of.label(), of.direction()))
+}
+
+/// What [`Partitions::edges_between`] reads, from the graph and `ghost`, that
+/// of the vertex the edges enter if it is of another partition.
+fn between<M: Memory>(
+    graph: &Graph<M>,
+    ends: Ends,
+    ghost: Ghost,
+) -> Result<Vec<Option<EdgeValue>>, Unread> {
+    let (from, to) = (ends.from(), ends.to());
+    is_vertex(graph, from)?;
+    let node = match ghost {
+        _ if to.vgp() == from.vgp() => to.node(),
+        Ghost::Node(node) => {
+            // A vertex has one ghost in a partition, so its edges are all of
+            // those there are. A node that is not there is not it either:
+            // that says nothing of the edges.
+            if resolve(graph, from.vgp(), node) != Ok(to) {
+                return Err(Unread::NotGhost(node));
+            }
+            node
+        }
+        Ghost::Absent => return Ok(Vec::new()),
+        Ghost::Unknown => {
+            let leaving = Neighbors::new(from, ends.label(), Direction::Outgoing);
+            let edges = edges_in(graph, &leaving)?.into_iter();
+            let between = edges.filter(|(other, _)| *other == to);
+            let mut values: Vec<_> = between.map(|(_, value)| value).collect();
+            values.sort_unstable();
+            return Ok(values);
+        }
+    };
+    let joined = Joined::new(from.node(), ends.label(), node);
+    Ok(edges::values(graph, joined))
+}

@@ -15,7 +15,7 @@ use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, Failure,
-    GlobalVertexId, Neighbors, Refusal, Vgp,
+    Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::group::Slot;
@@ -67,9 +67,11 @@ impl Side {
 
     /// What `vertex` is next to as of `moment`, sorted.
     fn read(&self, vertex: GlobalVertexId, way: Direction, moment: u64) -> Vec<GlobalVertexId> {
-        let read = Neighbors::new(vertex, FOLLOWS, way);
-        let found = Reading::from(&self.state).neighbors_as_of(Deadline::new(moment), &read);
-        let mut found = found.unwrap().unwrap();
+        let read = GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, way));
+        let found = Reading::from(&self.state).graph_as_of(Deadline::new(moment), &read);
+        let Ok(Ok(Found::Neighbors(mut found))) = found else {
+            panic!("{found:?}");
+        };
         found.sort_unstable();
         found
     }

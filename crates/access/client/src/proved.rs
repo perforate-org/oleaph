@@ -71,13 +71,13 @@ pub(crate) fn answer(
                 Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
             })
         }
-        Call::LatestNeighbors(neighbors) => {
+        Call::LatestGraph(read) => {
             // As fresh as a read of the newest keys.
             let at = vouched.state().ok()?.version();
             if !fresh || at < floor {
                 return None;
             }
-            Some(Reply::Neighbors(vouched.neighbors(neighbors).ok()?))
+            Some(Reply::Graph(vouched.graph(read).ok()?))
         }
         Call::Status { ingress, expiry } => {
             let lookup = vouched
@@ -90,7 +90,7 @@ pub(crate) fn answer(
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::NeighborsAsOf(_)
+        | Call::GraphAsOf(_)
         | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)
@@ -352,7 +352,7 @@ mod tests {
     use crate::remote::{Call, Reply, Status};
     use crate::terms::claim;
     use lara_graph::{Direction, EdgeLabel};
-    use oleaph_graph::{GlobalVertexId, Neighbors, Refusal, Vgp};
+    use oleaph_graph::{GlobalVertexId, GraphRead, Neighbors, Refusal, Vgp};
 
     /// The keys before `m`.
     fn left() -> Shard {
@@ -476,15 +476,15 @@ mod tests {
     #[test]
     fn a_newest_neighbor_read_takes_a_fresh_state_no_older_than_its_writes() {
         let vgp = Vgp::new(5);
-        let read = Call::LatestNeighbors(Neighbors::new(
+        let read = Call::LatestGraph(GraphRead::Neighbors(Neighbors::new(
             GlobalVertexId::new(vgp, lara_graph::NodeId::new(0)),
             EdgeLabel::new(0),
             Direction::Outgoing,
-        ));
+        )));
         let fresh = FRESHNESS.as_secs();
         assert_eq!(
             proved(&read, after(fresh), 3),
-            Some(Reply::Neighbors(Err(Refusal::Unheld(vgp)))),
+            Some(Reply::Graph(Err(Refusal::Unheld(vgp)))),
             "a partition the shard does not hold, proved absent"
         );
         assert_eq!(proved(&read, after(fresh + 1), 0), None, "stale");

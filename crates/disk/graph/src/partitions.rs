@@ -10,16 +10,21 @@ use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Prop
 pub(crate) mod chunks;
 mod contents;
 mod edges;
+pub(crate) mod reads;
 mod room;
 pub(crate) mod seen;
 
+use crate::answer::Refusal;
 use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
+use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::room::Adding;
+use crate::read::found::Finding;
+use crate::read::{GraphRead, Neighbors};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
@@ -460,12 +465,55 @@ impl<M: Memory> Partitions<M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
-        let graph = self.graph_of(vertex)?;
-        is_vertex(graph, vertex)?;
-        edges::directed(graph, vertex.node(), label, direction)
-            .into_iter()
-            .map(|(node, value)| Ok((resolve(graph, vertex.vgp(), node)?, value)))
-            .collect()
+        let edges = Neighbors::new(vertex, label, direction);
+        reads::edges_in(self.graph_of(vertex)?, &edges)
+    }
+
+    /// How many vertices [`Self::neighbors`] reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`].
+    pub fn degree(
+        &self,
+        vertex: GlobalVertexId,
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> Result<u32, Error> {
+        let edges = Neighbors::new(vertex, label, direction);
+        reads::degree_in(self.graph_of(vertex)?, &edges)
+    }
+
+    /// Runs `read`.
+    ///
+    /// # Errors
+    ///
+    /// Why the partitions read nothing, as the method that reads the same
+    /// says: [`Self::neighbors`], [`Self::edges_directed`],
+    /// [`Self::degree`], [`Self::edges_between`], [`Self::property`] and
+    /// [`Self::node_labels`].
+    pub fn read(&self, read: &GraphRead) -> Finding {
+        let found = self
+            .graph_of(read.vertex())
+            .map_err(Unread::from)
+            .and_then(|graph| reads::read_in(graph, read, self.ghost(read)));
+        found.map_err(|unread| match unread {
+            Unread::Refused(error) => error.into(),
+            // This names its own ghosts, so it never says so of one.
+            Unread::NotGhost(_) => Refusal::Absent,
+        })
+    }
+
+    /// The ghost of the vertex `read` names in another partition than the one
+    /// it reads.
+    pub(crate) fn ghost(&self, read: &GraphRead) -> Ghost {
+        let GraphRead::Between(ends) = read else {
+            return Ghost::Absent;
+        };
+        self.held
+            .get(&read.vgp())
+            .and_then(|partition| partition.ghosts.get(&ends.to()))
+            .map_or(Ghost::Absent, |&node| Ghost::Node(node))
     }
 
     /// The graph of `vertex`'s partition.
@@ -618,7 +666,7 @@ impl<M: Memory> Partitions<M> {
 /// The vertices at the other end of `vertex`'s edges of `label` in
 /// `direction`, in `graph`, its partition's: what
 /// [`Partitions::neighbors`] reads, from the graph alone.
-pub(crate) fn neighbors_in<M: Memory>(
+fn neighbors_in<M: Memory>(
     graph: &Graph<M>,
     vertex: GlobalVertexId,
     label: EdgeLabel,

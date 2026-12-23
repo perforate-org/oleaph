@@ -10,8 +10,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Change, EdgeValue, Ends, Failure, GlobalVertexId, Neighboring, Neighbors,
-    Partitions, Past, PropertyValue, Refusal, ValueType, Vgp,
+    AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
+    Failure, GlobalVertexId, Neighbors, NodeLabels, Partitions, Past, PropertyOf, PropertyValue,
+    Refusal, ValueType, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -29,9 +30,13 @@ type Contents = (
     [Result<Option<PropertyValue>, Refusal>; 2],
 );
 
-/// Edges in one direction and between two vertices.
+/// The vertices a read finds, or why it finds none.
+type Neighboring = Result<Vec<GlobalVertexId>, Refusal>;
+
+/// Edges in one direction and how many, and those between two vertices.
 type Edges = (
     Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Refusal>,
+    Result<u32, Refusal>,
     Result<Vec<Option<EdgeValue>>, Refusal>,
 );
 
@@ -69,27 +74,33 @@ impl Shard {
         vertex
     }
 
-    fn at(&self, version: u64, neighbors: &Neighbors) -> Neighboring {
-        sorted(
-            self.past
-                .neighbors(&self.graph, neighbors, |made| made <= version),
-        )
+    /// What `ask` finds, of the changes of the versions `sees` holds of.
+    fn seen<A: Ask>(&self, ask: A, sees: impl Fn(u64) -> bool) -> Result<A::Found, Refusal> {
+        let found = self.past.read(&self.graph, &ask.read(), sees)?;
+        Ok(A::found(found).unwrap())
+    }
+
+    fn at(&self, version: u64, neighbors: Neighbors) -> Neighboring {
+        sorted(self.seen(neighbors, |made| made <= version))
     }
 
     /// The edges `neighbors` follows and those between its vertex and
     /// `other`, with what they carry, as of `version`.
-    fn edges_at(&self, version: u64, neighbors: &Neighbors, ends: Ends) -> Edges {
+    fn edges_at(&self, version: u64, neighbors: Neighbors, ends: Ends) -> Edges {
         let sees = |made| made <= version;
-        let directed = self.past.edges_directed(&self.graph, neighbors, sees);
-        let between = self.past.edges_between(&self.graph, ends, sees);
-        (sorted(directed), between)
+        let directed = self.seen(EdgesDirected::new(neighbors), sees);
+        let degree = self.seen(Degree::new(neighbors), sees);
+        (
+            sorted(directed),
+            degree,
+            self.seen(EdgesBetween::new(ends), sees),
+        )
     }
 
     fn contents_at(&self, version: u64, vertex: GlobalVertexId) -> Contents {
         let sees = |made| made <= version;
-        let labels = self.past.node_labels(&self.graph, vertex, sees);
-        let values =
-            PROPERTIES.map(|property| self.past.property(&self.graph, vertex, property, sees));
+        let labels = self.seen(NodeLabels::new(vertex), sees);
+        let values = PROPERTIES.map(|property| self.seen(PropertyOf::new(vertex, property), sees));
         (labels, values)
     }
 
@@ -120,7 +131,7 @@ fn a_change_seen_after_one_not_seen_is_read_alone() {
     let [a, b, c] = [1, 1, 2].map(|vgp| shard.vertex(vgp));
     let _b = shard.apply(&Change::AddEdge(Ends::new(a, LABEL, b)));
     let _c = shard.apply(&Change::AddEdge(Ends::new(a, LABEL, c)));
-    let read = |sees: &dyn Fn(u64) -> bool| shard.past.neighbors(&shard.graph, &out(a), sees);
+    let read = |sees: &dyn Fn(u64) -> bool| shard.seen(out(a), sees);
     assert_eq!(read(&|made| made != 4), Ok(vec![c]), "the later one");
     assert_eq!(read(&|made| made != 5), Ok(vec![b]), "the earlier one");
     assert_eq!(read(&|made| made < 4), Ok(vec![]), "neither");
@@ -134,10 +145,10 @@ fn a_vertex_not_added_yet_is_missing() {
         vgp: Vgp::new(1),
         failure: Failure::Missing,
     };
-    assert_eq!(shard.at(0, &out(a)), Err(missing), "before");
+    assert_eq!(shard.at(0, out(a)), Err(missing), "before");
     let before = (Err(missing), [Err(missing); 2]);
     assert_eq!(shard.contents_at(0, a), before, "nor has it anything");
-    assert_eq!(shard.at(1, &out(a)), Ok(vec![]), "since");
+    assert_eq!(shard.at(1, out(a)), Ok(vec![]), "since");
 }
 
 #[test]
@@ -150,10 +161,10 @@ fn what_is_forgotten_is_not_reached() {
     shard.past.forget(4);
     assert!(!shard.past.reaches(3), "behind the horizon");
     assert!(shard.past.reaches(4), "at it");
-    assert_eq!(shard.at(4, &out(a)), Ok(vec![b, b]));
+    assert_eq!(shard.at(4, out(a)), Ok(vec![b, b]));
     shard.past.forget(2);
     assert!(!shard.past.reaches(3), "the horizon does not go back");
-    assert_eq!(shard.at(5, &out(a)), Ok(vec![b, b, b]), "the newest");
+    assert_eq!(shard.at(5, out(a)), Ok(vec![b, b, b]), "the newest");
 }
 
 #[test]
@@ -170,11 +181,7 @@ fn each_half_of_a_split_shard_forgets_its_own_changes() {
         version: left.version,
     };
     for (mut half, [from, to]) in [left, right].into_iter().zip(ends) {
-        let unseen = |shard: &Shard| {
-            shard
-                .past
-                .neighbors(&shard.graph, &out(from), |made| made < 5)
-        };
+        let unseen = |shard: &Shard| shard.seen(out(from), |made| made < 5);
         assert_eq!(unseen(&half), Ok(vec![]), "it can still undo the edge");
         half.past.forget(half.version);
         // Not a read it reaches, but one that shows what it kept.
@@ -193,15 +200,15 @@ fn an_edge_gone_since_carries_what_it_did() {
         let _added = shard.apply(&Change::AddEdgeWithValue { ends, value });
     }
     let _removed = shard.apply(&Change::RemoveEdge(ends));
-    let edges = |version| shard.edges_at(version, &out(a), ends);
+    let edges = |version| shard.edges_at(version, out(a), ends);
     let (one, two) = (Some(one), Some(two));
-    assert_eq!(edges(2), (Ok(vec![]), Ok(vec![])));
-    assert_eq!(edges(3), (Ok(vec![(b, two)]), Ok(vec![two])));
-    let both = (Ok(vec![(b, one), (b, two)]), Ok(vec![one, two]));
+    assert_eq!(edges(2), (Ok(vec![]), Ok(0), Ok(vec![])));
+    assert_eq!(edges(3), (Ok(vec![(b, two)]), Ok(1), Ok(vec![two])));
+    let both = (Ok(vec![(b, one), (b, two)]), Ok(2), Ok(vec![one, two]));
     assert_eq!(edges(4), both);
     assert_eq!(
         edges(5),
-        (Ok(vec![(b, two)]), Ok(vec![two])),
+        (Ok(vec![(b, two)]), Ok(1), Ok(vec![two])),
         "the least went"
     );
 }
@@ -311,8 +318,8 @@ proptest! {
             }
             let found: Vec<_> = reads(&vertices)
                 .map(|(read, ends)| {
-                    let edges = shard.edges_at(shard.version, &read, ends);
-                    (read, sorted(read.read(&shard.graph)), ends, edges)
+                    let edges = shard.edges_at(shard.version, read, ends);
+                    (read, shard.at(shard.version, read), ends, edges)
                 })
                 .collect();
             let has: Vec<_> = vertices
@@ -335,9 +342,9 @@ proptest! {
                 prop_assert_eq!(half.contents_at(version, vertex), expected, "{} at {}", vertex, version);
             }
             for (read, expected, ends, edges) in found {
-                let half = if read.vgp() < first { &shard } else { &right };
-                prop_assert_eq!(half.at(version, &read), expected, "{:?} at {}", read, version);
-                let undone = half.edges_at(version, &read, ends);
+                let half = if ends.from().vgp() < first { &shard } else { &right };
+                prop_assert_eq!(half.at(version, read), expected, "{:?} at {}", read, version);
+                let undone = half.edges_at(version, read, ends);
                 prop_assert_eq!(undone, edges, "{:?} and {:?} at {}", read, ends, version);
             }
         }

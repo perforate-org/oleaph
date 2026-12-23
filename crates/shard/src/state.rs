@@ -7,8 +7,8 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping, Neighboring,
-    Neighbors, Partitions, Past, StoredError, Vgp,
+    Answer, Change, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding, GraphRead,
+    Keeping, Partitions, Past, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
@@ -282,7 +282,7 @@ impl<'s, M> Reading<'s, M> {
         Weight::of(self.kv, self.graph).middle()
     }
 
-    /// Reads `neighbors` in the graph as of `moment`, as
+    /// Runs `read` in the graph as of `moment`, as
     /// [`KvStateOn::as_of`] reads the keys.
     ///
     /// # Errors
@@ -290,12 +290,8 @@ impl<'s, M> Reading<'s, M> {
     /// The outer error as [`KvStateOn::as_of`] says, and
     /// [`Unsettled::Forgotten`] when this replica has not held the graph
     /// since `moment`: another may have. The inner one as
-    /// [`Past::neighbors`] says.
-    pub fn neighbors_as_of(
-        self,
-        moment: Deadline,
-        neighbors: &Neighbors,
-    ) -> Result<Neighboring, Unsettled>
+    /// [`Past::read`] says.
+    pub fn graph_as_of(self, moment: Deadline, read: &GraphRead) -> Result<Finding, Unsettled>
     where
         M: Keys,
     {
@@ -303,9 +299,9 @@ impl<'s, M> Reading<'s, M> {
         if !self.past.reaches(view.at().get()) {
             return Err(Unsettled::Forgotten);
         }
-        Ok(self.past.neighbors(self.graph, neighbors, |version| {
-            view.sees(Version::new(version))
-        }))
+        Ok(self
+            .past
+            .read(self.graph, read, |version| view.sees(Version::new(version))))
     }
 }
 
@@ -1150,7 +1146,8 @@ mod tests {
 
     use lara_graph::{Direction, EdgeLabel};
     use oleaph_graph::{
-        Answer, Applied as GraphApplied, Change, Ends, GlobalVertexId, Neighbors, Vgp,
+        Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
+        Vgp,
     };
 
     use super::{
@@ -1535,12 +1532,13 @@ mod tests {
         apply(&mut state, 4, 30, Command::Graph(Change::RemoveEdge(ends)));
         apply(&mut state, 5, 40, put("a"));
         let as_of = |on: &ShardState, moment, read| {
-            Reading::from(on).neighbors_as_of(Deadline::new(moment), &read)
+            Reading::from(on).graph_as_of(Deadline::new(moment), &GraphRead::Neighbors(read))
         };
+        let found = |found| Ok(Ok(Found::Neighbors(found)));
         let out = Neighbors::new(low, follows, Direction::Outgoing);
-        assert_eq!(as_of(&state, 19, out), Ok(Ok(vec![])), "before the edge");
-        assert_eq!(as_of(&state, 20, out), Ok(Ok(vec![high])), "with it");
-        assert_eq!(as_of(&state, 30, out), Ok(Ok(vec![])), "once removed");
+        assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
+        assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
+        assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
         let closed = Deadline::new(39);
         assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
 
@@ -1553,15 +1551,15 @@ mod tests {
         assert_eq!(as_of(&restored, 20, out), forgotten, "before it began");
         let mut restored = restored;
         apply(&mut restored, 6, 50, put("a"));
-        assert_eq!(as_of(&restored, 40, out), Ok(Ok(vec![])), "since");
+        assert_eq!(as_of(&restored, 40, out), found(vec![]), "since");
 
         let slot = oleaph_storage::group::Slot::new(8192).unwrap();
         let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
         let halves = state.split(&split, oleaph_storage::Memory::default());
         let (_halves, right) = halves.sure().unwrap();
-        assert_eq!(as_of(&state, 20, out), Ok(Ok(vec![high])), "the left half");
+        assert_eq!(as_of(&state, 20, out), found(vec![high]), "the left half");
         let into = Neighbors::new(high, follows, Direction::Incoming);
-        assert_eq!(as_of(&right, 20, into), Ok(Ok(vec![low])), "the right");
+        assert_eq!(as_of(&right, 20, into), found(vec![low]), "the right");
     }
 
     /// A handler that puts `1` at the key its request's body names, as

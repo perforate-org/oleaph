@@ -36,10 +36,10 @@ mod change;
 mod id;
 mod intent;
 mod memory;
-mod neighbors;
 mod partitions;
 mod past;
 mod place;
+mod read;
 mod roots;
 mod stored;
 mod value;
@@ -49,12 +49,14 @@ pub use change::{Change, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
 pub use intent::{EdgeIntent, EdgeIntents, Ends};
 pub use memory::{PAGE, SharedMemory};
-pub use neighbors::Neighbors;
-pub use neighbors::found::{self, Neighboring, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use past::Past;
 pub use place::Place;
+pub use read::found::{self, Finding, Found, TooMany};
+pub use read::{
+    Ask, Degree, EdgesBetween, EdgesDirected, GraphRead, Neighbors, NodeLabels, PropertyOf,
+};
 pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};
 pub use value::{AnyProperty, EdgeValue, PropertyValue, Unkept, ValueType};

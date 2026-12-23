@@ -277,14 +277,14 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
         // A client moves the shard's clock on itself, with a write it signs.
-        Call::NeighborsAsOf(asked) => asked.answer(replica).await,
+        Call::GraphAsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
         | Call::Get { .. }
         | Call::Latest(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::LatestNeighbors(_)
+        | Call::LatestGraph(_)
         | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)
