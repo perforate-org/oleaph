@@ -120,11 +120,8 @@ impl Writing<'_> {
         let leaf = (key, content);
         self.size = self.size.saturating_add(size(&leaf));
         self.leaves.push(leaf);
-        if self.size < FIELD.saturating_mul(2) {
-            Ok(())
-        } else {
-            self.halve()
-        }
+        let enough = self.size.checked_sub(FIELD.saturating_mul(2));
+        enough.map_or(Ok(()), |_over| self.halve())
     }
 
     /// Writes the first of the leaves there are, enough for a field, as

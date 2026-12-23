@@ -107,6 +107,7 @@ exclude_re = [
     # machine that keeps its power: the power-loss record decides what a
     # simulated one keeps.
     "disk.rs.*replace sync -> io::Result<\\(\\)> with Ok",
+    "replace Nursery::sync -> io::Result<\\(\\)> with Ok",
     "replace watches -> bool",
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.

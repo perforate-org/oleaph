@@ -43,6 +43,11 @@ const SHARE: usize = 6;
 /// A leaf to write: its key and its content.
 pub(crate) type Leaf<'a> = (&'a [u8], &'a [u8]);
 
+/// Whether a content of `len` bytes lies after the page.
+const fn is_long(len: usize) -> bool {
+    len > SHORT
+}
+
 /// How many bytes `a` and `b` start alike.
 fn shared(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
@@ -52,7 +57,7 @@ fn shared(a: &[u8], b: &[u8]) -> usize {
 fn size(before: &[u8], (key, content): Leaf<'_>) -> usize {
     let shared = shared(before, key);
     let rest = key.len().saturating_sub(shared);
-    let held = if content.len() > SHORT {
+    let held = if is_long(content.len()) {
         DIGEST
     } else {
         content.len()
@@ -134,9 +139,10 @@ pub(crate) fn encode<'l>(plot: &[Leaf<'l>]) -> Result<(Vec<u8>, Stand<'l>), Fiel
         put_len(&mut page, rest.len())?;
         page.extend_from_slice(rest);
         put_len(&mut page, content.len())?;
-        page.extend_from_slice(match content.len() {
-            ..=SHORT => content,
-            _ => digest.as_bytes(),
+        page.extend_from_slice(if is_long(content.len()) {
+            digest.as_bytes()
+        } else {
+            content
         });
         before = key;
     }
@@ -148,7 +154,7 @@ pub(crate) fn encode<'l>(plot: &[Leaf<'l>]) -> Result<(Vec<u8>, Stand<'l>), Fiel
 /// The contents of `plot` to put after its page, in their order.
 pub(crate) fn long<'l>(plot: &[Leaf<'l>]) -> impl Iterator<Item = &'l [u8]> {
     let contents = plot.iter().map(|(_, content)| *content);
-    contents.filter(|content| content.len() > SHORT)
+    contents.filter(|content| is_long(content.len()))
 }
 
 /// A content that lies after its page: [`Field::content`] reads it.
@@ -266,7 +272,7 @@ impl Page {
             }
             before = start;
             let len = read_len(&mut reader)?;
-            let content = if len > SHORT {
+            let content = if is_long(len) {
                 let digest = Digest::new(reader.read()?);
                 let long = Long { at, len, digest };
                 let len = u64::try_from(len).map_err(|_| DecodeError::Invalid)?;
@@ -342,7 +348,8 @@ impl Page {
             let ends = (self.leaf(leaves.start)?.0, self.leaf(last)?.0);
             let stand = Stand::known(ends, leaves.len(), group.hash);
             // Changes before the group, those to it, and the rest.
-            let before = left.partition_point(|(key, _)| *key < ends.0 && !stand.takes(key));
+            let before =
+                left.partition_point(|(key, _)| (*key).cmp(ends.0).is_lt() && !stand.takes(key));
             let (before, from) = left.split_at_checked(before)?;
             let within = from.partition_point(|(key, _)| stand.takes(key));
             let (within, after) = from.split_at_checked(within)?;
@@ -380,4 +387,71 @@ impl Page {
 /// The subtree of one leaf.
 fn leaf((key, digest): (&[u8], Digest)) -> Stand<'_> {
     Stand::leaf(key, digest)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::DecodeError;
+
+    use super::{DIGEST, GROUP, Leaf, Page, SHORT, encode, size};
+
+    /// The page of `leaves`, with a checksum over what `damage` made of it.
+    fn altered(leaves: &[Leaf<'_>], damage: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let (mut page, _) = encode(leaves).unwrap();
+        page.truncate(page.len().saturating_sub(4));
+        damage(&mut page);
+        let crc = crc32c::crc32c(&page);
+        page.extend_from_slice(&crc.to_le_bytes());
+        page
+    }
+
+    #[test]
+    fn a_leaf_takes_the_bytes_it_is_counted_for() {
+        let contents = [vec![7; SHORT - 1], vec![7; SHORT], vec![7; SHORT + 1]];
+        let keys = [&b"aab"[..], b"aac", b"ab"];
+        let leaves: Vec<Leaf<'_>> = keys
+            .into_iter()
+            .zip(contents.iter().map(Vec::as_slice))
+            .collect();
+        let (page, _) = encode(&leaves).unwrap();
+        let before = std::iter::once(&b""[..]).chain(keys);
+        let counted: usize = before
+            .zip(&leaves)
+            .map(|(before, leaf)| size(before, *leaf))
+            .sum();
+        let groups = usize::from(page[0]);
+        assert_eq!(page.len(), 2 + groups * (1 + DIGEST) + counted + 4);
+        let within = 1 + 5 + SHORT;
+        assert_eq!(size(b"aab", leaves[1]), 1 + 1 + within, "in the page");
+        assert_eq!(size(b"aac", leaves[2]), 1 + 1 + 1 + 5 + DIGEST, "after it");
+    }
+
+    #[test]
+    fn a_group_is_of_few_leaves() {
+        let keys: Vec<[u8; 1]> = (0..=99).map(|at| [at]).collect();
+        let leaves: Vec<Leaf<'_>> = keys.iter().map(|key| (&key[..], &b""[..])).collect();
+        let (page, stand) = encode(&leaves).unwrap();
+        let groups = usize::from(page[0]);
+        let sizes: Vec<usize> = (0..groups)
+            .map(|group| usize::from(page[2 + group * (1 + DIGEST)]))
+            .collect();
+        assert!(sizes.iter().all(|few| *few <= GROUP), "{sizes:?}");
+        assert!(groups <= 25, "{groups} of them");
+        assert_eq!(sizes.iter().sum::<usize>(), 100);
+        assert_eq!(stand.leaves(), 100);
+    }
+
+    #[test]
+    fn a_page_whose_keys_are_out_of_order_does_not_read() {
+        let leaves: [Leaf<'_>; 2] = [(b"b", b""), (b"c", b"")];
+        let whole = altered(&leaves, |_| {});
+        assert!(Page::decode(whole, 0).is_ok(), "as it was written");
+        for other in *b"ab" {
+            let page = altered(&leaves, |page| {
+                let last = page.iter_mut().rfind(|byte| **byte == b'c').unwrap();
+                *last = other;
+            });
+            assert_eq!(Page::decode(page, 0).err(), Some(DecodeError::Invalid));
+        }
+    }
 }

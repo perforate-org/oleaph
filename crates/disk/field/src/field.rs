@@ -53,7 +53,7 @@ impl FieldId {
 
     /// The place of plot `plot` of it.
     fn place(self, plot: u32) -> u64 {
-        u64::from(self.0) << u32::BITS | u64::from(plot)
+        (u64::from(self.0) << u32::BITS).saturating_add(u64::from(plot))
     }
 }
 
@@ -261,7 +261,7 @@ impl Field {
         let mut lead = [0; 8];
         file.read_exact_at(&mut lead, 0)?;
         let len = u64::from_le_bytes(lead);
-        if len > file.metadata()?.len() {
+        if file.metadata()?.len().checked_sub(len).is_none() {
             return Err(FieldError::Damaged {
                 path: path.to_path_buf(),
                 error: DecodeError::Truncated,

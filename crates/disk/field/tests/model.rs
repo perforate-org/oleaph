@@ -160,7 +160,16 @@ fn leaves_out_of_order_are_not_written() {
         &[("b", ""), ("a", "")],
     );
     assert!(matches!(unordered, Err(FieldError::Order)), "{unordered:?}");
+    let within = Bounds::new(b"b".to_vec(), Some(b"d".to_vec()));
+    for keys in [["b", "b"], ["a", "c"], ["b", "d"]] {
+        let leaves = keys.map(|key| (key, ""));
+        let written = Field::write(&path, FieldId::new(0), &within, &leaves);
+        assert!(matches!(written, Err(FieldError::Order)), "{keys:?}");
+    }
     assert!(!path.exists(), "nothing written");
+    let inside = [("b", ""), ("c", "")];
+    let (_, plots) = Field::write(&path, FieldId::new(0), &within, &inside).unwrap();
+    assert_eq!(plots.len(), 1, "those within them");
 }
 
 #[test]
@@ -170,6 +179,7 @@ fn a_field_without_leaves_has_no_plot() {
     let none: [(&str, &str); 0] = [];
     let (field, plots) = Field::write(&path, FieldId::new(3), &Bounds::ALL, &none).unwrap();
     assert_eq!(field.id(), FieldId::new(3));
+    assert_eq!(field.id().to_string(), "f3");
     assert_eq!(plots, []);
     let again = Field::write(&path, FieldId::new(3), &Bounds::ALL, &none);
     assert!(

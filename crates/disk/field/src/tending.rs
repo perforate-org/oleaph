@@ -171,7 +171,11 @@ pub fn replant(
     let written: Vec<Vec<u8>> = changes
         .since(bounds.start())
         .map(|(key, _)| key)
-        .take_while(|key| bounds.end().is_none_or(|end| key.as_slice() < end))
+        .take_while(|key| {
+            bounds
+                .end()
+                .is_none_or(|end| key.as_slice().cmp(end).is_lt())
+        })
         .collect();
     tend(tree, (&written, changes), fields, hands)?;
     if planted && tree.root() == root {

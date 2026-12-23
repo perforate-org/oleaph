@@ -103,6 +103,7 @@ impl State {
             })
             .map(|(key, held)| (key.clone(), held.clone()))
             .collect();
+        let still = writes.is_empty();
         self.write(writes);
         let merged = merging.write(taken.clone()).unwrap();
         self.fields.install(&merged).unwrap();
@@ -110,6 +111,10 @@ impl State {
             .0
             .retain(|key, held| taken.get(key) != Some(held));
         replant(&mut self.tree, &merged, (&self.fields, &self.delta), HANDS).unwrap();
+        for plot in merged.plots().iter().filter(|_| still) {
+            let named = self.tree.plot(plot.stand().first());
+            assert_eq!(named, Some(plot), "its leaves left the tree");
+        }
         merged
     }
 
@@ -282,6 +287,20 @@ fn fields_are_merged_one_at_a_time() {
     assert_eq!(from, expected);
 }
 
+/// Fields that do not hold what the tree says do not go into it.
+#[test]
+fn a_tree_does_not_name_plots_of_something_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    state.write(some(0..100, 1));
+    let merged = state.merge(0..0, BTreeMap::new());
+    state.write(some(0..10, 2));
+    state.delta = Delta::default();
+    let kept = (&state.fields, &state.delta);
+    let replanted = replant(&mut state.tree, &merged, kept, HANDS);
+    assert!(matches!(replanted, Err(FieldError::Stale)));
+}
+
 /// Splitting fields cuts the one the key is in, and links those after it:
 /// both sides hold all they are of, and both are of every key.
 #[test]
@@ -292,7 +311,13 @@ fn split_fields_hold_what_each_side_does() {
     let _merged = state.merge(0..0, BTreeMap::new());
     let ids: Vec<FieldId> = state.fields.ids().collect();
     let within = state.fields.bounds().nth(1).unwrap();
-    let at = [within.start(), &[0]].concat();
+    // A key some way into it.
+    let (at, _) = state
+        .model
+        .range(within.start().to_vec()..)
+        .nth(100)
+        .unwrap();
+    let at = at.clone();
     // A file no field is of, left there by another.
     std::fs::write(right_dir.path().join("00000002.field"), "stray").unwrap();
     let none = |bounds| Fields::open(right_dir.path(), bounds, &[]).unwrap().0;
@@ -311,6 +336,19 @@ fn split_fields_hold_what_each_side_does() {
     let right_model = state.model.split_off(&at);
     assert_eq!(held(&state.fields), state.model, "the keys before");
     assert_eq!(held(&right), right_model, "the keys from there on");
+    for from in right_model.keys().step_by(5_000) {
+        for (start, given) in [
+            (Bound::Included(from.as_slice()), 0),
+            (Bound::Excluded(from.as_slice()), 1),
+        ] {
+            let mut expected = right_model.range(from.clone()..).skip(given);
+            let first = right.leaves(start).next().transpose().unwrap();
+            let expected = expected
+                .next()
+                .map(|(key, content)| (key.clone(), content.clone()));
+            assert_eq!(first, expected, "from there on");
+        }
+    }
     assert_eq!(state.fields.ids().next(), Some(ids[0]), "left as it was");
     let linked: Vec<FieldId> = right.ids().skip(1).collect();
     assert_eq!(linked, ids[2..], "linked as they were");
