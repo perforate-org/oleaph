@@ -123,3 +123,17 @@ impl<T> Faulty<T> for Result<T, PagedError> {
         self.map_err(|error| Undone::Fault(error.into()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::PagedError;
+
+    use super::Fault;
+
+    #[test]
+    fn a_fault_is_the_same_as_itself_alone() {
+        let [one, other] = [(); 2].map(|()| Fault::from(PagedError::Unpaired));
+        assert_eq!(one, one.clone());
+        assert_ne!(one, other, "another failure of the same kind");
+    }
+}

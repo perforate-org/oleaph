@@ -120,6 +120,19 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
         memory.latest().count_stored(Unbounded, Unbounded).sure(),
         "how many hold a value"
     );
+    for index in [0, 1, 100] {
+        assert_eq!(
+            fielded
+                .latest()
+                .nth_stored(Unbounded, Unbounded, index)
+                .unwrap(),
+            memory
+                .latest()
+                .nth_stored(Unbounded, Unbounded, index)
+                .sure(),
+            "the key at {index}"
+        );
+    }
     for (key, versions) in memory.all_versions().map(Sure::sure) {
         assert_eq!(fielded.versions(&key).unwrap(), Some(versions), "{key:?}");
     }
@@ -270,6 +283,22 @@ fn a_large_state_is_gathered_a_field_at_a_time() {
 }
 
 /// Keys in memory put in place of those there are leave none in fields.
+#[test]
+fn states_are_alike_wherever_they_keep_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 2);
+    pair.apply(1, put(0..50, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    let in_memory = |pair: &Pair| Fielded::from(pair.memory.keys.clone());
+    let before = in_memory(&pair);
+    assert_eq!(before.count(), 50, "a medium made of keys in memory");
+    assert_eq!(pair.fielded.keys, before);
+    pair.apply(2, put(0..1, 2));
+    assert_ne!(pair.fielded.keys, before);
+    assert_eq!(pair.fielded.keys, in_memory(&pair));
+}
+
 #[test]
 fn a_refilled_state_holds_the_new_keys_alone() {
     let dir = tempfile::tempdir().unwrap();
