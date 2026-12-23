@@ -43,6 +43,17 @@ impl Bounds {
         Reach::new(first, last).is_within(&self.start, self.end())
     }
 
+    /// Whether `parts` lie side by side and are of the same keys together.
+    pub(crate) fn are_all_of(&self, parts: impl IntoIterator<Item = Self>) -> bool {
+        let mut next = Some(self.start.clone());
+        let side_by_side = parts.into_iter().all(|part| {
+            let is_next = next.as_ref() == Some(&part.start);
+            next = part.end;
+            is_next
+        });
+        side_by_side && next == self.end
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, &self.start)?;
         out.push(u8::from(self.end.is_some()));

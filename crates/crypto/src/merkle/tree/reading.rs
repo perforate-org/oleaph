@@ -3,9 +3,9 @@
 use std::cmp::Ordering;
 use std::ops::Bound;
 
-use super::{Fork, Place, Sealed, Tree};
+use super::{Fork, Place, Sealed};
 use crate::merkle::Leaves;
-use crate::merkle::arena::At;
+use crate::merkle::arena::{Arena, At};
 use crate::merkle::bits::Side;
 use crate::merkle::bunch::{Bunch, cut_down, furthest};
 use crate::merkle::plot::{Bed, Plot};
@@ -16,7 +16,8 @@ pub(super) struct Shut;
 
 /// Reads a tree as it was sealed.
 pub(super) struct Reading<'tree, F> {
-    tree: &'tree Tree,
+    beds: &'tree Arena<Bed>,
+    forks: &'tree Arena<Fork>,
     sealed: Sealed,
     /// Reads the leaves of a plot.
     open: F,
@@ -44,9 +45,15 @@ impl Shown {
 }
 
 impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
-    pub(super) const fn new(tree: &'tree Tree, sealed: Sealed, open: F) -> Self {
+    /// Reads the tree of `beds` and `forks` as it was `sealed`.
+    pub(super) const fn new(
+        (beds, forks): (&'tree Arena<Bed>, &'tree Arena<Fork>),
+        sealed: Sealed,
+        open: F,
+    ) -> Self {
         Self {
-            tree,
+            beds,
+            forks,
             sealed,
             open,
             opened: None,
@@ -109,7 +116,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
                         .flat_map(|fork| [fork.right.node.place(), fork.left.node.place()]),
                 ),
                 Place::Bed(at) => {
-                    let bed = self.tree.beds.get(at);
+                    let bed = self.beds.get(at);
                     let bunch = bed.and_then(Bed::bunch).into_iter().flat_map(Bunch::names);
                     let plot = bed.and_then(Bed::plot).map(|plot| plot.stand().first());
                     let held = bunch.chain(plot).filter(|key| is_within(key));
@@ -124,7 +131,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
     fn shown(&mut self, at: At, shown: &Shown) -> Result<Vec<Item>, Shut> {
         let wanted = |key: &[u8]| shown.meets(key, key);
         // A bunch changes where it is; a plot does not.
-        if let Some(Bed::Bunch(bunch)) = self.tree.beds.held(at, self.sealed.generation) {
+        if let Some(Bed::Bunch(bunch)) = self.beds.held(at, self.sealed.generation) {
             return Ok(cut_down(bunch.leaves(), wanted).unwrap_or_default());
         }
         let leaves = self.leaves(at)?.iter();
@@ -135,7 +142,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
     /// The leaves of the plot at `at`.
     fn leaves(&mut self, at: At) -> Result<&Leaves, Shut> {
         if self.opened.as_ref().is_none_or(|(opened, _)| *opened != at) {
-            let plot = self.tree.beds.get(at).and_then(Bed::plot).ok_or(Shut)?;
+            let plot = self.beds.get(at).and_then(Bed::plot).ok_or(Shut)?;
             self.opened = Some((at, (self.open)(plot).ok_or(Shut)?));
         }
         self.opened.as_ref().map(|(_, leaves)| leaves).ok_or(Shut)
@@ -161,7 +168,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
                 None => return Ok(None),
             }
         };
-        let Some(bed) = self.tree.beds.get(at) else {
+        let Some(bed) = self.beds.get(at) else {
             return Ok(None);
         };
         // Its outermost key tells without its leaves in most trees' ends.
@@ -194,7 +201,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
 
     /// The branch at `at`.
     fn fork(&self, at: At) -> Option<Fork> {
-        self.tree.forks.held(at, self.sealed.generation)
+        self.forks.held(at, self.sealed.generation)
     }
 
     /// The outermost key on one side of what is below `place`.
@@ -206,7 +213,7 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
                 fork.child(on).node.edge()
             }
         };
-        self.tree.key(bed, on)
+        self.beds.get(bed)?.outermost(on)
     }
 
     /// The smallest and the largest key below `place`.

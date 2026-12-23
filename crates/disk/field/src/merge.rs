@@ -1,6 +1,7 @@
 //! Taking changes in: fields written anew from old ones and what changed
 //! since.
 
+use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_crypto::merkle::{Plot, between};
@@ -72,7 +73,7 @@ impl Merging {
             plots: Vec::new(),
         };
         let mut changes = changes.into_iter().peekable();
-        for leaf in Leaves::new(Arc::clone(&self.old), (0, 0)) {
+        for leaf in Leaves::new(Arc::clone(&self.old), Bound::Unbounded) {
             let (key, content) = leaf?;
             while let Some((new, held)) = changes.next_if(|(changed, _)| *changed < key) {
                 writing.put(new, held)?;

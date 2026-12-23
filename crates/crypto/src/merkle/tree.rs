@@ -224,7 +224,9 @@ impl Tree {
         if !(self.kept..self.generation).contains(&sealed.generation) {
             return None;
         }
-        Reading::new(self, *sealed, open).witness(range).ok()
+        Reading::new((&self.beds, &self.forks), *sealed, open)
+            .witness(range)
+            .ok()
     }
 
     /// How many keys it holds.
@@ -308,15 +310,9 @@ impl Tree {
     /// The witness of the tree as it was `sealed`, whose plots stay shut:
     /// where one would have to be opened, it shows nothing but the root.
     fn shut(&self, sealed: &Sealed, range: (Bound<&[u8]>, Bound<&[u8]>)) -> Witness {
-        Reading::new(self, *sealed, |_: &Plot| None)
+        Reading::new((&self.beds, &self.forks), *sealed, |_: &Plot| None)
             .witness(range)
             .unwrap_or_else(|_shut| Witness::new(vec![Item::Pruned(sealed.hash)]))
-    }
-
-    /// The outermost key on one side of a bed: the same at every seal that
-    /// names the bed.
-    fn key(&self, bed: At, on: Side) -> Option<&[u8]> {
-        self.beds.get(bed)?.outermost(on)
     }
 
     /// What a branch knows of the node at `place`, whose hash is `hash`,
@@ -484,7 +480,8 @@ impl Batch<'_> {
     /// every plot whose smallest key is there, out.
     pub fn clear(&mut self, start: &[u8], end: Option<&[u8]>) {
         self.leave(0);
-        let names = Reading::new(self.tree, self.tree.now(), |_: &Plot| None).names(start, end);
+        let nodes = (&self.tree.beds, &self.tree.forks);
+        let names = Reading::new(nodes, self.tree.now(), |_: &Plot| None).names(start, end);
         for name in names {
             if self.uproot(&name).is_none() {
                 let _held = self.remove(&name);

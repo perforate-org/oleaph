@@ -238,7 +238,7 @@ fn fields_are_merged_one_at_a_time() {
         "left as they were"
     );
     assert_ne!(now[1], ids[1], "written anew");
-    assert_eq!(middle.bounds(), before.bounds().nth(1).unwrap());
+    assert_eq!(middle.bounds(), &before.bounds().nth(1).unwrap());
     state.check();
     let long_ago = state.fields.install(&first);
     assert!(
@@ -280,4 +280,53 @@ fn fields_are_merged_one_at_a_time() {
         .map(|leaf| leaf.unwrap().0);
     let expected: Vec<_> = model.skip_while(|held| *held <= key).take(2).collect();
     assert_eq!(from, expected);
+}
+
+/// Splitting fields cuts the one the key is in, and links those after it:
+/// both sides hold all they are of, and both are of every key.
+#[test]
+fn split_fields_hold_what_each_side_does() {
+    let (dir, right_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    state.write(some(0..25_000, 1));
+    let _merged = state.merge(0..0, BTreeMap::new());
+    let ids: Vec<FieldId> = state.fields.ids().collect();
+    let within = state.fields.bounds().nth(1).unwrap();
+    let at = [within.start(), &[0]].concat();
+    // A file no field is of, left there by another.
+    std::fs::write(right_dir.path().join("00000002.field"), "stray").unwrap();
+    let none = |bounds| Fields::open(right_dir.path(), bounds, &[]).unwrap().0;
+    let mut narrower = none(Bounds::new(vec![1], None));
+    let refused = state.fields.split_off(&at, &mut narrower);
+    assert!(matches!(refused, Err(FieldError::Order)), "of other keys");
+
+    let mut right = none(Bounds::ALL);
+    state.fields.split_off(&at, &mut right).unwrap();
+    let again = state.fields.split_off(&at, &mut right);
+    assert!(matches!(again, Err(FieldError::Order)), "it has fields now");
+    let held = |fields: &Fields| -> Model {
+        let leaves = fields.leaves(Bound::Unbounded);
+        leaves.map(Result::unwrap).collect()
+    };
+    let right_model = state.model.split_off(&at);
+    assert_eq!(held(&state.fields), state.model, "the keys before");
+    assert_eq!(held(&right), right_model, "the keys from there on");
+    assert_eq!(state.fields.ids().next(), Some(ids[0]), "left as it was");
+    let linked: Vec<FieldId> = right.ids().skip(1).collect();
+    assert_eq!(linked, ids[2..], "linked as they were");
+    for (its, fields) in [(&dir, &state.fields), (&right_dir, &right)] {
+        let numbers: Vec<FieldId> = fields.ids().collect();
+        let (opened, _) = Fields::open(its.path(), Bounds::ALL, &numbers).unwrap();
+        assert_eq!(held(&opened), held(fields), "opened again");
+    }
+    // What it writes next is numbered apart from those linked.
+    let merged = right.merging(0..1).write([]).unwrap();
+    right.install(&merged).unwrap();
+    assert_eq!(held(&right), right_model, "merged");
+
+    right.clear();
+    assert_eq!(held(&right), Model::new(), "cleared");
+    let mut empty = none(Bounds::ALL);
+    right.split_off(&at, &mut empty).unwrap();
+    assert_eq!(empty.ids().count(), 0, "there was nothing to split");
 }

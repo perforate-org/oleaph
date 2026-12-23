@@ -71,6 +71,7 @@ pub use bounds::Bounds;
 pub use error::FieldError;
 pub use field::{Field, FieldId, Leaf};
 pub use fields::Fields;
+pub use leaves::Leaves;
 pub use merge::{Merged, Merging};
 pub use page::{Held, Long, Page};
 pub use tending::{Changes, leaves, replant, tend};

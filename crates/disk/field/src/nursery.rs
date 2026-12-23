@@ -61,6 +61,15 @@ impl Nursery {
         Field::write(&self.path(id), id, bounds, leaves)
     }
 
+    /// Links the file of field `id` of `from` here, under its number.
+    pub(crate) fn adopt(&self, from: &Self, id: FieldId) -> Result<Field, FieldError> {
+        let path = self.path(id);
+        fs::hard_link(from.path(id), &path)?;
+        let next = id.get().saturating_add(1);
+        let _before = self.next.fetch_max(next, Ordering::Relaxed);
+        Ok(Field::open(&path, id)?.0)
+    }
+
     /// Has the names of the files on the disk.
     pub(crate) fn sync(&self) -> io::Result<()> {
         File::open(&self.dir)?.sync_all()

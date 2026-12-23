@@ -102,9 +102,10 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
-    Export, Footprint, Freezing, Held, History, Keeping, Keys, KvState, KvStateOn, Layering,
-    Medium, Memory, MemoryRange, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint,
-    PagedError, PagedRange, PagedState, Record, Restrata, Stage, Standing, Strata, StrataRange,
-    Stratified, Sure, Swept, Tile, Uncut, Versions, View, Written,
+    Export, Fielded, FieldedRange, Footprint, Freezing, Gathered, Gathering, Held, History,
+    Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Merged, Merging,
+    Moving, Noted, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Record, Restrata,
+    Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
+    Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

@@ -8,7 +8,7 @@ use oleaph_crypto::merkle::Plot;
 
 use crate::bounds::Bounds;
 use crate::field::{Field, FieldId, Leaf};
-use crate::leaves::Leaves;
+use crate::leaves::{Leaves, which};
 use crate::merge::{Merged, Merging};
 use crate::nursery::Nursery;
 use crate::{FieldError, Page};
@@ -50,16 +50,17 @@ impl Fields {
             held.push(Arc::new(field));
             plots.extend(its);
         }
-        if !held.is_empty() && !are_all(&held, &bounds) {
-            return Err(FieldError::Order);
-        }
         let held = held.into();
         let fields = Self {
             nursery,
             bounds,
             held,
         };
-        Ok((fields, plots))
+        if fields.held.is_empty() || fields.bounds.are_all_of(fields.bounds()) {
+            Ok((fields, plots))
+        } else {
+            Err(FieldError::Order)
+        }
     }
 
     /// Their numbers, in the order of their keys: what [`Fields::open`]
@@ -69,16 +70,14 @@ impl Fields {
     }
 
     /// The bounds of each, in the order of their keys.
-    pub fn bounds(&self) -> impl Iterator<Item = &Bounds> {
-        self.held.iter().map(|field| field.bounds())
+    pub fn bounds(&self) -> impl Iterator<Item = Bounds> {
+        self.held.iter().map(|field| field.bounds().clone())
     }
 
     /// Which of them is of `key`, unless there are none.
     #[must_use]
     pub fn of(&self, key: &[u8]) -> Option<usize> {
-        self.held
-            .partition_point(|field| field.bounds().start() <= key)
-            .checked_sub(1)
+        which(&self.held, key)
     }
 
     /// What they hold under `key`.
@@ -110,17 +109,9 @@ impl Fields {
 
     /// Every leaf from `start` on, in the order of their keys, each a key
     /// with what it holds.
-    pub fn leaves(
-        &self,
-        start: Bound<&[u8]>,
-    ) -> impl Iterator<Item = Result<Leaf, FieldError>> + use<> {
-        let (Bound::Included(from) | Bound::Excluded(from)) = start else {
-            return Leaves::new(Arc::clone(&self.held), (0, 0)).skip_while(before(start));
-        };
-        let field = self.of(from).unwrap_or_default();
-        let plot = self.held.get(field).and_then(|field| field.plot(from));
-        let next = (field, plot.unwrap_or_default());
-        Leaves::new(Arc::clone(&self.held), next).skip_while(before(start))
+    #[must_use]
+    pub fn leaves(&self, start: Bound<&[u8]>) -> Leaves {
+        Leaves::new(Arc::clone(&self.held), start)
     }
 
     /// Those at `which`, counted in the order of their keys, to write anew
@@ -142,6 +133,60 @@ impl Fields {
         Ok(())
     }
 
+    /// Leaves none of them, as before the first was written.
+    pub fn clear(&mut self) {
+        self.held = Arc::default();
+    }
+
+    /// Moves the leaves at or after `at` into `into`, fields of as many
+    /// keys in another directory, which are none yet. Only the field `at`
+    /// is in is written anew: the files after it are linked.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read, linked or written, or `into` has fields:
+    /// both are left as they were.
+    pub fn split_off(&mut self, at: &[u8], into: &mut Self) -> Result<(), FieldError> {
+        if !into.held.is_empty() || into.bounds != self.bounds {
+            return Err(FieldError::Order);
+        }
+        let Some((cut, field)) = self.of(at).and_then(|of| Some((of, self.held.get(of)?))) else {
+            return Ok(());
+        };
+        let (before, from) = self.held.split_at_checked(cut).unwrap_or_default();
+        let after = from.get(1..).unwrap_or_default();
+        let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
+        let mut left = alone.collect::<Result<Vec<_>, _>>()?;
+        let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
+
+        into.nursery.sweep(&[])?;
+        // Linked first, so that the one written is numbered after them.
+        let mut moved = Vec::with_capacity(from.len());
+        for whole in after {
+            moved.push(Arc::new(into.nursery.adopt(&self.nursery, whole.id())?));
+        }
+        let first = into.sown(self.bounds.start(), field.bounds().end(), &right)?;
+        moved.insert(0, first);
+        into.nursery.sync()?;
+        let last = self.sown(field.bounds().start(), self.bounds.end(), &left)?;
+        self.nursery.sync()?;
+        self.held = [before, &[last]].concat().into();
+        into.held = moved.into();
+        Ok(())
+    }
+
+    /// A new field of the keys from `start` on to before `end`, which holds
+    /// `leaves`.
+    fn sown(
+        &self,
+        start: &[u8],
+        end: Option<&[u8]>,
+        leaves: &[Leaf],
+    ) -> Result<Arc<Field>, FieldError> {
+        let bounds = Bounds::new(start.to_vec(), end.map(<[u8]>::to_vec));
+        Ok(Arc::new(self.nursery.write(&bounds, leaves)?.0))
+    }
+
     /// Takes the files out of the directory that are neither theirs nor of
     /// `kept`, such as those of the last checkpoint. One still read by a
     /// clone goes from the disk as the clone is dropped.
@@ -153,25 +198,4 @@ impl Fields {
         let kept: Vec<FieldId> = self.ids().chain(kept.iter().copied()).collect();
         Ok(self.nursery.sweep(&kept)?)
     }
-}
-
-/// Whether a leaf is before those from `start` on.
-fn before(start: Bound<&[u8]>) -> impl FnMut(&Result<Leaf, FieldError>) -> bool + use<> {
-    let start = start.map(<[u8]>::to_vec);
-    move |leaf| match (leaf, &start) {
-        (Ok((key, _)), Bound::Included(start)) => key < start,
-        (Ok((key, _)), Bound::Excluded(start)) => key <= start,
-        (Ok(_), Bound::Unbounded) | (Err(_), _) => false,
-    }
-}
-
-/// Whether `fields` lie side by side and are of every key within `whole`.
-fn are_all(fields: &[Arc<Field>], whole: &Bounds) -> bool {
-    let mut next = Some(whole.start().to_vec());
-    let side_by_side = fields.iter().all(|field| {
-        let bounds = field.bounds();
-        let was = std::mem::replace(&mut next, bounds.end().map(<[u8]>::to_vec));
-        was.as_deref() == Some(bounds.start())
-    });
-    side_by_side && next.as_deref() == whole.end()
 }

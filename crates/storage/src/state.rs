@@ -32,8 +32,9 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Freezing, History, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging,
-    Paged, PagedCheckpoint, PagedError, PagedRange, Record, Sure, Swept, Written,
+    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Keeping, Keys,
+    Medium, Memory, MemoryRange, Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange,
+    Record, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;

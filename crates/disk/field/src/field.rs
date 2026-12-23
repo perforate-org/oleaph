@@ -111,16 +111,15 @@ struct Spot {
 /// What a field knows of its file.
 #[derive(Debug)]
 struct Index {
-    bounds: Bounds,
     spots: Box<[Spot]>,
     /// The first key of each page, one after another.
     firsts: Box<[u8]>,
 }
 
 impl Index {
-    /// The index that `framed` is, of the file of field `id`, with its
-    /// plots.
-    fn read(framed: &[u8], id: FieldId) -> Result<(Self, Vec<Plot>), DecodeError> {
+    /// The index that `framed` is, of the file of field `id`, with the
+    /// bounds of the field and its plots.
+    fn read(framed: &[u8], id: FieldId) -> Result<(Self, Bounds, Vec<Plot>), DecodeError> {
         let mut reader = FIELD.read(framed)?;
         let bounds = Bounds::read(&mut reader)?;
         let (mut spots, mut firsts, mut plots) = (Vec::new(), Vec::new(), Vec::new());
@@ -141,11 +140,29 @@ impl Index {
         }
         reader.finish()?;
         let index = Self {
-            bounds,
             spots: spots.into_boxed_slice(),
             firsts: firsts.into_boxed_slice(),
         };
-        Ok((index, plots))
+        Ok((index, bounds, plots))
+    }
+
+    /// Where the page of plot `plot` is, unless there are fewer.
+    fn spot(&self, plot: usize) -> Option<Spot> {
+        self.spots.get(plot).copied()
+    }
+
+    /// The last plot that does not start after `key`.
+    fn plot(&self, key: &[u8]) -> Option<usize> {
+        let (mut from, mut to) = (0, self.spots.len());
+        while from < to {
+            let middle = from.midpoint(to);
+            if self.first(middle)? <= key {
+                from = middle.saturating_add(1);
+            } else {
+                to = middle;
+            }
+        }
+        from.checked_sub(1)
     }
 
     /// The first key of plot `plot`.
@@ -162,6 +179,7 @@ pub struct Field {
     file: File,
     path: PathBuf,
     id: FieldId,
+    bounds: Bounds,
     index: Index,
 }
 
@@ -263,11 +281,12 @@ impl Field {
     ) -> Result<(Self, Vec<Plot>), FieldError> {
         let path = path.to_path_buf();
         match Index::read(framed, id) {
-            Ok((index, plots)) => Ok((
+            Ok((index, bounds, plots)) => Ok((
                 Self {
                     file,
                     path,
                     id,
+                    bounds,
                     index,
                 },
                 plots,
@@ -279,13 +298,13 @@ impl Field {
     /// The keys it is of: those it holds and every other within them.
     #[must_use]
     pub const fn bounds(&self) -> &Bounds {
-        &self.index.bounds
+        &self.bounds
     }
 
     /// The leaves of its plot `plot`, counted from 0, each a key with what
     /// it holds, unless it has fewer plots.
     pub(crate) fn leaves(&self, plot: usize) -> Option<Result<Vec<Leaf>, FieldError>> {
-        let _spot = self.index.spots.get(plot)?;
+        let _spot = self.index.spot(plot)?;
         let place = self.id.place(u32::try_from(plot).ok()?);
         Some(self.read(place).and_then(|page| {
             page.leaves()
@@ -297,16 +316,7 @@ impl Field {
     /// Which plot holds `key`, if any does, counted from 0: the last that
     /// does not start after it.
     pub(crate) fn plot(&self, key: &[u8]) -> Option<usize> {
-        let (mut from, mut to) = (0, self.index.spots.len());
-        while from < to {
-            let middle = from.midpoint(to);
-            if self.index.first(middle)? <= key {
-                from = middle.saturating_add(1);
-            } else {
-                to = middle;
-            }
-        }
-        from.checked_sub(1)
+        self.index.plot(key)
     }
 
     /// What it holds under `key`.
@@ -346,7 +356,7 @@ impl Field {
             return Err(missing());
         }
         let plot = usize::try_from(place & u64::from(u32::MAX)).map_err(io::Error::other)?;
-        let spot = self.index.spots.get(plot).ok_or_else(missing)?;
+        let spot = self.index.spot(plot).ok_or_else(missing)?;
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         self.file.read_exact_at(&mut page, spot.at)?;
         let after = spot.at.saturating_add(u64::from(spot.len));

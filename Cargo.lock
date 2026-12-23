@@ -2928,6 +2928,7 @@ dependencies = [
  "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-field",
  "oleaph-graph",
  "oleaph-itf",
  "oleaph-pages",
