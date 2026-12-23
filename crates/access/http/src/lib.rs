@@ -326,10 +326,8 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
     /// Whether anyone who reaches the server may query `namespace`, which
-    /// shows them all of its graph: not unless said otherwise.
-    fn is_open(&self, _namespace: NamespaceId) -> bool {
-        false
-    }
+    /// shows them all of its graph.
+    fn is_open(&self, namespace: NamespaceId) -> bool;
 
     /// The answer of `namespace` to `query`, one in GQL.
     fn gql(

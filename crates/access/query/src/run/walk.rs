@@ -6,7 +6,7 @@ use std::sync::Arc;
 use leaph_gql::Value;
 use oleaph_client::{Shards, Snapshot};
 
-use super::{Broken, MOST_ROWS, Row, facts};
+use super::{Broken, Row, facts, within_bounds};
 use crate::element::{Element, Walk};
 use crate::plan::{Hop, Landing, Reach, Repeats, Walks};
 
@@ -59,9 +59,7 @@ async fn walks<S: Shards>(
         if length >= many.least {
             found.append(&mut ahead);
         }
-        if found.len().saturating_add(further.len()) > MOST_ROWS {
-            return Err(Broken::TooMany);
-        }
+        found = within_bounds(found)?;
         ahead = further;
         length = length.saturating_add(1);
     }
@@ -86,9 +84,7 @@ async fn longer<S: Shards>(
             row: *row,
             walk: walk.along(*edge),
         }));
-        if longer.len() > MOST_ROWS {
-            return Err(Broken::TooMany);
-        }
+        longer = within_bounds(longer)?;
     }
     Ok(longer)
 }

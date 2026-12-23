@@ -11,8 +11,9 @@ use leaph_gql::ast::SetOp;
 
 use self::expr::{Expr, Fold, Labels, Order};
 
-/// The place of a variable in the rows of one query. No two variables
-/// share one, not even those of one name in two scopes.
+/// The place of a variable in the rows of one query. No two variables of
+/// the same rows share one, not even those of one name in two scopes; a
+/// [`Step::Project`] makes new rows, which use the places again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Slot(usize);
 

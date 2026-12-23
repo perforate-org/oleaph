@@ -184,3 +184,21 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oleaph_shard::NamespaceId;
+
+    use super::Known;
+
+    #[test]
+    fn a_catalog_is_known_once_it_was_read() {
+        let known = Known::default();
+        assert_eq!(known.get(NamespaceId::DEFAULT), None);
+        let read = Arc::default();
+        known.keep(NamespaceId::DEFAULT, &read);
+        assert_eq!(known.get(NamespaceId::DEFAULT), Some(read));
+    }
+}
