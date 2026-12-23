@@ -13,29 +13,36 @@ use crate::merge::{Merged, Merging};
 use crate::nursery::Nursery;
 use crate::{FieldError, Page};
 
-/// Files that hold what a state held under every key: as it was, but for
-/// what changed since a part of them was last [merged](Fields::merging),
-/// which is kept elsewhere.
+/// Files that hold what a state held under its keys within some bounds: as
+/// it was, but for what changed since a part of them was last
+/// [merged](Fields::merging), which is kept elsewhere.
 ///
 /// A clone is the same fields as they are now, whatever is installed after.
 /// Files stay in the directory until [`Fields::sweep`] takes them out.
 #[derive(Debug, Clone)]
 pub struct Fields {
     nursery: Nursery,
+    bounds: Bounds,
     /// In the order of their keys: each ends where the next starts, and
-    /// together they are of every key, unless there are none.
+    /// together they are of every key within the bounds, unless there are
+    /// none.
     held: Arc<[Arc<Field>]>,
 }
 
 impl Fields {
     /// The fields `ids` of the files in `dir`, in the order of their keys,
-    /// with their plots: `dir` may hold others too.
+    /// with their plots: `dir` may hold others too. Together they are of
+    /// the keys within `bounds`, or there are none yet.
     ///
     /// # Errors
     ///
     /// When a file is not there or cannot be read, or the fields are not of
-    /// every key.
-    pub fn open(dir: &Path, ids: &[FieldId]) -> Result<(Self, Vec<Plot>), FieldError> {
+    /// every key within `bounds`.
+    pub fn open(
+        dir: &Path,
+        bounds: Bounds,
+        ids: &[FieldId],
+    ) -> Result<(Self, Vec<Plot>), FieldError> {
         let nursery = Nursery::open(dir)?;
         let (mut held, mut plots) = (Vec::new(), Vec::new());
         for &id in ids {
@@ -43,11 +50,16 @@ impl Fields {
             held.push(Arc::new(field));
             plots.extend(its);
         }
-        if !held.is_empty() && !are_all(&held) {
+        if !held.is_empty() && !are_all(&held, &bounds) {
             return Err(FieldError::Order);
         }
         let held = held.into();
-        Ok((Self { nursery, held }, plots))
+        let fields = Self {
+            nursery,
+            bounds,
+            held,
+        };
+        Ok((fields, plots))
     }
 
     /// Their numbers, in the order of their keys: what [`Fields::open`]
@@ -117,7 +129,7 @@ impl Fields {
     pub fn merging(&self, which: Range<usize>) -> Merging {
         let which = self.held.get(which).filter(|which| !which.is_empty());
         let old = which.map_or_else(|| Arc::clone(&self.held), Arc::from);
-        Merging::new(self.nursery.clone(), old)
+        Merging::new(self.nursery.clone(), old, &self.bounds)
     }
 
     /// Puts what a merge wrote in place of the fields it was of.
@@ -153,13 +165,13 @@ fn before(start: Bound<&[u8]>) -> impl FnMut(&Result<Leaf, FieldError>) -> bool 
     }
 }
 
-/// Whether `fields` lie side by side and are of every key.
-fn are_all(fields: &[Arc<Field>]) -> bool {
-    let mut next = Some(Bounds::ALL.start().to_vec());
+/// Whether `fields` lie side by side and are of every key within `whole`.
+fn are_all(fields: &[Arc<Field>], whole: &Bounds) -> bool {
+    let mut next = Some(whole.start().to_vec());
     let side_by_side = fields.iter().all(|field| {
         let bounds = field.bounds();
         let was = std::mem::replace(&mut next, bounds.end().map(<[u8]>::to_vec));
         was.as_deref() == Some(bounds.start())
     });
-    side_by_side && next.is_none()
+    side_by_side && next.as_deref() == whole.end()
 }

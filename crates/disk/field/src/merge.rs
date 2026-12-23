@@ -12,9 +12,9 @@ use crate::leaves::Leaves;
 use crate::nursery::Nursery;
 
 /// How many bytes of keys and contents a field holds at least, unless a
-/// merge writes fewer in all; it holds about twice as many at most. Fields are written
-/// whole, and put in place of old ones one merge at a time: a small one
-/// costs a busy thread little at once.
+/// merge writes fewer in all; it holds about twice as many at most. Fields
+/// are written whole, and put in place of old ones one merge at a time: a
+/// small one costs a busy thread little at once.
 const FIELD: usize = 2 << 20;
 
 /// Fields to write anew with changes: see [`Fields::merging`].
@@ -30,14 +30,14 @@ pub struct Merging {
 
 impl Merging {
     /// Those to take the place of `old`, which lie side by side: or of
-    /// every key, for none.
-    pub(crate) fn new(nursery: Nursery, old: Arc<[Arc<Field>]>) -> Self {
+    /// all the keys within `whole`, for none.
+    pub(crate) fn new(nursery: Nursery, old: Arc<[Arc<Field>]>, whole: &Bounds) -> Self {
         let bounds = match (old.first(), old.last()) {
             (Some(first), Some(last)) => Bounds::new(
                 first.bounds().start().to_vec(),
                 last.bounds().end().map(<[u8]>::to_vec),
             ),
-            (None, _) | (_, None) => Bounds::ALL,
+            (None, _) | (_, None) => whole.clone(),
         };
         Self {
             nursery,

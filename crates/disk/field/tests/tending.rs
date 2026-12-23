@@ -12,7 +12,7 @@ use std::path::Path;
 
 use oleaph_codec as _;
 use oleaph_crypto::merkle::{Digest, Tree};
-use oleaph_field::{Changes, FieldError, FieldId, Fields, Merged, leaves, replant, tend};
+use oleaph_field::{Bounds, Changes, FieldError, FieldId, Fields, Merged, leaves, replant, tend};
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
 
@@ -36,8 +36,10 @@ impl Changes for Delta {
     }
 }
 
-/// A state whose keys are in fields but for the changes since.
+/// A state whose keys within some bounds are in fields, but for the changes
+/// since, and whose others are leaves of the tree alone.
 struct State {
+    bounds: Bounds,
     fields: Fields,
     delta: Delta,
     tree: Tree,
@@ -45,10 +47,11 @@ struct State {
 }
 
 impl State {
-    fn new(dir: &Path) -> Self {
-        let (fields, plots) = Fields::open(dir, &[]).unwrap();
+    fn new(dir: &Path, bounds: Bounds) -> Self {
+        let (fields, plots) = Fields::open(dir, bounds.clone(), &[]).unwrap();
         assert_eq!(plots, [], "there are no fields yet");
         Self {
+            bounds,
             fields,
             delta: Delta::default(),
             tree: Tree::new(),
@@ -56,15 +59,27 @@ impl State {
         }
     }
 
+    /// Whether `key` is one of those in fields.
+    fn holds(&self, key: &[u8]) -> bool {
+        self.bounds.start() <= key && self.bounds.end().is_none_or(|end| key < end)
+    }
+
     /// Writes some keys, each what it holds or none to take it out.
     fn write(&mut self, writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
-        let written: Vec<Vec<u8>> = writes.keys().cloned().collect();
+        let mut written = Vec::new();
         for (key, held) in writes {
             let _modelled = match &held {
                 Some(held) => self.model.insert(key.clone(), held.clone()),
                 None => self.model.remove(&key),
             };
-            let _was = self.delta.0.insert(key, held);
+            if self.holds(&key) {
+                written.push(key.clone());
+                let _was = self.delta.0.insert(key, held);
+            } else if let Some(held) = held {
+                let _was = self.tree.insert(&key, Digest::of(&held));
+            } else {
+                let _was = self.tree.remove(&key);
+            }
         }
         tend(&mut self.tree, (&written, &self.delta), &self.fields, HANDS).unwrap();
     }
@@ -113,7 +128,8 @@ impl State {
             leaves(plot, &self.fields, &self.delta).ok()
         });
         assert_eq!(witness, Some(whole.witness(everything)), "the leaves");
-        for (key, held) in &self.model {
+        let fielded = self.model.iter().filter(|(key, _)| self.holds(key));
+        for (key, held) in fielded.clone() {
             let read = match self.delta.0.get(key) {
                 Some(changed) => changed.clone(),
                 None => self.fields.get(key).unwrap(),
@@ -131,7 +147,7 @@ impl State {
                 None => merged.remove(key),
             };
         }
-        assert_eq!(merged, self.model, "in order");
+        assert!(merged.iter().eq(fielded), "in order");
     }
 }
 
@@ -153,10 +169,15 @@ proptest! {
     /// and its tree is the tree over that; so it does opened again.
     #[test]
     fn a_state_in_fields_is_the_state(
+        bounds in prop_oneof![
+            Just(Bounds::ALL),
+            Just(Bounds::new(vec![1], Some(vec![2]))),
+            Just(Bounds::new(vec![2], None)),
+        ],
         steps in proptest::collection::vec((writes(), proptest::option::of(writes())), 1..8),
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = State::new(dir.path());
+        let mut state = State::new(dir.path(), bounds.clone());
         for (writes, merged) in steps {
             state.write(writes);
             state.check();
@@ -168,8 +189,11 @@ proptest! {
         let ids: Vec<FieldId> = state.fields.ids().collect();
         state.fields.sweep(&[]).unwrap();
         prop_assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), ids.len());
-        let (fields, plots) = Fields::open(dir.path(), &ids).unwrap();
+        let (fields, plots) = Fields::open(dir.path(), bounds, &ids).unwrap();
         let mut tree = Tree::new();
+        for (key, held) in state.model.iter().filter(|(key, _)| !state.holds(key)) {
+            let _new = tree.insert(key, Digest::of(held));
+        }
         for plot in plots {
             prop_assert!(tree.batch().plant(plot), "side by side");
         }
@@ -198,7 +222,7 @@ fn some(range: std::ops::Range<u64>, byte: u8) -> BTreeMap<Vec<u8>, Option<Vec<u
 #[test]
 fn fields_are_merged_one_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
-    let mut state = State::new(dir.path());
+    let mut state = State::new(dir.path(), Bounds::ALL);
     state.write(some(0..25_000, 1));
     let first = state.merge(0..0, some(25_000..25_100, 2));
     let ids: Vec<FieldId> = state.fields.ids().collect();
@@ -225,13 +249,25 @@ fn fields_are_merged_one_at_a_time() {
     assert!(matches!(again, Err(FieldError::Stale)), "merged already");
     // The one before the merge stays while asked to, and reads as it was.
     state.fields.sweep(&ids).unwrap();
-    assert_eq!(Fields::open(dir.path(), &ids).unwrap().0.ids().count(), 4);
+    assert_eq!(
+        Fields::open(dir.path(), Bounds::ALL, &ids)
+            .unwrap()
+            .0
+            .ids()
+            .count(),
+        4
+    );
     state.fields.sweep(&[]).unwrap();
-    assert!(Fields::open(dir.path(), &ids).is_err(), "taken out");
+    assert!(
+        Fields::open(dir.path(), Bounds::ALL, &ids).is_err(),
+        "taken out"
+    );
     let key = spread(7);
     assert_eq!(before.get(&key).unwrap(), Some(vec![1; 400]), "still open");
-    let partial = Fields::open(dir.path(), &now[..2]);
+    let partial = Fields::open(dir.path(), Bounds::ALL, &now[..2]);
     assert!(matches!(partial, Err(FieldError::Order)), "not all");
+    let wider = Fields::open(dir.path(), Bounds::new(vec![], Some(vec![9])), &now);
+    assert!(matches!(wider, Err(FieldError::Order)), "of others too");
     let from: Vec<_> = state
         .fields
         .leaves(Bound::Excluded(&key))
