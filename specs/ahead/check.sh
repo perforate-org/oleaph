@@ -7,35 +7,41 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=ahead.qnt
 # Each call is prepared and decided once on each shard, so a long run shows
-# no more than a short one, and the evaluator takes far longer over it.
-steps=$((steps < 12 ? steps : 12))
-samples=$((samples / 10))
+# no more than a short one.
+steps=$((steps < 16 ? steps : 16))
 
 if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
-  step "scenarios of c2"
-  quint test "${backend[@]}" --main c2 "$spec"
+  for main in c2 r2; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --main "$main" "$spec"
+  done
 
   mutants=(
     "a shard that takes the claim's word for its own count|s/val bears = claimed\(claim, s\) == counts.get\(s\)/val bears = true/"
-    "a claim that leaves out a shard|s/val whole = claim.both/val whole = true/"
-    "a proof of a part prepared for another claim|s/ and h.standing.claim == claim\)/)/"
+    "a claim that leaves out a shard|s/val whole = claim.every/val whole = true/"
+    "a proof of a part prepared for another claim|s/ and h.standing.claim == claim\)\)/))/"
     "a primary that speaks for a part of any claim|s/val alike = h.claim == claim/val alike = true/"
     "a write to a count a call holds|s/not\(isLocked\(s\)\),\n    counts.get\(s\) < Most/counts.get(s) < Most/"
-    "a call on a count another holds|s/      not\(isLocked\(s\)\),\n      stands/      stands/"
+    "a call on a count another holds|s/      s == Home or not\(isLocked\(s\)\),\n//"
+    "a home that forgets what it took|s/    not\(taken.keys\(\).contains\(Asks.get\(c\)\)\),\n//"
+    "a request two calls take at a time|s/    not\(Calls.exists\(o => Asks.get\(o\) == Asks.get\(c\)[^\n]*\n//"
+    "a primary that commits without the home|s/Shards.exclude\(Set\(Primary\)\).forall/Counted.exclude(Set(Primary)).forall/"
+    "a home that notes no request it took|s/taken.put\(Asks.get\(c\), held.claim.a\)/taken/"
   )
-  check_mutants "$spec" c2
+  check_mutants "$spec" c2 r2
 fi
 
 if runs simulate; then
-  simulate "$spec" c2
+  simulate "$spec" c2 r2
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in noneCommitted noneSplit; do
-    step "simulation of c2 reaches: not $witness"
-    if quint run "${backend[@]}" --main c2 --invariant "$witness" \
+  for witness in "c2 noneCommitted" "c2 noneSplit" "r2 noneTaken"; do
+    read -r main witness <<< "$witness"
+    step "simulation of $main reaches: not $witness"
+    if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
       echo "no run reached it"
       exit 1
@@ -44,6 +50,8 @@ if runs simulate; then
 fi
 
 if runs verify; then
-  step "model checking of c2: safety in every run of $depth steps"
-  quint verify --main c2 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  for main in c2 r2; do
+    step "model checking of $main: safety in every run of $depth steps"
+    quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  done
 fi

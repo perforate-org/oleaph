@@ -179,8 +179,9 @@
 //! An update a caller signed is delivered once: the shard keeps its
 //! reply until the request expires and answers the same signed request
 //! again with it, so a request replayed, by the caller retrying it or by
-//! anyone who saw it, does not run twice. Such an update may only touch
-//! the keys of one shard.
+//! anyone who saw it, does not run twice. When its keys lie on several
+//! shards, the shard of the first of them keeps the reply, from the moment
+//! the update commits on all.
 //!
 //! A Byzantine fault tolerant shard does not take a node's word for who
 //! called ([`Witness::Caller`]). The call carries the request its caller
@@ -196,7 +197,7 @@
 //!
 //! | Status | Why |
 //! |--------|-----|
-//! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares, or its keys lie on several shards |
+//! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares, or it asked for an outcall or published while its keys lie on several shards |
 //! | 403 | only apps may write the namespace (not an app's call) |
 //! | 404 | there is no such namespace, or it has not installed the app |
 //! | 405 | another method |

@@ -1,5 +1,6 @@
 //! Apps a namespace installs, called over HTTP from inside a node.
 
+use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
@@ -1035,6 +1036,26 @@ fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
     assert!(read && moved.starts_with("users/2 = one"), "{moved}");
     let (_, left) = ours("client", &["get", "users/1"]);
     assert!(left.starts_with("users/1 = (none)"), "{left}");
+
+    // A request its caller signed does so too, once however often it is
+    // sent: sent again, it is answered as it was at first.
+    let put = ours("client", &["put", "users/1", "two"]);
+    assert!(put.1.starts_with("committed at"), "{put:?}");
+    let share = ("POST", "/ledger/shop/share?shared=users%2F");
+    let (request, _) = signed_request(share, 1);
+    let first = respond(&addr, &request);
+    let shown = String::from_utf8_lossy(&first).into_owned();
+    assert!(shown.starts_with("HTTP/1.1 200 "), "{shown}");
+    assert!(shown.contains("two"), "{shown}");
+    let (_, since) = ours("client", &["put", "users/1", "three"]);
+    assert!(since.starts_with("committed at"), "{since}");
+    let body = |response: &[u8]| {
+        let text = String::from_utf8_lossy(response).into_owned();
+        text.split_once("\r\n\r\n").unwrap().1.to_owned()
+    };
+    assert_eq!(body(&respond(&addr, &request)), body(&first));
+    let (_, kept) = ours("client", &["get", "users/1"]);
+    assert!(kept.starts_with("users/1 = three"), "it ran once: {kept}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1094,30 +1115,35 @@ fn signer_of(
 
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
-fn http_signed(
-    addr: &str,
-    (method, target): (&str, &str),
-    seed: u8,
-) -> (Vec<u8>, oleaph_crypto::Principal) {
+fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+    let (request, principal) = signed_request(asked, seed);
+    (respond(addr, &request), principal)
+}
+
+/// The request [`http_signed`] sends, to send as often as one likes.
+fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
     let (signer, principal, expiry) = signer_of(seed);
     let named = method.parse().unwrap();
     let headers = signer
         .headers((&named, "oleaph", target), b"", expiry)
         .unwrap();
+    let mut request =
+        format!("{method} {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n");
+    for (name, value) in &headers {
+        write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
+    }
+    request.push_str("content-length: 0\r\n\r\n");
+    (request.into_bytes(), principal)
+}
+
+/// The whole response to `request` at `addr`.
+fn respond(addr: &str, request: &[u8]) -> Vec<u8> {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
-    write!(
-        stream,
-        "{method} {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n"
-    )
-    .unwrap();
-    for (name, value) in &headers {
-        write!(stream, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
-    }
-    write!(stream, "content-length: 0\r\n\r\n").unwrap();
+    stream.write_all(request).unwrap();
     let mut response = Vec::new();
     let _read = stream.read_to_end(&mut response).unwrap();
-    (response, principal)
+    response
 }
 
 /// Sends `content` on `stream` as a client's whole binary message.

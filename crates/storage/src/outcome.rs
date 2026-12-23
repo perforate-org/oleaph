@@ -96,6 +96,8 @@ const UNFOUNDED: u8 = 31;
 const UNGRAPHED: u8 = 32;
 /// The tag of [`Abort::Redrawn`].
 const REDRAWN: u8 = 33;
+/// The tag of [`Abort::Delivered`].
+const DELIVERED: u8 = 34;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -480,6 +482,11 @@ pub enum Abort {
     /// ran nothing, and the message ran once or never.
     #[error("the shard no longer remembers whether it took the message")]
     Unrecalled,
+    /// A part of a transaction across shards takes a message that a call
+    /// took before it: it locked nothing. Making the call on the shard
+    /// again answers with what that one replied.
+    #[error("the shard took the message before")]
+    Delivered,
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -620,6 +627,7 @@ impl Abort {
             Self::Full => out.push(FULL),
             Self::Exhausted => out.push(EXHAUSTED),
             Self::Unrecalled => out.push(UNRECALLED),
+            Self::Delivered => out.push(DELIVERED),
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -684,6 +692,7 @@ impl Abort {
             FULL => Self::Full,
             EXHAUSTED => Self::Exhausted,
             UNRECALLED => Self::Unrecalled,
+            DELIVERED => Self::Delivered,
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -1014,6 +1023,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Unrecalled),
+            Just(Abort::Delivered),
         ]
     }
 

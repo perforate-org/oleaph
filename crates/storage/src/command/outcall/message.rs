@@ -25,6 +25,7 @@ use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
+use crate::outcome::Interpreted;
 use crate::version::Version;
 
 /// How long a message may wait to be delivered.
@@ -181,10 +182,9 @@ impl Delivery {
     pub(crate) fn put(delivery: Option<Self>, out: &mut Vec<u8>) {
         match delivery {
             None => out.push(NONE),
-            Some(Self { id, until }) => {
+            Some(delivery) => {
                 out.push(SOME);
-                out.extend_from_slice(&id.0);
-                until.encode(out);
+                delivery.encode(out);
             }
         }
     }
@@ -193,12 +193,98 @@ impl Delivery {
     pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         match reader.read::<u8>()? {
             NONE => Ok(None),
-            SOME => Ok(Some(Self {
-                id: MessageId(reader.read()?),
-                until: Deadline::decode(reader)?,
-            })),
+            SOME => Self::decode(reader).map(Some),
             other => Err(DecodeError::Tag(other)),
         }
+    }
+
+    /// Appends `id [20] | until u64`.
+    fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.id.0);
+        self.until.encode(out);
+    }
+
+    /// Reads what [`Delivery::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            id: MessageId(reader.read()?),
+            until: Deadline::decode(reader)?,
+        })
+    }
+}
+
+/// That a call took the message it delivers: how it was delivered, the
+/// first key of the call, whose shard remembers it, and what the call
+/// replied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Took {
+    delivery: Delivery,
+    home: Vec<u8>,
+    reply: Interpreted,
+}
+
+impl Took {
+    /// The call whose first key is `home` took the message of `delivery`,
+    /// and replied `reply`.
+    pub(crate) const fn new(delivery: Delivery, home: Vec<u8>, reply: Interpreted) -> Self {
+        Self {
+            delivery,
+            home,
+            reply,
+        }
+    }
+
+    /// How the message was delivered.
+    pub(crate) const fn delivery(&self) -> Delivery {
+        self.delivery
+    }
+
+    /// The first key of the call.
+    #[must_use]
+    pub fn home(&self) -> &[u8] {
+        &self.home
+    }
+
+    /// The first key of the call, and what it replied.
+    pub(crate) fn into_parts(self) -> (Vec<u8>, Interpreted) {
+        (self.home, self.reply)
+    }
+
+    /// Appends `0` for none, or `1` and what was taken, as
+    /// [`Took::encode`] says.
+    pub(crate) fn put(took: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
+        let Some(took) = took else {
+            out.push(NONE);
+            return Ok(());
+        };
+        out.push(SOME);
+        took.encode(out)
+    }
+
+    /// Reads what [`Took::put`] wrote off the front of `reader`.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+        match reader.read::<u8>()? {
+            NONE => Ok(None),
+            SOME => Self::decode(reader).map(Some),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+
+    /// Appends `id [20] | until u64 | home | reply`, the home length
+    /// prefixed and the reply as [`Interpreted`] encodes it.
+    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.delivery.encode(out);
+        put_bytes(out, &self.home).map_err(Error::too_large)?;
+        self.reply.encode(out).map_err(Error::too_large)
+    }
+
+    /// Reads what [`Took::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            delivery: Delivery::decode(reader)?,
+            home: reader.bytes()?.to_vec(),
+            reply: Interpreted::decode(reader)?,
+        })
     }
 }
 

@@ -421,6 +421,9 @@ impl<M: Keys> KvStateOn<M> {
                         note,
                     );
                 }
+                if let Some(took) = prepared.part().took() {
+                    self.procedures.take(took.clone(), version);
+                }
                 let writes = prepared.into_transaction().into_writes();
                 let _written: Outcome = self.write(version, writes, noted)?;
                 return Ok(Outcome::Decided(Stamp::new(version, at)));
@@ -468,6 +471,13 @@ impl<M: Keys> KvStateOn<M> {
         let Some(part) = prepare.listed() else {
             return Ok(Outcome::Aborted(Abort::Unlisted(id)));
         };
+        if let Some(took) = prepare.part().took() {
+            match self.untaken(took.delivery()) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Ok(Outcome::Aborted(Abort::Delivered)),
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            }
+        }
         // A part that hands a span over reads nothing.
         let hands = prepare.part().hands().is_some();
         if !hands && let Err(abort) = self.check(version, prepare.transaction())? {

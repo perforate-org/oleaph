@@ -44,13 +44,20 @@ pub(super) fn place(
         (all, Reverse(*shard))
     });
     let anywhere = Vgp::new(drawn.get());
+    let holds = |shard: ShardId| {
+        move |vgp: Vgp| Slot::new(vgp.get()).is_some_and(|slot| locate(slot.start()) == Ok(shard))
+    };
     let near = most.and_then(|(shard, near)| {
         let near = near
             .into_iter()
             .flat_map(|(vgp, count)| std::iter::repeat_n(vgp, count));
-        let holds =
-            |vgp: Vgp| Slot::new(vgp.get()).is_some_and(|slot| locate(slot.start()) == Ok(shard));
-        Some((shard, Place::among(near, anywhere, holds)?))
+        Some((shard, Place::among(near, anywhere, holds(shard))?))
     });
-    near.map_or_else(|| Ok((locate(drawn.start())?, Place::from(anywhere))), Ok)
+    near.map_or_else(
+        || {
+            let shard = locate(drawn.start())?;
+            Ok((shard, Place::anywhere(anywhere, holds(shard))))
+        },
+        Ok,
+    )
 }
