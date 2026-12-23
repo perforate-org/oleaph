@@ -172,3 +172,19 @@ impl Incident {
         Self(vertex, most)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AnyRead, Ask as _, Degree};
+    use crate::id::GlobalVertexId;
+    use crate::read::GraphRead;
+    use crate::read::found::Found;
+
+    #[test]
+    fn any_read_takes_whatever_was_found() {
+        let read = GraphRead::Labels(GlobalVertexId::from_bits(7).unwrap());
+        assert_eq!(AnyRead::new(read).read(), read);
+        assert_eq!(AnyRead::found(Found::Degree(2)), Some(Found::Degree(2)));
+        assert_eq!(Degree::found(Found::Property(None)), None);
+    }
+}

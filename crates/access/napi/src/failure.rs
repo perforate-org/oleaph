@@ -217,7 +217,7 @@ mod tests {
     use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Abort, Failure as Held};
+    use oleaph_storage::{Abort, Failure as Held, Unsettled};
 
     use super::{Code, Failure};
 
@@ -266,6 +266,10 @@ mod tests {
             (ClientError::Uncertain, Code::Uncertain),
             (ClientError::Contended, Code::Contended),
             (ClientError::Scattered, Code::Scattered),
+            (
+                ClientError::Unsettled(Unsettled::Forgotten),
+                Code::Unsettled,
+            ),
             (ClientError::Failed("why".to_owned()), Code::Failed),
             (ClientError::Refused(Abort::Crowded), Code::Refused),
             (failed(Held::Taken(key.clone())), Code::Taken),
