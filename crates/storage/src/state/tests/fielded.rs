@@ -2,7 +2,7 @@
 //! one in memory.
 
 use std::num::NonZeroUsize;
-use std::ops::Bound::Unbounded;
+use std::ops::Bound::{Included, Unbounded};
 use std::path::Path;
 
 use oleaph_crypto::merkle::Tree;
@@ -111,6 +111,17 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
     );
     for (key, versions) in memory.all_versions().map(Sure::sure) {
         assert_eq!(fielded.versions(&key).unwrap(), Some(versions), "{key:?}");
+    }
+    for key in (0..=u8::MAX).map(|byte| [byte]) {
+        let kept = memory.versions(&key).sure();
+        let read = fielded.versions(&key).unwrap();
+        assert_eq!(read, kept, "{key:?}, held or not");
+        let (from, all) = (Included(key.as_slice()), Unbounded);
+        assert_eq!(
+            fielded.latest().count_stored(from, all).unwrap(),
+            memory.latest().count_stored(from, all).sure(),
+            "how many hold a value from {key:?} on"
+        );
     }
     for read in memory.horizon().get()..=memory.version().get() {
         let at = Version::new(read);
