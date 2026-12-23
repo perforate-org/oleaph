@@ -290,13 +290,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "simulation, 500 seeds (0/4)", seeds: 500, shard: 0/4, tests: "-- --skip a_lying_member --skip dag::" }
-          - { name: "simulation, 500 seeds (1/4)", seeds: 500, shard: 1/4, tests: "-- --skip a_lying_member --skip dag::" }
-          - { name: "simulation, 500 seeds (2/4)", seeds: 500, shard: 2/4, tests: "-- --skip a_lying_member --skip dag::" }
-          - { name: "simulation, 500 seeds (3/4)", seeds: 500, shard: 3/4, tests: "-- --skip a_lying_member --skip dag::" }
-          - { name: "DAG simulation, 200 seeds", seeds: 200, shard: 0/1, tests: "-E binary(assembly)" }
-          - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "-E binary(byzantine)" }
-          - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "-E binary(byzantine)" }
+          - { name: "simulation, 500 seeds (0/4)", seeds: 500, shard: 0/4, tests: "not (test(a_lying_member) | test(dag::))" }
+          - { name: "simulation, 500 seeds (1/4)", seeds: 500, shard: 1/4, tests: "not (test(a_lying_member) | test(dag::))" }
+          - { name: "simulation, 500 seeds (2/4)", seeds: 500, shard: 2/4, tests: "not (test(a_lying_member) | test(dag::))" }
+          - { name: "simulation, 500 seeds (3/4)", seeds: 500, shard: 3/4, tests: "not (test(a_lying_member) | test(dag::))" }
+          - { name: "DAG simulation, 200 seeds", seeds: 200, shard: 0/1, tests: "binary(assembly)" }
+          - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "binary(byzantine)" }
+          - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "binary(byzantine)" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -310,7 +310,7 @@ jobs:
           path: ${{ runner.temp }}
       # `cargo-nextest`, not `cargo nextest`, which would install the pinned
       # toolchain only to start it.
-      - run: cargo-nextest nextest run --archive-file "$RUNNER_TEMP/simulations.tar.zst" --workspace-remap . $TESTS
+      - run: cargo-nextest nextest run --archive-file "$RUNNER_TEMP/simulations.tar.zst" --workspace-remap . -E "$TESTS"
         env:
           OLEAPH_SIM_SEEDS: ${{ matrix.seeds }}
           OLEAPH_SIM_SHARD: ${{ matrix.shard }}
