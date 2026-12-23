@@ -63,7 +63,7 @@ enum Part {
 }
 
 impl Weight {
-    const ZERO: Self = Self {
+    pub(super) const ZERO: Self = Self {
         keys: 0,
         counted: 0,
         bytes: 0,
@@ -78,7 +78,8 @@ impl Weight {
         }
     }
 
-    const fn plus(self, other: Self) -> Self {
+    /// Both together.
+    pub(super) const fn plus(self, other: Self) -> Self {
         Self {
             keys: self.keys.saturating_add(other.keys),
             counted: self.counted.saturating_add(other.counted),
@@ -86,12 +87,28 @@ impl Weight {
         }
     }
 
-    const fn minus(self, other: Self) -> Self {
+    /// This without `other`, a part of it.
+    pub(super) const fn minus(self, other: Self) -> Self {
         Self {
             keys: self.keys.saturating_sub(other.keys),
             counted: self.counted.saturating_sub(other.counted),
             bytes: self.bytes.saturating_sub(other.bytes),
         }
+    }
+
+    /// How many keys there are.
+    pub(super) const fn keys(self) -> u64 {
+        self.keys
+    }
+
+    /// How many of them count.
+    pub(super) const fn counted(self) -> u64 {
+        self.counted
+    }
+
+    /// How many bytes they take.
+    pub(super) const fn bytes(self) -> u64 {
+        self.bytes
     }
 }
 
@@ -339,14 +356,14 @@ impl<V: Pack> CowMap<V> {
 
     /// What its keys from `start` to `end` weigh together, summed down
     /// two paths.
-    pub(super) fn weigh(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> u64 {
-        let through = Part::Counted.of(match end {
+    pub(super) fn weigh(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Weight {
+        let through = match end {
             // The keys before the end, or at it if it is included.
             Bound::Included(end) => self.root.before(Bound::Excluded(end)),
             Bound::Excluded(end) => self.root.before(Bound::Included(end)),
             Bound::Unbounded => self.root.weight(),
-        });
-        through.saturating_sub(Part::Counted.of(self.root.before(start)))
+        };
+        through.minus(self.root.before(start))
     }
 
     /// The bytes its keys take together, as their values weigh them.

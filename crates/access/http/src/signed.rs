@@ -38,6 +38,24 @@ impl Signer {
         Self { chain, session }
     }
 
+    /// Whom it signs as.
+    pub(crate) fn principal(&self) -> Principal {
+        self.chain.sender()
+    }
+
+    /// What proves that the caller asks for `head` with `body`: the chain and
+    /// the signature, encoded.
+    pub(crate) fn proof(&self, head: RequestHead, body: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        let request = head
+            .sign(body, self.chain.clone(), &self.session)
+            .map_err(io::Error::other)?;
+        let (chain, signature) = request.into_proof();
+        let (mut chained, mut signed) = (Vec::new(), Vec::new());
+        chain.encode(&mut chained)?;
+        signature.encode(&mut signed)?;
+        Ok((chained, signed))
+    }
+
     /// The headers that name the caller of a request of `method` to
     /// `host` (its `Host` header, with the port if it names one) and
     /// `target` (its path and query), with `body`, which expires at
@@ -70,17 +88,12 @@ impl Signer {
         expiry: Deadline,
     ) -> io::Result<HeaderMap> {
         let names: Vec<&str> = covered.keys().map(HeaderName::as_str).collect();
-        let signed = RequestHead::new(
+        let head = RequestHead::new(
             (method.as_str(), host, target),
             valued(covered, covered.keys()),
             expiry,
-        )
-        .sign(body, self.chain.clone(), &self.session)
-        .map_err(io::Error::other)?;
-        let mut chain = Vec::new();
-        signed.chain().encode(&mut chain)?;
-        let mut signature = Vec::new();
-        signed.signature().encode(&mut signature)?;
+        );
+        let (chain, signature) = self.proof(head, body)?;
         let mut headers = HeaderMap::new();
         for (name, value) in [
             (CHAIN, URL_SAFE_NO_PAD.encode(chain)),
@@ -158,7 +171,7 @@ impl Signing {
         (method, uri): (&hyper::Method, &Uri),
         headers: &HeaderMap,
         body: &[u8],
-        (now, trust): (Deadline, &Trust),
+        checking: (Deadline, &Trust),
     ) -> Result<Option<Self>, Forged> {
         let given = [CHAIN, SIGNATURE, EXPIRY].map(|name| headers.get(name));
         let [chain, signature, expiry] = match given {
@@ -183,12 +196,22 @@ impl Signing {
             expiry,
         );
         let request = SignedRequest::new(head, chain, signature);
+        Self::checked(request, body, checking).map(Some)
+    }
+
+    /// `request` with `body`, if it speaks for its caller now, as `trust`
+    /// checks.
+    pub(crate) fn checked(
+        request: SignedRequest,
+        body: &[u8],
+        (now, trust): (Deadline, &Trust),
+    ) -> Result<Self, Forged> {
         let sender = request.verify(body, Clock::Node(now), trust)?;
-        Ok(Some(Self {
+        Ok(Self {
             sender,
             request,
             body: body.to_vec(),
-        }))
+        })
     }
 
     /// Who signed the request.

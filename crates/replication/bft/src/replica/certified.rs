@@ -56,8 +56,8 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Call, Command, Deadline, End, History, KvState, Message, MessageId, OutcallId, Outcalled,
-    Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
+    Call, Command, Deadline, End, Fielded, History, KvState, Message, MessageId, OutcallId,
+    Outcalled, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -73,8 +73,8 @@ use crate::view::Time;
 
 mod tree;
 
-/// What a key's label starts with.
-const KEY: u8 = b'k';
+// What labels start with: a key's with `k`, see [`Fielded::label`].
+
 /// What the label of a version's moment starts with.
 const MOMENT: u8 = b'c';
 /// What a receipt's label starts with.
@@ -92,7 +92,7 @@ const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
 /// The label of `key` in the tree.
 fn key_label(key: &[u8]) -> Vec<u8> {
-    [&[KEY][..], key].concat()
+    Fielded::label(key)
 }
 
 /// The label of the moment of `version` in the tree.
@@ -1023,7 +1023,7 @@ mod tests {
 
     use std::ops::Bound;
 
-    use super::tree::{Known, RECENT, versions_digest};
+    use super::tree::{Known, RECENT};
     use super::{Claim, Keys, Proof, StateTree, Unproved, moment_label};
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
@@ -1092,7 +1092,7 @@ mod tests {
             let _applied = state.apply(Version::new(version), batch).sure();
             let versions = state.versions(b"a").sure().unwrap();
             let known = if version < 5 {
-                Known::Digest(versions_digest(&versions))
+                Known::Digest(versions.digest())
             } else {
                 Known::Unread
             };

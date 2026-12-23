@@ -10,7 +10,7 @@ use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
 
-use crate::graph::{HERE, Link, Node, add, cluster, learn, name};
+use crate::graph::{Link, Node, add, ask, cluster, learn, name};
 use crate::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
 
 const NODE_LABELS: [&str; 2] = ["A", "B"];
@@ -150,7 +150,7 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
         let queries = Queries::new(&cluster);
         for asked in all {
             let text = asked.to_string();
-            let answer = queries.gql(HERE, &text, &BTreeMap::new()).await;
+            let answer = ask(&queries, &text, &BTreeMap::new()).await;
             let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
             let rows = answer.rows().iter();
             let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();

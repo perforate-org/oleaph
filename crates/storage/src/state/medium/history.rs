@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oleaph_codec::put_bytes;
+use oleaph_crypto::merkle::{Content, Digest};
 
 use crate::state::{Footprint, Version, Versions};
 
@@ -111,6 +112,16 @@ impl<'a> History<'a> {
             }
             Held::Whole(versions) => versions.encode(out),
         }
+    }
+
+    /// The digest of the versions as they are encoded: what a tree over a
+    /// state has for the key's leaf.
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        let mut content = Content::new();
+        // Versions that do not encode could not have been written.
+        let _encoded = self.encode(&mut content);
+        content.digest()
     }
 
     /// The versions themselves, copied unless they are lent as such.

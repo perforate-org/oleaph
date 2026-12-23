@@ -108,16 +108,6 @@ struct Walked<'q> {
 }
 
 impl Lower<'_> {
-    /// What finding a value for `name` does. A name that the planner made
-    /// up is always a new variable: it makes up the same one again for
-    /// another pattern.
-    fn land(&mut self, scope: &mut Scope, name: &str) -> Landing {
-        match scope.slot(name) {
-            Some(slot) if !names::is_hidden(name) => Landing::Meet(slot),
-            Some(_) | None => Landing::Fill(self.terms.bind(scope, name)),
-        }
-    }
-
     /// The steps of `ops`, one after another, from a row of `scope`.
     fn steps(&mut self, ops: &[PlanOp], scope: &mut Scope) -> Result<Vec<Step>, Refused> {
         let began = scope.clone();
@@ -169,7 +159,7 @@ impl Lower<'_> {
             PlanOp::Let { bindings } => {
                 for binding in bindings {
                     let value = self.terms.expr(&binding.value, scope)?;
-                    let slot = self.terms.bind(scope, &binding.variable);
+                    let slot = scope.bind(&binding.variable);
                     steps.push(Step::Let(slot, value));
                 }
             }
@@ -204,7 +194,7 @@ impl Lower<'_> {
             PlanOp::Project { columns, distinct } | PlanOp::Materialize { columns, distinct } => {
                 let columns = self.columns(op, columns, scope)?;
                 scope.close(steps);
-                steps.push(self.project(columns, (*distinct).into(), scope));
+                steps.push(project(columns, (*distinct).into(), scope));
             }
             PlanOp::Sort { order_by } => steps.push(Step::Sort(self.terms.order(order_by, scope)?)),
             PlanOp::TopK {
@@ -291,11 +281,9 @@ impl Lower<'_> {
         let list = self.terms.expr(list, scope)?;
         let first = i64::from(!*offset_keyword);
         Ok(Step::Unnest {
-            entry: self.terms.bind(scope, variable),
+            entry: scope.bind(variable),
             list,
-            number: ordinality
-                .as_ref()
-                .map(|name| (self.terms.bind(scope, name), first)),
+            number: ordinality.as_ref().map(|name| (scope.bind(name), first)),
         })
     }
 
@@ -313,7 +301,7 @@ impl Lower<'_> {
         let mut folds = Vec::new();
         for aggregate in aggregates {
             let fold = self.terms.fold(&expr::Aggregate::from(aggregate), scope)?;
-            folds.push((self.terms.fresh(), fold));
+            folds.push((scope.fresh(), fold));
         }
         scope.fold(steps.len(), folds);
         steps.push(Step::Fold {
@@ -323,28 +311,10 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// Rows of `columns` alone, which are all that `scope` has after.
-    fn project(
-        &mut self,
-        columns: Vec<(String, Expr)>,
-        repeats: Repeats,
-        scope: &mut Scope,
-    ) -> Step {
-        let mut after = Scope::default();
-        let mut projected = Vec::with_capacity(columns.len());
-        for (name, value) in columns {
-            let slot = self.terms.fresh();
-            after.show(&name, slot);
-            projected.push((slot, value));
-        }
-        *scope = after;
-        Step::Project(projected, repeats)
-    }
-
     /// A scan for `variable`, or a look at the vertex it is already.
     fn scan(&mut self, scope: &mut Scope, variable: &str, wanted: Option<&str>) -> Step {
         let numbered = wanted.map(|name| self.terms.label(name));
-        match self.land(scope, variable) {
+        match scope.land(variable) {
             Landing::Meet(slot) => {
                 let bound = Expr::Bound(slot);
                 Step::Filter(vec![match numbered {
@@ -482,42 +452,21 @@ impl Lower<'_> {
         };
         // The hop's own names are bound only after the one it sets out from
         // is read, and the edge first: `(a)-[a]->(b)` is refused before.
-        let edge = expansion.edge.map(|name| self.land(scope, name));
+        let edge = expansion.edge.map(|name| scope.land(name));
         let reach = match &expansion.walks {
             None => Reach::One,
             Some(walked) => {
                 let edges = repeats(expansion.edge, walked, rest)?;
-                Reach::Many(self.walks(walked, edges, scope)?)
+                Reach::Many(walks(walked, edges, scope)?)
             }
         };
         Ok(Hop {
             from,
-            to: self.land(scope, expansion.dst),
+            to: scope.land(expansion.dst),
             edge,
             along: along(expansion.direction),
             taken,
             reach,
-        })
-    }
-
-    /// The walks `walked` asks for, whose edges repeat as `edges` lets them.
-    fn walks(
-        &mut self,
-        walked: &Walked<'_>,
-        edges: Repeats,
-        scope: &mut Scope,
-    ) -> Result<Walks, Refused> {
-        let length = |hops: u64| {
-            usize::try_from(hops).map_err(|_| Refused::unsupported("a path of so many edges"))
-        };
-        let mut group = |name: Option<&str>| name.map(|name| self.terms.bind(scope, name));
-        Ok(Walks {
-            least: length(walked.length.min)?,
-            most: walked.length.max.map(length).transpose()?,
-            edges,
-            near: group(walked.near),
-            far: group(walked.far),
-            walk: group(walked.path),
         })
     }
 
@@ -537,7 +486,7 @@ impl Lower<'_> {
 
     /// The branch of `ops`, which binds what it finds in `scope`.
     fn branch(&mut self, ops: &[PlanOp], scope: &mut Scope) -> Result<Branch, Refused> {
-        let mark = self.terms.fresh();
+        let mark = scope.fresh();
         let mut within = scope.within();
         let steps = self.steps(ops, &mut within)?;
         scope.adopt(within);
@@ -558,9 +507,9 @@ impl Lower<'_> {
     ) -> Result<Step, Refused> {
         let outer = scope.clone();
         let left = self.branch(left, scope)?;
-        let mut there = outer.clone();
+        let mut there = outer.beside(scope);
         let right = self.branch(right, &mut there)?;
-        let fills = scope.join(&there, &outer);
+        let fills = scope.join(&there, &outer)?;
         Ok(Step::Pair { left, right, fills })
     }
 
@@ -572,7 +521,7 @@ impl Lower<'_> {
         unmatched: Unmatched,
         scope: &mut Scope,
     ) -> Result<Step, Refused> {
-        let mut within = scope.within();
+        let mut within = scope.apart();
         if let Some(seen) = sees.explicit_vars() {
             within.keep(seen);
         }
@@ -580,7 +529,7 @@ impl Lower<'_> {
         let steps = self.steps(plan.ops(), &mut within)?;
         Ok(Step::Each {
             steps,
-            fills: scope.join(&within, &outer),
+            fills: scope.join(&within, &outer)?,
             unmatched,
         })
     }
@@ -625,6 +574,33 @@ impl Lower<'_> {
             most: number(most)?,
         })
     }
+}
+
+/// Rows of `columns` alone, which are all that `scope` has after.
+fn project(columns: Vec<(String, Expr)>, repeats: Repeats, scope: &mut Scope) -> Step {
+    let mut after = scope.renewed();
+    let mut projected = Vec::with_capacity(columns.len());
+    for (name, value) in columns {
+        projected.push((after.show(&name), value));
+    }
+    *scope = after;
+    Step::Project(projected, repeats)
+}
+
+/// The walks `walked` asks for, whose edges repeat as `edges` lets them.
+fn walks(walked: &Walked<'_>, edges: Repeats, scope: &mut Scope) -> Result<Walks, Refused> {
+    let length = |hops: u64| {
+        usize::try_from(hops).map_err(|_| Refused::unsupported("a path of so many edges"))
+    };
+    let mut group = |name: Option<&str>| name.map(|name| scope.bind(name));
+    Ok(Walks {
+        least: length(walked.length.min)?,
+        most: walked.length.max.map(length).transpose()?,
+        edges,
+        near: group(walked.near),
+        far: group(walked.far),
+        walk: group(walked.path),
+    })
 }
 
 /// Whether a walk of `walked` over `edge` may take an edge again: not when
@@ -684,6 +660,24 @@ mod tests {
 
     use super::lower;
     use crate::catalog::{Catalog, Named};
+    use crate::plan::Slot;
+
+    /// The places of the columns that `query` comes to.
+    fn places(query: &str) -> Vec<Slot> {
+        let program = parser::parse(query).unwrap();
+        let block = program.transaction_activity.unwrap().body.unwrap();
+        let plan = build_block_plan(&block, None).unwrap();
+        let lowered = lower(&plan, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let columns = lowered.plan.columns.into_iter();
+        columns.map(|(_, slot)| slot).collect()
+    }
+
+    #[test]
+    fn a_long_query_has_rows_as_wide_as_a_short_one() {
+        let first = "MATCH (a) RETURN a";
+        let more = " NEXT MATCH (a)-[:KNOWS]->(b) RETURN b AS a GROUP BY b";
+        assert_eq!(places(&(first.to_owned() + &more.repeat(9))), places(first));
+    }
 
     #[test]
     fn only_a_name_that_the_catalog_has_nowhere_is_unknown() {

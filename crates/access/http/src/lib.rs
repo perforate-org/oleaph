@@ -65,6 +65,29 @@
 //! with a [`CONNECTION_ID`], or whose body claims to be of events, is
 //! refused with `403`, so a handler may trust both.
 //!
+//! Those events are no one's calls, unless the client signs them. One that
+//! asks for the subprotocol [`SIGNED`] does ([`Speaking::opening`]): it is
+//! answered `101` at once, and all its frames are binary. The first says who
+//! opens the connection: a nonce (16 bytes, random), the caller's chain, an
+//! expiry (`u64` little-endian) and a signature, encoded as in the headers
+//! below but not in base64. Each after it holds an expiry, a signature and
+//! one event, a `TEXT`, `BINARY` or `CLOSE` as above. What is signed is the
+//! very `POST` the handler is asked with, to the host and the path and query
+//! the connection was opened to, whose signature covers, in this order,
+//! `connection-id`, `<principal>.<nonce in 32 hex digits>`,
+//! `connection-message`, which counts the client's messages from `0`, the
+//! opening, and `content-type`, `application/websocket-events`; its body is
+//! the event, `OPEN` for the first. The handler sees both headers, and the
+//! caller of each event. A frame that does not check out, or a handler that
+//! does not accept, closes the connection with `1008`. So does a session
+//! whose delegation ended, at the next message. A client that closes
+//! without a signed `CLOSE` is told of as `DISCONNECT`, which comes from no
+//! one: on a Byzantine fault tolerant shard, whoever learned the
+//! connection's name could have said so. A node that lies there can hold a
+//! message back until it expires, or hand messages over in another order,
+//! which their numbers show; it can neither change nor repeat one, nor make
+//! one up.
+//!
 //! A handler that accepts with `Sec-WebSocket-Extensions: grip` speaks
 //! GRIP, as Pushpin's backends do: a text it sends that begins `c:` tells
 //! the node, in JSON, to `subscribe` the connection to a channel of the
@@ -240,7 +263,7 @@ use crate::socket::Opening;
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Signer, Witness};
-pub use socket::{Channels, ID as CONNECTION_ID, Relay};
+pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
 /// The most bytes a request's body may hold.
 pub const MOST_BODY: usize = 1 << 20;
@@ -326,10 +349,8 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
     /// Whether anyone who reaches the server may query `namespace`, which
-    /// shows them all of its graph: not unless said otherwise.
-    fn is_open(&self, _namespace: NamespaceId) -> bool {
-        false
-    }
+    /// shows them all of its graph.
+    fn is_open(&self, namespace: NamespaceId) -> bool;
 
     /// The answer of `namespace` to `query`, one in GQL.
     fn gql(
@@ -420,7 +441,7 @@ async fn answer<A: Apps>(
         }
         let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
             Opening::of(
-                (&parts.method, &parts.headers),
+                (&parts.method, &parts.uri, &parts.headers),
                 (namespace, &visit),
                 upgrade,
             )

@@ -13,8 +13,8 @@ use super::Refused;
 use super::names::Scope;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
+use crate::plan::Repeats;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
-use crate::plan::{Repeats, Slot};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -45,7 +45,6 @@ impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
 pub(super) struct Terms<'q> {
     catalog: &'q Catalog,
     parameters: &'q BTreeMap<String, Value>,
-    next: Slot,
     unknown: Vec<String>,
 }
 
@@ -55,7 +54,6 @@ impl<'q> Terms<'q> {
         Self {
             catalog,
             parameters,
-            next: Slot::FIRST,
             unknown: Vec::new(),
         }
     }
@@ -63,20 +61,6 @@ impl<'q> Terms<'q> {
     /// The names that the catalog has no number for.
     pub(super) fn into_unknown(self) -> Vec<String> {
         self.unknown
-    }
-
-    /// A place no variable has.
-    pub(super) const fn fresh(&mut self) -> Slot {
-        let slot = self.next;
-        self.next = slot.next();
-        slot
-    }
-
-    /// A place for `name`, new in `scope`.
-    pub(super) fn bind(&mut self, scope: &mut Scope, name: &str) -> Slot {
-        let slot = self.fresh();
-        scope.bind(name, slot);
-        slot
     }
 
     /// What wants the label `name`.
@@ -124,22 +108,21 @@ impl<'q> Terms<'q> {
         aggregate: &Aggregate<'_>,
         scope: &mut Scope,
     ) -> Result<Fold, Refused> {
+        // GQL has no way to write one yet.
+        if aggregate.order.is_some() {
+            return Err(Refused::unsupported("an order within an aggregate"));
+        }
         let mut operand =
             |expr: Option<&ast::Expr>| expr.map(|expr| self.expr(expr, scope)).transpose();
         let value = operand(aggregate.value)?;
         let fraction = operand(aggregate.fraction)?;
         let filter = operand(aggregate.filter)?;
-        let order = match aggregate.order {
-            Some(clause) => self.order(clause, scope)?,
-            None => Vec::new(),
-        };
         Ok(Fold {
             function: aggregate.function,
             value,
             fraction,
             repeats: aggregate.repeats,
             filter,
-            order,
         })
     }
 
@@ -354,7 +337,7 @@ impl<'q> Terms<'q> {
         };
         let value = self.expr(&binding.value, scope)?;
         let mut within = scope.within();
-        let slot = self.bind(&mut within, &binding.variable);
+        let slot = within.bind(&binding.variable);
         let body = self.let_in(rest, of, &mut within)?;
         Ok(Expr::Let(slot, Box::new([value, body])))
     }
@@ -433,9 +416,8 @@ impl<'q> Terms<'q> {
         };
         // An aggregate of an aggregate stands for no group.
         let fold = self.fold(&aggregate, &mut scope.within())?;
-        let fresh = self.fresh();
         scope
-            .folded(fold, fresh)
+            .folded(fold)
             .map(Expr::Bound)
             .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
     }

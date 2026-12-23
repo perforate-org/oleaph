@@ -8,7 +8,7 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
 
-use crate::graph::{HERE, Link, Node, add, cluster, learn, name};
+use crate::graph::{Link, Node, add, ask, cluster, learn, name};
 
 /// Who is in the graph, with their ages.
 const PEOPLE: [(&str, Option<i64>); 4] = [
@@ -236,12 +236,56 @@ const ANSWERS: &[(&str, &str)] = &[
         "Ada; Oslo; Rome",
     ),
     (
+        "MATCH (:Person)-[:KNOWS]->(b) RETURN b.name EXCEPT ALL MATCH (:Admin)-[:KNOWS]->(b) RETURN b.name",
+        "Ada; Cyd; Dan",
+    ),
+    (
+        "MATCH (:Person)-[:KNOWS]->(b) RETURN b.name INTERSECT ALL MATCH (:Admin)-[:KNOWS]->(b) RETURN b.name",
+        "Bob; Cyd",
+    ),
+    (
+        "MATCH (a:Person) OPTIONAL MATCH (a)-[:LIVES]->(c) LET is = c IS LABELED City RETURN a.name, is",
+        "Ada, true; Bob, true; Cyd, true; Dan, -",
+    ),
+    (
+        "MATCH (a:Admin)-[:LIVES]->(c) YIELD c MATCH (a:Admin)-[:KNOWS]->(b) RETURN c.name, a.name, b.name",
+        "Rome, Ada, Bob; Rome, Ada, Cyd",
+    ),
+    (
+        "MATCH (a:Admin)-[:LIVES]->(c) CALL (a) { MATCH (c:City) RETURN count(*) AS n } RETURN n",
+        "2",
+    ),
+    (
+        "MATCH (:Person)-[:KNOWS]->(b) RETURN b.name INTERSECT MATCH (:Admin)-[:KNOWS]->(b) RETURN b.name",
+        "Bob; Cyd",
+    ),
+    (
+        "MATCH (:Admin)-[e]->(b) LET is = e IS LABELED KNOWS RETURN b.name, is",
+        "Bob, true; Cyd, true; Rome, false",
+    ),
+    (
         "MATCH (n:Person) RETURN n.name EXCEPT MATCH (n:Admin) RETURN n.name",
         "Bob; Cyd; Dan",
     ),
     (
         "MATCH (n:Person) RETURN n NEXT MATCH (n)-[:LIVES]->(c) RETURN n.name, c.name",
         "Ada, Rome; Bob, Rome; Cyd, Oslo",
+    ),
+    (
+        "MATCH (a:Person) CALL (a) { MATCH (a)-[:LIVES]->(c) RETURN c.name AS at, 'home' AS kind UNION ALL MATCH (a)-[:KNOWS]->(b) RETURN b.name AS at, 'friend' AS kind } LET one = 1 RETURN a.name, at, kind, one",
+        "Ada, Bob, friend, 1; Ada, Cyd, friend, 1; Ada, Rome, home, 1; Bob, Cyd, friend, 1; Bob, Rome, home, 1; Cyd, Ada, friend, 1; Cyd, Dan, friend, 1; Cyd, Oslo, home, 1",
+    ),
+    (
+        "MATCH (a:Person)-[:KNOWS]->(b) RETURN DISTINCT b NEXT RETURN count(*) AS n",
+        "4",
+    ),
+    (
+        "MATCH (a:Person)-[:KNOWS]->(b) RETURN DISTINCT b AS a NEXT MATCH (a)-[:KNOWS]->(b) RETURN a.name, b.name",
+        "Ada, Bob; Ada, Cyd; Bob, Cyd; Cyd, Ada; Cyd, Dan",
+    ),
+    (
+        "MATCH (a:Person)-[:LIVES]->(c) RETURN a.name AS a, a.age AS b, c.name AS c UNION ALL MATCH (a:Admin) RETURN a.name AS a, 1 AS b, 'here' AS c NEXT LET d = 7 RETURN a, b, c, d",
+        "Ada, 1, here, 7; Ada, 31, Rome, 7; Bob, 25, Rome, 7; Cyd, 40, Oslo, 7",
     ),
     (
         "MATCH (n:Person) RETURN CASE WHEN n.age > 30 THEN 'old' ELSE 'young' END AS is",
@@ -273,6 +317,9 @@ const VALUES: &[(&str, &str)] = &[
     ("cardinality(RECORD {a: 1, b: 2})", "2"),
     ("abs(-3)", "3"),
     ("abs(NULL)", "NULL"),
+    ("lower(NULL)", "NULL"),
+    ("(RECORD {a: 1, b: 2}).b", "2"),
+    ("(RECORD {a: 1, b: 2}).c", "NULL"),
     ("floor(2.5)", "2"),
     ("ceil(2.5)", "3"),
     ("sqrt(CAST(9 AS FLOAT64))", "3"),
@@ -367,6 +414,11 @@ const FAILING: &[(&str, &str)] = &[
 const REFUSED: &[(&str, &str)] = &[
     ("INSERT (:Person)", "a change"),
     (
+        "START TRANSACTION READ ONLY RETURN 1 AS x",
+        "a transaction of several queries",
+    ),
+    ("RETURN 1 AS x COMMIT", "a transaction of several queries"),
+    (
         "MATCH (a) WHERE EXISTS { MATCH (a)-[]->(b) } RETURN a",
         "a query within an expression",
     ),
@@ -385,6 +437,10 @@ const REFUSED: &[(&str, &str)] = &[
     ("RETURN SESSION_USER AS who", "SESSION_USER"),
     ("RETURN CURRENT_DATE AS today", "the current time"),
     ("USE elsewhere MATCH (a) RETURN a", "USE"),
+    (
+        "MATCH (a:Person) CALL (a) { MATCH (a)-[:LIVES]->(c) RETURN c AS a } RETURN a.name",
+        "a second variable a",
+    ),
     (
         "CALL something(1) YIELD x RETURN x",
         "a call of a procedure",
@@ -477,7 +533,7 @@ fn queries_are_answered_as_written() {
         let sorted = ANSWERS.iter().map(|asked| (asked, true));
         for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false)))
         {
-            let answer = match queries.gql(HERE, text, &parameters).await {
+            let answer = match ask(&queries, text, &parameters).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     wrong.push(format!("{text}\n  failed: {error}"));
@@ -509,7 +565,7 @@ fn expressions_are_computed_as_written() {
         let mut wrong = Vec::new();
         for (text, wanted) in VALUES {
             let query = format!("RETURN {text} AS value");
-            let found = match queries.gql(HERE, &query, &BTreeMap::new()).await {
+            let found = match ask(&queries, &query, &BTreeMap::new()).await {
                 Ok(answer) => answer.rows()[0][0].to_string(),
                 Err(error) => error.to_string(),
             };
@@ -527,7 +583,7 @@ fn columns_are_named_as_the_query_says() {
         let (cluster, _known) = people().await;
         let queries = Queries::new(&cluster);
         let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
-        let answer = queries.gql(HERE, text, &BTreeMap::new()).await.unwrap();
+        let answer = ask(&queries, text, &BTreeMap::new()).await.unwrap();
         assert_eq!(answer.columns(), ["n.name", "age"]);
     });
 }
@@ -539,7 +595,7 @@ fn a_query_that_cannot_go_on_says_why() {
         let queries = Queries::new(&cluster);
         let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
         for (text, why) in FAILING {
-            let answer = queries.gql(HERE, text, &parameters).await;
+            let answer = ask(&queries, text, &parameters).await;
             let said = answer.map_err(|error| error.to_string());
             assert_eq!(said, Err((*why).to_owned()), "{text}");
         }
@@ -552,17 +608,54 @@ fn what_is_not_supported_is_refused() {
         let (cluster, _known) = people().await;
         let queries = Queries::new(&cluster);
         for (text, what) in REFUSED {
-            let answer = queries.gql(HERE, text, &BTreeMap::new()).await;
+            let answer = ask(&queries, text, &BTreeMap::new()).await;
             let refused = match &answer {
                 Err(Unanswered::Refused(Refused::Unsupported(refused))) => refused,
                 other => panic!("{text}: {other:?}"),
             };
             assert_eq!(refused, what, "{text}");
         }
-        let answer = queries.gql(HERE, "RETURN $x AS x", &BTreeMap::new()).await;
+        let answer = ask(&queries, "RETURN $x AS x", &BTreeMap::new()).await;
         assert!(
             matches!(answer, Err(Unanswered::Refused(Refused::Parameter(_)))),
             "a parameter that has no value: {answer:?}"
         );
+    });
+}
+
+#[test]
+fn a_node_is_shown_with_what_it_keeps_by_names_learned_since() {
+    SimRuntime::with_seed(15).block_on(async {
+        let cluster = cluster(15).await;
+        let queries = Queries::new(&cluster);
+        let late = || async {
+            let parameters = BTreeMap::new();
+            let answer = ask(&queries, "MATCH (n:Late) RETURN n", &parameters);
+            answer.await.unwrap().rows().to_vec()
+        };
+        assert!(late().await.is_empty(), "nobody has the label yet");
+        let names = [
+            Named::NodeLabel(name("Late")),
+            Named::Property(name("name")),
+        ];
+        let catalog = learn(&cluster, &names).await;
+        let node = Node {
+            labels: vec!["Late"],
+            properties: BTreeMap::from([("name", Value::Text("Eve".to_owned()))]),
+        };
+        let added = add(&cluster, &catalog, &[node], &[]).await;
+        let record = |fields: Vec<(&str, Value)>| {
+            let fields = fields.into_iter();
+            Value::Record(fields.map(|(name, held)| (name.to_owned(), held)).collect())
+        };
+        let shown = record(vec![
+            ("id", Value::Uint64(added[0].to_bits())),
+            ("labels", Value::List(vec![Value::Text("Late".to_owned())])),
+            (
+                "properties",
+                record(vec![("name", Value::Text("Eve".to_owned()))]),
+            ),
+        ]);
+        assert_eq!(late().await, [vec![shown]]);
     });
 }

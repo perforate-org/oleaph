@@ -28,9 +28,10 @@ const TRIES: usize = 3;
 pub struct Known(Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>);
 
 impl Known {
-    fn get(&self, namespace: NamespaceId) -> Option<Arc<Catalog>> {
+    /// The names known of `namespace`, which are none at first.
+    fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
         let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(&namespace).map(Arc::clone)
+        known.get(&namespace).map(Arc::clone).unwrap_or_default()
     }
 
     fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
@@ -100,21 +101,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let physical = plan(text)?;
-        let mut catalog = self.catalog(namespace).await?;
+        let mut catalog = self.known.get(namespace);
         let mut lowered = lower::lower(&physical, &catalog, parameters)?;
         if !lowered.unknown.is_empty() {
-            catalog = self.catalog_again(namespace).await?;
+            catalog = self.catalog(namespace).await?;
             lowered = lower::lower(&physical, &catalog, parameters)?;
         }
         drop(physical);
-        let mut again = 1..TRIES;
-        loop {
+        for _ in 1..TRIES {
             match self.run(namespace, &lowered.plan, &catalog).await {
-                Err(Unanswered::Broken(Broken::Client(oleaph_client::Error::Unsettled(_))))
-                    if again.next().is_some() => {}
+                Err(Unanswered::Broken(Broken::Client(oleaph_client::Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
+        self.run(namespace, &lowered.plan, &catalog).await
     }
 
     /// The answer of `namespace` to `plan` as it is now, by the names in
@@ -131,7 +131,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         match answer::answer(&mut run, &plan.columns, &rows, catalog).await? {
             Named::All(answer) => Ok(answer),
             Named::Some(_) => {
-                let newer = self.catalog_again(namespace).await?;
+                let newer = self.catalog(namespace).await?;
                 match answer::answer(&mut run, &plan.columns, &rows, &newer).await? {
                     Named::All(answer) | Named::Some(answer) => Ok(answer),
                 }
@@ -139,16 +139,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// The catalog of `namespace`, as it was read before if it was.
-    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, Error> {
-        match self.known.get(namespace) {
-            Some(catalog) => Ok(catalog),
-            None => self.catalog_again(namespace).await,
-        }
-    }
-
     /// The catalog of `namespace` as it is now.
-    async fn catalog_again(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, Error> {
+    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, Error> {
         let catalog = Arc::new(Catalogs::new(self.shards).read(namespace).await?);
         self.known.keep(namespace, &catalog);
         Ok(catalog)
@@ -184,4 +176,24 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oleaph_shard::NamespaceId;
+
+    use super::Known;
+    use crate::catalog::{Catalog, Named};
+
+    #[test]
+    fn a_catalog_is_known_once_it_was_read() {
+        let known = Known::default();
+        assert_eq!(*known.get(NamespaceId::DEFAULT), Catalog::default());
+        let label = Named::NodeLabel("Person".parse().unwrap());
+        let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
+        known.keep(NamespaceId::DEFAULT, &read);
+        assert_eq!(known.get(NamespaceId::DEFAULT), read);
+    }
 }

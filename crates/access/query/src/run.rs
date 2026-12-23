@@ -73,6 +73,8 @@ impl Row {
     /// Puts `value` in `slot`.
     fn put(&mut self, slot: Slot, value: Value) {
         let length = self.0.len().max(slot.next().get());
+        // There are many rows, and few of them grow again.
+        self.0.reserve_exact(length.saturating_sub(self.0.len()));
         self.0.resize(length, Value::Null);
         if let Some(held) = self.0.get_mut(slot.get()) {
             *held = value;
@@ -96,8 +98,8 @@ impl Row {
     }
 }
 
-/// `rows`, unless they are too many.
-fn within_bounds(rows: Vec<Row>) -> Result<Vec<Row>, Broken> {
+/// `rows`, or what is to become them, unless they are too many.
+fn within_bounds<T>(rows: Vec<T>) -> Result<Vec<T>, Broken> {
     if rows.len() > MOST_ROWS {
         Err(Broken::TooMany)
     } else {
@@ -396,12 +398,12 @@ fn is_trail(row: &Row, slots: &[Slot]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, MOST_ROWS, Row, within_bounds};
+    use super::{Broken, MOST_ROWS, within_bounds};
 
     #[test]
     fn a_query_holds_so_many_rows_and_no_more() {
-        let mut rows = within_bounds(vec![Row::default(); MOST_ROWS]).unwrap();
-        rows.push(Row::default());
+        let mut rows = within_bounds(vec![(); MOST_ROWS]).unwrap();
+        rows.push(());
         assert!(matches!(within_bounds(rows), Err(Broken::TooMany)));
     }
 }

@@ -1,0 +1,84 @@
+//! The directory of fields, and numbers for new ones.
+
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use oleaph_crypto::merkle::Plot;
+
+use crate::FieldError;
+use crate::bounds::Bounds;
+use crate::field::{Field, FieldId, Leaf};
+
+/// What the name of a field's file ends with.
+const SUFFIX: &str = ".field";
+
+/// The fields whose files are in `dir`.
+fn listed(dir: &Path) -> io::Result<Vec<FieldId>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let number = name.to_str().and_then(|name| name.strip_suffix(SUFFIX));
+        found.extend(number.and_then(|number| u32::from_str_radix(number, 16).ok()));
+    }
+    Ok(found.into_iter().map(FieldId::new).collect())
+}
+
+/// Where fields are written: a clone numbers those it writes apart from
+/// those of the one it is of.
+#[derive(Debug, Clone)]
+pub(crate) struct Nursery {
+    dir: Arc<Path>,
+    /// The number of the next field written.
+    next: Arc<AtomicU32>,
+}
+
+impl Nursery {
+    /// The one in `dir`, whose fields are numbered after all in it.
+    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
+        let last = listed(dir)?.into_iter().map(FieldId::get).max();
+        let next = last.map_or(0, |last| last.saturating_add(1));
+        Ok(Self {
+            dir: dir.into(),
+            next: Arc::new(AtomicU32::new(next)),
+        })
+    }
+
+    /// The file of field `id`.
+    pub(crate) fn path(&self, id: FieldId) -> PathBuf {
+        self.dir.join(format!("{:08x}{SUFFIX}", id.get()))
+    }
+
+    /// Writes `leaves`, all within `bounds`, as a new field.
+    pub(crate) fn write(
+        &self,
+        bounds: &Bounds,
+        leaves: &[Leaf],
+    ) -> Result<(Field, Vec<Plot>), FieldError> {
+        let id = FieldId::new(self.next.fetch_add(1, Ordering::Relaxed));
+        Field::write(&self.path(id), id, bounds, leaves)
+    }
+
+    /// Links the file of field `id` of `from` here, under its number.
+    pub(crate) fn adopt(&self, from: &Self, id: FieldId) -> Result<Field, FieldError> {
+        let path = self.path(id);
+        fs::hard_link(from.path(id), &path)?;
+        let next = id.get().saturating_add(1);
+        let _before = self.next.fetch_max(next, Ordering::Relaxed);
+        Ok(Field::open(&path, id)?.0)
+    }
+
+    /// Has the names of the files on the disk.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        File::open(&self.dir)?.sync_all()
+    }
+
+    /// Takes the files out of the directory of every field but `kept`.
+    pub(crate) fn sweep(&self, kept: &[FieldId]) -> io::Result<()> {
+        let listed = listed(&self.dir)?.into_iter();
+        let mut gone = listed.filter(|id| !kept.contains(id));
+        gone.try_for_each(|id| fs::remove_file(self.path(id)))
+    }
+}

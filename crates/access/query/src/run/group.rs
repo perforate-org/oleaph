@@ -157,8 +157,7 @@ fn fold_group(sight: &Sight<'_>, fold: &Fold, group: &[Row]) -> Result<Value, Fa
         Repeats::Kept => Duplicates::Keep,
         Repeats::Dropped => Duplicates::Drop,
     };
-    let order = fold.order.iter().map(|(_, order)| *order).collect();
-    let mut folded = Accumulator::new(fold.function, duplicates, order)?;
+    let mut folded = Accumulator::new(fold.function, duplicates, Vec::new())?;
     for row in group {
         if sight.all(fold.filter.as_slice(), row)? {
             folded.update(&Operand { sight, fold, row })?;
@@ -193,8 +192,23 @@ impl Operands for Operand<'_> {
     }
 
     fn sort_keys(&self) -> Result<Vec<Value>, Fault> {
-        let keys = self.fold.order.iter();
-        keys.map(|(key, _)| self.sight.eval(key, self.row))
-            .collect()
+        Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher as _, RandomState};
+
+    use leaph_gql::Value;
+
+    use super::Key;
+
+    #[test]
+    fn keys_that_differ_are_told_apart_by_their_hash() {
+        let state = RandomState::new();
+        let hash = |value| state.hash_one(Key(vec![Value::Int64(1), value]));
+        assert_eq!(hash(Value::Int64(2)), hash(Value::Int64(2)));
+        assert_ne!(hash(Value::Int64(2)), hash(Value::Int64(3)));
     }
 }
