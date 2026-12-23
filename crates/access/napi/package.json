@@ -1,0 +1,33 @@
+{
+  "name": "@oleaph/client",
+  "version": "0.0.0",
+  "description": "OleaphDB's client for Node: typed maps read and written in as few round trips as each operation allows",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": "./ts/index.ts",
+  "files": [
+    "ts",
+    "native"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "napi": {
+    "binaryName": "oleaph"
+  },
+  "scripts": {
+    "build": "napi build --platform --release --no-const-enum --output-dir native --js binding.cjs --dts binding.d.cts",
+    "build:debug": "napi build --platform --no-const-enum --output-dir native --js binding.cjs --dts binding.d.cts",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@oleaph/data": "file:../data/js"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.13.0",
+    "@types/node": "^22.20.8",
+    "typescript": "^7"
+  }
+}

@@ -15,7 +15,12 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
-    # So too for a bucket's operations on objects.
+    # Only Node calls what the client for JavaScript shows it, and hands it
+    # the environment an error is thrown in: npm test in crates/access/napi
+    # runs these against a node.
+    "access/napi/src/(bridge|answers).rs",
+    "replace Failure::thrown",
+    # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
     # maps and set its timers; the web guest's job runs them
