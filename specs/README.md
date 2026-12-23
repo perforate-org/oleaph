@@ -8,7 +8,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | 仕様 | 対象 |
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
-| `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
+| `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`)と、ある時刻への復元(`Rewind`) |
 | `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
 | `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
@@ -201,12 +201,16 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - `closed` は、もう何もコミットされえない最後の時刻: 時計より前で、まだ決まっていない部分の
   準備の時刻を超えない。読み手は任意の時刻を選び、`closed` がそこに届いたシャードから、
   その時刻までにコミットされたものを読む。ロックは待たず、後から失敗もしない。
+- ある時刻に復元したクラスタ(`crates/replication/raft` の `Rewind`)は、シャードごとに、時計がその
+  時刻を越える直前までに適用したものを持つ。準備したまま残った部分は、どれかのシャードがそれまでに
+  コミットを知っていればコミットする。
 
 ### snapshot: 保証すること(`safety`、不変条件)
 
 - `serialByMoment`: コミットの時刻の順(同じ時刻ならコミットした順)が直列の順になる。
 - `snapshots`: 読み手が見た値は、どのシャードにいつ聞いたかによらず、その順のその時刻での
   状態と一致し、後のコミットで変わらない。
+- `restores`: 全シャードの時計が越えた時刻に復元したクラスタは、その順のその時刻での状態を持つ。
 
 ### snapshot: 保証しないこと
 
@@ -214,7 +218,8 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   範囲で、進むこと自体は検査していない。書き込みのないシャードの時計も、コマンドが来るまで進まない。
 - **有限の範囲だけ**: シャード 2 つ、キー 3 つ、トランザクション 4 つ、読み手 2 つ、時刻 5 まで。
   `quint verify` は 3 ステップまで。実装との照合は `crates/storage/tests/as_of.rs` の乱択試験
-  (コミットの時刻の順に書き込みを当てたモデルと比べる)で、トレースの再生はしない。
+  (コミットの時刻の順に書き込みを当てたモデルと比べる)で、トレースの再生はしない。復元は
+  `crates/replication/raft/src/backup/rewind/tests.rs` の乱択試験が、レプリカの過去の読みと比べる。
 - 落とした情報: 時計から離れすぎたコミットの拒否(`Abort::Skewed`)、保持する版の下限
   (`Unsettled::Forgotten`)。
 

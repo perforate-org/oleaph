@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! oleaph_codec::Format "OLRS", version 4, around:
-//! meta             as in crate::codec: the last entry, the membership's
+//! meta             as in crate::snapshot::codec: the last entry, the membership's
 //!                  entry and the membership with every peer
-//! state            as in crate::codec: the shard's state in its chunks
+//! state            as in crate::snapshot::codec: the shard's state in its chunks
 //! ```
 //!
 //! A snapshot is written to a temporary file, synced, renamed into place
@@ -23,9 +23,10 @@ use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
-use crate::codec::{Meta, cut, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
+use crate::snapshot::codec::{Meta, cut, put_state, state, state_chunks};
 
+pub(crate) mod codec;
 pub(crate) mod staging;
 
 /// Version 2 added peers to the membership, version 3 the readable

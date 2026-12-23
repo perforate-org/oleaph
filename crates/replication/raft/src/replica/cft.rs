@@ -51,7 +51,7 @@ use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
 
 pub(crate) mod machine;
-mod order;
+pub(crate) mod order;
 mod post;
 pub(crate) mod store;
 mod waiters;

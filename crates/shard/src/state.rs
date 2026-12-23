@@ -531,6 +531,18 @@ impl<M: Keys> ShardStateOn<M> {
         }))
     }
 
+    /// What the clock of the shard's keys will show once `command` applies
+    /// at `moment` ([`KvStateOn::now_after`]): what it shows now when the
+    /// command is not the shard's.
+    #[must_use]
+    pub fn now_after(&self, moment: Deadline, command: &Command) -> Deadline {
+        if command.fits(self.shard.namespace(), self.shard.keys()) {
+            self.kv.now_after(moment, command)
+        } else {
+            self.kv.now()
+        }
+    }
+
     /// The handover that brings the span on its way in, if one is.
     fn expected(&self) -> Option<TxnId> {
         self.kv.moving().arrival().map(Passage::id)

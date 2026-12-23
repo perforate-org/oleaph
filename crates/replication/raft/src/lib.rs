@@ -50,7 +50,6 @@
 //! a simulated network in tests. Both speak the same binary encoding.
 
 mod backup;
-mod codec;
 mod config;
 mod error;
 mod keys;
@@ -62,6 +61,7 @@ mod snapshot;
 mod types;
 
 pub use backup::Backup;
+pub use backup::rewind::{Played, Rewind, Unplayable};
 pub use config::{BadSettings, Clock, Config, Drive, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
 pub use network::rpc::{Card, Message, Refusal, Request, Response};

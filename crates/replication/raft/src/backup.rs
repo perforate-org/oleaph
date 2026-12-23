@@ -5,7 +5,7 @@
 //! <backup>/<id>    oleaph_codec::Format "OLBK", version 1, around
 //!                  applied u64: the index of the last entry the replica
 //!                  applied, then the state in its chunks, as in
-//!                  crate::codec
+//!                  crate::snapshot::codec
 //! ```
 //!
 //! A backup is written to a temporary directory beside its target and
@@ -40,14 +40,16 @@ use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Decide, Decided, Decision, TxnId, Version};
 use oleaph_wal::sync_dir;
 
-use crate::codec::{cut, put_state, state};
 use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
 use crate::network::Transport;
 use crate::replica::cft::machine::Held as Seed;
 use crate::replica::cft::store::Store;
+use crate::snapshot::codec::{cut, put_state, state};
 use crate::types::{NodeId, Peer};
+
+pub(crate) mod rewind;
 
 const FORMAT: Format = Format::new(*b"OLBK", 1);
 const TEMP_PREFIX: &str = ".backup-";

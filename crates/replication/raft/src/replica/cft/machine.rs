@@ -23,18 +23,18 @@ use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{Abort, AnyMedium, Outcome, Restrata, Spans, Version};
 use parking_lot::{Mutex, RwLock};
 
-use crate::codec::Meta;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::layout::Home;
 use crate::proposal::Body;
+use crate::snapshot::codec::Meta;
 use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 use self::feed::Feed;
 pub use self::feed::Followed;
-use self::gates::Gates;
+pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
@@ -86,6 +86,12 @@ impl Held {
             founding: Some(Base::new(last, Some((index, members)))),
             gates: Gates::new(),
         }
+    }
+
+    /// How far the state holds the log, and the writes on the fast path it
+    /// applied.
+    pub(crate) fn into_applied(self) -> (Index, Gates) {
+        (self.applied, self.gates)
     }
 }
 
@@ -469,29 +475,23 @@ impl Machine for ShardMachine {
         applied
     }
 
-    /// Applies the write `fast` unless the state holds it. It holds a
-    /// write once it committed: one that aborted, or did not fit the
-    /// shard, changed nothing, and applies if it comes again. It holds
-    /// too, whatever became of `fast`, each write its gateway gave up on
-    /// before it sent it, which it withholds: one of those, or one a
-    /// leader dropped, aborts as withheld.
+    /// Applies the write `fast` unless the state holds or withholds it
+    /// ([`Gates::pass`]). One it withholds aborts so.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
-        let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.write();
         inner.announcing.begin();
-        inner.held.gates.give_up(id.gate(), fast.given_up().clone());
-        let applied = if inner.held.gates.withholds(id) {
-            Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
-        } else if inner.held.gates.holds(id) {
-            Ok(Applied::Data(Outcome::Committed(
+        let applied = match inner.held.gates.pass(fast) {
+            Passage::Withheld => Ok(Applied::Data(Outcome::Aborted(Abort::Withheld))),
+            Passage::Held => Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),
-            )))
-        } else {
-            let applied = inner.apply(index, command);
-            if matches!(applied, Ok(Applied::Data(Outcome::Committed(_)))) {
-                let _new = inner.held.gates.admit(id);
+            ))),
+            Passage::Applies => {
+                let applied = inner.apply(index, fast.command());
+                if let Ok(applied) = &applied {
+                    inner.held.gates.passed(fast.id(), applied);
+                }
+                applied
             }
-            applied
         };
         inner.held.applied = index;
         inner.held.founding = None;
