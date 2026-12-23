@@ -489,7 +489,7 @@ fn a_parcel_comes_with_the_block_that_names_it() {
     let mut table = Table::new();
     let all = [0, 1, 2, 3];
     let given = load(1);
-    table.tell(0, 0, Event::Consigned(given.clone()), &all);
+    table.tell(0, 0, Event::given(given.clone()), &all);
     table.run(&all, 6);
     for core in &table.cores {
         assert_eq!(core.parcel(given.named()), Some(&given), "{}", core.node());
@@ -510,7 +510,7 @@ fn a_parcel_comes_with_the_block_that_names_it() {
 fn a_member_asks_the_author_for_the_parcel_a_block_names() {
     let mut table = Table::new();
     let given = load(1);
-    table.tell(0, 0, Event::Consigned(given.clone()), &[0, 1, 2]);
+    table.tell(0, 0, Event::given(given.clone()), &[0, 1, 2]);
     table.run(&[0, 1, 2], 6);
     table.sent.clear();
     // The fourth member is sent the last block of the second, and asks

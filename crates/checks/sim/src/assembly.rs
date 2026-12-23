@@ -328,7 +328,7 @@ impl Assembly {
     pub fn submit(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
         self.seated(member)
             .first()
-            .map_or(Ok(()), |seat| self.act(*seat, Event::Submitted(command)))
+            .map_or(Ok(()), |seat| self.act(*seat, Event::given(command)))
     }
 
     /// The committee consents to go on as it is in the next epoch, and
@@ -385,7 +385,7 @@ impl Assembly {
     pub fn consign(&mut self, member: NodeId, parcel: Parcel) -> Result<(), Discord> {
         self.seated(member)
             .first()
-            .map_or(Ok(()), |seat| self.act(*seat, Event::Consigned(parcel)))
+            .map_or(Ok(()), |seat| self.act(*seat, Event::given(parcel)))
     }
 
     /// The sub-DAGs the members that follow the rules committed, in

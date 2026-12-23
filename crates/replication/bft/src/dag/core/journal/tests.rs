@@ -81,7 +81,7 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
     let started = core.handle(Event::Start);
     journal.keep(&core, &started).unwrap();
     let load = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
-    let given = core.handle(Event::Consigned(load.clone()));
+    let given = core.handle(Event::given(load.clone()));
     journal.keep(&core, &given).unwrap();
     let _one = receive(&mut journal, &mut core, &first[0]);
     let named = receive(&mut journal, &mut core, &first[1]).made()[0].clone();
@@ -189,13 +189,13 @@ fn run(
     for turn in turns {
         if turn.is_multiple_of(6) {
             let command = Command::new(vec![turn; 10]).unwrap();
-            events.push(Event::Submitted(command));
+            events.push(Event::given(command));
         }
         if turn.is_multiple_of(7) {
             let load = Parcel::new(vec![turn; Batch::LIMIT + 1]).unwrap();
             // They all name it: each holds it before a block does.
             events.push(Event::Delivered(NodeId::new(2), load.clone()));
-            events.push(Event::Consigned(load));
+            events.push(Event::given(load));
         }
         let (next, new) = carry(journal, cores, events);
         *events = next;
