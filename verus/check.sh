@@ -93,6 +93,11 @@ variants=(
   "crates/crypto/src/delegation.rs|a passkey asked for something else|s{&& self\.asks_for\(delegation\)\n}{\n}"
   "crates/crypto/src/delegation.rs|a passkey used with nobody there|s{USER_PRESENT != 0\n}{USER_PRESENT == 0\n}"
   "crates/crypto/src/delegation.rs|a distrusted passkey|s{trust\.admits\(&self\.passkey\)\?;}{}"
+  "crates/crypto/src/lattice.rs|a composite of its ML-DSA half alone|s{\n\s*&& self\.classic_verifies\(represented\.as_slice\(\), classic\)}{}"
+  "crates/crypto/src/lattice.rs|a composite of either half|s{lattice\)\n\s*&& self\.classic_verifies}{lattice) || self.classic_verifies}"
+  "crates/crypto/src/lattice.rs|a composite over the bare message|s{classic_verifies\(represented\.as_slice\(\), classic\)\n}{classic_verifies(message, classic)\n}"
+  "crates/crypto/src/resistant.rs|a pair of its ML-DSA half alone|s{\n\s*&& self\.hashed\.verify\(message, &signature\.hashed\)}{}"
+  "crates/crypto/src/resistant.rs|a pair of either half|s{&& self\.hashed\.verify\(}{|| self.hashed.verify(}"
 )
 
 backup="$(mktemp)"
