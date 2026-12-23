@@ -2459,6 +2459,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-join"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.4.3",
+ "oleaph-bft",
+ "oleaph-client",
+ "oleaph-consensus",
+ "oleaph-crypto",
+ "oleaph-meta",
+ "oleaph-net",
+ "oleaph-shard",
+ "oleaph-storage",
+ "oleaph-wal",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-judge"
 version = "0.0.1"
 dependencies = [
@@ -2569,6 +2588,7 @@ dependencies = [
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
+ "oleaph-join",
  "oleaph-judge",
  "oleaph-lua",
  "oleaph-mcp",

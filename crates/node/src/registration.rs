@@ -40,7 +40,7 @@
 //!   what it runs on. A committee seats only recorded nodes, under the
 //!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
-//!   as its [charter](crate::charter) or a [proposal](crate::charter::proposal)
+//!   as its [charter](oleaph_join::charter) or a [proposal](crate::charter::proposal)
 //!   names them. Without an `epoch` line, or with `epoch 0`, it charters
 //!   the shard in the registry: a quorum of the shard's first committee
 //!   endorses it in the shard's domain, and a quorum of the registry's
@@ -120,8 +120,11 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{addr, key, node_id, span};
-use crate::charter::{Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line};
+use crate::args::{addr, key, span};
+use oleaph_join::charter::{
+    Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line,
+};
+use oleaph_join::node_id;
 
 /// A registration and the signatures gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -793,7 +796,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::{Registration, RegistrationError, vouch};
-    use crate::charter::{Form, Problem};
+    use oleaph_join::charter::{Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

@@ -19,7 +19,6 @@ pub mod lineage;
 pub mod metrics;
 pub mod namespace;
 pub mod registration;
-pub mod secret;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -42,14 +41,16 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
-use crate::charter::anchors::Anchors;
-use crate::charter::{Charter, CharterError, Committees, Kin};
+use crate::charter::{Committees, Kin, Seat};
 use crate::chores::{
     Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
+use oleaph_join::Anchors;
+use oleaph_join::charter::Charter;
+use oleaph_join::secret;
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -64,35 +65,16 @@ pub enum NodeError {
     /// A replica failed.
     #[error(transparent)]
     Raft(#[from] oleaph_raft::Error),
-    /// No node told the client where the shards are.
-    #[error("no node answered")]
-    Unreached,
+    /// It did not join its cluster as a client, or a charter is wrong.
+    #[error(transparent)]
+    Join(#[from] oleaph_join::Error),
     /// A node that waits to be added names no peer to trust, holds no
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
     Unpeered,
-    /// The cluster has no namespace of that name.
-    #[error("there is no namespace {0}")]
-    NoNamespace(oleaph_meta::NamespaceName),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
-    /// A BFT shard's charter is wrong.
-    #[error("{}: {error}", path.display())]
-    Charter {
-        /// The charter's file.
-        path: PathBuf,
-        /// What is wrong with it.
-        error: CharterError,
-    },
-    /// A charter given to a client leads it nowhere: its shard keeps
-    /// neither the global registry nor a namespace.
-    #[error("{}: a client needs a charter with a `namespace` or a `registry` line", .0.display())]
-    Aimless(PathBuf),
-    /// Only a region meta tells of the BFT namespace: nothing vouches for
-    /// who keeps it.
-    #[error("{0} is a byzantine fault tolerant namespace: name its charter with --charter")]
-    Unanchored(oleaph_meta::NamespaceName),
     /// A BFT replica's journal failed.
     #[error(transparent)]
     Journal(#[from] oleaph_wal::Error),
@@ -696,7 +678,7 @@ fn inside(
         server.near(settings.id()),
         oleaph_net::Wall::default(),
         entry,
-        client::origin()?,
+        oleaph_join::origin()?,
     )))
 }
 
@@ -941,7 +923,7 @@ fn bft(
     quic: Quic,
     tidings: &Tidings,
 ) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
-    let charter = |error| NodeError::Charter {
+    let charter = |error| oleaph_join::Error::Charter {
         path: path.to_owned(),
         error,
     };
@@ -949,7 +931,7 @@ fn bft(
     let shard = parsed.shard();
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();
-    let seat = parsed.seat(settings.id(), secret).map_err(charter)?;
+    let seat = Seat::new(parsed, settings.id(), secret).map_err(charter)?;
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok((shard, replica, kin, chartered))
 }
@@ -1006,7 +988,7 @@ pub(crate) fn transacting(
     quic: &Quic,
     anchors: &Anchors,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(anchors.give(starting(store, quic, client::origin()?)))
+    Ok(anchors.give(starting(store, quic, oleaph_join::origin()?)))
 }
 
 /// A client that reaches the nodes `store` knows of through `quic`, and

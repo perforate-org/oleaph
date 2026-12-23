@@ -57,8 +57,9 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{key, node_id, span};
-use crate::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
+use crate::args::{key, span};
+use oleaph_join::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
+use oleaph_join::node_id;
 
 /// An amendment and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,7 +291,7 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{AmendmentError, AmendmentFile, peer_lines};
-    use crate::charter::{Form, Problem, endorsement};
+    use oleaph_join::charter::{Form, Problem, endorsement};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

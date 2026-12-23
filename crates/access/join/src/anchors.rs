@@ -27,7 +27,7 @@ use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::NodeError;
+use crate::Error;
 use crate::charter::{Charter, Keeps};
 
 /// What a kept anchor starts with: a magic, and the format's version.
@@ -137,11 +137,11 @@ impl Anchors {
     /// # Errors
     ///
     /// When a charter cannot be read, or leads a client nowhere.
-    pub fn read(dir: &Path, files: &[PathBuf]) -> Result<Self, NodeError> {
+    pub fn read(dir: &Path, files: &[PathBuf]) -> Result<Self, Error> {
         let charters = files
             .iter()
             .map(|file| {
-                Anchor::of(&Charter::read(file)?).ok_or_else(|| NodeError::Aimless(file.clone()))
+                Anchor::of(&Charter::read(file)?).ok_or_else(|| Error::Aimless(file.clone()))
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -208,7 +208,7 @@ mod tests {
     use oleaph_storage::Deadline;
 
     use super::Anchors;
-    use crate::NodeError;
+    use crate::Error;
     use crate::charter::Charter;
 
     /// A network on which no one answers.
@@ -320,7 +320,7 @@ mod tests {
         let file = written(dir.path(), "bare", &bare);
         let refused = Anchors::read(dir.path(), std::slice::from_ref(&file));
         assert!(
-            matches!(refused, Err(NodeError::Aimless(at)) if at == file),
+            matches!(refused, Err(Error::Aimless(at)) if at == file),
             "neither a namespace nor the registry"
         );
         let none = Anchors::read(dir.path(), &[]).unwrap();
