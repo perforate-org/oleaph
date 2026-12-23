@@ -95,10 +95,10 @@ struct Run {
 }
 
 /// What a client was told of a vertex it asked to remove.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Went {
-    Surely,
     Perhaps,
+    Surely,
 }
 
 /// What a run saw, over all its steps.
@@ -227,13 +227,18 @@ impl Run {
     /// Whether `refusal` of a change to `edge` is for an end of it that a
     /// client asked to remove.
     fn explains(&self, edge: Edge, refusal: Refusal) -> bool {
-        <[GlobalVertexId; 2]>::from(edge).into_iter().any(|end| {
-            let missing = Refusal::Failed {
-                vgp: end.vgp(),
-                failure: Failure::Missing,
-            };
-            refusal == missing && self.removed.contains_key(&end)
-        })
+        let ends = <[GlobalVertexId; 2]>::from(edge);
+        ends.into_iter().any(|end| self.is_gone(end, refusal))
+    }
+
+    /// Whether `refusal` says that `vertex` is not there, and a client asked
+    /// to remove it.
+    fn is_gone(&self, vertex: GlobalVertexId, refusal: Refusal) -> bool {
+        let missing = Refusal::Failed {
+            vgp: vertex.vgp(),
+            failure: Failure::Missing,
+        };
+        refusal == missing && self.removed.contains_key(&vertex)
     }
 
     /// Removes a vertex while two changes and two traversals go on, and adds
@@ -253,12 +258,15 @@ impl Run {
         let added = change(Change::AddNode { vgp, labels }).await;
         let went = match answer {
             Ok(Answer::Applied(Applied::Removed)) => Some(Went::Surely),
+            // Picked again, as no other took its place: it went before.
+            Ok(Answer::Refused(refusal)) if self.is_gone(vertex, refusal) => Some(Went::Surely),
             Ok(other) => panic!("the vertex was there: {other:?}"),
             Err(Error::Uncertain) => Some(Went::Perhaps),
             Err(_) => None,
         };
         if let Some(went) = went {
-            let _none = self.removed.insert(vertex, went);
+            let known = self.removed.entry(vertex).or_insert(went);
+            *known = went.max(*known);
             self.seen.vanished += u64::from(had && went == Went::Surely);
         }
         if let Ok(Answer::Applied(Applied::Added(another))) = added {
