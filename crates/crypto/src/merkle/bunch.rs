@@ -161,9 +161,21 @@ impl Bunch {
         }
     }
 
+    /// The keys of its leaves, in their order.
+    fn names(&self) -> impl DoubleEndedIterator<Item = &[u8]> {
+        (0..self.len()).filter_map(|at| self.key(at))
+    }
+
     /// Its leaves, in the order of their keys.
     fn leaves(&self) -> impl DoubleEndedIterator<Item = (&[u8], Digest)> {
         (0..self.len()).filter_map(|at| Some((self.key(at)?, self.digest(at)?)))
+    }
+
+    /// Its leaves, with room for `more`.
+    fn run(&self, more: usize) -> Run<'_> {
+        let mut leaves = Vec::with_capacity(self.len().saturating_add(more));
+        leaves.extend(self.leaves());
+        Run(leaves)
     }
 
     /// Its outermost key on one side: the smallest on the left, the
@@ -181,7 +193,7 @@ impl Bunch {
         wanted: impl Fn(&[u8]) -> bool,
         toward: Side,
     ) -> Option<&[u8]> {
-        let mut keys = self.leaves().map(|(key, _)| key);
+        let mut keys = self.names();
         match toward {
             Side::Left => keys.find(|key| wanted(key)),
             Side::Right => keys.rfind(|key| wanted(key)),
@@ -190,7 +202,7 @@ impl Bunch {
 
     /// Where the leaf of `key` is, or where it would go.
     pub(super) fn find(&self, key: &[u8]) -> Result<usize, usize> {
-        for (at, (held, _)) in self.leaves().enumerate() {
+        for (at, held) in self.names().enumerate() {
             match held.cmp(key) {
                 Ordering::Less => {}
                 Ordering::Equal => return Ok(at),
@@ -204,7 +216,7 @@ impl Bunch {
     /// `at`: as many bunches as it takes for each to hold no more than
     /// one may.
     pub(super) fn with(&self, at: usize, key: &[u8], digest: Digest) -> Grown {
-        let mut run = Run(self.leaves().collect());
+        let mut run = self.run(1);
         run.0.insert(at.min(run.0.len()), (key, digest));
         let mut cut = Vec::new();
         while let Some((at, left, right)) = run.halves() {
@@ -225,7 +237,7 @@ impl Bunch {
 
     /// It without the leaf at `at`, unless it holds no other.
     pub(super) fn without(&self, at: usize) -> Option<Self> {
-        let mut run = Run(self.leaves().collect());
+        let mut run = self.run(0);
         if at < run.0.len() {
             let _gone = run.0.remove(at);
         }
@@ -236,7 +248,8 @@ impl Bunch {
     /// they take more than half of what a bunch may hold, so that a leaf
     /// that comes and goes does not have them joined and cut each time.
     pub(super) fn joined(&self, after: &Self) -> Option<Self> {
-        let run = Run(self.leaves().chain(after.leaves()).collect());
+        let mut run = self.run(after.len());
+        run.0.extend(after.leaves());
         (run.0.len() <= MOST / 2 && run.keys() <= KEYS / 2).then(|| run.bunch())
     }
 
