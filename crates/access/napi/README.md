@@ -53,6 +53,24 @@ await now.follow([alice], [out, out]);
 A node is a plain number, so a `Set` of nodes works, and `keys.node` makes it
 the key of a `Map`: what a program keeps about its nodes.
 
+Queries in GQL ask the graph by names, so its labels are given some first:
+
+```ts
+import { types } from "@oleaph/client";
+
+await graph.nameLabel(PERSON, "Person");
+await graph.nameLabel(FOLLOWS, "FOLLOWS");
+
+const query = "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n";
+const answer = await db.gql(query, { a: alice });
+answer.columns; // ["b", "n"]
+answer.as({ b: types.node, n: types.number }); // [{ b: { id: bob, ... }, n: 1 }]
+```
+
+`answer.rows` holds the values as they came: an integer of 64 bits is a
+bigint, so none is rounded. `answer.as` checks each against the type it is
+given. Queries only read so far.
+
 - `dir` keeps the client's secret, made when there is none. `clientKey(dir)`
   is the public key a node lets it in by (`oleaph run --client <key>`).
 - `charters` names the charter files of Byzantine fault tolerant namespaces.
@@ -68,7 +86,8 @@ crate `oleaph-data` does: Rust and TypeScript programs read each other's.
 Keys and values become bytes in TypeScript, and a call hands the native half
 one buffer and takes one back. `ts/frame.ts` and `src/frame.rs` are the two
 sides of those bytes. The graph's reads and changes cross as they travel
-between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out.
+between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out, and
+the values of queries as `leaph-gql` lays them out (`ts/query/value.ts`).
 
 ```sh
 npm ci --prefix ../data/js && npm ci
