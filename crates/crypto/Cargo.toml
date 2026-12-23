@@ -16,7 +16,7 @@ categories.workspace = true
 ic = ["dep:bls12_381", "dep:sha2-bls"]
 # For Verus only (verus/check.sh): the library its proofs use. An ordinary
 # build erases the proofs and needs only `verus_builtin_macros`.
-verify = ["dep:vstd"]
+verify = ["dep:vstd", "oleaph-codec/verify"]
 
 [dependencies]
 # BLS12-381 with hashing to the curve, which is behind `experimental`.

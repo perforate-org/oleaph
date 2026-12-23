@@ -2433,6 +2433,8 @@ dependencies = [
  "crc32c",
  "proptest",
  "thiserror",
+ "verus_builtin_macros",
+ "vstd",
 ]
 
 [[package]]

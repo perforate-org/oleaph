@@ -55,7 +55,7 @@ const LEVELS: usize = 33;
 /// The hash of a subtree past the last leaf, at each level: a void at
 /// the bottom, and a branch of two of the level below above it.
 static VOIDS: LazyLock<Vec<Digest>> = LazyLock::new(|| {
-    let bottom = Digest(*blake3::Hasher::new_derive_key(VOID).finalize().as_bytes());
+    let bottom = Digest::new(*blake3::Hasher::new_derive_key(VOID).finalize().as_bytes());
     std::iter::successors(Some(bottom), |&below| Some(fork(below, below)))
         .take(LEVELS)
         .collect()
@@ -63,21 +63,21 @@ static VOIDS: LazyLock<Vec<Digest>> = LazyLock::new(|| {
 
 /// The hash of a subtree past the last leaf at `level`.
 fn void(level: usize) -> Digest {
-    VOIDS.get(level).copied().unwrap_or(Digest([0; 32]))
+    VOIDS.get(level).copied().unwrap_or(Digest::new([0; 32]))
 }
 
 /// The hash of a branch over `left` and `right`.
 fn fork(left: Digest, right: Digest) -> Digest {
     let mut hasher = blake3::Hasher::clone(&FORK_HASHER);
-    let _hasher = hasher.update(&left.0).update(&right.0);
-    Digest(*hasher.finalize().as_bytes())
+    let _hasher = hasher.update(left.as_bytes()).update(right.as_bytes());
+    Digest::new(*hasher.finalize().as_bytes())
 }
 
 /// The root of a tree of `count` leaves whose top is `top`.
 fn rooted(count: u32, top: Digest) -> Digest {
     let mut hasher = blake3::Hasher::clone(&ROOT_HASHER);
-    let _hasher = hasher.update(&count.to_le_bytes()).update(&top.0);
-    Digest(*hasher.finalize().as_bytes())
+    let _hasher = hasher.update(&count.to_le_bytes()).update(top.as_bytes());
+    Digest::new(*hasher.finalize().as_bytes())
 }
 
 /// The lengths of a tree's levels of `count` leaves, from the leaves up
@@ -113,7 +113,7 @@ impl Dense {
     pub fn leaf(number: u32, content: &[u8]) -> Digest {
         let mut hasher = blake3::Hasher::clone(&LEAF_HASHER);
         let _hasher = hasher.update(&number.to_le_bytes()).update(content);
-        Digest(*hasher.finalize().as_bytes())
+        Digest::new(*hasher.finalize().as_bytes())
     }
 
     /// How many leaves it has.
@@ -298,7 +298,7 @@ impl Branches {
         out.write_all(&count.to_le_bytes())?;
         self.siblings
             .iter()
-            .try_for_each(|hash| out.write_all(&hash.0))
+            .try_for_each(|hash| out.write_all(hash.as_bytes()))
     }
 
     /// Reads what [`Branches::encode`] wrote.
@@ -310,7 +310,7 @@ impl Branches {
         let count = reader.read::<u32>()?;
         let mut siblings = Vec::new();
         for _ in 0..count {
-            siblings.push(Digest(reader.read()?));
+            siblings.push(Digest::new(reader.read()?));
         }
         Ok(Self { siblings })
     }

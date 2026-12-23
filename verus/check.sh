@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # Each crate whose `verus!` blocks are verified; its `verify` feature
 # brings in vstd. They are verified together: one that depends on another
 # compiles it under Verus too, which needs that one's `verify` as well.
-crates=(oleaph-crypto oleaph-storage oleaph-consensus)
+crates=(oleaph-codec oleaph-crypto oleaph-storage oleaph-consensus)
 packages=()
 features=()
 for crate in "${crates[@]}"; do
@@ -60,6 +60,20 @@ variants=(
   "crates/crypto/src/merkle/bits.rs|a byte that does not lead with a one|s#if bit == 0 \{\n(\s*)true(\s*\} else \{\s*let byte)#if bit == 0 {\n\1false\2#"
   "crates/crypto/src/merkle/bits.rs|a split one bit early|s{Position::new\(byte, leading \+ 1\)}{Position::new(byte, leading)}"
   "crates/crypto/src/merkle/bits.rs|a prefix split inside the byte|s{Position::new\(byte, 0\)}{Position::new(byte, 1)}"
+  "crates/crypto/src/merkle/bits.rs|a key that leaves the others at the branch taken as before it|s{self\.bit < at\.bit\)}{self.bit <= at.bit)}"
+  "crates/crypto/src/merkle/bits.rs|a key ordered the wrong way round|s{Side::Left if differ\.is_before\(at\) => Ordering::Less}{Side::Left if differ.is_before(at) => Ordering::Greater}"
+  "crates/crypto/src/merkle/bits.rs|a key that goes with a subtree taken as before it|s{Side::Left if matches!\(hung, Side::Right\)}{Side::Left if matches!(hung, Side::Left)}"
+  "crates/crypto/src/merkle/hash.rs|a branch's bit not hashed|s{\+ u64::from\(at\.bit\(\)\)}{+ 0}"
+  "crates/crypto/src/merkle/witness.rs|a witness of another root|s#if !top\.hash\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|an empty witness of any root|s#if !empty\(\)\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|a witness cut off whole|s#if top\.known\.is_none\(\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|a range hidden on the left|s{\(None, Some\(known\)\) => \(known, .*?\),\n}{(None, Some(known)) => (known, false),\n}"
+  "crates/crypto/src/merkle/witness.rs|a range hidden on the right|s{\(Some\(known\), None\) => \(known, .*?\),\n}{(Some(known), None) => (known, false),\n}"
+  "crates/crypto/src/merkle/witness.rs|two subtrees left over|s#if !stack\.is_empty\(\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|an empty tree inside another|s{Item::Empty => return Err\(Invalid::Shape\),}{Item::Empty => Checked { hash: empty(), known: None },}"
+  "crates/crypto/src/merkle/witness.rs|a branch's subtrees swapped|s{fork\(at, left\.hash, right\.hash\)}{fork(at, right.hash, left.hash)}"
+  "crates/crypto/src/merkle/witness.rs|an excluded start shown|s{Bound::Excluded\(start\) => !before\(start, key\)}{Bound::Excluded(start) => before(key, start)}"
+  "crates/crypto/src/merkle/witness.rs|one key taken for no range|s{\(Bound::Included\(start\), Bound::Included\(end\)\) => before\(end, start\)}{(Bound::Included(start), Bound::Included(end)) => !before(start, end)}"
   "crates/crypto/src/merkle/bits.rs|a common prefix of different bytes|s{ && a\[same\] == b\[same\]}{}"
 )
 
