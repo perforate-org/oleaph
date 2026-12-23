@@ -10,13 +10,16 @@ cd "$(dirname "$0")/.."
 # Each crate whose `verus!` blocks are verified; its `verify` feature
 # brings in vstd. They are verified together: one that depends on another
 # compiles it under Verus too, which needs that one's `verify` as well.
-crates=(oleaph-crypto oleaph-storage oleaph-consensus)
+crates=(oleaph-codec oleaph-crypto oleaph-storage oleaph-consensus)
 packages=()
 features=()
 for crate in "${crates[@]}"; do
   packages+=(-p "$crate")
   features+=("$crate/verify")
 done
+
+# The parts of a crate only a feature of its own builds.
+features+=(oleaph-crypto/ic)
 
 # The workspace lints judge the ordinary build, which erases the proofs;
 # under Verus they would also judge what the proofs add (spec functions,
@@ -60,7 +63,55 @@ variants=(
   "crates/crypto/src/merkle/bits.rs|a byte that does not lead with a one|s#if bit == 0 \{\n(\s*)true(\s*\} else \{\s*let byte)#if bit == 0 {\n\1false\2#"
   "crates/crypto/src/merkle/bits.rs|a split one bit early|s{Position::new\(byte, leading \+ 1\)}{Position::new(byte, leading)}"
   "crates/crypto/src/merkle/bits.rs|a prefix split inside the byte|s{Position::new\(byte, 0\)}{Position::new(byte, 1)}"
+  "crates/crypto/src/merkle/bits.rs|a key that leaves the others at the branch taken as before it|s{self\.bit < at\.bit\)}{self.bit <= at.bit)}"
+  "crates/crypto/src/merkle/bits.rs|a key ordered the wrong way round|s{Side::Left if differ\.is_before\(at\) => Ordering::Less}{Side::Left if differ.is_before(at) => Ordering::Greater}"
+  "crates/crypto/src/merkle/bits.rs|a key that goes with a subtree taken as before it|s{Side::Left if matches!\(hung, Side::Right\)}{Side::Left if matches!(hung, Side::Left)}"
+  "crates/crypto/src/merkle/hash.rs|a branch's bit not hashed|s{\+ u64::from\(at\.bit\(\)\)}{+ 0}"
+  "crates/crypto/src/merkle/witness.rs|a witness of another root|s#if !top\.hash\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|an empty witness of any root|s#if !empty\(\)\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|a witness cut off whole|s#if top\.known\.is_none\(\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|a range hidden on the left|s{\(None, Some\(known\)\) => \(known, .*?\),\n}{(None, Some(known)) => (known, false),\n}"
+  "crates/crypto/src/merkle/witness.rs|a range hidden on the right|s{\(Some\(known\), None\) => \(known, .*?\),\n}{(Some(known), None) => (known, false),\n}"
+  "crates/crypto/src/merkle/witness.rs|two subtrees left over|s#if !stack\.is_empty\(\) \{#if false {#"
+  "crates/crypto/src/merkle/witness.rs|an empty tree inside another|s{Item::Empty => return Err\(Invalid::Shape\),}{Item::Empty => Checked { hash: empty(), known: None },}"
+  "crates/crypto/src/merkle/witness.rs|a branch's subtrees swapped|s{fork\(at, left\.hash, right\.hash\)}{fork(at, right.hash, left.hash)}"
+  "crates/crypto/src/merkle/witness.rs|an excluded start shown|s{Bound::Excluded\(start\) => !before\(start, key\)}{Bound::Excluded(start) => before(key, start)}"
+  "crates/crypto/src/merkle/witness.rs|one key taken for no range|s{\(Bound::Included\(start\), Bound::Included\(end\)\) => before\(end, start\)}{(Bound::Included(start), Bound::Included(end)) => !before(start, end)}"
   "crates/crypto/src/merkle/bits.rs|a common prefix of different bytes|s{ && a\[same\] == b\[same\]}{}"
+  "crates/crypto/src/delegation.rs|an ended delegation|s#if self\.expiration < now \{#if false {#"
+  "crates/crypto/src/delegation.rs|a delegation that ends now refused|s{if self\.expiration < now}{if self.expiration <= now}"
+  "crates/crypto/src/delegation.rs|a delegation signed by the key it names|s#if !checked\(speaking, #if !checked(\&link.delegation.key, #"
+  "crates/crypto/src/delegation.rs|every delegation signed by the root|s{checked\(speaking, }{checked(first, }"
+  "crates/crypto/src/delegation.rs|the last delegation unchecked|s{while next < self\.delegations\.len\(\)}{while next + 1 < self.delegations.len()}"
+  "crates/crypto/src/delegation.rs|a delegation to a distrusted key|s{trust\.admits\(&link\.delegation\.key\)\?;}{}"
+  "crates/crypto/src/delegation.rs|a distrusted root|s{trust\.admits\(key\)\?;}{}"
+  "crates/crypto/src/delegation.rs|classical keys always trusted|s{\(Callers::PostQuantum, Resistance::Classical\)}{(Callers::PostQuantum, Resistance::PostQuantum)}"
+  "crates/crypto/src/delegation.rs|the root's own delegation not counted|s{Self::MAX_DELEGATIONS - before}{Self::MAX_DELEGATIONS}"
+  "crates/crypto/src/delegation.rs|a canister among post-quantum callers|s{let \(Callers::AnyAlgorithm, Some\(ic\)\)}{let (_, Some(ic))}"
+  "crates/crypto/src/delegation.rs|a canister's signature unchecked|s{Err\(rejection\) => Err\(Broken::Canister\(rejection\)\)}{Err(_) => self.delegation.live(now, 0)}"
+  "crates/crypto/src/delegation.rs|a passkey's signature unchecked|s{&& key\.verify\(self\.signed\(\)\.as_slice\(\), &self\.signature\)}{}"
+  "crates/crypto/src/delegation.rs|a passkey asked for something else|s{&& self\.asks_for\(delegation\)\n}{\n}"
+  "crates/crypto/src/delegation.rs|a passkey used with nobody there|s{USER_PRESENT != 0\n}{USER_PRESENT == 0\n}"
+  "crates/crypto/src/delegation.rs|a distrusted passkey|s{trust\.admits\(&self\.passkey\)\?;}{}"
+  "crates/crypto/src/lattice.rs|a composite of its ML-DSA half alone|s{\n\s*&& self\.classic_verifies\(represented\.as_slice\(\), classic\)}{}"
+  "crates/crypto/src/lattice.rs|a composite of either half|s{lattice\)\n\s*&& self\.classic_verifies}{lattice) || self.classic_verifies}"
+  "crates/crypto/src/lattice.rs|a composite over the bare message|s{classic_verifies\(represented\.as_slice\(\), classic\)\n}{classic_verifies(message, classic)\n}"
+  "crates/crypto/src/resistant.rs|a pair of its ML-DSA half alone|s{\n\s*&& self\.hashed\.verify\(message, &signature\.hashed\)}{}"
+  "crates/crypto/src/resistant.rs|a pair of either half|s{&& self\.hashed\.verify\(}{|| self.hashed.verify(}"
+  "crates/crypto/src/merkle/dense/climb.rs|a climb to another root|s#if !rooted\(count, top\)\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/dense/climb.rs|a leaf past the count|s{known\[place\]\.0 >= length}{known[place].0 > length}"
+  "crates/crypto/src/merkle/dense/climb.rs|the root of another count|s{rooted\(count, top\)\.is}{rooted(0, top).is}"
+  "crates/crypto/src/merkle/dense/climb.rs|a right leaf climbing on the left|s{\(other, hash\)}{(hash, other)}"
+  "crates/crypto/src/merkle/dense/climb.rs|a hash beside a leaf known already|s{known\[place\]\.0 == at \+ 1}{known[place].0 > at}"
+  "crates/crypto/src/merkle/dense/climb.rs|a void in place of a hash|s{\(hash, other\)}{(hash, void(level))}"
+  "crates/crypto/src/merkle/dense/climb.rs|a void of another level|s{\(hash, void\(level\)\)}{(hash, void(0))}"
+  "crates/crypto/src/merkle/dense/climb.rs|two tops|s{known\.len\(\) == 1 \{}{known.len() > 0 \{}"
+  "crates/crypto/src/ic/tree.rs|a value of an empty subtree|s{Self::Empty => Lookup::Absent,}{Self::Empty => Lookup::Found(b\"\"),}"
+  "crates/crypto/src/ic/tree.rs|a value above the end of the path|s#return self\.missing\(label\);#return self.lookup(rest);#"
+  "crates/crypto/src/ic/tree.rs|a value under another label|s{Self::Labeled\(own, subtree\) if same\(own, label\)}{Self::Labeled(own, subtree) if !same(own, label)}"
+  "crates/crypto/src/ic/tree.rs|a subtree one label short|s{let found = subtree\.subtree\(rest\);}{let found = Some(subtree);}"
+  "crates/crypto/src/ic/tree.rs|a label left out of a hash|s{hash_of_labeled\(label, }{hash_of_labeled(b\"\", }"
+  "crates/crypto/src/ic/tree.rs|a fork hashed the wrong way round|s{hash_of_fork\(&left\.digest\(\), &right\.digest\(\)\)}{hash_of_fork(&right.digest(), &left.digest())}"
 )
 
 backup="$(mktemp)"

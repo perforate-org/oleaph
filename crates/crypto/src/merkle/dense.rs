@@ -29,56 +29,26 @@ use std::io::{self, Write};
 use std::sync::LazyLock;
 
 use oleaph_codec::{DecodeError, Reader};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use crate::merkle::dense::climb::shown;
+use crate::merkle::dense::climb::{climb, fork, rooted, void};
 use crate::merkle::{Digest, Invalid};
+
+mod climb;
 
 /// The context of a leaf's hash: its number and its content.
 const LEAF: &str = "oleaph-crypto 2026-12 dense leaf";
-/// The context of a branch's hash: its two children.
-const FORK: &str = "oleaph-crypto 2026-12 dense fork";
-/// The context of the root's hash: the count of leaves and the top.
-const ROOT: &str = "oleaph-crypto 2026-12 dense root";
-/// The context of the hash of a place past the last leaf.
-const VOID: &str = "oleaph-crypto 2026-12 dense void";
-
 static LEAF_HASHER: LazyLock<blake3::Hasher> =
     LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF));
-static FORK_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(FORK));
-static ROOT_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(ROOT));
 
 /// How many levels a tree of `u32` leaves has at most, the leaves' own
 /// among them.
 const LEVELS: usize = 33;
-
-/// The hash of a subtree past the last leaf, at each level: a void at
-/// the bottom, and a branch of two of the level below above it.
-static VOIDS: LazyLock<Vec<Digest>> = LazyLock::new(|| {
-    let bottom = Digest(*blake3::Hasher::new_derive_key(VOID).finalize().as_bytes());
-    std::iter::successors(Some(bottom), |&below| Some(fork(below, below)))
-        .take(LEVELS)
-        .collect()
-});
-
-/// The hash of a subtree past the last leaf at `level`.
-fn void(level: usize) -> Digest {
-    VOIDS.get(level).copied().unwrap_or(Digest([0; 32]))
-}
-
-/// The hash of a branch over `left` and `right`.
-fn fork(left: Digest, right: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::clone(&FORK_HASHER);
-    let _hasher = hasher.update(&left.0).update(&right.0);
-    Digest(*hasher.finalize().as_bytes())
-}
-
-/// The root of a tree of `count` leaves whose top is `top`.
-fn rooted(count: u32, top: Digest) -> Digest {
-    let mut hasher = blake3::Hasher::clone(&ROOT_HASHER);
-    let _hasher = hasher.update(&count.to_le_bytes()).update(&top.0);
-    Digest(*hasher.finalize().as_bytes())
-}
 
 /// The lengths of a tree's levels of `count` leaves, from the leaves up
 /// to the one at the top: one empty level for no leaves.
@@ -113,7 +83,7 @@ impl Dense {
     pub fn leaf(number: u32, content: &[u8]) -> Digest {
         let mut hasher = blake3::Hasher::clone(&LEAF_HASHER);
         let _hasher = hasher.update(&number.to_le_bytes()).update(content);
-        Digest(*hasher.finalize().as_bytes())
+        Digest::new(*hasher.finalize().as_bytes())
     }
 
     /// How many leaves it has.
@@ -207,16 +177,6 @@ const fn up(at: usize) -> usize {
     at >> 1
 }
 
-/// The branch over place `at`, whose hash is `hash`, and the place
-/// beside it, whose hash is `other`.
-fn beside_of(at: usize, hash: Digest, other: Digest) -> Digest {
-    if at & 1 == 0 {
-        fork(hash, other)
-    } else {
-        fork(other, hash)
-    }
-}
-
 /// Child `side` (0 left, 1 right) of place `at` of the level above
 /// `below`, a level `level` up: a void past its end.
 fn child(below: &[Digest], at: usize, side: usize, level: usize) -> Digest {
@@ -226,17 +186,31 @@ fn child(below: &[Digest], at: usize, side: usize, level: usize) -> Digest {
         .unwrap_or_else(|| void(level.saturating_sub(1)))
 }
 
+verus! {
+
 /// The hashes beside some leaves of a [`Dense`] tree on their way to its
 /// root: from the bottom level up, and at each level in the order of the
 /// places they are beside.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[verifier::external_derive]
 pub struct Branches {
     siblings: Vec<Digest>,
 }
 
 impl Branches {
+    /// Whether `leaves`, by number, are those of every tree of `count`
+    /// leaves whose root is `root`, in proofs, unless these branches and
+    /// the tree hold a collision in BLAKE3.
+    pub closed spec fn shows(&self, root: Digest, count: u32, leaves: Map<u32, Digest>) -> bool {
+        shown(self.siblings@, root, count, leaves)
+    }
+
     /// Checks that `leaves`, by number, are leaves of the tree of `count`
     /// leaves whose root is `root`.
+    ///
+    /// Verus proves that they are, for every root, count and leaves, or
+    /// that these branches hold a collision in BLAKE3 with the tree
+    /// (`verus/README.md`).
     ///
     /// # Errors
     ///
@@ -248,44 +222,11 @@ impl Branches {
         root: Digest,
         count: u32,
         leaves: &BTreeMap<u32, Digest>,
-    ) -> Result<(), Invalid> {
-        let mut known = BTreeMap::new();
-        for (&number, &hash) in leaves {
-            if number >= count {
-                return Err(Invalid::Shape);
-            }
-            let _new = known.insert(usize::try_from(number).map_err(|_| Invalid::Shape)?, hash);
-        }
-        let mut siblings = self.siblings.iter().copied();
-        for (level, length) in lengths(count).enumerate() {
-            if length <= 1 {
-                break;
-            }
-            let mut above = BTreeMap::new();
-            for (&at, &hash) in &known {
-                let beside = at ^ 1;
-                let other = match known.get(&beside) {
-                    Some(&other) => other,
-                    None if beside < length => siblings.next().ok_or(Invalid::Shape)?,
-                    None => void(level),
-                };
-                let _hash = above.insert(up(at), beside_of(at, hash, other));
-            }
-            known = above;
-        }
-        if siblings.next().is_some() {
-            return Err(Invalid::Shape);
-        }
-        let top = match (count, known.first_key_value()) {
-            (0, None) => void(0),
-            (0, Some(_)) | (_, None) => return Err(Invalid::Shape),
-            (_, Some((_, &top))) => top,
-        };
-        if rooted(count, top) == root {
-            Ok(())
-        } else {
-            Err(Invalid::Root)
-        }
+    ) -> (checked: Result<(), Invalid>)
+        ensures
+            checked is Ok ==> self.shows(root, count, leaves@),
+    {
+        climb(self.siblings.as_slice(), root, count, leaves)
     }
 
     /// Writes the count of hashes, `u32`, then each.
@@ -293,12 +234,13 @@ impl Branches {
     /// # Errors
     ///
     /// When `out` fails, or there are more than `u32::MAX` hashes.
+    #[verifier::external]
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.siblings.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         self.siblings
             .iter()
-            .try_for_each(|hash| out.write_all(&hash.0))
+            .try_for_each(|hash| out.write_all(hash.as_bytes()))
     }
 
     /// Reads what [`Branches::encode`] wrote.
@@ -306,15 +248,18 @@ impl Branches {
     /// # Errors
     ///
     /// When the bytes end early.
+    #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
         let mut siblings = Vec::new();
         for _ in 0..count {
-            siblings.push(Digest(reader.read()?));
+            siblings.push(Digest::new(reader.read()?));
         }
         Ok(Self { siblings })
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {
@@ -395,6 +340,33 @@ mod tests {
         assert_eq!(short.levels.len(), 4, "three levels above the leaves");
         assert_eq!(top(&short), top(&padded), "the same top");
         assert_ne!(short.root(), padded.root(), "though not the same count");
+    }
+
+    /// The hash at place `at` of level `level` of the tree
+    /// over `leaves`: `node` of the proof in `climb`.
+    fn node(leaves: &[Digest], level: usize, at: usize) -> Digest {
+        let length = (0..level).fold(leaves.len(), |below, _| below.div_ceil(2));
+        match level.checked_sub(1) {
+            _ if at >= length => void(level),
+            None => leaves.get(at).copied().unwrap(),
+            Some(below) => {
+                let left = at.checked_mul(2).unwrap();
+                fork(node(leaves, below, left), node(leaves, below, left | 1))
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_is_the_one_the_proof_supposes() {
+        for count in 0..70 {
+            let leaves: Vec<_> = (0..count).map(|number| hash(1, number)).collect();
+            let height = lengths(count).count() - 1;
+            assert_eq!(
+                fresh(count, 1).root(),
+                rooted(count, node(&leaves, height, 0)),
+                "{count} leaves"
+            );
+        }
     }
 
     proptest! {

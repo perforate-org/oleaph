@@ -22,6 +22,8 @@ mod cbor;
 mod certificate;
 mod tree;
 
+#[cfg(verus_keep_ghost)]
+pub(crate) use canister::certified;
 pub use canister::{CanisterKey, MAX_SEED_LEN};
 pub use certificate::{InvalidRootKey, RootKey};
 

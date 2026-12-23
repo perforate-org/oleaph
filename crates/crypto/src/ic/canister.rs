@@ -4,6 +4,10 @@
 
 use crate::Principal;
 use sha2::{Digest as _, Sha256};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 use crate::ic::Rejection;
 use crate::ic::cbor::{Described, Item};
@@ -130,6 +134,43 @@ impl CanisterKey {
     }
 }
 
+verus! {
+
+/// What proofs take of canister signatures.
+#[cfg(verus_keep_ghost)]
+mod trusted {
+    use crate::ic::{CanisterKey, Rejection, RootKey};
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExCanisterKey(CanisterKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExRootKey(RootKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExRejection(Rejection);
+}
+
+/// Whether `signature` is the canister key `key`'s over `payload` under
+/// the root key `root`, in proofs: what [`CanisterKey::verify`] answers,
+/// of which nothing is known.
+pub uninterp spec fn certified(key: CanisterKey, payload: Seq<u8>, signature: Seq<u8>, root: RootKey) -> bool;
+
+pub assume_specification[ CanisterKey::verify ](
+    key: &CanisterKey,
+    payload: &[u8],
+    signature: &[u8],
+    root: &RootKey,
+) -> (valid: Result<(), Rejection>)
+    ensures
+        valid is Ok <==> certified(*key, payload@, signature@, *root),
+;
+
+} // verus!
+
 /// A DER element's tag and length, for contents of `len` bytes, which
 /// [`MAX_SEED_LEN`] keeps under 65,536.
 fn header(tag: u8, len: usize) -> Vec<u8> {
@@ -170,6 +211,7 @@ fn element(tag: u8, der: &[u8]) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::Principal;
+    use proptest::prelude::*;
     use sha2::{Digest as _, Sha256};
 
     use super::{CanisterKey, MAX_SEED_LEN, element, header};
@@ -263,6 +305,32 @@ pub(crate) mod tests {
             ),
         );
         certificate(&tree, root, None)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_signature_changed_or_cut_anywhere_does_not_verify(
+            at in any::<prop::sample::Index>(),
+            change in 1_u8..,
+        ) {
+            let (root, subnet) = (TestSigner::new(21), TestSigner::new(22));
+            let key = key();
+            let (seed, message) = signatures(key.seed(), PAYLOAD);
+            let tree = sig_tree(&seed, &message, b"");
+            let digest = tree.digest();
+            let canister = key.canister();
+            let delegated = delegation(&root, &subnet, Some(b"application"), &canister);
+            let certified =
+                certificate(&state(&canister, &digest), &subnet, Some((b"s", delegated)));
+            let mut signed = signature(&certified, &tree);
+            prop_assert_eq!(key.verify(PAYLOAD, &signed, &root.root()), Ok(()));
+            let at = at.index(signed.len());
+            prop_assert!(key.verify(PAYLOAD, &signed[..at], &root.root()).is_err(), "cut at {}", at);
+            signed[at] ^= change;
+            prop_assert!(key.verify(PAYLOAD, &signed, &root.root()).is_err(), "changed at {}", at);
+        }
     }
 
     #[test]

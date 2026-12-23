@@ -28,6 +28,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ml_dsa::{MlDsa65, MlDsaParams};
 use sha2::Digest as _;
 use shake::{ExtendableOutput as _, Shake256, Update as _, XofReader as _};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::Algorithm;
@@ -435,15 +439,67 @@ impl HybridSecret {
     }
 }
 
+verus! {
+
 /// A composite ML-DSA-65 and Ed25519 public key, with its encoding.
 #[derive(Clone)]
+#[verifier::external_derive]
+#[verifier::external_body]
 pub(crate) struct HybridPublic {
     lattice: LatticePublic,
     classic: ed25519_dalek::VerifyingKey,
     encoded: [u8; HYBRID_PUBLIC_LEN],
 }
 
+/// The two halves of a composite `signature`, ML-DSA's then Ed25519's, if
+/// it is just as long as both. Trusted: it splits a slice.
+#[verifier::external_body]
+fn halves(signature: &[u8]) -> (halves: Option<(&[u8], &[u8])>)
+    ensures
+        match halves {
+            Some((lattice, classic)) => {
+                &&& signature@ == lattice@ + classic@
+                &&& lattice@.len() == 3309
+                &&& classic@.len() == 64
+            },
+            None => signature@.len() != 3309 + 64,
+        },
+{
+    signature
+        .split_at_checked(LATTICE_SIGNATURE_LEN)
+        .filter(|(_, classic)| classic.len() == ed25519_dalek::SIGNATURE_LENGTH)
+}
+
+/// The message both halves sign, in proofs: the bytes [`representative`]
+/// writes, of which nothing is known.
+uninterp spec fn represented(message: Seq<u8>) -> Seq<u8>;
+
+/// Whether `signature` is the ML-DSA half of `key` over `message` under
+/// the composite's label, in proofs, of which nothing is known.
+uninterp spec fn lattice_attests(key: HybridPublic, message: Seq<u8>, signature: Seq<u8>) -> bool;
+
+/// Whether `signature` is the Ed25519 half of `key` over `message`, in
+/// proofs, of which nothing is known.
+uninterp spec fn classic_attests(key: HybridPublic, message: Seq<u8>, signature: Seq<u8>) -> bool;
+
+/// The message both halves of a composite sign for `message`: `M'`.
+/// Trusted: it hashes.
+#[verifier::external_body]
+fn representative(message: &[u8]) -> (written: Vec<u8>)
+    ensures
+        written@ == represented(message@),
+{
+    [
+        PREFIX,
+        LABEL,
+        &[0],
+        sha2::Sha512::digest(message).as_slice(),
+    ]
+    .concat()
+}
+
 impl HybridPublic {
+    #[verifier::external]
     fn new(lattice: LatticePublic, classic: ed25519_dalek::VerifyingKey) -> Self {
         let mut encoded = [0; HYBRID_PUBLIC_LEN];
         encoded
@@ -459,6 +515,7 @@ impl HybridPublic {
 
     /// The key encoded as `bytes`, if they are the right length and their
     /// Ed25519 half is a valid key.
+    #[verifier::external]
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let (lattice, classic) = bytes.split_at_checked(Algorithm::MlDsa65.public_len())?;
         let classic = ed25519_dalek::VerifyingKey::from_bytes(classic.try_into().ok()?).ok()?;
@@ -467,32 +524,65 @@ impl HybridPublic {
 
     /// [`Self::from_bytes`], shared with the other holders of the key if
     /// it was decoded lately.
+    #[verifier::external]
     pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
         recall(&HYBRID_KEYS, bytes, Self::as_bytes, Self::from_bytes)
     }
 
+    #[verifier::external]
     pub(crate) const fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
 
+    /// Whether `signature` is the key's over `message`, in proofs: it is as
+    /// long as the two halves, and each half signs the one representative
+    /// of the message.
+    pub(crate) closed spec fn attests(self, message: Seq<u8>, signature: Seq<u8>) -> bool {
+        &&& signature.len() == 3309 + 64
+        &&& lattice_attests(self, represented(message), signature.take(3309))
+        &&& classic_attests(self, represented(message), signature.skip(3309))
+    }
+
     /// Whether both halves of `signature` are this key's over `message`'s
     /// representative.
-    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
-        let Some((lattice, classic)) = signature.split_at_checked(LATTICE_SIGNATURE_LEN) else {
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> (valid: bool)
+        ensures
+            valid == self.attests(message@, signature@),
+    {
+        let Some((lattice, classic)) = halves(signature) else {
             return false;
         };
-        let Ok(classic) = <&[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(classic) else {
-            return false;
-        };
+        assert(signature@.take(3309) =~= lattice@);
+        assert(signature@.skip(3309) =~= classic@);
         let represented = representative(message);
+        self.lattice_verifies(represented.as_slice(), lattice)
+            && self.classic_verifies(represented.as_slice(), classic)
+    }
+
+    /// Whether `signature` is the ML-DSA half's over `represented`, under
+    /// the composite's label. Trusted: another crate checks it.
+    #[verifier::external_body]
+    fn lattice_verifies(&self, represented: &[u8], signature: &[u8]) -> (valid: bool)
+        ensures
+            valid == lattice_attests(*self, represented@, signature@),
+    {
         self.lattice
-            .verify_in(Context::Composite, &represented, lattice)
-            && self
-                .classic
-                .verify_strict(&represented, &ed25519_dalek::Signature::from_bytes(classic))
-                .is_ok()
+            .verify_in(Context::Composite, represented, signature)
+    }
+
+    /// Whether `signature` is the Ed25519 half's over `represented`.
+    /// Trusted: another crate checks it.
+    #[verifier::external_body]
+    fn classic_verifies(&self, represented: &[u8], signature: &[u8]) -> (valid: bool)
+        ensures
+            valid == classic_attests(*self, represented@, signature@),
+    {
+        ed25519_dalek::Signature::from_slice(signature)
+            .is_ok_and(|signature| self.classic.verify_strict(represented, &signature).is_ok())
     }
 }
+
+} // verus!
 
 impl PartialEq for HybridPublic {
     fn eq(&self, other: &Self) -> bool {
@@ -506,17 +596,6 @@ impl std::hash::Hash for HybridPublic {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.encoded.hash(state);
     }
-}
-
-/// The message both halves of a composite sign for `message`: `M'`.
-fn representative(message: &[u8]) -> Vec<u8> {
-    [
-        PREFIX,
-        LABEL,
-        &[0],
-        sha2::Sha512::digest(message).as_slice(),
-    ]
-    .concat()
 }
 
 #[cfg(test)]
