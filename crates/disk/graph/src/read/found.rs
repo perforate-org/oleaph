@@ -8,6 +8,7 @@
 //!         | 5 maybe
 //!         | 6 count u32 | label u16 * count
 //!         | 7 refusal
+//!         | 8 count u32 | (from u64 | label u16 | to u64) * count
 //! maybe   = 0 | 1 value
 //! ```
 //!
@@ -18,6 +19,8 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::GlobalVertexId;
+use crate::intent::Ends;
+use crate::read::GraphRead;
 use crate::refusal::Refusal;
 use crate::value::{EdgeValue, PropertyValue};
 
@@ -28,6 +31,7 @@ const BETWEEN: u8 = 4;
 const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
 const REFUSED: u8 = 7;
+const INCIDENT: u8 = 8;
 
 const NOTHING: u8 = 0;
 const SOMETHING: u8 = 1;
@@ -55,6 +59,23 @@ pub enum Found {
     Property(Option<PropertyValue>),
     /// The labels, ascending.
     Labels(Vec<NodeLabel>),
+    /// The edges, each once, in no order.
+    Incident(Vec<Ends>),
+}
+
+impl Found {
+    /// What `read` finds of a vertex that has nothing.
+    pub(crate) const fn nothing(read: &GraphRead) -> Self {
+        match read {
+            GraphRead::Neighbors(_) => Self::Neighbors(Vec::new()),
+            GraphRead::Edges(_) => Self::Edges(Vec::new()),
+            GraphRead::Degree(_) => Self::Degree(0),
+            GraphRead::Between(_) => Self::Between(Vec::new()),
+            GraphRead::Property(..) => Self::Property(None),
+            GraphRead::Labels(_) => Self::Labels(Vec::new()),
+            GraphRead::Incident(..) => Self::Incident(Vec::new()),
+        }
+    }
 }
 
 /// What a read found, or why it read nothing.
@@ -89,6 +110,9 @@ pub fn encode(finding: &Finding, out: &mut Vec<u8>) -> Result<(), TooMany> {
         Ok(Found::Labels(labels)) => put_each(out, LABELS, labels, |out, label| {
             out.extend_from_slice(&label.id().to_le_bytes());
         })?,
+        Ok(Found::Incident(edges)) => put_each(out, INCIDENT, edges, |out, ends| {
+            ends.encode(out);
+        })?,
         Err(refusal) => {
             out.push(REFUSED);
             refusal.encode(out);
@@ -118,6 +142,7 @@ pub fn decode(reader: &mut Reader<'_>) -> Result<Finding, DecodeError> {
         LABELS => Found::Labels(each(reader, |reader| {
             Ok(NodeLabel::new(reader.read::<u16>()?))
         })?),
+        INCIDENT => Found::Incident(each(reader, Ends::decode)?),
         REFUSED => return Ok(Err(Refusal::decode(reader)?)),
         other => return Err(DecodeError::Tag(other)),
     }))
@@ -178,7 +203,7 @@ fn maybe<T>(
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::NodeId;
+    use lara_graph::{EdgeLabel, NodeId};
     use proptest::collection::vec;
     use proptest::option;
     use proptest::prelude::*;
@@ -198,6 +223,10 @@ mod tests {
             vec(vertices(), 0..8).prop_map(|found| Ok(Found::Neighbors(found))),
             edges.prop_map(|found| Ok(Found::Edges(found))),
             any::<u32>().prop_map(|found| Ok(Found::Degree(found))),
+            vec((vertices(), any::<u16>(), vertices()), 0..8).prop_map(|found| {
+                let ends = |(from, label, to)| Ends::new(from, EdgeLabel::new(label), to);
+                Ok(Found::Incident(found.into_iter().map(ends).collect()))
+            }),
             vec(option::of(carried()), 0..8).prop_map(|found| Ok(Found::Between(found))),
             option::of(values()).prop_map(|found| Ok(Found::Property(found))),
             vec(any::<u16>().prop_map(NodeLabel::new), 0..8)

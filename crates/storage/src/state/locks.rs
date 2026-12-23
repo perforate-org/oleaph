@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::EdgeIntents;
+use oleaph_graph::{EdgeIntents, GlobalVertexId};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
@@ -249,6 +249,14 @@ impl Locks {
         self.prepared
             .values()
             .find(|held| held.prepare.part().edges().contends(edges))
+            .map(Held::in_the_way)
+    }
+
+    /// The first part prepared that removes `vertex`.
+    pub(super) fn removes(&self, vertex: GlobalVertexId) -> Option<Abort> {
+        self.prepared
+            .values()
+            .find(|held| held.prepare.part().edges().removes(vertex))
             .map(Held::in_the_way)
     }
 

@@ -32,6 +32,7 @@ use oleaph_storage::{
 };
 
 use self::fast::Sent;
+use self::removing::{Heard, Removing};
 pub use self::snapshot::{Snapshot, Step};
 pub use self::watched::Watched;
 use crate::across::resolve::resolve_expired;
@@ -968,6 +969,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// two, as a transaction across them. What the graph answered, a
     /// refusal among them.
     ///
+    /// A vertex to remove goes with every edge at it, in one transaction
+    /// when they lead to other shards. One with more than
+    /// [`MOST_EDGES`](oleaph_graph::MOST_EDGES) loses some first, in
+    /// transactions of their own: cut short there, it is left with the
+    /// rest, to be removed again.
+    ///
     /// # Errors
     ///
     /// [`Error::Failed`] when a partition names no slot, and as
@@ -987,7 +994,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let error = if let Some(shard) = on {
                 let command = Command::Graph(change.clone());
                 match self.propose(shard, command, graphed).await {
-                    Ok(Ok(answer)) => return Ok(answer),
+                    Ok(Ok(answer)) => return self.finish(namespace, answer).await,
                     Ok(Err(abort)) => self.refused(shard, abort).await?,
                     Err(error) => misrouted(error)?,
                 }
@@ -1056,10 +1063,62 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Result<GraphAnswer, Error>, Error> {
         let mut across = Coordinator::new(self.shards).begin(namespace);
         across.change_edge_in(namespace, edge).await?;
+        let settled = self.settle_graph(across).await?;
+        Ok(settled.map(|refused| refused.map(|()| edge).into()))
+    }
+
+    /// Does what `answer`, of one shard to a change to the graph of
+    /// `namespace`, leaves to do: it cannot remove a vertex alone whose
+    /// edges lead elsewhere, or are too many. What the graph answers in the
+    /// end.
+    async fn finish(
+        self,
+        namespace: NamespaceId,
+        answer: GraphAnswer,
+    ) -> Result<GraphAnswer, Error> {
+        let Some(mut removing) = Removing::after(answer) else {
+            return Ok(answer);
+        };
+        let mut pauses = pauses();
+        loop {
+            let edges = match self.read_graph(namespace, removing.read()).await? {
+                Ok(edges) => edges,
+                Err(refusal) => return Ok(GraphAnswer::Refused(refusal)),
+            };
+            let mut across = Coordinator::new(self.shards).begin(namespace);
+            let settled = match removing.change(&mut across, namespace, &edges).await {
+                Ok(()) => self.settle_graph(across).await,
+                Err(error) => Err(error),
+            };
+            let error = match settled {
+                Ok(Ok(changed)) => match removing.hear(&edges, changed) {
+                    Heard::Done(last) => return Ok(last),
+                    Heard::Further => {
+                        pauses = self::pauses();
+                        continue;
+                    }
+                    Heard::Stale => Error::Contended,
+                },
+                Ok(Err(error)) => error,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Commits `across`, which changes a graph alone: that it did, or why the
+    /// graph refused, or else why other work was in the way, to try again.
+    async fn settle_graph(
+        self,
+        across: Across<'_, S>,
+    ) -> Result<Result<Result<(), Refusal>, Error>, Error> {
         match across.settle().await {
-            Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(edge).into())),
+            Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(()))),
             Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
-            Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal).into())),
+            Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal))),
             Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
                 Ok(Err(Error::Refused(abort)))
             }
@@ -1631,6 +1690,7 @@ mod fast;
 mod held;
 pub(crate) mod installs;
 mod placing;
+mod removing;
 mod snapshot;
 #[cfg(test)]
 mod tests;

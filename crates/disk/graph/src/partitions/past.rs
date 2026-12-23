@@ -18,13 +18,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use lara_graph::{Direction, NodeLabel};
 
 use crate::change::Change;
-use crate::change::intent::{Act, EdgeIntent};
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::{Act, EdgeIntent};
+use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::found::{Finding, Found};
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
-use crate::value::{EdgeValue, PropertyValue};
+use crate::value::PropertyValue;
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -57,6 +58,8 @@ enum Done {
     Labeled(NodeLabel),
     /// It took away one it had.
     Unlabeled(NodeLabel),
+    /// It removed the vertex, after all it had.
+    Gone,
 }
 
 impl Done {
@@ -88,42 +91,6 @@ impl Done {
     }
 }
 
-/// An edge as one of its ends sees it.
-#[derive(Debug, Clone, Copy)]
-struct Side {
-    label: u16,
-    direction: Direction,
-    other: GlobalVertexId,
-    value: Option<EdgeValue>,
-}
-
-impl Side {
-    /// The edge of `intent`, which carries `value`, as each of its ends held
-    /// here sees it.
-    fn of(
-        intent: &EdgeIntent,
-        value: Option<EdgeValue>,
-    ) -> impl Iterator<Item = (GlobalVertexId, Self)> + use<> {
-        let ends = intent.ends();
-        let side = |direction, other| Self {
-            label: ends.label().id(),
-            direction,
-            other,
-            value,
-        };
-        let from = (ends.from(), side(Direction::Outgoing, ends.to()));
-        let to = (ends.to(), side(Direction::Incoming, ends.from()));
-        let [leaves, enters] = intent.holds();
-        let from = leaves.then_some(from);
-        from.into_iter().chain(enters.then_some(to))
-    }
-
-    /// Whether `neighbors` follows this edge.
-    fn is_read_by(&self, neighbors: &Neighbors) -> bool {
-        self.label == neighbors.label().id() && self.direction == neighbors.direction()
-    }
-}
-
 impl Past {
     /// The past of a graph as it is at `version`, before which it knows
     /// nothing.
@@ -143,7 +110,7 @@ impl Past {
     }
 
     /// Notes that `change` had `effect` at `version`, the newest.
-    pub fn note(&mut self, version: u64, change: &Change, effect: Effect) {
+    pub fn note(&mut self, version: u64, change: &Change, effect: &Effect) {
         let done = match (change, effect.applied()) {
             (_, Applied::Added(vertex)) => Some((vertex, Done::Vertex)),
             (
@@ -172,11 +139,29 @@ impl Past {
         if let Some(intent) = change.intent() {
             self.note_edge(version, &intent, effect);
         }
+        self.note_removal(version, effect);
+    }
+
+    /// Notes at `version`, the newest, what went with the vertex that a
+    /// change of `effect` removed, if it did.
+    pub fn note_removal(&mut self, version: u64, effect: &Effect) {
+        for (vertex, lost) in effect.vanished().into_iter().flat_map(Vanished::lost) {
+            let done = match *lost {
+                Lost::Edge(side) => Done::Removed(side),
+                Lost::Label(label) => Done::Unlabeled(label),
+                Lost::Value(property, value) => Done::Valued {
+                    property: property.id(),
+                    was: Some(value),
+                },
+                Lost::Vertex => Done::Gone,
+            };
+            self.push(version, *vertex, done);
+        }
     }
 
     /// Notes that carrying out `intent` had `effect` at `version`, the
     /// newest.
-    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: Effect) {
+    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: &Effect) {
         let (done, value): (fn(Side) -> Done, _) = match (intent.act(), effect.applied()) {
             (Act::Link(value), Applied::Linked) => (Done::Added, value),
             (Act::Unlink, Applied::Unlinked(Removed::Gone)) => (Done::Removed, effect.took()),
@@ -240,23 +225,36 @@ impl Past {
         read: &GraphRead,
         sees: impl Fn(u64) -> bool,
     ) -> Finding {
-        let mut found = graph.read(read)?;
+        // One bounded may leave out what is to be undone.
+        let now = if let GraphRead::Incident(vertex, _) = read {
+            graph.read(&GraphRead::Incident(*vertex, u32::MAX))
+        } else {
+            graph.read(read)
+        };
         let unseen = self.unseen(read.vertex(), sees)?;
+        // One gone since has nothing now, and all it had to undo.
+        let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
+        let mut found = if gone { Found::nothing(read) } else { now? };
         match (read, &mut found) {
             (GraphRead::Neighbors(of), Found::Neighbors(found)) => {
-                undo(unseen, of, found, |side| side.other);
+                undo(unseen, |side| follows(of, side), found, Side::other);
             }
             (GraphRead::Edges(of), Found::Edges(found)) => {
-                undo(unseen, of, found, |side| (side.other, side.value));
+                undo(
+                    unseen,
+                    |side| follows(of, side),
+                    found,
+                    |side| (side.other(), side.value()),
+                );
             }
             (GraphRead::Degree(of), Found::Degree(degree)) => undo_count(unseen, of, degree),
             (GraphRead::Between(ends), Found::Between(values)) => {
                 let of = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
                 let between = unseen.filter(|done| {
                     let side = done.added().or_else(|| done.removed());
-                    side.is_some_and(|side| side.other == ends.to())
+                    side.is_some_and(|side| side.other() == ends.to())
                 });
-                undo(between, &of, values, |side| side.value);
+                undo(between, |side| follows(&of, side), values, Side::value);
                 values.sort_unstable();
             }
             (GraphRead::Property(_, property), Found::Property(value)) => {
@@ -266,6 +264,11 @@ impl Past {
                 *value = was.copied().unwrap_or(*value);
             }
             (GraphRead::Labels(_), Found::Labels(labels)) => undo_labels(unseen, labels),
+            (GraphRead::Incident(vertex, most), Found::Incident(edges)) => {
+                let first = |side: &Side| side.is_first(*vertex);
+                undo(unseen, first, edges, |side| side.ends(*vertex));
+                edges.truncate(usize::try_from(*most).unwrap_or(usize::MAX));
+            }
             _ => {}
         }
         Ok(found)
@@ -281,37 +284,42 @@ impl Past {
         &self,
         vertex: GlobalVertexId,
         sees: impl Fn(u64) -> bool,
-    ) -> Result<impl DoubleEndedIterator<Item = &Done>, Refusal> {
+    ) -> Result<impl DoubleEndedIterator<Item = &Done> + Clone, Refusal> {
         let since = self.done.get(&vertex).into_iter().flatten();
-        let mut unseen = since
-            .filter(move |(version, _)| !sees(*version))
+        let unseen: Vec<&Done> = since
+            .filter(|(version, _)| !sees(*version))
             .map(|(_, done)| done)
-            .peekable();
-        if matches!(unseen.peek(), Some(Done::Vertex)) {
+            .collect();
+        if matches!(unseen.first(), Some(Done::Vertex)) {
             return Err(Refusal::Failed {
                 vgp: vertex.vgp(),
                 failure: Failure::Missing,
             });
         }
-        Ok(unseen)
+        Ok(unseen.into_iter())
     }
 }
 
-/// Undoes in `found`, what a read of `neighbors` finds now with each edge as
-/// `shown` tells it, the changes `unseen` of its vertex.
+/// Whether `neighbors` follows the edge `side` is of.
+fn follows(neighbors: &Neighbors, side: &Side) -> bool {
+    side.goes(neighbors.label(), neighbors.direction())
+}
+
+/// Undoes in `found`, what a read of the edges `is_read` holds of finds now
+/// with each as `shown` tells it, the changes `unseen` of its vertex.
 fn undo<'a, T: Ord>(
     unseen: impl Iterator<Item = &'a Done>,
-    neighbors: &Neighbors,
+    is_read: impl Fn(&Side) -> bool,
     found: &mut Vec<T>,
     shown: impl Fn(&Side) -> T,
 ) {
     let mut added: BTreeMap<T, usize> = BTreeMap::new();
     for done in unseen {
-        if let Some(side) = done.added().filter(|side| side.is_read_by(neighbors)) {
+        if let Some(side) = done.added().filter(|side| is_read(side)) {
             let count = added.entry(shown(side)).or_default();
             *count = count.saturating_add(1);
         }
-        let removed = done.removed().filter(|side| side.is_read_by(neighbors));
+        let removed = done.removed().filter(|side| is_read(side));
         found.extend(removed.map(&shown));
     }
     found.retain(|edge| {
@@ -325,7 +333,7 @@ fn undo<'a, T: Ord>(
 /// Undoes in `degree`, how many edges `neighbors` follows now, the changes
 /// `unseen` of its vertex.
 fn undo_count<'a>(unseen: impl Iterator<Item = &'a Done>, neighbors: &Neighbors, degree: &mut u32) {
-    let is_read = |side: &Side| side.is_read_by(neighbors);
+    let is_read = |side: &Side| follows(neighbors, side);
     let (mut added, mut removed) = (0_u32, 0_u32);
     for done in unseen {
         if done.added().is_some_and(is_read) {

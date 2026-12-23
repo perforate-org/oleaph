@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
-| `edges/edges.qnt` | シャードをまたぐ辺の追加と削除(`crates/disk/graph` の `EdgeIntent`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
+| `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
 | `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
@@ -228,6 +228,9 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   伝えられたときに変える。
 - 辺を足す部分どうしは待たない。消す部分は、同じ辺の準備済みの部分があれば待ち、相手も待つ。
 - 消す部分は、準備のときに辺がなければ「ない」と答え、トランザクションはそこで終わる。
+- A 側の頂点は、辺ごと削除できる。削除は辺でなく届くシャードを名指しし、各シャードは決定を
+  伝えられたときにある辺を全部消す。その頂点の辺に触る部分とは互いに待つ。頂点を持つシャードは、
+  辺の届くシャードを漏らした削除と、消えた頂点への辺を断る。
 - 端に入る辺の数には限り(`Room`)がある。足す部分は、準備済みの部分が足す分も入れて空きがなければ
   断る。決定を伝えられた後には断れないからである。
 - コミットの時刻・`closed`・読み手は `snapshot` と同じ。
@@ -238,16 +241,20 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - `neverFull`: 足すときには必ず空きがある。
 - `truthful`: 「ない」と答えたとき、コミット済みで消されていない辺は 1 本もない。
 - `bothEnds`: 読み手が見る本数は、出る側と入る側で等しい。
+- `neverBack`: 消えた頂点に辺は足されない。
+- `noneLeft`: 決定を全部伝えられたシャードの本数は、コミットどおり。頂点の削除で辺は残らない。
 
 ### edges: 保証しないこと
 
 - **有限の範囲だけ**: 足す 2 つ、消す 2 つ、読み手 1 人、時刻 5 まで(空きが 1 本分の
-  `tight` は消すのは 1 つ)。`quint verify` は 3 ステップまで。
+  `tight` は消すのは 1 つ、頂点を消す `vertex` は辺を消すのは 1 つ、頂点を消すのは両シャードに届くものと
+  A だけのものを 1 つずつ)。`quint verify` は 3 ステップまで。
   実装との照合は `crates/shard/tests/edges.rs` の乱択試験と `crates/checks/sim/tests/isolation/graph.rs`
   の故障込みのシミュレーションで行う。
 - 必要より強い規則: 消す部分を足す部分が待つことは、このプロパティには要らない(消す辺は準備のときに
   もうある)。逆向きと同じ規則で済むよう、対称にしてある。
-- 落とした情報: 頂点の有無、代理頂点。空きは端ごとの本数だけで、実装ではラベルの数にも限りがある。
+- 落とした情報: 代理頂点、B 側の頂点の有無、辺が多すぎる頂点から先に辺を減らす手順
+  (`oleaph_client` の `direct/removing.rs`。1 回ごとがここの辺の削除)。空きは端ごとの本数だけで、実装ではラベルの数にも限りがある。
   区画の頂点番号と頁の上限(どちらも `u32`)は、メモリに載る大きさより大きいので数えない。
 
 ## `collect/collect.qnt`

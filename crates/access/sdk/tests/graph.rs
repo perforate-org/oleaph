@@ -22,6 +22,7 @@ const PERSON: NodeLabel = NodeLabel::new(0);
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const BLOCKS: EdgeLabel = EdgeLabel::new(1);
 const RATED: EdgeLabel<i32> = EdgeLabel::new(2);
+const MET: EdgeLabel = EdgeLabel::new(3);
 const ADMIN: NodeLabel = NodeLabel::new(1);
 const AGE: Property<u32> = Property::new(0);
 
@@ -251,6 +252,41 @@ async fn values(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
     assert!(refused(&read, Failure::Mistyped), "another type");
 }
 
+/// Nodes that go, with edges within a shard and between the two.
+async fn removals(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
+    let (into, out) = (Direction::Incoming, Direction::Outgoing);
+    let dave = graph.add_node_near(&[alice], &[PERSON]).await.unwrap();
+    graph.set_property(dave, AGE, 40).await.unwrap();
+    for (a, b) in [(dave, bob), (carol, dave), (carol, dave), (dave, dave)] {
+        graph.add_edge(a, b, MET).await.unwrap();
+    }
+    graph.add_edge(carol, bob, MET).await.unwrap();
+    let seen = settled(graph, alice).await;
+    graph.remove_node(dave).await.unwrap();
+    assert!(missing(&graph.remove_node(dave).await), "once");
+    assert!(missing(&graph.neighbors(dave, MET).await), "gone");
+    assert!(missing(&graph.property(dave, AGE).await), "and what it had");
+    assert!(missing(&graph.add_edge(carol, dave, MET).await), "for good");
+    let left = graph.neighbors(carol, MET).await.unwrap();
+    assert_eq!(left, [bob], "with its edges on the other shard");
+    let beside = graph.neighbors_directed(bob, MET, into).await.unwrap();
+    assert_eq!(beside, [carol], "and on its own");
+
+    let mut met = seen.neighbors(dave, MET).await.unwrap();
+    met.sort_unstable();
+    let mut both = [bob, dave];
+    both.sort_unstable();
+    assert_eq!(met, both, "as of its moment");
+    assert_eq!(seen.degree(carol, MET, out).await.unwrap(), 3, "then");
+    assert_eq!(seen.property(dave, AGE).await.unwrap(), Some(40), "then");
+
+    let erin = graph.add_node_near(&[carol], &[]).await.unwrap();
+    graph.add_edge(erin, carol, MET).await.unwrap();
+    graph.remove_node(erin).await.unwrap();
+    let none = graph.neighbors_directed(carol, MET, into).await.unwrap();
+    assert_eq!(none, [], "all on one shard");
+}
+
 /// What a program keeps about its nodes, as a map of them.
 async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
     let names: Map<NodeId, String> = Map::named(NamespaceId::DEFAULT, "names");
@@ -314,6 +350,7 @@ fn a_graph_reads_and_changes_across_a_split() {
 
         contents(graph, nodes).await;
         values(graph, nodes).await;
+        removals(graph, nodes).await;
         records(db, nodes).await;
 
         let nobody = NodeId::new(alice.partition(), u32::MAX - 1);

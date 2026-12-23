@@ -7,6 +7,7 @@
 //!      | 3 neighbors                 how many edges there are
 //!      | 4 from u64 | label u16 | to u64   what each edge between carries
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
+//!      | 7 vertex u64 | most u32   its edges of every label
 //! ```
 
 use lara_graph::{Direction, EdgeLabel};
@@ -14,8 +15,8 @@ use oleaph_codec::{DecodeError, Reader};
 
 pub mod found;
 
-use crate::change::intent::Ends;
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::Ends;
 use crate::value::AnyProperty;
 
 const OUTGOING: u8 = 1;
@@ -28,6 +29,7 @@ const DEGREE: u8 = 3;
 const BETWEEN: u8 = 4;
 const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
+const INCIDENT: u8 = 7;
 
 /// A read of one vertex, which one partition answers, whatever it asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,9 @@ pub enum GraphRead {
     Property(GlobalVertexId, AnyProperty),
     /// Its labels: [`NodeLabels`](crate::NodeLabels).
     Labels(GlobalVertexId),
+    /// Its edges of every label, no more than so many:
+    /// [`Incident`](crate::Incident).
+    Incident(GlobalVertexId, u32),
 }
 
 impl GraphRead {
@@ -53,7 +58,7 @@ impl GraphRead {
         match self {
             Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex,
             Self::Between(ends) => ends.from(),
-            Self::Property(vertex, _) | Self::Labels(vertex) => *vertex,
+            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => *vertex,
         }
     }
 
@@ -82,6 +87,11 @@ impl GraphRead {
                 out.push(LABELS);
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
             }
+            Self::Incident(vertex, most) => {
+                out.push(INCIDENT);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+                out.extend_from_slice(&most.to_le_bytes());
+            }
         }
     }
 
@@ -103,6 +113,10 @@ impl GraphRead {
                 Self::Property(vertex, AnyProperty::new(reader.read::<u16>()?))
             }
             LABELS => Self::Labels(GlobalVertexId::decode(reader)?),
+            INCIDENT => {
+                let vertex = GlobalVertexId::decode(reader)?;
+                Self::Incident(vertex, reader.read::<u32>()?)
+            }
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -203,6 +217,7 @@ mod tests {
             (vertices(), any::<u16>())
                 .prop_map(|(vertex, id)| GraphRead::Property(vertex, AnyProperty::new(id))),
             vertices().prop_map(GraphRead::Labels),
+            (vertices(), any::<u32>()).prop_map(|(vertex, most)| GraphRead::Incident(vertex, most)),
         ]
     }
 

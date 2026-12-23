@@ -20,8 +20,8 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{GrowFailed, Memory};
 use lara_graph::{Graph, NodeId};
 
-use crate::memory::{PAGE, SharedMemory};
 use crate::partitions::Partitions;
+use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::reads::{Ghost, Unread, read_in};
 use crate::read::GraphRead;
 use crate::read::found::Finding;
@@ -225,7 +225,7 @@ impl Shown<'_> {
 impl Memory for Shown<'_> {
     fn size(&self) -> u64 {
         u64::from(self.count)
-            .checked_div(crate::memory::PAGES_PER_GROWTH)
+            .checked_div(crate::partitions::memory::PAGES_PER_GROWTH)
             .unwrap_or(0)
     }
 
@@ -298,8 +298,8 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
-    use crate::change::intent::Ends;
     use crate::id::{GlobalVertexId, Vgp};
+    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::partitions::seen::Seen;
     use crate::read::Neighbors;
@@ -409,6 +409,8 @@ mod tests {
             GraphRead::Degree(out),
             GraphRead::Property(hub, AnyProperty::new(0)),
             GraphRead::Labels(hub),
+            GraphRead::Incident(hub, 2),
+            GraphRead::Incident(hub, u32::MAX),
         ];
         alone
             .into_iter()

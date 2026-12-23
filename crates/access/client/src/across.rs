@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use oleaph_graph::{EdgeIntent, EdgeIntents, Vgp};
+use oleaph_graph::{EdgeIntent, EdgeIntents, Removal, Vgp};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
@@ -300,6 +300,8 @@ struct Part {
     draft: Draft,
     /// The edges it changes, of each the ends the shard holds.
     edges: Vec<EdgeIntent>,
+    /// The vertices it removes.
+    removals: Vec<Removal>,
 }
 
 /// A shard the transaction touched, with its part.
@@ -616,6 +618,33 @@ impl<S: Shards> Across<'_, S> {
         Ok(())
     }
 
+    /// Removes a vertex of the graph of `namespace` as `removal` says, with
+    /// every edge at it, with the transaction: on each shard, from the
+    /// partitions of it held there. The transaction commits only if the
+    /// vertex is there and its edges lead to no other partition. One that
+    /// changes an edge of the vertex besides is [`Transacted::Rejected`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::change_edge_in`].
+    pub async fn remove_vertex_in(
+        &mut self,
+        namespace: NamespaceId,
+        removal: &Removal,
+    ) -> Result<(), Error> {
+        let mut held: BTreeMap<ShardId, BTreeSet<Vgp>> = BTreeMap::new();
+        for vgp in removal.vgps() {
+            let shard = self.holder(namespace, vgp).await?;
+            let _new: bool = held.entry(shard).or_default().insert(vgp);
+        }
+        for (shard, vgps) in held {
+            if let Some(part) = self.parts.get_mut(&shard) {
+                part.removals.push(removal.share(|vgp| vgps.contains(&vgp)));
+            }
+        }
+        Ok(())
+    }
+
     /// The shard that holds partition `vgp`, with a part in the
     /// transaction.
     async fn holder(&mut self, namespace: NamespaceId, vgp: Vgp) -> Result<ShardId, Error> {
@@ -683,6 +712,7 @@ impl<S: Shards> Across<'_, S> {
                     assurance,
                     draft: Draft::new(read_at),
                     edges: Vec::new(),
+                    removals: Vec::new(),
                 })
             }
         };
@@ -730,7 +760,10 @@ fn outline(
     let pieces: Vec<Placed> = parts
         .into_iter()
         .map(|(id, part)| {
-            let edges = EdgeIntents::of(part.edges)?;
+            let edges = part
+                .removals
+                .into_iter()
+                .try_fold(EdgeIntents::of(part.edges)?, EdgeIntents::removing)?;
             let piece = part.draft.into_part(part.shard.namespace());
             let piece = piece.changing(edges);
             let piece = match by {
