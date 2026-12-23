@@ -40,7 +40,14 @@
 //! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
-//! | `{w}:kv:<key>` | `s` | what the program stored under `key` |
+//! | `{w}:kv:<key>` | as for any Redis key | what the program stored under `key` |
+//! | `{w}:kv<n>:<key>` | the same | the same in database `n` of its Redis server |
+//!
+//! # The program's data
+//!
+//! [`OleaphPlot::with_redis`] serves an unmodified program as its Redis
+//! server. What a turn writes is kept in the runner and joins the change that
+//! ends the turn, so it is stored once however often the turn runs.
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
@@ -50,6 +57,8 @@ mod names;
 mod owned;
 mod plot;
 mod reached;
+mod redis;
+mod space;
 
 pub use lease::OleaphLease;
 pub use names::{InvalidName, WorkerName};

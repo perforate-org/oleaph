@@ -237,6 +237,10 @@ $K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node 
 ```
 
 `--dir` の鍵はノードに `--client` で許可しておく。トークンはプログラムには渡らない。
+`--redis 127.0.0.1:0` を付けると、プログラムのデータも名前空間に置く。プログラムは環境変数
+`REDIS_URL` の Redis につなぐだけでよい。1 件の発言の処理中に書いたものは、処理が終わるときに
+まとめて 1 回だけ保存するので、途中で落ちてやり直しても、集計などが二重に増えることはない。
+データは `oleaph redis` から `{support-bot}:kv:<キー>` という名前で読める。
 `SIGTERM` か Ctrl-C で止めると、送信中の返事を記録してからすぐ次の機械に渡す。仕組みと制約は
 [Lenticel](https://github.com/wiyota/lenticel) を参照。
 
