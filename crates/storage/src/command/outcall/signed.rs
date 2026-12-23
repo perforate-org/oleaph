@@ -167,16 +167,11 @@ impl SignedRequest {
         }
     }
 
-    /// The chain that lets its session key speak for its caller.
+    /// What proves whose it is to one who has the rest: the chain that lets
+    /// its session key speak for its caller, and that key's signature.
     #[must_use]
-    pub const fn chain(&self) -> &Chain {
-        &self.chain
-    }
-
-    /// The session key's signature.
-    #[must_use]
-    pub const fn signature(&self) -> &Signature {
-        &self.signature
+    pub fn into_proof(self) -> (Chain, Signature) {
+        (self.chain, self.signature)
     }
 
     /// Its method, the host it is to, in lowercase, with the port if it

@@ -22,6 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
+use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
 use super::outcall::signed::SignedRequest;
@@ -277,6 +278,22 @@ impl Call {
             .first()
             .filter(|_| self.is_web())
             .and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok())
+    }
+
+    /// Whether its caller may tell an app's handler of the `WebSocket` that it
+    /// names, if it names one.
+    ///
+    /// On a connection whose name says whose it is
+    /// ([`connection_of`](crate::connection_of)), only its owner says
+    /// anything. Anyone may say that it ended: its owner is gone then, and
+    /// the node that kept it is believed no more than another. A handler has
+    /// to take that as a hint.
+    #[must_use]
+    pub fn is_its_to_tell(&self) -> bool {
+        self.incoming().is_none_or(|incoming| {
+            let (_, _, headers, body) = incoming.into_parts();
+            tells(self.caller(), &headers, &body)
+        })
     }
 
     /// Drops what it declares besides its keys when that is nothing.
