@@ -606,13 +606,14 @@ fn an_app_is_prepared_as_it_installs_and_once() {
     interpreting();
     let body = "echo\n# prepared once";
     let digest = Digest::component(body.as_bytes());
-    assert!(!super::prepared(digest), "not installed yet");
+    assert_eq!(crate::readiness(digest), None, "not installed yet");
     let mut state = KvState::default();
     assert_eq!(
         install(&mut state, 1, version(body)),
         Outcome::Committed(Version::new(1))
     );
-    assert!(super::prepared(digest), "prepared as it installs");
+    let ready = Some(crate::Readiness::Ready);
+    assert_eq!(crate::readiness(digest), ready, "prepared as it installs");
     let mut other = KvState::default();
     assert_eq!(
         install(&mut other, 1, version(body)),

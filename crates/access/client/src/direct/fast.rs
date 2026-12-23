@@ -179,6 +179,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Face(_)
+        | Reply::Readiness(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Chunk(_)

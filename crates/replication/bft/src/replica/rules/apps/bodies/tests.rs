@@ -11,6 +11,7 @@ use crate::replica::annals::Annals;
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::listing::Parted;
 use crate::replica::pieces::Piece;
+use crate::replica::rules::fixture::{interpreting, prepared};
 use crate::replica::terms::{Setting, Terms};
 use crate::view::Time;
 
@@ -30,6 +31,12 @@ fn assembly(parts: &[&[u8]]) -> Command {
         app: shop(),
         parts: parts.iter().map(|part| Digest::component(part)).collect(),
     })
+}
+
+/// Has the members make the body of `parts` ready.
+fn preparation(parts: &[&[u8]]) -> Command {
+    let parts = parts.iter().map(|part| Digest::component(part)).collect();
+    Command::Install(Install::Preparation(parts))
 }
 
 fn whole(body: &[u8]) -> Command {
@@ -90,6 +97,22 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
         bodies.read(assembly(&[b"other"]), NOW),
         Ok(whole(b"other")),
         "a part not listed stays"
+    );
+}
+
+#[test]
+fn a_body_is_made_ready_before_it_is_put_together() {
+    interpreting();
+    let mut bodies = holding(&[b"to be ", b"ready"]);
+    let before = bodies.clone();
+    refused(&mut bodies, preparation(&[b"to be ", b"lost"]), "no part");
+    let ready = preparation(&[b"to be ", b"ready"]);
+    assert_eq!(bodies.read(ready, NOW), Ok(Command::Tick), "no app's yet");
+    assert_eq!(bodies, before, "the parts stay");
+    assert!(prepared(b"to be ready"), "begun on");
+    assert_eq!(
+        bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
+        Ok(whole(b"to be ready"))
     );
 }
 

@@ -50,8 +50,8 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
-    ParcelDigest, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
+    Abort, AppName, Command, Digest, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
+    ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
 };
 
 mod answering;
@@ -121,6 +121,7 @@ const QUERY: u8 = 32;
 const FACE: u8 = 33;
 const REHEARSE: u8 = 34;
 const DELIVER: u8 = 35;
+const READINESS: u8 = 36;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -159,6 +160,7 @@ const UNSETTLED: u8 = 35;
 const MOVED: u8 = 36;
 const FACED: u8 = 37;
 const REHEARSED: u8 = 38;
+const READIED: u8 = 39;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -382,6 +384,11 @@ pub enum Call {
     /// How an app, as the shard installed it, meets the web: a
     /// [`Reply::Face`].
     Face(AppName),
+    /// How ready the node is to run the app's body of a digest, which a
+    /// controller asks each member of a Byzantine fault tolerant shard
+    /// before it switches the app to it: a [`Reply::Readiness`]. Any
+    /// replica answers, outside the shard's history.
+    Readiness(Digest),
     /// Runs a call of an app ahead, writing nothing: a
     /// [`Reply::Rehearsed`], or a refusal of the version.
     Rehearse(Box<Rehearse>),
@@ -534,6 +541,9 @@ pub enum Reply {
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`].
     Face(Face),
+    /// The answer to [`Call::Readiness`]: `None` when the node was not told
+    /// to make the body ready.
+    Readiness(Option<Readiness>),
     /// The answer to [`Call::Rehearse`].
     Rehearsed(Box<Rehearsed>),
     /// The answer to [`Call::Hold`]: the node holds the chunk so named.
@@ -707,6 +717,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Readiness(_)
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
@@ -758,13 +769,13 @@ impl Call {
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
+            Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
             Self::Propose(command) => {
-                out.push(PROPOSE);
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
-                put_bytes(out, encoded.payload())?;
+                put_tagged(out, PROPOSE, encoded.payload())?;
             }
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
@@ -860,6 +871,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Readiness(_)
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
@@ -893,6 +905,7 @@ impl Call {
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
+            READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1005,6 +1018,7 @@ impl Reply {
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Face(_)
+            | Self::Readiness(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
             | Self::Chunk(_)
@@ -1095,6 +1109,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Face(face) => query::put_face(&mut out, *face),
+            Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
             Self::Chunk(found) => {
@@ -1188,6 +1203,7 @@ impl Reply {
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
             FACED => Self::Face(query::read_face(&mut reader)?),
+            READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
             CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),

@@ -12,7 +12,7 @@ use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
     Failure, GlobalVertexId, Incident, Neighbors, NodeLabels, Partitions, Past, PropertyOf,
-    PropertyValue, Refusal, ValueType, Vgp,
+    PropertyType, PropertyValue, Refusal, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -319,7 +319,7 @@ impl Op {
             Self::Unset(vertex, property) => Change::RemoveProperty {
                 vertex: pick(vertices, vertex)?,
                 property: AnyProperty::new(property),
-                of: ValueType::of::<u32>().unwrap(),
+                of: PropertyType::of::<u32>().unwrap(),
             },
             Self::Label(vertex, label) => Change::AddNodeLabel {
                 vertex: pick(vertices, vertex)?,

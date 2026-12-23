@@ -124,6 +124,10 @@ impl Interpret for Lines {
         Readiness::Ready
     }
 
+    fn readiness(&self, digest: Digest) -> Option<Readiness> {
+        prepared(digest).then_some(Readiness::Ready)
+    }
+
     /// Answers with the request's headers, and its target and body as
     /// the body: `fail` gives no response, and `lines` runs the request's
     /// body as lines and answers with what they replied.
