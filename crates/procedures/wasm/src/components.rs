@@ -206,15 +206,9 @@ impl Components {
     /// Starts to compile `body`, of `digest`, on a thread of its own,
     /// unless it is kept or compiled apart already: how ready it is.
     pub(crate) fn prepare(self: &Arc<Self>, digest: Digest, body: Arc<[u8]>) -> Readiness {
-        if self.kept().get(&digest).is_some() {
-            return Readiness::Ready;
-        }
         let mut apart = self.apart();
-        if apart.running.contains(&digest) {
-            return Readiness::Preparing;
-        }
-        if apart.unfit.contains(&digest) {
-            return Readiness::Unfit;
+        if let Some(readiness) = self.standing(&apart, digest) {
+            return readiness;
         }
         let _new = apart.running.insert(digest);
         drop(apart);
@@ -238,6 +232,25 @@ impl Components {
             return Readiness::Ready;
         }
         Readiness::Preparing
+    }
+
+    /// How ready the component of `digest` is, or `None` when it is neither
+    /// kept nor compiled apart.
+    pub(crate) fn readiness(&self, digest: Digest) -> Option<Readiness> {
+        self.standing(&self.apart(), digest)
+    }
+
+    /// As [`Components::readiness`], as of `apart`: a compilation under way
+    /// keeps its component before it is done, so one that is neither was
+    /// never begun or has been dropped.
+    fn standing(&self, apart: &Apart, digest: Digest) -> Option<Readiness> {
+        if apart.running.contains(&digest) {
+            Some(Readiness::Preparing)
+        } else if apart.unfit.contains(&digest) {
+            Some(Readiness::Unfit)
+        } else {
+            self.kept().get(&digest).map(|_| Readiness::Ready)
+        }
     }
 
     /// `body`, of `digest`, compiled, linked and kept: parted from its
@@ -468,6 +481,7 @@ mod tests {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
         let components = Arc::new(Components::new(&engine));
         let digest = Digest::new([40; 20]);
+        assert_eq!(components.readiness(digest), None, "not told to");
         assert_eq!(
             components.prepare(digest, Arc::from(GUEST)),
             Readiness::Preparing
@@ -480,6 +494,16 @@ mod tests {
             components.prepare(digest, Arc::from(GUEST)),
             Readiness::Ready
         );
+        assert_eq!(components.readiness(digest), Some(Readiness::Ready));
+    }
+
+    #[test]
+    fn a_component_being_compiled_is_not_ready_yet() {
+        let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
+        let components = Components::new(&engine);
+        let digest = Digest::new([42; 20]);
+        let _new = components.apart().running.insert(digest);
+        assert_eq!(components.readiness(digest), Some(Readiness::Preparing));
     }
 
     #[test]
@@ -494,5 +518,6 @@ mod tests {
         );
         assert!(components.get(digest, &bad).is_err(), "its calls fail");
         assert_eq!(components.prepare(digest, bad), Readiness::Unfit);
+        assert_eq!(components.readiness(digest), Some(Readiness::Unfit));
     }
 }

@@ -56,7 +56,8 @@ pub use command::ahead::{Ahead, Claim};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
-    Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
+    Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, readiness,
+    register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{

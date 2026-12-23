@@ -990,6 +990,7 @@ mod tests {
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
+                | Call::Readiness(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
@@ -1338,6 +1339,7 @@ mod tests {
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
+                | Call::Readiness(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)

@@ -64,8 +64,8 @@ mod fixture {
     use std::sync::Arc;
 
     use oleaph_storage::{
-        AppName, Body, Call, Calling, End, Face, Interpret, Interpreted, Language, Library,
-        Published, Said, WriteBatch,
+        AppName, Body, Call, Calling, Digest, End, Face, Interpret, Interpreted, Language, Library,
+        Published, Readiness, Said, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
@@ -120,6 +120,10 @@ mod fixture {
             Err("no libraries".to_owned())
         }
 
+        fn readiness(&self, digest: Digest) -> Option<Readiness> {
+            (digest != Digest::component(UNTOLD)).then_some(Readiness::Ready)
+        }
+
         fn face(&self, body: Body<'_>) -> Face {
             if body.bytes() == b"handler" {
                 Face::Handler
@@ -128,6 +132,9 @@ mod fixture {
             }
         }
     }
+
+    /// A body this process was not told to prepare.
+    pub(crate) const UNTOLD: &[u8] = b"untold";
 
     /// The app's name.
     pub(crate) fn shop() -> AppName {
