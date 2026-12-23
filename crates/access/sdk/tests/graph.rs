@@ -8,6 +8,7 @@
 )]
 
 use oleaph_client::Shards as _;
+use oleaph_data::{Beside, Record};
 use oleaph_graph::{Failure, Refusal};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
@@ -15,7 +16,7 @@ use oleaph_sdk::{
 };
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::{self, Slot};
 use openraft_rt_sim::SimRuntime;
 
 const PERSON: NodeLabel = NodeLabel::new(0);
@@ -381,4 +382,31 @@ fn a_graph_reads_and_changes_across_a_split() {
         );
         cluster.shutdown().unwrap();
     });
+}
+
+/// `oleaph-data`, which procedures share, spells the slot's key out rather
+/// than depend on the storage: this holds the two together.
+#[test]
+fn what_is_kept_beside_a_node_moves_with_its_partition() {
+    for (partition, index) in [(0, 0), (MIDDLE, 7), (Slot::LAST.get(), u32::MAX)] {
+        let slot = Slot::new(partition).unwrap();
+        let node = NodeId::new(partition, index);
+        let number = index.to_be_bytes();
+        let records = Beside::<Record>::records();
+        assert_eq!(
+            records.key(node),
+            group::reserved(slot, &[b"R".as_slice(), &number].concat()),
+            "a record"
+        );
+        let notes = Beside::<String>::named("notes");
+        assert_eq!(
+            notes.key(node),
+            group::reserved(slot, &[b"Nnotes\x00\x01".as_slice(), &number].concat()),
+            "a named one"
+        );
+        assert_eq!(
+            group::start(&notes.key(node)),
+            Some(slot.start().as_slice())
+        );
+    }
 }

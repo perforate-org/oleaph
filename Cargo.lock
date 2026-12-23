@@ -2778,6 +2778,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-query"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "lara-graph",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-data",
+ "oleaph-raft",
+ "oleaph-sdk",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-raft"
 version = "0.0.1"
 dependencies = [
