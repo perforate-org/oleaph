@@ -16,7 +16,6 @@ name = "oleaph"
 path = "src/main.rs"
 
 [dependencies]
-getrandom = "0.4.3"
 lenticel-core.workspace = true
 lenticel-runner.workspace = true
 # The binary's allocator: see `src/main.rs`.
