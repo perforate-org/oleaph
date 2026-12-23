@@ -20,11 +20,11 @@ use lara_graph::{Direction, NodeLabel};
 use crate::answer::{Failure, Refusal};
 use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::EdgeIntent;
+use crate::intent::{Act, EdgeIntent, Ends};
 use crate::neighbors::Neighbors;
 use crate::neighbors::found::Neighboring;
-use crate::partitions::{Applied, Labeled, Partitions, Removed};
-use crate::value::{AnyProperty, PropertyValue};
+use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
+use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -65,16 +65,22 @@ struct Side {
     label: u16,
     direction: Direction,
     other: GlobalVertexId,
+    value: Option<EdgeValue>,
 }
 
 impl Side {
-    /// The edge of `intent` as each of its ends held here sees it.
-    fn of(intent: &EdgeIntent) -> impl Iterator<Item = (GlobalVertexId, Self)> + use<> {
+    /// The edge of `intent`, which carries `value`, as each of its ends held
+    /// here sees it.
+    fn of(
+        intent: &EdgeIntent,
+        value: Option<EdgeValue>,
+    ) -> impl Iterator<Item = (GlobalVertexId, Self)> + use<> {
         let ends = intent.ends();
         let side = |direction, other| Self {
             label: ends.label().id(),
             direction,
             other,
+            value,
         };
         let from = (ends.from(), side(Direction::Outgoing, ends.to()));
         let to = (ends.to(), side(Direction::Incoming, ends.from()));
@@ -107,9 +113,9 @@ impl Past {
         self.since <= version
     }
 
-    /// Notes that `change` did `applied` at `version`, the newest.
-    pub fn note(&mut self, version: u64, change: &Change, applied: Applied) {
-        let done = match (change, applied) {
+    /// Notes that `change` had `effect` at `version`, the newest.
+    pub fn note(&mut self, version: u64, change: &Change, effect: Effect) {
+        let done = match (change, effect.applied()) {
             (_, Applied::Added(vertex)) => Some((vertex, Done::Vertex)),
             (
                 Change::SetProperty {
@@ -135,23 +141,19 @@ impl Past {
             self.push(version, vertex, done);
         }
         if let Some(intent) = change.intent() {
-            self.note_edge(version, &intent, applied);
+            self.note_edge(version, &intent, effect);
         }
     }
 
-    /// Notes that carrying out `intent` did `applied` at `version`, the
+    /// Notes that carrying out `intent` had `effect` at `version`, the
     /// newest.
-    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, applied: Applied) {
-        let done = match applied {
-            Applied::Linked => Done::Added,
-            Applied::Unlinked(Removed::Gone) => Done::Removed,
-            Applied::Added(_)
-            | Applied::Unlinked(Removed::Absent)
-            | Applied::Valued(_)
-            | Applied::Labeled(_)
-            | Applied::Unlabeled(_) => return,
+    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: Effect) {
+        let (done, value): (fn(Side) -> Done, _) = match (intent.act(), effect.applied()) {
+            (Act::Link(value), Applied::Linked) => (Done::Added, value),
+            (Act::Unlink, Applied::Unlinked(Removed::Gone)) => (Done::Removed, effect.took()),
+            _ => return,
         };
-        for (vertex, side) in Side::of(intent) {
+        for (vertex, side) in Side::of(intent, value) {
             self.push(version, vertex, done(side));
         }
     }
@@ -211,14 +213,68 @@ impl Past {
         sees: impl Fn(u64) -> bool,
     ) -> Neighboring {
         let mut found = neighbors.read(graph)?;
-        let mut unseen: BTreeMap<GlobalVertexId, usize> = BTreeMap::new();
+        self.undo(neighbors, sees, &mut found, |side| side.other)?;
+        Ok(found)
+    }
+
+    /// The vertices [`Self::neighbors`] reads, each with what its edge
+    /// carried.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`].
+    pub fn edges_directed(
+        &self,
+        graph: &Partitions,
+        neighbors: &Neighbors,
+        sees: impl Fn(u64) -> bool,
+    ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Refusal> {
+        let (vertex, label) = (neighbors.vertex(), neighbors.label());
+        let mut found = graph.edges_directed(vertex, label, neighbors.direction())?;
+        self.undo(neighbors, sees, &mut found, |side| (side.other, side.value))?;
+        Ok(found)
+    }
+
+    /// What each edge `ends` carried, the least first, as
+    /// [`Self::neighbors`] reads the neighbors of the vertex they leave.
+    ///
+    /// # Errors
+    ///
+    /// Why the graph read none, as [`Partitions::edges_between`] says; a
+    /// vertex they leave not added yet is [`Failure::Missing`].
+    pub fn edges_between(
+        &self,
+        graph: &Partitions,
+        ends: Ends,
+        sees: impl Fn(u64) -> bool,
+    ) -> Result<Vec<Option<EdgeValue>>, Refusal> {
+        let now = graph.edges_between(ends)?.into_iter();
+        let mut found: Vec<_> = now.map(|value| (ends.to(), value)).collect();
+        let leaving = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
+        self.undo(&leaving, sees, &mut found, |side| (side.other, side.value))?;
+        let between = found.into_iter().filter(|(to, _)| *to == ends.to());
+        let mut values: Vec<_> = between.map(|(_, value)| value).collect();
+        values.sort_unstable();
+        Ok(values)
+    }
+
+    /// Undoes in `found`, what a read of `neighbors` finds now with each
+    /// edge as `shown` tells it, the changes `sees` does not hold of.
+    fn undo<T: Ord>(
+        &self,
+        neighbors: &Neighbors,
+        sees: impl Fn(u64) -> bool,
+        found: &mut Vec<T>,
+        shown: impl Fn(&Side) -> T,
+    ) -> Result<(), Refusal> {
+        let mut unseen: BTreeMap<T, usize> = BTreeMap::new();
         for done in self.unseen(neighbors.vertex(), sees)? {
             match done {
                 Done::Added(side) if side.is_read_by(neighbors) => {
-                    let count = unseen.entry(side.other).or_default();
+                    let count = unseen.entry(shown(side)).or_default();
                     *count = count.saturating_add(1);
                 }
-                Done::Removed(side) if side.is_read_by(neighbors) => found.push(side.other),
+                Done::Removed(side) if side.is_read_by(neighbors) => found.push(shown(side)),
                 Done::Vertex
                 | Done::Added(_)
                 | Done::Removed(_)
@@ -227,13 +283,13 @@ impl Past {
                 | Done::Unlabeled(_) => {}
             }
         }
-        found.retain(|vertex| {
+        found.retain(|edge| {
             let left = unseen
-                .get_mut(vertex)
+                .get_mut(edge)
                 .and_then(|count| Some((count.checked_sub(1)?, count)));
             left.map(|(left, count)| *count = left).is_none()
         });
-        Ok(found)
+        Ok(())
     }
 
     /// What `vertex` had under `property` in `graph`, as

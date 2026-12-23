@@ -9,6 +9,7 @@ use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Prop
 
 pub(crate) mod chunks;
 mod contents;
+mod edges;
 mod room;
 pub(crate) mod seen;
 
@@ -17,8 +18,9 @@ use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::{Arriving, Assembly};
+use crate::partitions::edges::Joined;
 use crate::partitions::room::Adding;
-use crate::value::{AnyProperty, PropertyValue};
+use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -77,6 +79,38 @@ pub enum Applied {
     Labeled(Labeled),
     /// Whether it took a label away from a vertex.
     Unlabeled(Removed),
+}
+
+/// What a change did, and what [`Past`](crate::Past) keeps of it besides to
+/// undo it for a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effect {
+    applied: Applied,
+    /// What the edge it removed carried.
+    took: Option<EdgeValue>,
+}
+
+impl Effect {
+    /// What it did, as its sender is told.
+    #[must_use]
+    pub const fn applied(self) -> Applied {
+        self.applied
+    }
+
+    /// What the edge it removed carried, if it removed one that carried
+    /// anything.
+    pub(crate) const fn took(self) -> Option<EdgeValue> {
+        self.took
+    }
+}
+
+impl From<Applied> for Effect {
+    fn from(applied: Applied) -> Self {
+        Self {
+            applied,
+            took: None,
+        }
+    }
 }
 
 /// Whether a vertex given a label had it.
@@ -190,13 +224,26 @@ impl<M: Memory + Default> Partitions<M> {
     /// [`Error::Ghost`] for a ghost named as a vertex, and [`Error::Graph`] when a
     /// partition's graph refuses, as for an end that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
-        match change {
+        self.make(change).map(Effect::applied)
+    }
+
+    /// Applies `change` as [`Self::apply`] does, and says what it did in
+    /// full.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`].
+    pub fn make(&mut self, change: &Change) -> Result<Effect, Error> {
+        let applied = match change {
+            Change::AddEdge(ends) => return self.carry_out(&EdgeIntent::link(*ends)),
+            Change::AddEdgeWithValue { ends, value } => {
+                return self.carry_out(&EdgeIntent::link_with_value(*ends, *value));
+            }
+            Change::RemoveEdge(ends) => return self.carry_out(&EdgeIntent::unlink(*ends)),
             Change::AddNode { vgp, labels } => self.add(*vgp, labels),
             Change::PlaceNode { place, labels } => {
                 self.add(place.choose(|vgp| self.grown(vgp)), labels)
             }
-            Change::AddEdge(ends) => self.carry_out(&EdgeIntent::link(*ends)),
-            Change::RemoveEdge(ends) => self.carry_out(&EdgeIntent::unlink(*ends)),
             Change::SetProperty {
                 vertex,
                 property,
@@ -217,7 +264,8 @@ impl<M: Memory + Default> Partitions<M> {
             Change::RemoveNodeLabel { vertex, label } => self.at(*vertex, |graph| {
                 contents::remove_node_label(graph, *vertex, *label)
             }),
-        }
+        };
+        applied.map(Effect::from)
     }
 
     /// Makes `change` in the graph of `vertex`'s partition.
@@ -248,16 +296,17 @@ impl<M: Memory + Default> Partitions<M> {
     /// as no intent that [contends](EdgeIntent::contends) with it was
     /// carried out since, its vertices stay, and [`Self::check_room`]
     /// found it room beside every other edge added since.
-    pub fn carry_out(&mut self, intent: &EdgeIntent) -> Result<Applied, Error> {
+    pub fn carry_out(&mut self, intent: &EdgeIntent) -> Result<Effect, Error> {
         self.holding(intent.vgps(), |held| {
             // Every end is checked before any is changed, so that a
             // refused edge leaves no ghost behind.
             for vertex in intent.vertices() {
-                held.partition(vertex.vgp())?.vertex(vertex)?;
+                let vgp = vertex.vgp();
+                held.partition(vgp)?.takes(vgp, vertex, intent)?;
             }
             match intent.act() {
-                Act::Link => held.link(intent).map(|()| Applied::Linked),
-                Act::Unlink => held.unlink(intent).map(Applied::Unlinked),
+                Act::Link(value) => held.link(intent, value.as_ref()),
+                Act::Unlink => held.unlink(intent),
             }
         })
     }
@@ -385,6 +434,40 @@ impl<M: Memory> Partitions<M> {
         contents::node_labels(self.graph_of(vertex)?, vertex)
     }
 
+    /// What each edge `ends` carries, the least first; none when there is no
+    /// such edge.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`], of the vertex the edges leave.
+    pub fn edges_between(&self, ends: Ends) -> Result<Vec<Option<EdgeValue>>, Error> {
+        let from = ends.from();
+        let vgp = from.vgp();
+        let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+        partition.vertex(from)?;
+        Ok(partition.values(vgp, ends))
+    }
+
+    /// The vertices [`Self::neighbors`] reads, each with what its edge
+    /// carries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`].
+    pub fn edges_directed(
+        &self,
+        vertex: GlobalVertexId,
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
+        let graph = self.graph_of(vertex)?;
+        is_vertex(graph, vertex)?;
+        edges::directed(graph, vertex.node(), label, direction)
+            .into_iter()
+            .map(|(node, value)| Ok((resolve(graph, vertex.vgp(), node)?, value)))
+            .collect()
+    }
+
     /// The graph of `vertex`'s partition.
     fn graph_of(&self, vertex: GlobalVertexId) -> Result<&Graph<M>, Error> {
         let vgp = vertex.vgp();
@@ -423,7 +506,7 @@ impl<M: Memory> Partitions<M> {
                 vgp,
                 source: lara_graph::Error::UnknownNode,
             })?;
-            partition.vertex(vertex)?;
+            partition.takes(vgp, vertex, intent)?;
             if intent.act() == Act::Unlink && !partition.has(vgp, intent.ends()) {
                 return Err(Error::Absent);
             }
@@ -433,8 +516,9 @@ impl<M: Memory> Partitions<M> {
 
     /// Checks that the edge `intent` adds has room at both its ends, in
     /// each partition of it held here, beside every edge that `others` add
-    /// before it or after, whatever is removed in between. One that
-    /// removes an edge needs none.
+    /// before it or after, whatever is removed in between, and that those
+    /// of its label among them there carry values of its type, or none if
+    /// it does not either. One that removes an edge needs none.
     ///
     /// Only its ends are looked at: a node runs out of room for labels and
     /// for edges of one label, while a partition's node ids and pages are
@@ -445,53 +529,74 @@ impl<M: Memory> Partitions<M> {
     /// [`Error::Unheld`] for a partition not held here, and
     /// [`Error::Graph`] with what the graph might say once an end is full.
     pub fn check_room(&self, intent: &EdgeIntent, others: &[&EdgeIntent]) -> Result<(), Error> {
-        if intent.act() == Act::Unlink {
+        let Act::Link(value) = intent.act() else {
             return Ok(());
-        }
+        };
+        let of = |carried: Option<EdgeValue>| carried.as_ref().map(EdgeValue::value_type);
         let ends = intent.ends();
         for vgp in intent.vgps() {
             let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let graph = |source| Error::Graph { vgp, source };
             let beside = others
                 .iter()
-                .filter(|other| other.act() == Act::Link && other.vgps().any(|at| at == vgp))
-                .map(|other| other.ends());
+                .filter(|other| other.vgps().any(|at| at == vgp))
+                .filter_map(|other| match other.act() {
+                    Act::Link(carried) => Some((other.ends(), carried)),
+                    Act::Unlink => None,
+                });
+            let unlike = |(other, carried): (Ends, Option<EdgeValue>)| {
+                other.label() == ends.label() && of(carried) != of(value)
+            };
+            if beside.clone().any(unlike) {
+                return Err(graph(lara_graph::Error::WrongKind));
+            }
+            let beside = beside.map(|(other, _)| other);
             for vertex in [ends.from(), ends.to()] {
                 Adding::at(vertex, ends, beside.clone())
                     .check(&partition.graph, partition.node(vgp, vertex))
-                    .map_err(|source| Error::Graph { vgp, source })?;
+                    .map_err(graph)?;
             }
         }
         Ok(())
     }
 
-    /// Adds the edge of `intent` at each of its ends held here: once,
-    /// where both are in one partition.
-    fn link(&mut self, intent: &EdgeIntent) -> Result<(), Error> {
+    /// Adds the edge of `intent`, which carries `value`, at each of its ends
+    /// held here: once, where both are in one partition.
+    fn link(&mut self, intent: &EdgeIntent, value: Option<&EdgeValue>) -> Result<Effect, Error> {
         let mut linked = Vec::new();
         let ends = intent.ends();
         let failed = intent.vgps().try_for_each(|vgp| {
-            self.partition(vgp)?.link(vgp, ends)?;
+            self.partition(vgp)?.link(vgp, ends, value)?;
             linked.push(vgp);
             Ok(())
         });
         if failed.is_err() {
             // An end that fails takes back the one before it.
             for vgp in linked {
-                let _: Removed = self.partition(vgp)?.unlink(vgp, ends);
+                let _: Removed = self.partition(vgp)?.unlink(vgp, ends, value);
             }
         }
-        failed
+        failed.map(|()| Effect::from(Applied::Linked))
     }
 
-    /// Removes one edge of `intent` at each of its ends held here. Both
-    /// ends have it or neither does: one change makes them, and takes
-    /// them away.
-    fn unlink(&mut self, intent: &EdgeIntent) -> Result<Removed, Error> {
-        let mut removed = Removed::Absent;
+    /// Removes one edge of `intent` at each of its ends held here: one that
+    /// carries the least value, so that both ends take the same. Both ends
+    /// have the same edges: one change makes one at each, and one takes it
+    /// away.
+    fn unlink(&mut self, intent: &EdgeIntent) -> Result<Effect, Error> {
+        let mut effect = Effect::from(Applied::Unlinked(Removed::Absent));
+        let ends = intent.ends();
         for vgp in intent.vgps() {
-            removed = self.partition(vgp)?.unlink(vgp, intent.ends());
+            let partition = self.partition(vgp)?;
+            let least = partition.values(vgp, ends).into_iter().next();
+            let Some(took) = least else { continue };
+            let removed = partition.unlink(vgp, ends, took.as_ref());
+            effect = Effect {
+                applied: Applied::Unlinked(removed),
+                took,
+            };
         }
-        Ok(removed)
+        Ok(effect)
     }
 
     /// The bytes `vgp`'s memory grew to, none when it is not held: the same
@@ -559,6 +664,17 @@ impl<M: Memory> Partition<M> {
         is_vertex(&self.graph, vertex)
     }
 
+    /// Checks that `vertex` is a vertex of this partition, `vgp`, and that an
+    /// edge may carry what `intent` adds one with.
+    fn takes(&self, vgp: Vgp, vertex: GlobalVertexId, intent: &EdgeIntent) -> Result<(), Error> {
+        self.vertex(vertex)?;
+        let Act::Link(value) = intent.act() else {
+            return Ok(());
+        };
+        edges::check_value(&self.graph, intent.ends().label(), value.as_ref())
+            .map_err(|source| Error::Graph { vgp, source })
+    }
+
     /// The ghost of `vertex` in this partition, `vgp`, made if it has none.
     fn ghost(&mut self, vgp: Vgp, vertex: GlobalVertexId) -> Result<NodeId, Error> {
         if let Some(&node) = self.ghosts.get(&vertex) {
@@ -584,11 +700,26 @@ impl<M: Memory> Partition<M> {
         }
     }
 
+    /// The nodes of this partition, `vgp`, that an edge `ends` joins, if it
+    /// has both.
+    fn joined(&self, vgp: Vgp, ends: Ends) -> Option<Joined> {
+        let from = self.node(vgp, ends.from())?;
+        let to = self.node(vgp, ends.to())?;
+        Some(Joined::new(from, ends.label(), to))
+    }
+
     /// Whether this partition, `vgp`, has an edge `ends`.
     fn has(&self, vgp: Vgp, ends: Ends) -> bool {
-        self.node(vgp, ends.from())
-            .zip(self.node(vgp, ends.to()))
-            .is_some_and(|(from, to)| self.graph.contains_edge(from, to, ends.label()))
+        self.joined(vgp, ends)
+            .is_some_and(|joined| edges::contains(&self.graph, joined))
+    }
+
+    /// What each edge `ends` of this partition, `vgp`, carries, the least
+    /// first.
+    fn values(&self, vgp: Vgp, ends: Ends) -> Vec<Option<EdgeValue>> {
+        self.joined(vgp, ends)
+            .map(|joined| edges::values(&self.graph, joined))
+            .unwrap_or_default()
     }
 
     /// The end of `ends` that is a vertex of another partition than this
@@ -599,9 +730,10 @@ impl<M: Memory> Partition<M> {
             .find(|vertex| vertex.vgp() != vgp)
     }
 
-    /// Adds an edge `ends` in this partition, `vgp`, with the ghost of an
-    /// end in another; when it fails, a ghost it made is taken back.
-    fn link(&mut self, vgp: Vgp, ends: Ends) -> Result<(), Error> {
+    /// Adds an edge `ends` that carries `value` in this partition, `vgp`,
+    /// with the ghost of an end in another; when it fails, a ghost it made
+    /// is taken back.
+    fn link(&mut self, vgp: Vgp, ends: Ends, value: Option<&EdgeValue>) -> Result<(), Error> {
         let far = Self::far(vgp, ends)
             .map(|vertex| Ok((vertex, self.ghost(vgp, vertex)?)))
             .transpose()?;
@@ -609,9 +741,8 @@ impl<M: Memory> Partition<M> {
             Some((other, ghost)) if other == vertex => ghost,
             _ => vertex.node(),
         };
-        let linked = self
-            .graph
-            .add_edge(node(ends.from()), node(ends.to()), ends.label())
+        let joined = Joined::new(node(ends.from()), ends.label(), node(ends.to()));
+        let linked = edges::add(&mut self.graph, joined, value)
             .map_err(|source| Error::Graph { vgp, source });
         if let (Err(_), Some((vertex, ghost))) = (&linked, far) {
             self.forget_quietly(vgp, vertex, ghost);
@@ -619,11 +750,13 @@ impl<M: Memory> Partition<M> {
         linked
     }
 
-    /// Removes one edge `ends` in this partition, `vgp`, if there is one,
-    /// and the ghost of an end in another with its last edge.
-    fn unlink(&mut self, vgp: Vgp, ends: Ends) -> Removed {
-        let nodes = self.node(vgp, ends.from()).zip(self.node(vgp, ends.to()));
-        let gone = nodes.is_some_and(|(from, to)| self.graph.remove_edge(from, to, ends.label()));
+    /// Removes one edge `ends` that carries `value` in this partition,
+    /// `vgp`, if there is one, and the ghost of an end in another with its
+    /// last edge.
+    fn unlink(&mut self, vgp: Vgp, ends: Ends, value: Option<&EdgeValue>) -> Removed {
+        let gone = self
+            .joined(vgp, ends)
+            .is_some_and(|joined| edges::remove(&mut self.graph, joined, value));
         if !gone {
             return Removed::Absent;
         }

@@ -7,7 +7,7 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{EdgeIntent, Ends};
 use crate::place::Place;
-use crate::value::{AnyProperty, PropertyValue, ValueType};
+use crate::value::{AnyProperty, EdgeValue, PropertyValue, ValueType};
 
 const ADD_NODE: u8 = 1;
 const ADD_EDGE: u8 = 2;
@@ -17,6 +17,7 @@ const SET_PROPERTY: u8 = 5;
 const REMOVE_PROPERTY: u8 = 6;
 const ADD_NODE_LABEL: u8 = 7;
 const REMOVE_NODE_LABEL: u8 = 8;
+const ADD_EDGE_WITH_VALUE: u8 = 9;
 
 /// A change to a shard's graph.
 ///
@@ -44,7 +45,17 @@ pub enum Change {
     },
     /// An edge, alongside any it already has with the same ends and label.
     AddEdge(Ends),
-    /// One edge with these ends and label, if there is one.
+    /// An edge as [`Change::AddEdge`] adds one, carrying a value. The first
+    /// edge of a label in a partition gives the values of all of them there
+    /// their type, or none.
+    AddEdgeWithValue {
+        /// The edge.
+        ends: Ends,
+        /// What it carries.
+        value: EdgeValue,
+    },
+    /// One edge fewer with these ends and label, if there is one: of
+    /// several, one that carries the least value.
     RemoveEdge(Ends),
     /// A vertex's value of a property, in place of any it had. The first
     /// value kept under a property in a partition gives it its type there.
@@ -92,7 +103,7 @@ impl Change {
             | Self::RemoveProperty { vertex, .. }
             | Self::AddNodeLabel { vertex, .. }
             | Self::RemoveNodeLabel { vertex, .. } => Some(Place::from(vertex.vgp())),
-            Self::AddEdge(_) | Self::RemoveEdge(_) => None,
+            Self::AddEdge(_) | Self::AddEdgeWithValue { .. } | Self::RemoveEdge(_) => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
         let places = place.into_iter().flat_map(|place| place.vgps());
@@ -111,6 +122,9 @@ impl Change {
             | Self::AddNodeLabel { .. }
             | Self::RemoveNodeLabel { .. } => None,
             Self::AddEdge(ends) => Some(EdgeIntent::link(*ends)),
+            Self::AddEdgeWithValue { ends, value } => {
+                Some(EdgeIntent::link_with_value(*ends, *value))
+            }
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
         }
     }
@@ -127,6 +141,7 @@ impl Change {
     /// RemoveProperty:  6 | vertex u64 | property u16 | type
     /// AddNodeLabel:    7 | vertex u64 | label u16
     /// RemoveNodeLabel: 8 | vertex u64 | label u16
+    /// AddEdgeWithValue: 9 | from u64 | label u16 | to u64 | value
     /// ```
     ///
     /// `value` and `type` are as [`PropertyValue`]'s module writes them.
@@ -152,6 +167,11 @@ impl Change {
             Self::AddEdge(ends) => {
                 out.push(ADD_EDGE);
                 ends.encode(out);
+            }
+            Self::AddEdgeWithValue { ends, value } => {
+                out.push(ADD_EDGE_WITH_VALUE);
+                ends.encode(out);
+                value.encode(out);
             }
             Self::RemoveEdge(ends) => {
                 out.push(REMOVE_EDGE);
@@ -189,7 +209,7 @@ impl Change {
     ///
     /// [`DecodeError::Tag`] for a change this build does not know,
     /// [`DecodeError::Invalid`] for a vertex with a reserved bit set or a
-    /// value no property keeps, and [`DecodeError::Truncated`] when the
+    /// value no graph keeps, and [`DecodeError::Truncated`] when the
     /// input ends inside the change.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
@@ -205,6 +225,10 @@ impl Change {
             }
             ADD_EDGE => Ok(Self::AddEdge(Ends::decode(reader)?)),
             REMOVE_EDGE => Ok(Self::RemoveEdge(Ends::decode(reader)?)),
+            ADD_EDGE_WITH_VALUE => Ok(Self::AddEdgeWithValue {
+                ends: Ends::decode(reader)?,
+                value: EdgeValue::decode(reader)?,
+            }),
             SET_PROPERTY => Ok(Self::SetProperty {
                 vertex: GlobalVertexId::decode(reader)?,
                 property: AnyProperty::new(reader.read::<u16>()?),
@@ -274,7 +298,7 @@ pub struct TooManyLabels;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::tests::values;
+    use crate::value::tests::{carried, values};
     use lara_graph::EdgeLabel;
     use lara_graph::NodeId;
     use proptest::prelude::*;
@@ -308,6 +332,7 @@ mod tests {
                 }),
             ends().prop_map(Change::AddEdge),
             ends().prop_map(Change::RemoveEdge),
+            (ends(), carried()).prop_map(|(ends, value)| Change::AddEdgeWithValue { ends, value }),
             (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
                 Change::SetProperty {
                     vertex,

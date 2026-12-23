@@ -14,7 +14,7 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Failure,
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, Failure,
     GlobalVertexId, Neighbors, Refusal, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
@@ -510,11 +510,65 @@ fn an_app_changes_no_edge() {
 fn labelled(two: &Two, txn: usize, label: usize) -> Command {
     let label = EdgeLabel::new(u16::try_from(label).unwrap());
     let ends = Ends::new(two.vertices[0], label, two.vertices[2]);
-    let [leaving, _] = EdgeIntent::link(ends).halves();
+    leaving(two, txn, EdgeIntent::link(ends))
+}
+
+/// The part of `edge` for the first shard, as transaction `txn`.
+fn leaving(two: &Two, txn: usize, edge: EdgeIntent) -> Command {
+    let [leaving, _] = edge.halves();
     let part = Draft::new(two.sides[0].state.kv().version()).into_part(SPACE);
     let part = part.changing(EdgeIntents::from(leaving));
     let primary = Primary::new(SPACE, Vec::new());
     Command::Prepare(Prepare::alone(id(txn), primary, EXPIRES, part).unwrap())
+}
+
+/// Commits transaction `txn` on `side`.
+fn commit(side: &mut Side, txn: usize) {
+    let moment = Deadline::new(side.clock).next();
+    let primary = Primary::new(SPACE, Vec::new());
+    let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
+    let decided = side.apply(Command::Decide(decide));
+    assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+}
+
+/// The first edge of a label to be prepared gives its values their type,
+/// though none is added before it commits.
+#[test]
+fn an_edge_prepared_keeps_the_type_of_its_label() {
+    let mut two = Two::new();
+    let [from, to, far, _] = two.vertices;
+    let one = EdgeValue::of(&1_u32).unwrap();
+    let another = EdgeValue::of(&1_i32).unwrap();
+    let across = |value| EdgeIntent::link_with_value(Ends::new(from, FOLLOWS, far), value);
+    let first = leaving(&two, 0, across(one));
+    let prepared = two.sides[0].apply(first);
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let mistyped = Refusal::Failed {
+        vgp: from.vgp(),
+        failure: Failure::Mistyped,
+    };
+    let second = leaving(&two, 1, across(another));
+    let aborted = two.sides[0].apply(second);
+    assert_eq!(aborted, Outcome::Aborted(Abort::Graph(mistyped)));
+    let ends = Ends::new(from, FOLLOWS, to);
+    for change in [
+        Change::AddEdge(ends),
+        Change::AddEdgeWithValue {
+            ends,
+            value: another,
+        },
+    ] {
+        let refused = two.sides[0].change(change);
+        assert_eq!(refused, Answer::Refused(mistyped));
+    }
+    let alike = two.sides[0].change(Change::AddEdgeWithValue { ends, value: one });
+    assert_eq!(alike, Answer::Applied(GraphApplied::Linked));
+    commit(&mut two.sides[0], 0);
+    let graph = two.sides[0].state.graph();
+    let edges = graph.edges_directed(from, FOLLOWS, Direction::Outgoing);
+    let mut edges = edges.unwrap();
+    edges.sort_unstable();
+    assert_eq!(edges, [(to, Some(one)), (far, Some(one))]);
 }
 
 #[test]
@@ -562,11 +616,7 @@ fn every_edge_prepared_has_room_when_it_commits() {
     let absent = Answer::Refused(failed(to, Failure::Missing));
     assert_eq!(two.sides[0].change(link(0, [missing, to])), absent);
     for txn in 0..3 {
-        let moment = Deadline::new(two.sides[0].clock).next();
-        let primary = Primary::new(SPACE, Vec::new());
-        let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
-        let decided = two.sides[0].apply(Command::Decide(decide));
-        assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+        commit(&mut two.sides[0], txn);
         let label = EdgeLabel::new(u16::try_from(txn).unwrap());
         let graph = two.sides[0].state.graph();
         let next = graph.neighbors(from, label, Direction::Outgoing).unwrap();

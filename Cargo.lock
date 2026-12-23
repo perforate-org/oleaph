@@ -1861,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=8922711ec7539490407523003e8a14caf8b0adab#8922711ec7539490407523003e8a14caf8b0adab"
+source = "git+https://github.com/perforate-org/lara?rev=754dba529f1ca2ec6734a4e8cf12ffdc55b8a5cc#754dba529f1ca2ec6734a4e8cf12ffdc55b8a5cc"
 dependencies = [
  "vstd",
 ]

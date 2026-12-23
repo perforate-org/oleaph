@@ -7,7 +7,7 @@
 //! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
 //!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
 //!         | 7 reserved-property
-//! failure = 1 full | 2 missing | 3 damaged | 4 refused
+//! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
 //! ```
 //!
 //! `value` is as [`PropertyValue`]'s module writes it.
@@ -48,6 +48,7 @@ const FULL: u8 = 1;
 const MISSING: u8 = 2;
 const DAMAGED: u8 = 3;
 const DECLINED: u8 = 4;
+const MISTYPED: u8 = 5;
 
 /// What applying a change did, as its sender is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,10 @@ pub enum Failure {
     /// Its bytes are not what it wrote.
     #[error("it is damaged")]
     Damaged,
+    /// The property's values, or those the label's edges carry, are of
+    /// another type there, or the edges carry none.
+    #[error("its values there are of another type")]
+    Mistyped,
     /// It refused for another reason.
     #[error("it refused")]
     Declined,
@@ -124,7 +129,7 @@ impl From<Result<Applied, Error>> for Answer {
 impl From<Result<EdgeIntent, Refusal>> for Answer {
     fn from(result: Result<EdgeIntent, Refusal>) -> Self {
         match result.map(|intent| intent.act()) {
-            Ok(Act::Link) => Self::Applied(Applied::Linked),
+            Ok(Act::Link(_)) => Self::Applied(Applied::Linked),
             Ok(Act::Unlink) => Self::Applied(Applied::Unlinked(Removed::Gone)),
             Err(Refusal::Absent) => Self::Applied(Applied::Unlinked(Removed::Absent)),
             Err(refusal) => Self::Refused(refusal),
@@ -162,14 +167,10 @@ impl From<lara_graph::Error> for Failure {
             | E::TooManyEdges => Self::Full,
             E::UnknownNode | E::Deleting | E::Deleted => Self::Missing,
             E::Corrupt => Self::Damaged,
-            E::NotDeleting
-            | E::WrongWidth
-            | E::WrongKind
-            | E::LabelInUse
-            | E::NotEmpty
-            | E::UndeclaredColumn
-            | E::ColumnWidthConflict
-            | _ => Self::Declined,
+            E::WrongWidth | E::WrongKind | E::LabelInUse => Self::Mistyped,
+            E::NotDeleting | E::NotEmpty | E::UndeclaredColumn | E::ColumnWidthConflict | _ => {
+                Self::Declined
+            }
         }
     }
 }
@@ -280,6 +281,7 @@ impl Refusal {
                     Failure::Missing => MISSING,
                     Failure::Damaged => DAMAGED,
                     Failure::Declined => DECLINED,
+                    Failure::Mistyped => MISTYPED,
                 });
             }
         }
@@ -305,6 +307,7 @@ impl Refusal {
                     MISSING => Failure::Missing,
                     DAMAGED => Failure::Damaged,
                     DECLINED => Failure::Declined,
+                    MISTYPED => Failure::Mistyped,
                     other => return Err(DecodeError::Tag(other)),
                 },
             },
@@ -340,6 +343,7 @@ mod tests {
             Just(Failure::Missing),
             Just(Failure::Damaged),
             Just(Failure::Declined),
+            Just(Failure::Mistyped),
         ];
         let refusal = prop_oneof![
             vgps().prop_map(Refusal::Unheld),
@@ -403,6 +407,10 @@ mod tests {
         assert_eq!(Failure::from(lara_graph::Error::Corrupt), Failure::Damaged);
         assert_eq!(
             Failure::from(lara_graph::Error::LabelInUse),
+            Failure::Mistyped
+        );
+        assert_eq!(
+            Failure::from(lara_graph::Error::NotDeleting),
             Failure::Declined
         );
     }

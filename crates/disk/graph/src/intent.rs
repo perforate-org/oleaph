@@ -3,9 +3,12 @@
 //!
 //! ```text
 //! intents = u32(count) intent*
-//! intent = act (1 link | 2 unlink) | share (1 both | 2 leaving | 3 entering)
+//! intent = act | share (1 both | 2 leaving | 3 entering)
 //!        | from u64 | label u16 | to u64
+//! act = 1 link | 2 unlink | 3 link carrying value
 //! ```
+//!
+//! `value` is as [`EdgeValue`]'s module writes it.
 
 use std::num::TryFromIntError;
 
@@ -13,9 +16,11 @@ use lara_graph::EdgeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{GlobalVertexId, Vgp};
+use crate::value::EdgeValue;
 
 const LINK: u8 = 1;
 const UNLINK: u8 = 2;
+const LINK_CARRYING: u8 = 3;
 
 const BOTH: u8 = 1;
 const LEAVING: u8 = 2;
@@ -79,7 +84,7 @@ impl Ends {
 /// one vertex: to add an edge takes no more than that its vertex stays,
 /// so edges at a vertex everyone follows do not wait for each other. Only
 /// to remove an edge takes the edge itself ([`EdgeIntent::contends`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeIntent {
     act: Act,
     ends: Ends,
@@ -87,10 +92,11 @@ pub struct EdgeIntent {
 }
 
 /// What is done to the edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// One is added, alongside any with the same ends and label.
-    Link,
+    /// One is added, alongside any with the same ends and label, carrying
+    /// the value, if any.
+    Link(Option<EdgeValue>),
     /// One is removed.
     Unlink,
 }
@@ -111,7 +117,17 @@ impl EdgeIntent {
     #[must_use]
     pub const fn link(ends: Ends) -> Self {
         Self {
-            act: Act::Link,
+            act: Act::Link(None),
+            ends,
+            share: Share::Both,
+        }
+    }
+
+    /// Adds the edge `ends` carrying `value`, both of them on one shard.
+    #[must_use]
+    pub const fn link_with_value(ends: Ends, value: EdgeValue) -> Self {
+        Self {
+            act: Act::Link(Some(value)),
             ends,
             share: Share::Both,
         }
@@ -189,10 +205,14 @@ impl EdgeIntent {
 
     /// Appends the intent as the module docs write it.
     pub fn encode(&self, out: &mut Vec<u8>) {
-        out.push(match self.act {
-            Act::Link => LINK,
-            Act::Unlink => UNLINK,
-        });
+        match self.act {
+            Act::Link(None) => out.push(LINK),
+            Act::Link(Some(value)) => {
+                out.push(LINK_CARRYING);
+                value.encode(out);
+            }
+            Act::Unlink => out.push(UNLINK),
+        }
         out.push(match self.share {
             Share::Both => BOTH,
             Share::Leaving => LEAVING,
@@ -210,7 +230,8 @@ impl EdgeIntent {
     /// set, and [`DecodeError::Truncated`] when the input ends inside it.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let act = match reader.read::<u8>()? {
-            LINK => Act::Link,
+            LINK => Act::Link(None),
+            LINK_CARRYING => Act::Link(Some(EdgeValue::decode(reader)?)),
             UNLINK => Act::Unlink,
             other => return Err(DecodeError::Tag(other)),
         };
@@ -246,7 +267,8 @@ impl EdgeIntents {
     #[must_use]
     pub fn of(intents: impl IntoIterator<Item = EdgeIntent>) -> Option<Self> {
         let mut intents: Vec<EdgeIntent> = intents.into_iter().collect();
-        intents.sort_unstable_by_key(|intent| (intent.ends, intent.act, intent.share));
+        // Those alike in both keep the order given, whatever they carry.
+        intents.sort_by_key(|intent| (intent.ends, intent.share));
         let clear = |pair: &[EdgeIntent]| match pair {
             [one, next] => !one.contends(next),
             _ => true,
@@ -269,7 +291,7 @@ impl EdgeIntents {
     #[must_use]
     pub fn contends(&self, other: &Self) -> bool {
         self.iter().any(|intent| {
-            // Those of one edge are all alike in what they do.
+            // Those of one edge all add it, or it is alone.
             let found = other.0.binary_search_by_key(&intent.ends, |at| at.ends);
             let at = found.ok().and_then(|index| other.0.get(index));
             at.is_some_and(|at| at.contends(intent))
@@ -306,6 +328,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::value::tests::carried;
 
     fn ends(from: u16, to: u16) -> Ends {
         let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
@@ -313,11 +336,16 @@ mod tests {
     }
 
     fn intents() -> impl Strategy<Value = EdgeIntent> {
-        (any::<(u16, u16)>(), any::<bool>(), 0..3_u8).prop_map(|((from, to), links, share)| {
-            let whole = if links {
-                EdgeIntent::link(ends(from, to))
-            } else {
-                EdgeIntent::unlink(ends(from, to))
+        let acts = prop_oneof![
+            Just(Act::Unlink),
+            proptest::option::of(carried()).prop_map(Act::Link),
+        ];
+        (any::<(u16, u16)>(), acts, 0..3_u8).prop_map(|((from, to), act, share)| {
+            let ends = ends(from, to);
+            let whole = match act {
+                Act::Unlink => EdgeIntent::unlink(ends),
+                Act::Link(None) => EdgeIntent::link(ends),
+                Act::Link(Some(value)) => EdgeIntent::link_with_value(ends, value),
             };
             let [leaving, entering] = whole.halves();
             match share {

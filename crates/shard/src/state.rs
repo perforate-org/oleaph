@@ -7,8 +7,8 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Error as GraphError, Keeping,
-    Neighboring, Neighbors, Partitions, Past, StoredError, Vgp,
+    Answer, Change, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping, Neighboring,
+    Neighbors, Partitions, Past, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
@@ -572,8 +572,8 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Makes `change` to the graph, unless it is of an edge that takes the
-    /// room of one promised.
-    fn change_graph(&mut self, change: &Change) -> Result<GraphApplied, GraphError> {
+    /// room of one promised, or carries a value of another type.
+    fn change_graph(&mut self, change: &Change) -> Result<Effect, GraphError> {
         if let Some(edge) = change.intent()
             && self.graph.check(&edge).is_ok()
         {
@@ -582,15 +582,16 @@ impl<M: Keys> ShardStateOn<M> {
                 self.graph.check_room(&edge, &promised)?;
             }
         }
-        self.graph.apply(change)
+        self.graph.make(change)
     }
 
     /// Applies `change` to the graph at `version`: what it answers.
     fn change(&mut self, version: Version, change: &Change) -> Answer {
-        let answer = Answer::from(self.change_graph(change));
-        if let Answer::Applied(applied) = answer {
-            self.past.note(version.get(), change, applied);
+        let changed = self.change_graph(change);
+        if let Ok(effect) = changed {
+            self.past.note(version.get(), change, effect);
         }
+        let answer = Answer::from(changed.map(Effect::applied));
         self.past.forget(self.kv.horizon().get());
         answer
     }
@@ -601,8 +602,8 @@ impl<M: Keys> ShardStateOn<M> {
             // Checked as the part was prepared, with room for it beside every
             // edge promised, and nothing in its way since: only a graph that
             // is damaged refuses it now.
-            if let Ok(applied) = self.graph.carry_out(edge) {
-                self.past.note_edge(version.get(), edge, applied);
+            if let Ok(effect) = self.graph.carry_out(edge) {
+                self.past.note_edge(version.get(), edge, effect);
             }
         }
         self.past.forget(self.kv.horizon().get());

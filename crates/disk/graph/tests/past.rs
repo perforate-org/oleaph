@@ -10,7 +10,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Change, Ends, Failure, GlobalVertexId, Neighboring, Neighbors,
+    AnyProperty, Applied, Change, EdgeValue, Ends, Failure, GlobalVertexId, Neighboring, Neighbors,
     Partitions, Past, PropertyValue, Refusal, ValueType, Vgp,
 };
 use oleaph_pages as _;
@@ -27,6 +27,12 @@ const PROPERTIES: [AnyProperty; 2] = [AGE, AnyProperty::new(1)];
 type Contents = (
     Result<Vec<NodeLabel>, Refusal>,
     [Result<Option<PropertyValue>, Refusal>; 2],
+);
+
+/// Edges in one direction and between two vertices.
+type Edges = (
+    Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Refusal>,
+    Result<Vec<Option<EdgeValue>>, Refusal>,
 );
 
 /// A graph and its past, each change a version.
@@ -47,9 +53,9 @@ impl Shard {
 
     fn apply(&mut self, change: &Change) -> Applied {
         self.version = self.version.checked_add(1).unwrap();
-        let applied = self.graph.apply(change).unwrap();
-        self.past.note(self.version, change, applied);
-        applied
+        let effect = self.graph.make(change).unwrap();
+        self.past.note(self.version, change, effect);
+        effect.applied()
     }
 
     fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
@@ -70,6 +76,15 @@ impl Shard {
         )
     }
 
+    /// The edges `neighbors` follows and those between its vertex and
+    /// `other`, with what they carry, as of `version`.
+    fn edges_at(&self, version: u64, neighbors: &Neighbors, ends: Ends) -> Edges {
+        let sees = |made| made <= version;
+        let directed = self.past.edges_directed(&self.graph, neighbors, sees);
+        let between = self.past.edges_between(&self.graph, ends, sees);
+        (sorted(directed), between)
+    }
+
     fn contents_at(&self, version: u64, vertex: GlobalVertexId) -> Contents {
         let sees = |made| made <= version;
         let labels = self.past.node_labels(&self.graph, vertex, sees);
@@ -88,10 +103,10 @@ impl Shard {
     }
 }
 
-fn sorted(found: Neighboring) -> Neighboring {
-    found.map(|mut vertices| {
-        vertices.sort_unstable();
-        vertices
+fn sorted<T: Ord>(found: Result<Vec<T>, Refusal>) -> Result<Vec<T>, Refusal> {
+    found.map(|mut found| {
+        found.sort_unstable();
+        found
     })
 }
 
@@ -167,10 +182,35 @@ fn each_half_of_a_split_shard_forgets_its_own_changes() {
     }
 }
 
+/// An edge removed is read with what it carried, not what is left carries.
+#[test]
+fn an_edge_gone_since_carries_what_it_did() {
+    let mut shard = Shard::new();
+    let [a, b] = [1, 2].map(|vgp| shard.vertex(vgp));
+    let ends = Ends::new(a, LABEL, b);
+    let [one, two] = [1_u32, 2].map(|value| EdgeValue::of(&value).unwrap());
+    for value in [two, one] {
+        let _added = shard.apply(&Change::AddEdgeWithValue { ends, value });
+    }
+    let _removed = shard.apply(&Change::RemoveEdge(ends));
+    let edges = |version| shard.edges_at(version, &out(a), ends);
+    let (one, two) = (Some(one), Some(two));
+    assert_eq!(edges(2), (Ok(vec![]), Ok(vec![])));
+    assert_eq!(edges(3), (Ok(vec![(b, two)]), Ok(vec![two])));
+    let both = (Ok(vec![(b, one), (b, two)]), Ok(vec![one, two]));
+    assert_eq!(edges(4), both);
+    assert_eq!(
+        edges(5),
+        (Ok(vec![(b, two)]), Ok(vec![two])),
+        "the least went"
+    );
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Vertex(u16),
     Add(usize, u16, usize),
+    Carry(usize, u16, usize, u32),
     Remove(usize, u16, usize),
     Set(usize, u16, u32),
     Unset(usize, u16),
@@ -189,6 +229,10 @@ impl Op {
         Some(match self {
             Self::Vertex(_) => return None,
             Self::Add(from, label, to) => Change::AddEdge(ends(from, label, to)?),
+            Self::Carry(from, label, to, value) => Change::AddEdgeWithValue {
+                ends: ends(from, label, to)?,
+                value: EdgeValue::of(&value).unwrap(),
+            },
             Self::Remove(from, label, to) => Change::RemoveEdge(ends(from, label, to)?),
             Self::Set(vertex, property, value) => Change::SetProperty {
                 vertex: pick(vertices, vertex)?,
@@ -217,6 +261,10 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         2 => (0_u16..3).prop_map(Op::Vertex),
         4 => ends().prop_map(|(from, label, to)| Op::Add(from, label, to)),
+        // Those of label 2 carry values, and the others none.
+        4 => (any::<usize>(), any::<usize>(), 0_u32..3)
+            .prop_map(|(from, to, value)| Op::Carry(from, 2, to, value)),
+        2 => (any::<usize>(), any::<usize>()).prop_map(|(from, to)| Op::Remove(from, 2, to)),
         3 => ends().prop_map(|(from, label, to)| Op::Remove(from, label, to)),
         2 => (any::<usize>(), 0_u16..2, 0_u32..4).prop_map(|(at, id, to)| Op::Set(at, id, to)),
         1 => (any::<usize>(), 0_u16..2).prop_map(|(at, id)| Op::Unset(at, id)),
@@ -229,12 +277,17 @@ fn pick(vertices: &[GlobalVertexId], index: usize) -> Option<GlobalVertexId> {
     vertices.get(index.checked_rem(vertices.len())?).copied()
 }
 
-/// Every read of every vertex.
-fn reads(vertices: &[GlobalVertexId]) -> impl Iterator<Item = Neighbors> + '_ {
-    vertices.iter().flat_map(|&vertex| {
-        [0, 1].into_iter().flat_map(move |label| {
-            [Direction::Outgoing, Direction::Incoming]
-                .map(|direction| Neighbors::new(vertex, EdgeLabel::new(label), direction))
+/// Every read of every vertex, each with the edges of its label from the
+/// vertex to the one added after it.
+fn reads(vertices: &[GlobalVertexId]) -> impl Iterator<Item = (Neighbors, Ends)> + '_ {
+    let next = vertices.iter().cycle().skip(1);
+    vertices.iter().zip(next).flat_map(|(&vertex, &next)| {
+        [0, 1, 2].into_iter().flat_map(move |label| {
+            let label = EdgeLabel::new(label);
+            [Direction::Outgoing, Direction::Incoming].map(|direction| {
+                let read = Neighbors::new(vertex, label, direction);
+                (read, Ends::new(vertex, label, next))
+            })
         })
     })
 }
@@ -257,7 +310,10 @@ proptest! {
                 let _applied = shard.apply(&change);
             }
             let found: Vec<_> = reads(&vertices)
-                .map(|read| (read, sorted(read.read(&shard.graph))))
+                .map(|(read, ends)| {
+                    let edges = shard.edges_at(shard.version, &read, ends);
+                    (read, sorted(read.read(&shard.graph)), ends, edges)
+                })
                 .collect();
             let has: Vec<_> = vertices
                 .iter()
@@ -278,9 +334,11 @@ proptest! {
                 let half = if vertex.vgp() < first { &shard } else { &right };
                 prop_assert_eq!(half.contents_at(version, vertex), expected, "{} at {}", vertex, version);
             }
-            for (read, expected) in found {
+            for (read, expected, ends, edges) in found {
                 let half = if read.vgp() < first { &shard } else { &right };
                 prop_assert_eq!(half.at(version, &read), expected, "{:?} at {}", read, version);
+                let undone = half.edges_at(version, &read, ends);
+                prop_assert_eq!(undone, edges, "{:?} and {:?} at {}", read, ends, version);
             }
         }
     }

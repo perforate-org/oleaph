@@ -1,11 +1,14 @@
-//! What a vertex has under a property, as it travels: its type is known
-//! only as it runs, so it is kept beside the bytes.
+//! What a vertex has under a property, and what an edge carries, as they
+//! travel: their types are known only as they run, so each is kept beside
+//! the bytes.
 //!
 //! ```text
 //! type  = kind (1 raw | 2 bool | 3 unsigned | 4 signed | 5 float | 6 custom)
 //!       | width u8, 1 to 16
 //! value = type | byte * width
 //! ```
+
+use std::cmp::Ordering;
 
 use lara_graph::{Property, Value, ValueKind};
 use oleaph_codec::{DecodeError, Reader};
@@ -17,15 +20,15 @@ const SIGNED: u8 = 4;
 const FLOAT: u8 = 5;
 const CUSTOM: u8 = 6;
 
-/// The widest value a graph keeps under a property.
+/// The widest value a graph keeps under a property or at an edge.
 const WIDEST: usize = 16;
 
 /// A property whose values' type is known only as it runs: the
 /// [`Property`] of the same number, whatever its type.
 pub type AnyProperty = Property<PropertyValue>;
 
-/// The type of a property's values: how wide they are, and what they are
-/// of that width.
+/// The type of a property's values, or of those a label's edges carry: how
+/// wide they are, and what they are of that width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValueType {
     kind: ValueKind,
@@ -35,16 +38,38 @@ pub struct ValueType {
 /// A value of a property, as its graph keeps it: bytes that sort as the
 /// values do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PropertyValue {
+pub struct PropertyValue(Typed);
+
+/// What an edge carries, as its graph keeps it. Those of one type have an
+/// order, that of their bytes, by which every replica finds the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EdgeValue(Typed);
+
+impl Ord for EdgeValue {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let key = |value: &Self| (value.0.of.tag(), value.0.of.width, value.0.bytes);
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for EdgeValue {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Bytes, and the type of the value they keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Typed {
     of: ValueType,
     /// The value, then zeros.
     bytes: [u8; WIDEST],
 }
 
 /// A type whose values are no bytes wide, or more than 16, which no
-/// property keeps.
+/// property and no edge keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a property's value is 1 to 16 bytes wide")]
+#[error("a value is 1 to 16 bytes wide")]
 #[non_exhaustive]
 pub struct Unkept;
 
@@ -53,7 +78,7 @@ impl ValueType {
     ///
     /// # Errors
     ///
-    /// [`Unkept`] when no property keeps values as wide.
+    /// [`Unkept`] when no graph keeps values as wide.
     pub fn of<V: Value>() -> Result<Self, Unkept> {
         Self::sized(V::KIND, V::Bytes::default().as_ref().len())
     }
@@ -80,17 +105,21 @@ impl ValueType {
         self.width == other.width && (other.kind == ValueKind::RawBytes || self.kind == other.kind)
     }
 
-    /// Appends the type as the module docs write it.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.push(match self.kind {
+    /// The byte its kind travels as.
+    const fn tag(self) -> u8 {
+        match self.kind {
             ValueKind::RawBytes => RAW,
             ValueKind::Bool => BOOL,
             ValueKind::Unsigned => UNSIGNED,
             ValueKind::Signed => SIGNED,
             ValueKind::Float => FLOAT,
             ValueKind::Custom | _ => CUSTOM,
-        });
-        out.push(self.width);
+        }
+    }
+
+    /// Appends the type as the module docs write it.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.tag(), self.width]);
     }
 
     /// Takes one type off the front of `reader`.
@@ -109,83 +138,153 @@ impl ValueType {
     }
 }
 
-impl PropertyValue {
-    /// `value`, to be kept.
-    ///
-    /// # Errors
-    ///
-    /// [`Unkept`] when no property keeps values as wide.
-    pub fn of<V: Value>(value: &V) -> Result<Self, Unkept> {
-        let bytes = value.to_sortable_bytes();
-        let of = ValueType::sized(V::KIND, bytes.as_ref().len())?;
-        Ok(Self::zero(of).with(bytes.as_ref()))
-    }
-
+impl Typed {
     /// The value of type `of` whose bytes are zeros, to be read into.
-    pub(crate) const fn zero(of: ValueType) -> Self {
+    const fn zero(of: ValueType) -> Self {
         Self {
             of,
             bytes: [0; WIDEST],
         }
     }
 
+    /// The value of `kind` kept as `bytes`.
+    fn new(kind: ValueKind, bytes: &[u8]) -> Result<Self, Unkept> {
+        let of = ValueType::sized(kind, bytes.len())?;
+        let mut value = Self::zero(of);
+        copy(bytes, value.bytes_mut());
+        Ok(value)
+    }
+
+    /// The bytes that keep a `V`, if it is one: of its width and kind, or
+    /// `V` is raw bytes of its width.
+    fn read<V: Value>(&self) -> Option<V::Bytes> {
+        let of = ValueType::of::<V>().ok()?;
+        self.of.reads_as(of).then(|| {
+            let mut bytes = V::Bytes::default();
+            copy(self.bytes(), bytes.as_mut());
+            bytes
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.bytes
+            .get(..usize::from(self.of.width))
+            .unwrap_or_default()
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.bytes
+            .get_mut(..usize::from(self.of.width))
+            .unwrap_or_default()
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.of.encode(out);
+        out.extend_from_slice(self.bytes());
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut value = Self::zero(ValueType::decode(reader)?);
+        copy(reader.take(usize::from(value.of.width))?, value.bytes_mut());
+        Ok(value)
+    }
+}
+
+/// Copies `from` to `to`, which is as long.
+fn copy(from: &[u8], to: &mut [u8]) {
+    to.iter_mut().zip(from).for_each(|(to, from)| *to = *from);
+}
+
+impl PropertyValue {
+    /// `value`, to be kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Unkept`] when no graph keeps values as wide.
+    pub fn of<V: Value>(value: &V) -> Result<Self, Unkept> {
+        Typed::new(V::KIND, value.to_sortable_bytes().as_ref()).map(Self)
+    }
+
     /// The value, if it is a `V`: of its width and kind, or `V` is raw
     /// bytes of its width.
     #[must_use]
     pub fn read<V: Value>(&self) -> Option<V> {
-        let of = ValueType::of::<V>().ok()?;
-        if !self.of.reads_as(of) {
-            return None;
-        }
-        let mut bytes = V::Bytes::default();
-        bytes
-            .as_mut()
-            .iter_mut()
-            .zip(self.bytes())
-            .for_each(|(read, byte)| *read = *byte);
+        let bytes = self.0.read::<V>()?;
         Some(V::from_sortable_bytes(&bytes))
     }
 
     /// Its type.
     #[must_use]
     pub const fn value_type(&self) -> ValueType {
-        self.of
+        self.0.of
+    }
+
+    /// The value of type `of` whose bytes are zeros, to be read into.
+    pub(crate) const fn zero(of: ValueType) -> Self {
+        Self(Typed::zero(of))
     }
 
     /// The bytes its graph keeps.
     pub(crate) fn bytes(&self) -> &[u8] {
-        self.bytes
-            .get(..usize::from(self.of.width))
-            .unwrap_or_default()
+        self.0.bytes()
     }
 
     /// The same, to be read into.
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
-        self.bytes
-            .get_mut(..usize::from(self.of.width))
-            .unwrap_or_default()
-    }
-
-    /// The value of its type kept as `bytes`, which are as wide.
-    fn with(mut self, bytes: &[u8]) -> Self {
-        self.bytes_mut()
-            .iter_mut()
-            .zip(bytes)
-            .for_each(|(kept, byte)| *kept = *byte);
-        self
+        self.0.bytes_mut()
     }
 
     /// Appends the value as the module docs write it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        self.of.encode(out);
-        out.extend_from_slice(self.bytes());
+        self.0.encode(out);
     }
 
     /// Takes one value off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let of = ValueType::decode(reader)?;
-        let bytes = reader.take(usize::from(of.width))?;
-        Ok(Self::zero(of).with(bytes))
+        Typed::decode(reader).map(Self)
+    }
+}
+
+impl EdgeValue {
+    /// `value`, to be carried.
+    ///
+    /// # Errors
+    ///
+    /// [`Unkept`] when no graph keeps values as wide.
+    pub fn of<V: Value>(value: &V) -> Result<Self, Unkept> {
+        Typed::new(V::KIND, value.to_bytes().as_ref()).map(Self)
+    }
+
+    /// The value, if it is a `V`: of its width and kind, or `V` is raw
+    /// bytes of its width.
+    #[must_use]
+    pub fn read<V: Value>(&self) -> Option<V> {
+        let bytes = self.0.read::<V>()?;
+        Some(V::from_bytes(&bytes))
+    }
+
+    /// The value of `kind` an edge carries as `bytes`; none for no bytes.
+    pub(crate) fn carried(kind: ValueKind, bytes: &[u8]) -> Option<Self> {
+        Typed::new(kind, bytes).map(Self).ok()
+    }
+
+    pub(crate) const fn value_type(&self) -> ValueType {
+        self.0.of
+    }
+
+    /// The bytes its graph keeps.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+
+    /// Appends the value as the module docs write it.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+    }
+
+    /// Takes one value off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Typed::decode(reader).map(Self)
     }
 }
 
@@ -224,7 +323,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// Values edges carry, of few types and small, so that some are alike.
+    pub(crate) fn carried() -> impl Strategy<Value = EdgeValue> {
+        prop_oneof![
+            (0_u32..3).prop_map(|value| EdgeValue::of(&value)),
+            (-1_i64..2).prop_map(|value| EdgeValue::of(&value)),
+        ]
+        .prop_filter_map("kept", Result::ok)
+    }
+
     proptest! {
+        #[test]
+        fn an_edges_value_comes_back_as_it_went(value in carried()) {
+            let mut out = Vec::new();
+            value.encode(&mut out);
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(EdgeValue::decode(&mut reader), Ok(value));
+            prop_assert!(reader.finish().is_ok(), "read whole");
+        }
+
         #[test]
         fn a_value_comes_back_as_it_went(value in values()) {
             let mut out = Vec::new();
@@ -261,6 +378,15 @@ pub(crate) mod tests {
         assert_eq!(raw.read::<i32>(), None, "raw bytes are no number");
         let mine = PropertyValue::of(&Mine(3)).expect("one byte");
         assert_eq!(mine.read::<Mine>(), Some(Mine(3)));
+    }
+
+    #[test]
+    fn an_edge_keeps_a_value_as_lara_graph_does() {
+        let value = EdgeValue::of(&-7_i32).expect("four bytes");
+        assert_eq!(value.bytes(), (-7_i32).to_bytes());
+        assert_eq!(value.read::<i32>(), Some(-7));
+        assert_eq!(value.read::<u32>(), None, "another kind");
+        assert_eq!(EdgeValue::of(&()), Err(Unkept), "no value");
     }
 
     #[test]
