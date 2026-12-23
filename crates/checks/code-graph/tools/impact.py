@@ -7,9 +7,6 @@ Everything it knows it asks in GQL. A step back along the edges is one part of
 a query, and `NEXT` hands the items it came to, each once with its fewest edges
 away, to the next part. To ask for the walks of `{1,n}` edges instead would
 follow every way there is to each item, and there are far more of those.
-
-A part groups by the item rather than say `RETURN DISTINCT`: before a `NEXT`,
-the planner of today keeps repeats there.
 """
 import argparse
 import json

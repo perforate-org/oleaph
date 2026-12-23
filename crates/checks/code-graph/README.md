@@ -22,14 +22,15 @@ changes: `CALLS`, `USES`, and `MAY_RUN` from a trait's method to each
 implementation, or from a type to its implementations of traits from elsewhere
 (`From`, `Drop`, `Iterator`), which run without being named.
 
-## What was measured (2026-12-23, this repository at `0f9dfe0`, 4 cores)
+## What was measured (2026-12-23, the code of `0f9dfe0`, asked of a node of
+`4408ced`, 4 cores)
 
 - 19,797 nodes and 110,639 edges; `rust-analyzer scip` took 9.5 minutes beside
   another build, `extract.py` 9 seconds, loading into one node 4 seconds.
 - 140 questions had the answers of a plain breadth-first search over the same
-  file. The median was 41 to 52 ms for 1, 3 and 8 edges back, most of it to
+  file. The median was 33 to 38 ms for 1, 3 and 8 edges back, most of it to
   find the item asked about, for there is no index yet; the slowest, with
-  thousands of items to find, took about 2 seconds.
+  thousands of items to find, took half a second.
 - Against the functions that tests ran under coverage, each test alone: 122
   tests of `oleaph-data`, `oleaph-graph` and `oleaph-shard` that the rules above
   were not made with ran 15,222 functions, and the graph leads to all but 3.
