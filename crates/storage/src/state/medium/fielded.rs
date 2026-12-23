@@ -9,6 +9,7 @@ use oleaph_crypto::merkle::{Digest, Plot};
 use oleaph_field::{Changes, FieldError, Fields};
 
 pub use self::gathering::{Gathered, Gathering};
+pub use self::housing::Housing;
 use self::label::{from, key_of, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
@@ -25,6 +26,7 @@ use super::{
 use crate::state::{Footprint, Version, Versions};
 
 mod gathering;
+mod housing;
 mod label;
 mod layers;
 mod mending;
@@ -44,7 +46,7 @@ mod stock;
 /// does: for good, if none ever are.
 ///
 /// With a directory, it is kept through a restart by
-/// [layers](Fielded::shelving) over its fields: each holds what the keys
+/// [layers](Housing::shelving) over its fields: each holds what the keys
 /// changed since the one before hold.
 ///
 /// A clone shares its fields and its keys with it, and each goes on with
@@ -111,32 +113,6 @@ impl Fielded {
         })
     }
 
-    /// The same keys, those it adds or takes into fields from now on in the
-    /// directory `dir`: for one that has none.
-    ///
-    /// # Errors
-    ///
-    /// When it has a directory, or `dir` cannot be read.
-    pub fn housed(self, dir: &Path) -> Result<Self, PagedError> {
-        if self.kept.is_some() {
-            return Err(FieldError::Stale.into());
-        }
-        let Self { kept, .. } = Self::new(dir)?;
-        Ok(Self { kept, ..self })
-    }
-
-    /// About how many bytes the keys take whose [labels](Self::label) are
-    /// from `first` to `last`.
-    #[must_use]
-    pub fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        let (from, to) = (key_of(first), key_of(last));
-        let from = from.map_or(Bound::Unbounded, Bound::Included);
-        let to = to.map_or(Bound::Unbounded, Bound::Included);
-        let changed = self.changed.0.weigh(from, to).bytes();
-        let fields = self.fields();
-        changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
-    }
-
     /// Makes its keys what `parts` say, no version newer than `newest`, and
     /// gives those that changed or went.
     ///
@@ -145,7 +121,10 @@ impl Fielded {
     /// When a content does not decode, and then nothing changed, or a key
     /// cannot be read.
     pub fn mend(&mut self, parts: &[Mend], newest: Version) -> Result<Vec<Vec<u8>>, PagedError> {
-        let changes = mending::changes(self, parts, newest)?;
+        let changes = mending::changes(parts, newest, |start, end| {
+            let held = self.range(start, end, newest);
+            held.map(|record| Ok(record?.0.into_owned())).collect()
+        })?;
         let mut keys = Vec::with_capacity(changes.len());
         for (key, versions) in changes {
             if versions.is_some() {
@@ -209,43 +188,6 @@ impl Fielded {
         Ok(())
     }
 
-    /// What changed since the last layer, to be written as the next: from
-    /// then on a [`Shelf`] names all it held now. `None` without a
-    /// directory.
-    ///
-    /// It copies nothing but the names of the keys: writing it goes on
-    /// apart. Another started before it is [added](Fielded::shelved) goes by
-    /// none: it holds every key in memory, and the first is not added
-    /// anymore.
-    #[must_use]
-    pub fn shelving(&mut self) -> Option<Shelving> {
-        let kept = self.kept.as_mut()?;
-        let gathered = (&kept.fields, kept.weight);
-        Some(kept.layers.next(gathered, &self.changed.0))
-    }
-
-    /// Adds the layer that was written, which later ones go by, unless
-    /// another was started or the keys split since.
-    pub fn shelved(&mut self, shelved: &Shelved) {
-        if let Some(kept) = &mut self.kept {
-            kept.layers.add(shelved);
-        }
-    }
-
-    /// Takes the files out of the directory that neither it needs nor
-    /// `last`, what it was last kept as: none while a layer is being
-    /// written, which may need others.
-    ///
-    /// # Errors
-    ///
-    /// When a file cannot be taken out.
-    pub fn clear(&mut self, last: &Shelf) -> Result<(), PagedError> {
-        let Some(kept) = &mut self.kept else {
-            return Ok(());
-        };
-        Ok(kept.layers.clear(&kept.fields, last)?)
-    }
-
     /// The keys that `shelf` names in the directory `dir`, with the plots
     /// of its fields, in order: a tree over the state has them, and then
     /// what [changed](oleaph_field::Changes) since. No version is newer than
@@ -293,6 +235,55 @@ impl Fielded {
 
 /// Whether they hold the same, wherever each keeps it: not if a key cannot
 /// be read.
+impl Housing for Fielded {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        if self.kept.is_some() {
+            let mut all = Memory::default();
+            let newest = Version::new(u64::MAX);
+            for record in self.range(Bound::Unbounded, Bound::Unbounded, newest) {
+                let (key, versions) = record?;
+                let versions = versions.into_versions().into_owned();
+                all.write(&key, newest, |kept| *kept = versions).sure();
+            }
+            self.changed = all;
+        }
+        let new = Self::new(dir)?;
+        if let Some(kept) = &new.kept {
+            kept.fields.sweep(&[])?;
+        }
+        self.kept = new.kept;
+        Ok(())
+    }
+
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        let (from, to) = (key_of(first), key_of(last));
+        let from = from.map_or(Bound::Unbounded, Bound::Included);
+        let to = to.map_or(Bound::Unbounded, Bound::Included);
+        let changed = self.changed.0.weigh(from, to).bytes();
+        let fields = self.fields();
+        changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
+    }
+
+    fn shelving(&mut self) -> Option<Shelving> {
+        let kept = self.kept.as_mut()?;
+        let gathered = (&kept.fields, kept.weight);
+        Some(kept.layers.next(gathered, &self.changed.0))
+    }
+
+    fn shelved(&mut self, shelved: &Shelved) {
+        if let Some(kept) = &mut self.kept {
+            kept.layers.add(shelved);
+        }
+    }
+
+    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
+        let Some(kept) = &mut self.kept else {
+            return Ok(());
+        };
+        Ok(kept.layers.clear(&kept.fields, last)?)
+    }
+}
+
 impl PartialEq for Fielded {
     fn eq(&self, other: &Self) -> bool {
         self.held().eq(other.held())
@@ -534,9 +525,7 @@ impl Medium for Fielded {
             kept.fields.split_off(&label(at), &mut right.fields)?;
             right.weight = moved;
         } else if !kept.fields.is_empty() {
-            let (mut right, _) = kept.fields.beside(&[])?;
-            kept.fields.split_off(&label(at), &mut right)?;
-            kept.layers.left(right.ids().collect(), &kept.fields);
+            kept.fields.truncate(&label(at))?;
             into.changed = read;
         }
         kept.weight = kept.weight.minus(moved);

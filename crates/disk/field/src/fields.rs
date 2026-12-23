@@ -186,29 +186,49 @@ impl Fields {
         if !into.held.is_empty() || into.bounds != self.bounds {
             return Err(FieldError::Order);
         }
-        let Some((cut, field)) = self.of(at).and_then(|of| Some((of, self.held.get(of)?))) else {
+        let Some((cut, field)) = self.at(at) else {
             return Ok(());
         };
-        let (before, from) = self.held.split_at_checked(cut).unwrap_or_default();
-        let after = from.get(1..).unwrap_or_default();
-        let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
-        let mut left = alone.collect::<Result<Vec<_>, _>>()?;
-        let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
+        let after = self.held.get(cut..).and_then(<[_]>::split_first);
+        let after = after.map_or(&[][..], |(_, after)| after);
+        let (_, right) = halves(&field, at)?;
 
         into.nursery.sweep(&[])?;
         // Linked first, so that the one written is numbered after them.
-        let mut moved = Vec::with_capacity(from.len());
+        let mut moved = Vec::with_capacity(after.len().saturating_add(1));
         for whole in after {
             moved.push(Arc::new(into.nursery.adopt(&self.nursery, whole.id())?));
         }
         let first = into.sown(self.bounds.start(), field.bounds().end(), &right)?;
         moved.insert(0, first);
         into.nursery.sync()?;
-        let last = self.sown(field.bounds().start(), self.bounds.end(), &left)?;
-        self.nursery.sync()?;
-        self.held = [before, &[last]].concat().into();
+        self.truncate(at)?;
         into.held = moved.into();
         Ok(())
+    }
+
+    /// Leaves the keys before `at` alone: the field `at` is in is written
+    /// anew, and the files of it and of those after stay in the directory.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read or written: they are left as they were.
+    pub fn truncate(&mut self, at: &[u8]) -> Result<(), FieldError> {
+        let Some((cut, field)) = self.at(at) else {
+            return Ok(());
+        };
+        let (left, _) = halves(&field, at)?;
+        let last = self.sown(field.bounds().start(), self.bounds.end(), &left)?;
+        self.nursery.sync()?;
+        let before = self.held.get(..cut).unwrap_or_default();
+        self.held = [before, &[last]].concat().into();
+        Ok(())
+    }
+
+    /// The field that is of `key`, and which of them it is.
+    fn at(&self, key: &[u8]) -> Option<(usize, Arc<Field>)> {
+        let of = self.of(key)?;
+        Some((of, Arc::clone(self.held.get(of)?)))
     }
 
     /// A new field of the keys from `start` on to before `end`, which holds
@@ -244,4 +264,12 @@ impl Fields {
         let kept: Vec<FieldId> = self.ids().chain(kept.iter().copied()).collect();
         Ok(self.nursery.sweep(&kept)?)
     }
+}
+
+/// The leaves of `field` before `at`, and those from there on.
+fn halves(field: &Arc<Field>, at: &[u8]) -> Result<(Vec<Leaf>, Vec<Leaf>), FieldError> {
+    let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
+    let mut left = alone.collect::<Result<Vec<_>, _>>()?;
+    let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
+    Ok((left, right))
 }

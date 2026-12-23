@@ -198,7 +198,7 @@ fn a_ledger_resumes_with_the_answers_it_was_given() {
     let first = answered(&mut ledger, 1, (1, 1), &ok(id, "42"));
     assert_eq!(first, Settled::Answered);
     let mut resumed = Ledger::new(ShardState::default())
-        .resume(ledger.height(), &ledger.encoded())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert_eq!(told(&resumed), None);
     let _second = answered(&mut resumed, 1, (2, 2), &ok(id, "42"));

@@ -917,7 +917,7 @@ fn staged_parcels_survive_a_checkpoint() {
     assert_eq!(fresh, ledger, "as staged");
     assert_eq!(fresh.attested(), ledger.attested(), "the same root");
     let resumed = fed(ShardState::default())
-        .resume(ledger.height(), &ledger.encoded())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert_eq!(resumed, ledger, "started again from the kept state");
     let last = [

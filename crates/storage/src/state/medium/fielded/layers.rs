@@ -9,7 +9,6 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_field::{FieldError, FieldId, Fields};
 
 use super::label::{key_of, label};
-use super::stock::Stock;
 use crate::state::medium::PagedError;
 use crate::state::medium::cow::{CowMap, Weight};
 use crate::state::medium::paged::{decode, encode};
@@ -196,7 +195,7 @@ enum Taken {
     Keys(BTreeSet<Vec<u8>>),
 }
 
-/// A layer to write: see [`Fielded::layering`].
+/// A layer to write: see [`Housing::shelving`](super::Housing::shelving).
 #[derive(Debug)]
 pub struct Shelving {
     turn: u64,
@@ -277,7 +276,7 @@ fn kept(fields: &Fields, key: &[u8]) -> Result<Vec<u8>, PagedError> {
     Ok(fields.get(&label(key))?.unwrap_or_default())
 }
 
-/// A layer written: see [`Fielded::shelved`].
+/// A layer written: see [`Housing::shelved`](super::Housing::shelved).
 #[derive(Debug)]
 pub struct Shelved {
     turn: u64,
@@ -296,16 +295,17 @@ impl Shelved {
         &self.shelf
     }
 
-    /// The keys as they were then, to read.
-    #[must_use]
-    pub fn stock(&self) -> Stock {
+    /// The fields of the keys as they were then, and those of the layers
+    /// over them, oldest first.
+    pub(super) fn files(&self) -> (Fields, Vec<Fields>) {
         let layers = self.layers.iter().map(|layer| layer.fields.clone());
-        Stock::new(self.fields.clone(), layers.collect())
+        (self.fields.clone(), layers.collect())
     }
 }
 
 /// What keys are kept as in their directory: which files, and in which
-/// order. A state is opened from it with [`Fielded::open`].
+/// order. A state is opened from it with
+/// [`Fielded::open`](super::Fielded::open).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shelf {
     fields: Vec<FieldId>,

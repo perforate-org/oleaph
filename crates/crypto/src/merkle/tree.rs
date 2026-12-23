@@ -300,6 +300,13 @@ impl Tree {
         }
     }
 
+    /// The smallest and the largest key it holds that starts with `prefix`,
+    /// if any does and none lies in a plot with others that do not.
+    #[must_use]
+    pub fn ends(&self, prefix: &[u8]) -> Option<(&[u8], &[u8])> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).under(prefix)
+    }
+
     /// The subtree whose keys run from `first` to `last`, those it holds
     /// there, cut into smaller ones, side by side in the order of their
     /// keys: a subtree is cut at the branch at its top as long as `cut`,

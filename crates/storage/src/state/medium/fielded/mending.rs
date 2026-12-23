@@ -6,10 +6,10 @@ use std::ops::Bound;
 
 use oleaph_field::FieldError;
 
+use super::StateLeaves;
 use super::label::key_of;
-use super::{Fielded, StateLeaves};
+use crate::state::medium::PagedError;
 use crate::state::medium::paged::decode;
-use crate::state::medium::{Keys as _, PagedError};
 use crate::state::{Version, Versions};
 
 /// What the keys of a state are to become, a part at a time in the order of
@@ -17,7 +17,7 @@ use crate::state::{Version, Versions};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mend {
-    /// The keys whose [labels](Fielded::label) are from the first to the
+    /// The keys whose [labels](super::Fielded::label) are from the first to the
     /// last stay as they are.
     Stay(Vec<u8>, Vec<u8>),
     /// These take the place of any there.
@@ -27,16 +27,17 @@ pub enum Mend {
 /// A key with what it is to hold: nothing if it goes.
 type Change = (Vec<u8>, Option<Versions>);
 
-/// The keys that change when those of `held` are mended by `parts`, each
-/// with what it is to hold, if it is to stay.
+/// The keys that change when those of a state are mended by `parts`, each
+/// with what it is to hold, if it is to stay. Those the state holds between
+/// two keys, `held` gives.
 ///
 /// # Errors
 ///
 /// When a key cannot be read, or a content does not decode.
 pub(super) fn changes(
-    held: &Fielded,
     parts: &[Mend],
     newest: Version,
+    held: impl Fn(Bound<&[u8]>, Bound<&[u8]>) -> Result<Vec<Vec<u8>>, PagedError>,
 ) -> Result<Vec<Change>, PagedError> {
     let mut changes = Vec::new();
     let mut stay = Vec::new();
@@ -62,12 +63,9 @@ pub(super) fn changes(
         if is_empty(start, end) {
             continue;
         }
-        for record in held.range(start, end, newest) {
-            let (key, _) = record?;
-            if !set.contains(key.as_ref()) {
-                gone.push((key.into_owned(), None));
-            }
-        }
+        let mut within = held(start, end)?;
+        within.retain(|key| !set.contains(key.as_slice()));
+        gone.extend(within.into_iter().map(|key| (key, None)));
     }
     changes.extend(gone);
     Ok(changes)

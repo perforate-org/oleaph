@@ -16,7 +16,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::merkle::bits::Side;
 use crate::merkle::stand::{Stand, grow, halves};
-use crate::merkle::{Digest, fork};
+use crate::merkle::{Digest, empty, fork};
 
 /// A subtree of a [`Tree`](super::Tree), by its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +94,17 @@ impl Twig {
             way.0.reverse();
         }
         Some((hash, ways))
+    }
+
+    /// The root of the tree that `twigs` are all of, side by side in the
+    /// order of their keys: that of an empty one for none, and `None` when
+    /// two beside one another tell of one key.
+    #[must_use]
+    pub fn root(twigs: &[Self]) -> Option<Digest> {
+        match twigs {
+            [] => Some(empty()),
+            twigs => Self::whole(twigs).map(|twig| twig.hash),
+        }
     }
 
     /// `twigs`, side by side in the order of their keys, put together until
@@ -281,6 +292,8 @@ mod tests {
         let one = Twig::over(&[("a", "")]).unwrap();
         assert_eq!(Twig::unfold(&[]), None, "none");
         assert_eq!(Twig::unfold(std::slice::from_ref(&one)), None, "one");
+        assert_eq!(Twig::root(&[one.clone(), one.clone()]), None, "no tree");
+        assert_eq!(Twig::root(&[]), Some(Tree::new().root()), "the empty one");
         assert_eq!(Twig::unfold(&[one.clone(), one]), None, "twice the same");
     }
 
@@ -343,6 +356,16 @@ mod tests {
                 prop_assert_eq!(again, Some(vec![twig.clone()]));
             }
             prop_assert_eq!(tree.twigs((&[9], &[9]), |_, _| false), None);
+            prop_assert_eq!(Twig::root(&twigs), Some(tree.root()));
+            for prefix in [&[][..], &[0], &[1], &[2], &[1, 0], &[2, 2], &[9]] {
+                let under = leaves.iter().map(|(key, _)| key.as_slice());
+                let mut under = under.filter(|key| key.starts_with(prefix));
+                let first = under.next();
+                let both = first.map(|first| (first, under.next_back().unwrap_or(first)));
+                prop_assert_eq!(tree.ends(prefix), both, "under {:?}", prefix);
+                let part = both.map(|both| tree.twigs(both, |_, _| false).is_some());
+                prop_assert!(part.unwrap_or(true), "a subtree");
+            }
         }
 
         /// A way into a part goes on inside it.

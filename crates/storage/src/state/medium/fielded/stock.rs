@@ -7,7 +7,7 @@ use std::path::Path;
 use oleaph_field::Fields;
 
 use super::label::labels;
-use super::layers::Shelf;
+use super::layers::{Shelf, Shelved};
 use crate::state::medium::PagedError;
 
 /// Leaves of the tree over a state: each a label with its content.
@@ -23,8 +23,10 @@ pub struct Stock {
 }
 
 impl Stock {
-    /// That of `layers`, oldest first, over `fields`.
-    pub(super) const fn new(fields: Fields, layers: Vec<Fields>) -> Self {
+    /// Those that were kept as `shelved`.
+    #[must_use]
+    pub fn of(shelved: &Shelved) -> Self {
+        let (fields, layers) = shelved.files();
         Self { fields, layers }
     }
 
@@ -37,7 +39,7 @@ impl Stock {
         let (fields, _) = Fields::open(dir, labels(), shelf.fields())?;
         let layers = shelf.made_of().map(|ids| Ok(fields.beside(ids)?.0));
         let layers = layers.collect::<Result<_, PagedError>>()?;
-        Ok(Self::new(fields, layers))
+        Ok(Self { fields, layers })
     }
 
     /// The leaves of the keys whose [labels](super::Fielded::label) are

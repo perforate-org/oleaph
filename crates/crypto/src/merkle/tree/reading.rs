@@ -130,6 +130,29 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
         names
     }
 
+    /// The smallest and the largest key that starts with `prefix`.
+    pub(super) fn under(&self, prefix: &[u8]) -> Option<(&'tree [u8], &'tree [u8])> {
+        let mut place = self.sealed.root?;
+        loop {
+            let (first, last) = self.ends(place)?;
+            if first.starts_with(prefix) && last.starts_with(prefix) {
+                return Some((first, last));
+            }
+            match place {
+                Place::Fork(at) => {
+                    let fork = self.fork(at)?;
+                    place = fork.child(side(prefix, fork.at)).node.place();
+                }
+                Place::Bed(at) => {
+                    let names = self.beds.get(at)?.bunch()?.names();
+                    let mut names = names.filter(|key| key.starts_with(prefix));
+                    let one = names.next()?;
+                    return Some((one, names.next_back().unwrap_or(one)));
+                }
+            }
+        }
+    }
+
     /// The subtree from the key `first` to `last`, cut as [`Tree::twigs`]
     /// says.
     ///

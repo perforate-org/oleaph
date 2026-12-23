@@ -25,6 +25,7 @@ use oleaph_storage::{
     interpret_with,
 };
 use proptest as _;
+use tempfile as _;
 use thiserror as _;
 
 #[path = "calls/across.rs"]

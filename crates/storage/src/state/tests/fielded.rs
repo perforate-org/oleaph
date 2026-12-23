@@ -14,7 +14,9 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
-use crate::state::medium::{Fielded, Gathering, Mend, Shelf, Shelving, StateLeaves, Stock};
+use crate::state::medium::{
+    Fielded, Gathering, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
+};
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
 
@@ -99,8 +101,8 @@ impl Pair {
     /// Has the layer on the disk, and what no longer counts off it.
     fn shelve(&mut self, shelving: Shelving) -> Shelf {
         let shelved = shelving.write().unwrap();
-        self.fielded.keys.shelved(&shelved);
-        self.fielded.keys.clear(shelved.shelf()).unwrap();
+        self.fielded.shelved(&shelved);
+        self.fielded.tidy(shelved.shelf()).unwrap();
         shelved.shelf().clone()
     }
 
@@ -263,7 +265,7 @@ proptest! {
             version = version.checked_add(gap).unwrap();
             let gathering = (gathers && home == Home::Fields).then(|| pair.fielded.keys.gathering()).flatten();
             let shelving = shelves
-                .and_then(|when| Some((when, pair.fielded.keys.shelving()?, pair.memory.clone())));
+                .and_then(|when| Some((when, pair.fielded.shelving()?, pair.memory.clone())));
             let command = match step {
                 Step::Batch(writes) => Command::Kv(batch(&writes)),
                 Step::Txn { behind, reads, writes, .. } => {
@@ -419,7 +421,7 @@ fn a_refilled_state_holds_the_new_keys_alone() {
 fn a_split_goes_where_the_other_side_keeps_its_keys() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new(Some(dir.path()), 1);
-    pair.apply(1, put(0..100, 1));
+    pair.apply(1, put(0..10_000, 1));
     let gathering = pair.fielded.keys.gathering().unwrap();
     pair.install(gathering);
     pair.apply(2, put(50..60, 2));
@@ -429,6 +431,11 @@ fn a_split_goes_where_the_other_side_keeps_its_keys() {
     assert_same(&pair.fielded, &pair.memory);
     assert_same(&right, &right_memory);
     assert!(right.keys.fields().is_none(), "in memory");
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_kept(dir.path(), &shelf, &pair.memory);
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, 2, "what is left of the first field, and a layer");
 
     let at = 70_u32.to_be_bytes();
     let mut housed = right;
@@ -439,18 +446,28 @@ fn a_split_goes_where_the_other_side_keeps_its_keys() {
     assert_same(&last.unwrap(), &last_memory);
 }
 
-/// A medium without a directory takes one, once.
+/// A medium without a directory takes one, and later another.
 #[test]
 fn keys_in_memory_are_housed_in_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new(None, 1);
     pair.apply(1, put(0..10, 1));
-    assert!(pair.fielded.keys.shelving().is_none(), "nowhere to go");
-    pair.fielded.keys = pair.fielded.keys.clone().housed(dir.path()).unwrap();
-    let shelving = pair.fielded.keys.shelving().unwrap();
+    assert!(pair.fielded.shelving().is_none(), "nowhere to go");
+    std::fs::write(dir.path().join("00000007.field"), "left").unwrap();
+    pair.fielded.house(dir.path()).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "swept");
+    let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
     assert_kept(dir.path(), &shelf, &pair.memory);
-    assert!(pair.fielded.keys.clone().housed(dir.path()).is_err());
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.apply(2, put(3..5, 2));
+    let other = tempfile::tempdir().unwrap();
+    pair.fielded.house(other.path()).unwrap();
+    assert_same(&pair.fielded, &pair.memory);
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_kept(other.path(), &shelf, &pair.memory);
 }
 
 /// The leaves of the keys of `state` from label `first` to `last`.
@@ -504,8 +521,8 @@ proptest! {
             let ends = (labels.first().unwrap().as_slice(), labels.last().unwrap().as_slice());
             let now = leaves_of(&pair.memory, ends);
             if home == Home::Fields {
-                let shelved = pair.fielded.keys.clone().shelving().unwrap().write().unwrap();
-                prop_assert_eq!(&shelved.stock().leaves(ends.0, ends.1).unwrap(), &now);
+                let shelved = pair.fielded.clone().shelving().unwrap().write().unwrap();
+                prop_assert_eq!(&Stock::of(&shelved).leaves(ends.0, ends.1).unwrap(), &now);
                 let again = Stock::open(dir.path(), shelved.shelf()).unwrap();
                 prop_assert_eq!(&again.leaves(ends.0, ends.1).unwrap(), &now);
             }
@@ -544,7 +561,7 @@ fn layers_give_way_to_one_of_every_key() {
     let mut pair = Pair::new(Some(dir.path()), 100);
     pair.apply(1, put(0..100, 1));
     let shelve = |pair: &mut Pair| {
-        let shelving = pair.fielded.keys.shelving().unwrap();
+        let shelving = pair.fielded.shelving().unwrap();
         let shelf = pair.shelve(shelving);
         assert_kept(dir.path(), &shelf, &pair.memory);
         layers(&shelf)
@@ -568,12 +585,12 @@ fn layers_give_way_to_one_of_every_key() {
     assert_eq!(files(), 2, "the fields and it");
 
     // One that comes late is not gone by.
-    let late = pair.fielded.keys.shelving().unwrap();
+    let late = pair.fielded.shelving().unwrap();
     pair.apply(6, put(1..2, 6));
-    let next = pair.fielded.keys.shelving().unwrap();
+    let next = pair.fielded.shelving().unwrap();
     pair.apply(7, put(2..3, 7));
     let late = late.write().unwrap();
-    pair.fielded.keys.shelved(&late);
+    pair.fielded.shelved(&late);
     let _shelf = pair.shelve(next);
     assert_eq!(shelve(&mut pair), [2, 1], "what changed since the second");
     assert_eq!(files(), 3, "none of the late one");
