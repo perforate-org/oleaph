@@ -43,11 +43,14 @@ fn later(at: &str) -> Result<&'static str, StatusCode> {
 }
 
 /// Answers a `WebSocket`'s events: it opens, listening on `room`, and
-/// hears nothing the client says.
+/// answers each message with who said it.
 fn room(events: &[u8]) -> impl axum::response::IntoResponse + use<> {
     let subscribe = r#"c:{"type":"subscribe","channel":"room"}"#;
     let answer = if events.starts_with(b"OPEN") {
         format!("OPEN\r\nTEXT {:x}\r\n{subscribe}\r\n", subscribe.len())
+    } else if events.starts_with(b"TEXT") {
+        let said = format!("m:{:?}", handling().caller());
+        format!("TEXT {:x}\r\n{said}\r\n", said.len())
     } else {
         String::new()
     };

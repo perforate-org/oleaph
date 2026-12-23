@@ -12,6 +12,7 @@ pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
+pub use self::fielded::{Fielded, FieldedRange, Gathered, Gathering};
 pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
@@ -20,8 +21,10 @@ use super::{Footprint, Version, Versions};
 mod checkpoints;
 mod cow;
 mod due;
+mod fielded;
 mod history;
 mod paged;
+mod sweeping;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
@@ -81,14 +84,7 @@ pub trait Keys: Sync {
         end: Bound<&[u8]>,
         newest: Version,
     ) -> Result<u64, Self::Error> {
-        let mut count = 0_u64;
-        for record in self.range(start, end, newest) {
-            let (_, versions) = record?;
-            if versions.at(newest).is_some() {
-                count = count.saturating_add(1);
-            }
-        }
-        Ok(count)
+        holding_of_all(self, (start, end), newest)
     }
 
     /// The key at `index`, counted from zero, among its keys from `start`
@@ -139,6 +135,25 @@ pub trait Keys: Sync {
     ///
     /// When it cannot read a key.
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
+}
+
+/// How many of `keys` between two bounds hold a value at `newest`, as
+/// [`Keys::holding`] says, found by walking them.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn holding_of_all<K: Keys + ?Sized>(
+    keys: &K,
+    (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+    newest: Version,
+) -> Result<u64, K::Error> {
+    let mut count = 0_u64;
+    for record in keys.range(start, end, newest) {
+        let (_, versions) = record?;
+        count = count.saturating_add(u64::from(versions.at(newest).is_some()));
+    }
+    Ok(count)
 }
 
 /// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
@@ -390,7 +405,7 @@ impl Keys for Memory {
         _: Version,
     ) -> Result<u64, Infallible> {
         Ok(if is_ordered(start, end) {
-            self.0.weigh(start, end)
+            self.0.weigh(start, end).counted()
         } else {
             0
         })

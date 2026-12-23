@@ -36,6 +36,8 @@ mod arena;
 mod bits;
 mod bunch;
 mod dense;
+mod plot;
+mod stand;
 mod tree;
 mod witness;
 
@@ -44,8 +46,14 @@ use std::io;
 use std::sync::LazyLock;
 
 pub use dense::{Branches, Dense};
+pub use plot::Plot;
+pub use stand::{Reach, Stand, between, parting};
 pub use tree::{Batch, Sealed, Tree};
 pub use witness::{Invalid, Witness};
+
+/// Leaves of a tree, in the order of their keys: each with its key and the
+/// digest of its content.
+pub type Leaves = Vec<(Vec<u8>, Digest)>;
 
 /// A 32-byte hash.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

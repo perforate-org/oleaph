@@ -1,0 +1,24 @@
+[package]
+name = "oleaph-field"
+description = "OleaphDB's files of plots: subtrees of a shard's state tree, values and hashes together, on disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+crc32c.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

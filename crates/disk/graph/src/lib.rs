@@ -62,4 +62,7 @@ pub use read::{GraphRead, Neighbors};
 pub use refusal::{Failure, Refusal};
 pub use removal::Removal;
 pub use roots::{Paged, Roots, Unpaged};
-pub use value::{AnyProperty, EdgeType, EdgeValue, PropertyType, PropertyValue, Unkept, ValueType};
+pub use value::{
+    AnyProperty, AtEdge, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue, UnderProperty,
+    Unkept, ValueType,
+};

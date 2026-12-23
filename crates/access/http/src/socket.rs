@@ -26,14 +26,22 @@
 //! Only the node tells a handler of events: a client's request that
 //! claims to is refused ([`claims_events`]), so a handler may trust
 //! [`ID`].
+//!
+//! A client that signs what it says ([`speaker`]) is answered `101` before
+//! the handler is asked, as only its first frame says who opens the
+//! connection: a handler that refuses it closes the connection with `1008`,
+//! as does a frame that does not check out. Each event is then a call by
+//! who signed it, but `DISCONNECT`, which no one signs: a close without a
+//! signature is one too.
 
 mod channels;
 mod events;
 mod grip;
+mod speaker;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -44,11 +52,13 @@ use hyper::header::{
     SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL,
     SEC_WEBSOCKET_VERSION, UPGRADE,
 };
-use hyper::upgrade::OnUpgrade;
-use hyper::{Method, Response, StatusCode};
+use hyper::upgrade::{OnUpgrade, Upgraded};
+use hyper::{Method, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
+use oleaph_crypto::Trust;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Interpreted;
+pub use oleaph_storage::CONNECTION_ID as ID;
+use oleaph_storage::{Call, Deadline, Interpreted};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
@@ -58,16 +68,21 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use self::channels::{Ears, Heard};
 use self::events::{EVENTS, Event};
 use self::grip::{Control, Grip, Said};
+use self::speaker::{Speaker, Told};
 use crate::answer::Answer;
-use crate::asked::Channel;
-use crate::asked::Visit;
+use crate::asked::{Channel, Visit};
+use crate::signed::target_of;
 use crate::{Apps, MOST_BODY};
 
 pub use self::channels::{Channels, Relay};
+pub use self::speaker::{SIGNED, Speaking};
 
-/// The header that names a connection to the handler, the same in each
-/// request about it.
-pub const ID: &str = "connection-id";
+/// How long a client that signs what it says has to send its first frame.
+const TO_SPEAK: Duration = Duration::from_secs(10);
+
+/// The most bytes a frame may hold besides what it says: its signature, and
+/// for the first its chain.
+const MOST_SIGNATURE: usize = 1 << 16;
 
 /// What the key a client sends is hashed with, as RFC 6455 says.
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -101,6 +116,9 @@ pub(crate) struct Opening {
     accept: HeaderValue,
     /// What it asks for, with the connection's name.
     asking: Asking,
+    /// What it is opened to, its host and its path and query, when the
+    /// client signs what it says.
+    signed: Option<(Box<str>, Box<str>)>,
     /// The connection, once the client has its answer.
     upgrade: OnUpgrade,
 }
@@ -116,10 +134,11 @@ struct Asking {
 }
 
 impl Opening {
-    /// The opening `headers` ask for, of `visit` on `namespace`, if they
-    /// ask to upgrade a `GET` to a WebSocket of the version this speaks.
+    /// The opening `headers` ask for of `uri`, of `visit` on `namespace`,
+    /// if they ask to upgrade a `GET` to a WebSocket of the version this
+    /// speaks.
     pub(crate) fn of(
-        (method, headers): (&Method, &HeaderMap),
+        (method, uri, headers): (&Method, &Uri, &HeaderMap),
         (namespace, visit): (NamespaceId, &Visit),
         upgrade: OnUpgrade,
     ) -> Option<Self> {
@@ -151,7 +170,12 @@ impl Opening {
         }
         let _untyped = asked.insert(CONTENT_TYPE, HeaderValue::from_static(EVENTS));
         let _unnamed = asked.insert(HeaderName::from_static(ID), named());
+        let signed = says(SEC_WEBSOCKET_PROTOCOL, SIGNED).then(|| {
+            let host = crate::hosted::host(uri, headers).unwrap_or_default();
+            (host.into(), target_of(uri).into())
+        });
         Some(Self {
+            signed,
             accept: HeaderValue::from_str(&accept).ok()?,
             asking: Asking {
                 namespace,
@@ -169,6 +193,13 @@ impl Opening {
         apps: Arc<A>,
         channels: &Arc<Channels>,
     ) -> Response<Full<Bytes>> {
+        if let Some(line) = self.signed {
+            return Self::open_signed(
+                (self.asking, self.accept, self.upgrade),
+                line,
+                (apps, channels),
+            );
+        }
         let (headers, events) = match self.asking.ask(apps.as_ref(), &[Event::Open]).await {
             Ok(answered) => answered,
             Err(answer) => return answer.into_response(),
@@ -182,30 +213,62 @@ impl Opening {
         let ears = channels.ears();
         drop(tokio::spawn(async move {
             if let Ok(upgraded) = upgrade.await {
-                let config = WebSocketConfig::default().max_message_size(Some(MOST_BODY));
-                let socket = WebSocketStream::from_raw_socket(
-                    TokioIo::new(upgraded),
-                    Role::Server,
-                    Some(config),
-                )
-                .await;
-                let mut kept = Kept { socket, grip, ears };
+                let mut kept = Kept::new(socket(upgraded, MOST_BODY).await, ears, grip);
                 kept.keep(apps.as_ref(), &asking, after).await;
             }
         }));
-        let mut response = Response::new(Full::new(Bytes::new()));
-        *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let answering = response.headers_mut();
-        for (name, value) in [
-            (UPGRADE, HeaderValue::from_static("websocket")),
-            (CONNECTION, HeaderValue::from_static("Upgrade")),
-            (SEC_WEBSOCKET_ACCEPT, self.accept),
-        ] {
-            let _none = answering.insert(name, value);
-        }
+        switching(self.accept)
+    }
+
+    /// Answers `101`, and asks the handler of `apps` on a task of its own,
+    /// once the client says who opens the connection to `line`.
+    fn open_signed<A: Apps>(
+        (mut asking, accept, upgrade): (Asking, HeaderValue, OnUpgrade),
+        line: (Box<str>, Box<str>),
+        (apps, channels): (Arc<A>, &Arc<Channels>),
+    ) -> Response<Full<Bytes>> {
+        let ears = channels.ears();
+        drop(tokio::spawn(async move {
+            let Ok(upgraded) = upgrade.await else {
+                return;
+            };
+            let socket = socket(upgraded, MOST_BODY.saturating_add(MOST_SIGNATURE)).await;
+            let mut kept = Kept::new(socket, ears, None);
+            kept.keep_signed(apps.as_ref(), &mut asking, line).await;
+        }));
+        let mut response = switching(accept);
+        let _none = response
+            .headers_mut()
+            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SIGNED));
         response
     }
 }
+
+/// The answer that opens a connection, `accept` the hash of its key.
+fn switching(accept: HeaderValue) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    let answering = response.headers_mut();
+    for (name, value) in [
+        (UPGRADE, HeaderValue::from_static("websocket")),
+        (CONNECTION, HeaderValue::from_static("Upgrade")),
+        (SEC_WEBSOCKET_ACCEPT, accept),
+    ] {
+        let _none = answering.insert(name, value);
+    }
+    response
+}
+
+/// The node's side of the connection `upgraded` is, whose messages hold
+/// `most` bytes at most.
+async fn socket(upgraded: Upgraded, most: usize) -> WebSocketStream<TokioIo<Upgraded>> {
+    let config = WebSocketConfig::default().max_message_size(Some(most));
+    WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await
+}
+
+/// The headers and the events a handler answers with, or the answer that
+/// ends the connection.
+type Answered = Result<(Vec<oleaph_storage::Header>, Vec<Event>), Answer>;
 
 /// What a connection does after an event the handler answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,18 +280,31 @@ enum Going {
 }
 
 impl Asking {
-    /// The headers and the events the handler answers `events` with, or
-    /// the answer that ends the connection.
-    async fn ask(
-        &self,
-        apps: &impl Apps,
-        events: &[Event],
-    ) -> Result<(Vec<oleaph_storage::Header>, Vec<Event>), Answer> {
+    /// What the handler answers `events` with, which the node tells it.
+    async fn ask(&self, apps: &impl Apps, events: &[Event]) -> Answered {
         let call = self
             .visit
             .clone()
             .call(&Method::POST, &self.headers, events::encode(events))
             .map_err(Answer::unasked)?;
+        self.call(apps, call).await
+    }
+
+    /// What the handler answers `told` with, which the connection's owner
+    /// signed.
+    async fn tell(&self, apps: &impl Apps, told: Told) -> Answered {
+        let (headers, body, signing) = told.into_request(&self.headers);
+        let witness = apps.witness(self.namespace);
+        let call = self
+            .visit
+            .clone()
+            .signed((&Method::POST, &headers), body, (Some(signing), witness))
+            .map_err(Answer::unasked)?;
+        self.call(apps, call).await
+    }
+
+    /// What the handler answers `call` with.
+    async fn call(&self, apps: &impl Apps, call: Call) -> Answered {
         let called = apps.call(self.namespace, call).await;
         let refused = |answered| Err(Answer::visited(answered));
         let Ok(Interpreted::Replied(reply)) = &called else {
@@ -263,12 +339,93 @@ struct Kept<S> {
     grip: Option<Grip>,
     /// The channels the connection listens on.
     ears: Ears,
+    /// Its client, if it signs what it says.
+    speaker: Option<Speaker>,
+}
+
+/// What a client's message comes to.
+enum Happened {
+    /// The handler is told of this, by the node.
+    Told(Event),
+    /// The handler is told of this, by the client.
+    Signed(Box<Told>),
+    /// The handler is told of nothing.
+    Nothing,
+    /// The client broke its subprotocol: why.
+    Broken(speaker::Unheard),
 }
 
 impl<S> Kept<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    const fn new(socket: WebSocketStream<S>, ears: Ears, grip: Option<Grip>) -> Self {
+        Self {
+            socket,
+            grip,
+            ears,
+            speaker: None,
+        }
+    }
+
+    /// Hears from the client's first frame who opens the connection to
+    /// `line`, and keeps it open, as [`Kept::keep`] does, if the handler
+    /// accepts it from them.
+    async fn keep_signed(
+        &mut self,
+        apps: &impl Apps,
+        asking: &mut Asking,
+        line: (Box<str>, Box<str>),
+    ) {
+        let frame = match tokio::time::timeout(TO_SPEAK, self.socket.next()).await {
+            Ok(Some(Ok(Message::Binary(frame)))) => frame,
+            Ok(Some(Ok(_))) | Err(_) => {
+                let why = "the first frame says who opens the connection";
+                let _closed = self.fail(CloseCode::Policy, why).await;
+                return;
+            }
+            Ok(Some(Err(_)) | None) => return,
+        };
+        let (speaker, told) = match Speaker::opening(line, &frame, checking(apps)) {
+            Ok(opening) => opening,
+            Err(unheard) => {
+                let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
+                return;
+            }
+        };
+        speaker.name(&mut asking.headers);
+        self.speaker = Some(speaker);
+        let answered = asking.tell(apps, told).await.ok();
+        let accepted = answered
+            .as_ref()
+            .and_then(|(headers, events)| Some((headers, events.split_first()?)));
+        let Some((headers, (Event::Open, after))) = accepted else {
+            let why = "the app did not accept the WebSocket";
+            let _closed = self.fail(CloseCode::Policy, why).await;
+            return;
+        };
+        self.grip = Grip::of(headers);
+        self.keep(apps, asking, after.to_vec()).await;
+    }
+
+    /// What `message` comes to, checked as `apps` says.
+    fn happened(&mut self, apps: &impl Apps, message: Message) -> Happened {
+        match (message, &mut self.speaker) {
+            (Message::Binary(frame), Some(speaker)) => match speaker.hear(&frame, checking(apps)) {
+                Ok(told) => Happened::Signed(Box::new(told)),
+                Err(unheard) => Happened::Broken(unheard),
+            },
+            (Message::Text(_), Some(_)) => Happened::Broken(speaker::Unheard::Malformed),
+            // Its owner did not sign it, so it only ended.
+            (Message::Close(_), Some(_)) => Happened::Told(Event::Disconnect),
+            (Message::Text(text), None) => Happened::Told(Event::Text(text.as_bytes().to_vec())),
+            (Message::Binary(bytes), None) => Happened::Told(Event::Binary(bytes.to_vec())),
+            (Message::Close(frame), None) => Happened::Told(Event::Close(closing(frame))),
+            // The socket answers pings itself.
+            (Message::Ping(_) | Message::Pong(_) | Message::Frame(_), _) => Happened::Nothing,
+        }
+    }
+
     /// Keeps the connection open: sends it `events` first, then asks the
     /// handler about each message the client sends, and sends it what is
     /// published on the channels it listens on, until either side closes
@@ -283,7 +440,7 @@ where
                 heard = self.ears.hear() => {
                     let going = match heard {
                         Heard::Message(message) => self.send_one(Event::clone(&message)).await,
-                        Heard::Cut => self.fail("the connection fell too far behind").await,
+                        Heard::Cut => self.fail(CloseCode::Error, "the connection fell too far behind").await,
                     };
                     if going == Going::Closed {
                         let _told = asking.ask(apps, &[Event::Disconnect]).await;
@@ -292,23 +449,25 @@ where
                     continue;
                 }
             };
-            let event = match received {
-                Some(Ok(Message::Text(text))) => Event::Text(text.as_bytes().to_vec()),
-                Some(Ok(Message::Binary(bytes))) => Event::Binary(bytes.to_vec()),
-                Some(Ok(Message::Close(frame))) => Event::Close(closing(frame)),
-                // The socket answers pings itself.
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
-                Some(Err(_)) | None => {
+            let Some(Ok(message)) = received else {
+                let _told = asking.ask(apps, &[Event::Disconnect]).await;
+                return;
+            };
+            let (after, answered) = match self.happened(apps, message) {
+                Happened::Told(event) => (after(&event), asking.ask(apps, &[event]).await),
+                Happened::Signed(told) => (after(told.event()), asking.tell(apps, *told).await),
+                Happened::Nothing => continue,
+                Happened::Broken(unheard) => {
+                    let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
                     let _told = asking.ask(apps, &[Event::Disconnect]).await;
                     return;
                 }
             };
-            let closing = matches!(event, Event::Close(_));
-            let going = match asking.ask(apps, &[event]).await {
+            let going = match answered {
                 Ok((_, answered)) => self.send(asking, answered).await,
-                Err(_) => self.fail("the app did not answer").await,
+                Err(_) => self.fail(CloseCode::Error, "the app did not answer").await,
             };
-            if closing || going == Going::Closed {
+            if after == Going::Closed || going == Going::Closed {
                 let _closed = self.socket.close(None).await;
                 // The close the socket answers a client's close with.
                 let _flushed = self.socket.flush().await;
@@ -317,10 +476,10 @@ where
         }
     }
 
-    /// Closes the connection with `1011`, for `why`.
-    async fn fail(&mut self, why: &'static str) -> Going {
+    /// Closes the connection with `code`, for `why`.
+    async fn fail(&mut self, code: CloseCode, why: &str) -> Going {
         let frame = CloseFrame {
-            code: CloseCode::Error,
+            code,
             reason: why.into(),
         };
         let _sent = self.socket.close(Some(frame)).await;
@@ -391,6 +550,21 @@ where
         }
         Going::On
     }
+}
+
+/// Whether the connection stays open once the client's `event` is answered.
+const fn after(event: &Event) -> Going {
+    match event {
+        Event::Close(_) | Event::Disconnect => Going::Closed,
+        Event::Open | Event::Text(_) | Event::Binary(_) | Event::Ping(_) | Event::Pong(_) => {
+            Going::On
+        }
+    }
+}
+
+/// When it is, and what `apps` checks signatures with.
+fn checking(apps: &impl Apps) -> (Deadline, &Trust) {
+    (Deadline::of(apps.now()), apps.trust())
 }
 
 /// Whether `value`, a list of words split by commas, holds `word`, in any

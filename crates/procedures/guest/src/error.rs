@@ -36,7 +36,7 @@ pub enum Refusal {
     #[error("the values are of another type")]
     Mistyped,
     /// A value of the type is of a width that no property, or no edge, keeps.
-    #[error("a property is 1 to 16 bytes wide, and what an edge carries 1 to 16, 20, 24, 28 or 32")]
+    #[error("a property is 1 to 32 bytes wide, and what an edge carries 1 to 16, 20, 24, 28 or 32")]
     Unkept,
     /// The label or the property is kept for the database.
     #[error("the label or the property is reserved")]

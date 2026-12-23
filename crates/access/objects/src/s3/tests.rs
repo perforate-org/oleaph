@@ -308,6 +308,113 @@ fn the_example_of_aws_is_signed_by_its_key() {
     assert_eq!(check, Err(Fault::SignatureDoesNotMatch));
 }
 
+/// `pairs` with an `authorization` under `scope` that signs the headers
+/// `names`, as whoever knows [`SECRET`] signs a `PUT` of `/b/k`.
+fn signing(pairs: &[(&str, &str)], names: &str, scope: &str) -> HeaderMap {
+    let mut sent = headers(pairs);
+    let mut authorize = |signature: &str| {
+        let text = format!(
+            "AWS4-HMAC-SHA256 Credential=AK/{scope}, SignedHeaders={names}, Signature={signature}"
+        );
+        if let Ok(value) = HeaderValue::from_str(&text) {
+            let _earlier = sent.insert(AUTHORIZATION, value);
+        }
+        sent.clone()
+    };
+    let unsigned = authorize("00");
+    let signature = Signed::of(&unsigned)
+        .and_then(|signed| signed.signature(SECRET, (&Method::PUT, &uri("/b/k"), &unsigned)))
+        .unwrap_or_default();
+    authorize(&signature)
+}
+
+/// What a check of a `PUT` of `/b/k` with `headers` says.
+fn checked(headers: &HeaderMap) -> Result<Payload, Fault> {
+    Signed::of(headers)?
+        .check(
+            SECRET,
+            (&Method::PUT, &uri("/b/k"), headers),
+            moment(SIGNED_AT),
+        )
+        .cloned()
+}
+
+const SCOPE: &str = "20130524/auto/s3/aws4_request";
+
+/// A `PUT` of an unsigned body.
+const PLAIN: [(&str, &str); 3] = [
+    ("host", "localhost"),
+    ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"),
+    ("x-amz-date", "20130524T000000Z"),
+];
+
+#[test]
+fn a_header_that_tells_s3_what_to_do_is_signed() {
+    // S3 does not ask that the hash of the body be named.
+    let bare = signing(&PLAIN, "host;x-amz-date", SCOPE);
+    assert_eq!(checked(&bare), Ok(Payload::Unsigned));
+    for unsigned in ["x-amz-date", "host"] {
+        let left_out = signing(&PLAIN, unsigned, SCOPE);
+        assert_eq!(checked(&left_out), Err(Fault::AccessDenied), "{unsigned}");
+    }
+    // Whoever carries the request adds a header to it.
+    for (name, value) in [
+        ("x-amz-copy-source", "/secrets/key"),
+        ("x-amz-meta-note", "forged"),
+        ("x-amz-unheard-of", "1"),
+    ] {
+        let mut added = bare.clone();
+        if let Ok(value) = HeaderValue::from_str(value) {
+            let _none = added.insert(name, value);
+        }
+        assert_eq!(checked(&added), Err(Fault::AccessDenied), "{name}");
+        let mut pairs = PLAIN.to_vec();
+        pairs.push((name, value));
+        let named = signing(&pairs, &format!("host;{name};x-amz-date"), SCOPE);
+        assert_eq!(checked(&named), Ok(Payload::Unsigned), "{name}");
+    }
+    // One that tells S3 nothing may be added on the way.
+    let mut traced = bare;
+    let _none = traced.insert("x-amzn-trace-id", HeaderValue::from_static("1"));
+    assert_eq!(checked(&traced), Ok(Payload::Unsigned));
+}
+
+#[test]
+fn a_signed_header_is_not_split_in_two() {
+    let names = "host;x-amz-copy-source;x-amz-date";
+    let mut pairs = PLAIN.to_vec();
+    pairs.push(("x-amz-copy-source", "/b/one,two"));
+    let whole = signing(&pairs, names, SCOPE);
+    assert_eq!(checked(&whole), Ok(Payload::Unsigned));
+    let mut split = whole;
+    let _whole = split.insert("x-amz-copy-source", HeaderValue::from_static("/b/one"));
+    let _appended = split.append("x-amz-copy-source", HeaderValue::from_static("two"));
+    assert_eq!(checked(&split), Err(Fault::AccessDenied));
+    let mut twice = signing(&PLAIN, "host;x-amz-date", SCOPE);
+    let _doubled = twice.append(
+        "x-amz-content-sha256",
+        HeaderValue::from_static("UNSIGNED-PAYLOAD"),
+    );
+    assert_eq!(checked(&twice), Err(Fault::AccessDenied));
+}
+
+#[test]
+fn a_key_derived_for_another_scope_signs_nothing() {
+    for (scope, fault) in [
+        ("", Fault::AccessDenied),
+        ("20130524", Fault::AccessDenied),
+        ("20130524//s3/aws4_request", Fault::AccessDenied),
+        ("20130524/auto/iam/aws4_request", Fault::AccessDenied),
+        ("20130524/auto/s3", Fault::AccessDenied),
+        ("20130524/auto/s3/aws4_request/more", Fault::AccessDenied),
+        ("/auto/s3/aws4_request", Fault::SignatureDoesNotMatch),
+        ("2013/auto/s3/aws4_request", Fault::SignatureDoesNotMatch),
+    ] {
+        let sent = signing(&PLAIN, "host;x-amz-date", scope);
+        assert_eq!(checked(&sent), Err(fault), "{scope}");
+    }
+}
+
 #[test]
 fn a_month_or_a_day_no_calendar_has_is_no_date() {
     let headers = headers(&EXAMPLE);

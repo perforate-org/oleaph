@@ -623,12 +623,17 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
 /// node said that it opened.
 fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
+    websocket_with(addr, target, "")
+}
+
+/// As [`websocket`], asked for with `headers` too.
+fn websocket_with(addr: &str, target: &str, headers: &str) -> std::net::TcpStream {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
         stream,
         "GET {target} HTTP/1.1\r\nhost: oleaph\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
-         sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+         sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n{headers}\r\n"
     )
     .unwrap();
     let mut head = Vec::new();
@@ -642,12 +647,19 @@ fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
     stream
 }
 
-/// The next message of text on `stream`, a short one.
+/// The next message of text on `stream`, of less than 64 KiB.
 fn heard(stream: &mut std::net::TcpStream) -> String {
     let mut head = [0; 2];
     stream.read_exact(&mut head).unwrap();
     let [kind, length] = head;
     assert_eq!(kind, 0x81, "a whole message of text");
+    let length = if length == 126 {
+        let mut long = [0; 2];
+        stream.read_exact(&mut long).unwrap();
+        u16::from_be_bytes(long)
+    } else {
+        u16::from(length)
+    };
     let mut text = vec![0; usize::from(length)];
     stream.read_exact(&mut text).unwrap();
     String::from_utf8(text).unwrap()
@@ -1059,6 +1071,27 @@ fn an_app_on_a_bft_namespace_sends_a_message_to_the_shard_a_split_made() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Who signs as the key of `seed`, its principal, and when what it signs
+/// expires: in a minute.
+fn signer_of(
+    seed: u8,
+) -> (
+    oleaph_http::Signer,
+    oleaph_crypto::Principal,
+    oleaph_storage::Deadline,
+) {
+    use oleaph_client::Time as _;
+    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
+    let public = key.verifying_key();
+    let now = oleaph_net::Wall::default().now();
+    (
+        oleaph_http::Signer::new(Chain::direct(public.clone()), key),
+        Principal::of(&public),
+        oleaph_storage::Deadline::new(now.millis().checked_add(60_000).unwrap()),
+    )
+}
+
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
 fn http_signed(
@@ -1066,12 +1099,7 @@ fn http_signed(
     (method, target): (&str, &str),
     seed: u8,
 ) -> (Vec<u8>, oleaph_crypto::Principal) {
-    use oleaph_client::Time as _;
-    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
-    let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
-    let signer = oleaph_http::Signer::new(Chain::direct(key.verifying_key()), key.clone());
-    let now = oleaph_net::Wall::default().now();
-    let expiry = oleaph_storage::Deadline::new(now.millis().checked_add(60_000).unwrap());
+    let (signer, principal, expiry) = signer_of(seed);
     let named = method.parse().unwrap();
     let headers = signer
         .headers((&named, "oleaph", target), b"", expiry)
@@ -1089,7 +1117,45 @@ fn http_signed(
     write!(stream, "content-length: 0\r\n\r\n").unwrap();
     let mut response = Vec::new();
     let _read = stream.read_to_end(&mut response).unwrap();
-    (response, Principal::of(&key.verifying_key()))
+    (response, principal)
+}
+
+/// Sends `content` on `stream` as a client's whole binary message.
+fn say(stream: &mut std::net::TcpStream, content: &[u8]) {
+    let length = u16::try_from(content.len()).unwrap().to_be_bytes();
+    // Binary, masked with zeros, of a length in the two bytes after.
+    let head = [&[0x82, 0xfe], length.as_slice(), &[0; 4]].concat();
+    stream
+        .write_all(&[head.as_slice(), content].concat())
+        .unwrap();
+}
+
+/// The members check each message themselves, as they do a request.
+#[test]
+fn an_app_on_a_bft_namespace_is_told_who_speaks_on_a_websocket() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(on_ledger(ours, &["install", "web", WEB_GUEST]), installed);
+
+    let target = "/ledger/web/room";
+    let protocol = format!("sec-websocket-protocol: {}\r\n", oleaph_http::SIGNED);
+    let mut stream = websocket_with(&addr, target, &protocol);
+    let (signer, principal, expiry) = signer_of(1);
+    let (mut speaking, opening) =
+        oleaph_http::Speaking::opening(signer, ("oleaph", target), 7, expiry).unwrap();
+    say(&mut stream, &opening);
+    let hello = oleaph_storage::Said::Text("hello".into());
+    for _ in 0..2 {
+        // The same words twice are two messages.
+        say(&mut stream, &speaking.say(&hello, expiry).unwrap());
+        let told = heard(&mut stream);
+        let shown = format!("{:?}", principal.as_bytes());
+        assert!(told.contains(&shown), "{told}");
+    }
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// The committee's members check the request themselves: neither the node

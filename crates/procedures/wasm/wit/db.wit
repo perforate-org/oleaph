@@ -109,7 +109,7 @@ interface graph {
     custom,
   }
 
-  /// A value, as `lara-graph` keeps it. That of a property is 1 to 16
+  /// A value, as `lara-graph` keeps it. That of a property is 1 to 32
   /// bytes, which sort as the values do, big-endian; that an edge carries,
   /// 1 to 16, 20, 24, 28 or 32, little-endian.
   record value {
