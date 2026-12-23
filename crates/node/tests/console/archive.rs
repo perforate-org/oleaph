@@ -40,6 +40,10 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
         "--archive",
         archive_arg,
     ];
+    // A chunk that no object names.
+    let stray = format!("{:016x}-{}", 0, "5".repeat(64));
+    std::fs::create_dir_all(archive.join("held")).unwrap();
+    std::fs::write(archive.join("held").join(&stray), "stray").unwrap();
     let mut first = Console::start(&[&start[..], &["--found"]].concat(), old.path());
     drop(ask_for(&mut first, "put apple red", 1, "ok at"));
     drop(ask_for(&mut first, "split m", 1, "ok"));
@@ -66,6 +70,11 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
         first.rounds_within("archive", SLOW_ROUNDS, |_| std::fs::read_dir(&checked)
             .is_ok_and(|checks| checks.count() > 0)),
         "the new base is checked"
+    );
+    let marked = archive.join("gone").join(&stray);
+    assert!(
+        first.rounds_within("archive", SLOW_ROUNDS, |_| marked.exists()),
+        "what nothing names is to go"
     );
     assert!(
         archived_until(&archived(&[archive_arg])) > then,

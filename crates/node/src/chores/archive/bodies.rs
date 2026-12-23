@@ -39,8 +39,7 @@ impl Reach {
     /// `whole`.
     #[must_use]
     pub fn since(whole: Option<SystemTime>, now: SystemTime) -> Self {
-        let lately = |last| now.duration_since(last).is_ok_and(|since| since < WHOLE);
-        if whole.is_some_and(lately) {
+        if is_recent(whole, now, WHOLE) {
             Self::Fresh
         } else {
             Self::Whole
@@ -67,54 +66,7 @@ impl Bodies {
         namespaces: &BTreeSet<NamespaceId>,
         reach: Reach,
     ) -> Result<(), Broken> {
-        let held = Held::of(archive);
-        let mut due = self.depot.fresh();
-        let sent = self.lacking(&held, reach).and_then(|lacking| {
-            due.extend(lacking);
-            due.retain(|(namespace, _)| namespaces.contains(namespace));
-            self.each(&held, &mut due)
-        });
-        self.depot.renew(due);
-        sent
-    }
-
-    /// Sends each of `due` to `held`, and takes it out.
-    fn each(
-        &self,
-        held: &Held,
-        due: &mut BTreeSet<(NamespaceId, ChunkName)>,
-    ) -> Result<(), Broken> {
-        while let Some((namespace, name)) = due.first().copied() {
-            // One swept since is named by nothing.
-            if let Some(chunk) = self.depot.chunk(namespace, name)? {
-                held.put(namespace, chunk.as_bytes())?;
-            }
-            let _sent = due.pop_first();
-        }
-        Ok(())
-    }
-
-    /// The chunks to send beside the fresh ones.
-    fn lacking(
-        &self,
-        held: &Held,
-        reach: Reach,
-    ) -> Result<BTreeSet<(NamespaceId, ChunkName)>, Broken> {
-        let mut lacking = BTreeSet::new();
-        if reach == Reach::Fresh {
-            return Ok(lacking);
-        }
-        let there = held.hashes()?;
-        for namespace in self.depot.namespaces()? {
-            let there = there.get(&namespace);
-            let names = self.depot.names(namespace)?.into_iter();
-            lacking.extend(
-                names
-                    .filter(|name| !there.is_some_and(|there| there.contains(name.as_bytes())))
-                    .map(|name| (namespace, name)),
-            );
-        }
-        Ok(lacking)
+        send(&self.depot, &Held::of(archive), namespaces, reach)
     }
 
     /// Removes the chunks of `archive` that no catalog named since `kept`,
@@ -147,6 +99,71 @@ impl Bodies {
     }
 }
 
+/// Sends the chunks of `namespaces` in `depot` to `held`, and has `depot`
+/// give those that failed as fresh once more.
+fn send(
+    depot: &Depot,
+    held: &Held,
+    namespaces: &BTreeSet<NamespaceId>,
+    reach: Reach,
+) -> Result<(), Broken> {
+    let mut due = depot.fresh();
+    let sent = lacking(depot, held, reach).and_then(|lacking| {
+        due.extend(lacking);
+        due.retain(|(namespace, _)| namespaces.contains(namespace));
+        each(depot, held, &mut due)
+    });
+    depot.renew(due);
+    sent
+}
+
+/// Sends each of `due` in `depot` to `held`, and takes it out.
+fn each(
+    depot: &Depot,
+    held: &Held,
+    due: &mut BTreeSet<(NamespaceId, ChunkName)>,
+) -> Result<(), Broken> {
+    while let Some((namespace, name)) = due.first().copied() {
+        // One swept since is named by nothing.
+        if let Some(chunk) = depot.chunk(namespace, name)? {
+            held.put(namespace, chunk.as_bytes())?;
+        }
+        let _sent = due.pop_first();
+    }
+    Ok(())
+}
+
+/// The chunks of `depot` to send to `held` beside the fresh ones.
+fn lacking(
+    depot: &Depot,
+    held: &Held,
+    reach: Reach,
+) -> Result<BTreeSet<(NamespaceId, ChunkName)>, Broken> {
+    let mut lacking = BTreeSet::new();
+    if reach == Reach::Fresh {
+        return Ok(lacking);
+    }
+    let there = held.hashes()?;
+    for namespace in depot.namespaces()? {
+        let there = there.get(&namespace);
+        let names = depot.names(namespace)?.into_iter();
+        lacking.extend(
+            names
+                .filter(|name| !there.is_some_and(|there| there.contains(name.as_bytes())))
+                .map(|name| (namespace, name)),
+        );
+    }
+    Ok(lacking)
+}
+
+/// Whether `last` was less than `within` before `now`. A clock set back does
+/// what is asked early, which does no harm.
+#[must_use]
+pub fn is_recent(last: Option<SystemTime>, now: SystemTime, within: Duration) -> bool {
+    last.and_then(|last| now.duration_since(last).ok())
+        .is_some_and(|since| since < within)
+}
+
 /// What `work` gives, which may take long.
 ///
 /// # Errors
@@ -162,12 +179,19 @@ pub async fn blocking<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::{Duration, SystemTime};
 
-    use super::{Reach, WHOLE};
+    use oleaph_client::{Chunk, ChunkName};
+    use oleaph_objects::Depot;
+    use oleaph_raft::{Archive, Held};
+    use oleaph_shard::NamespaceId;
+
+    use super::{Reach, WHOLE, lacking, send};
 
     #[test]
     fn every_chunk_is_looked_at_once_a_day() {
+        assert_eq!(WHOLE, Duration::from_hours(24));
         let then = SystemTime::UNIX_EPOCH;
         assert_eq!(Reach::since(None, then), Reach::Whole);
         for (after, reach) in [
@@ -182,5 +206,44 @@ mod tests {
             Reach::Whole,
             "a clock set back"
         );
+    }
+
+    #[test]
+    fn a_round_sends_what_the_archive_lacks_of_the_namespaces_it_is_for() {
+        let root = tempfile::tempdir().unwrap();
+        let depot = Depot::open(root.path().join("chunks")).unwrap();
+        let held = Held::of(Archive::new(root.path().join("archive")));
+        let (ours, other) = (NamespaceId::new(1), NamespaceId::new(2));
+        let all = BTreeSet::from([ours]);
+        let put = |namespace, bytes: &[u8]| -> ChunkName {
+            let chunk = Chunk::new(bytes.to_vec()).unwrap();
+            depot.hold(namespace, &chunk).unwrap();
+            chunk.name()
+        };
+        let there = |name: &ChunkName| {
+            let hashes = held.hashes().unwrap();
+            assert!(!hashes.contains_key(&other), "of a shard elsewhere");
+            let hashes = hashes.get(&ours);
+            hashes.is_some_and(|hashes| hashes.contains(name.as_bytes()))
+        };
+
+        // Held before the depot noted what is fresh.
+        let old = put(ours, b"old");
+        let _elsewhere = put(other, b"other");
+        send(&depot, &held, &all, Reach::Fresh).unwrap();
+        assert!(!there(&old), "not fresh");
+        let new = put(ours, b"new");
+        send(&depot, &held, &all, Reach::Fresh).unwrap();
+        assert!(there(&new) && !there(&old));
+        assert!(depot.fresh().is_empty(), "sent once");
+        let whole = |namespace| {
+            let lacking = lacking(&depot, &held, Reach::Whole).unwrap();
+            let of = lacking.into_iter().filter(|(of, _)| *of == namespace);
+            of.map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(whole(ours), [old], "and none it holds");
+        send(&depot, &held, &all, Reach::Whole).unwrap();
+        assert!(there(&old));
+        assert!(whole(ours).is_empty());
     }
 }

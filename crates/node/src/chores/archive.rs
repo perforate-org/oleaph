@@ -22,7 +22,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
-use crate::chores::archive::bodies::{Bodies, Reach, blocking};
+use crate::chores::archive::bodies::{Bodies, Reach, blocking, is_recent};
 use crate::restore::unsound;
 
 pub mod bodies;
@@ -285,9 +285,7 @@ impl Trims {
             None => None,
         };
         let now = SystemTime::now();
-        // A clock set back trims early, which does no harm.
-        let waits = |last| now.duration_since(last).is_ok_and(|since| since < TRIMMED);
-        if !self.last.is_some_and(waits) {
+        if !is_recent(self.last, now, TRIMMED) {
             self.last = Some(now);
             let kept = now.checked_sub(self.kept).unwrap_or(UNIX_EPOCH);
             let (archive, bodies) = (archive.clone(), bodies.cloned());
@@ -331,11 +329,9 @@ async fn trimmed(
 
 /// Whether one of `replicas` is of `shard` and leads it.
 fn leads(replicas: &[Arc<Replica>], shard: ShardId) -> bool {
-    let led = replicas
+    replicas
         .iter()
-        .filter(|replica| replica.duty() == Duty::Mine)
-        .map(|replica| replica.shard_id());
-    led.collect::<BTreeSet<ShardId>>().contains(&shard)
+        .any(|replica| replica.shard_id() == shard && replica.duty() == Duty::Mine)
 }
 
 /// Has each of `idle` apply a tick. One that cannot is no leader any more,
@@ -427,6 +423,7 @@ mod tests {
         for clock in 1..=2 {
             std::fs::write(base.join(format!("{clock:016x}-{clock:016x}")), "").unwrap();
         }
+        assert_eq!(TRIMMED, Duration::from_hours(1));
         let archive = Archive::new(root.path().to_owned());
         let mut trims = Trims::new(Duration::from_secs(60));
         assert_eq!(trims.next(&archive, None).await, None);
