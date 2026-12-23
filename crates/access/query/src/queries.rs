@@ -107,14 +107,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             lowered = lower::lower(&physical, &catalog, parameters)?;
         }
         drop(physical);
-        let mut again = 1..TRIES;
-        loop {
+        for _ in 1..TRIES {
             match self.run(namespace, &lowered.plan, &catalog).await {
-                Err(Unanswered::Broken(Broken::Client(oleaph_client::Error::Unsettled(_))))
-                    if again.next().is_some() => {}
+                Err(Unanswered::Broken(Broken::Client(oleaph_client::Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
+        self.run(namespace, &lowered.plan, &catalog).await
     }
 
     /// The answer of `namespace` to `plan` as it is now, by the names in
