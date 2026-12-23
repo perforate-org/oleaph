@@ -268,7 +268,9 @@ impl Ledger {
     #[must_use]
     pub fn born(parted: Parted) -> Self {
         let (state, apps, terms) = parted.into_parts();
+        let nothing = (&Receipts::new(), &Imports::default());
         Self {
+            tree: StateTree::of(&state, nothing, apps.all_came_to()),
             origin: Origin::Parted,
             apps,
             ..Self::new(state).on(terms)

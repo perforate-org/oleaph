@@ -81,13 +81,12 @@ pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, let
         return;
     };
     let to = (replica.shard().namespace(), letter.home());
-    let handed = match client.deliver(to, letter.message(), proof).await {
-        Some(came) => replica.hand(letter.message(), came).await.is_ok(),
-        None => false,
-    };
-    if !handed {
-        tokio::time::sleep(AGAIN).await;
+    if let Some(came) = client.deliver(to, letter.message(), proof).await
+        && replica.hand(letter.message(), came).await.is_ok()
+    {
+        return;
     }
+    tokio::time::sleep(AGAIN).await;
 }
 
 /// `response` with none of its headers but `content-type`.

@@ -15,6 +15,7 @@ use crate::order::Order;
 use crate::replica::certified::{Certified, Claim};
 use crate::replica::feeds::Feeds;
 use crate::replica::ledger::{Ledger, Settled};
+use crate::replica::listing::Parted;
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
     apply, controlling, install, peer, proving, shop, side, signed_for, vouched,
@@ -442,6 +443,21 @@ fn a_ledger_resumes_with_what_messages_came_to() {
         assert_eq!(carry(&mut here, &reply), Settled::Carried);
     }
     assert_eq!(noted(&here).0, 2);
+}
+
+#[test]
+fn a_shard_made_by_a_split_still_tells_what_messages_came_to() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    tells(&mut here, 2, "shop 5 x");
+    let letter = letter(&here);
+    let message = sent(&here, 1, letter.id());
+    assert_eq!(carry(&mut there, &message), Settled::Carried);
+    let parted = Parted::new(there.state().clone(), controlling(proving()));
+    let born = Ledger::born(parted.with(there.apps().split_off()));
+    assert_eq!(born.attested(), born.afresh(), "the tree it starts with");
+    let reply = taken(&born, 2, letter.message());
+    assert_eq!(carry(&mut here, &reply), Settled::Carried);
+    assert_eq!(noted(&here).0, 1);
 }
 
 #[test]
