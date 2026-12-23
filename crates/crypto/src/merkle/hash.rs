@@ -87,6 +87,7 @@ impl Digest {
     pub(crate) fn is(self, other: Self) -> (same: bool)
         ensures
             same == (self@ == other@),
+            same == (self == other),
     {
         self == other
     }

@@ -98,6 +98,14 @@ variants=(
   "crates/crypto/src/lattice.rs|a composite over the bare message|s{classic_verifies\(represented\.as_slice\(\), classic\)\n}{classic_verifies(message, classic)\n}"
   "crates/crypto/src/resistant.rs|a pair of its ML-DSA half alone|s{\n\s*&& self\.hashed\.verify\(message, &signature\.hashed\)}{}"
   "crates/crypto/src/resistant.rs|a pair of either half|s{&& self\.hashed\.verify\(}{|| self.hashed.verify(}"
+  "crates/crypto/src/merkle/dense/climb.rs|a climb to another root|s#if !rooted\(count, top\)\.is\(root\) \{#if false {#"
+  "crates/crypto/src/merkle/dense/climb.rs|a leaf past the count|s{known\[place\]\.0 >= length}{known[place].0 > length}"
+  "crates/crypto/src/merkle/dense/climb.rs|the root of another count|s{rooted\(count, top\)\.is}{rooted(0, top).is}"
+  "crates/crypto/src/merkle/dense/climb.rs|a right leaf climbing on the left|s{\(other, hash\)}{(hash, other)}"
+  "crates/crypto/src/merkle/dense/climb.rs|a hash beside a leaf known already|s{known\[place\]\.0 == at \+ 1}{known[place].0 > at}"
+  "crates/crypto/src/merkle/dense/climb.rs|a void in place of a hash|s{\(hash, other\)}{(hash, void(level))}"
+  "crates/crypto/src/merkle/dense/climb.rs|a void of another level|s{\(hash, void\(level\)\)}{(hash, void(0))}"
+  "crates/crypto/src/merkle/dense/climb.rs|two tops|s{known\.len\(\) == 1 \{}{known.len() > 0 \{}"
 )
 
 backup="$(mktemp)"
