@@ -7,8 +7,8 @@
 
 use std::cmp::Ordering;
 
-use crate::merkle::arena::Node;
 use crate::merkle::bits::{Position, Side, side, split};
+use crate::merkle::stand::{Stand, grow};
 use crate::merkle::witness::Item;
 use crate::merkle::{Digest, fork, leaf};
 
@@ -44,9 +44,9 @@ pub(super) struct Bunch(Box<[u8]>);
 /// with keys of any length.
 struct Run<'a>(Vec<(&'a [u8], Digest)>);
 
-/// A bunch cut from beside another: where the keys of the two part, and
-/// the side the other one is on.
-pub(super) type Cut = (Position, Side, Bunch);
+/// What is cut from beside something else: where the keys of the two part,
+/// and the side the other is on.
+pub(super) type Cut<T> = (Position, Side, T);
 
 impl Run<'_> {
     /// How many bytes its keys take.
@@ -61,9 +61,11 @@ impl Run<'_> {
 
     /// It in two where its keys first part, unless one bunch may hold it.
     fn halves(&self) -> Option<(Position, Self, Self)> {
-        if self.fits() {
-            return None;
-        }
+        if self.fits() { None } else { self.parted() }
+    }
+
+    /// It in two where its keys first part, unless it is one leaf.
+    fn parted(&self) -> Option<(Position, Self, Self)> {
         let ((first, _), (last, _)) = (self.0.first()?, self.0.last()?);
         let at = split(first, last)?;
         let left = self
@@ -157,12 +159,12 @@ impl Bunch {
     }
 
     /// The keys of its leaves, in their order.
-    fn names(&self) -> impl DoubleEndedIterator<Item = &[u8]> {
+    pub(super) fn names(&self) -> impl DoubleEndedIterator<Item = &[u8]> {
         (0..self.len()).filter_map(|at| self.key(at))
     }
 
     /// Its leaves, in the order of their keys.
-    fn leaves(&self) -> impl DoubleEndedIterator<Item = (&[u8], Digest)> {
+    pub(super) fn leaves(&self) -> impl DoubleEndedIterator<Item = (&[u8], Digest)> {
         (0..self.len()).filter_map(|at| Some((self.key(at)?, self.digest(at)?)))
     }
 
@@ -182,15 +184,6 @@ impl Bunch {
         })
     }
 
-    /// Its key furthest towards `toward` among those that `wanted` names.
-    pub(super) fn furthest(&self, wanted: impl Fn(&[u8]) -> bool, toward: Side) -> Option<&[u8]> {
-        let mut keys = self.names();
-        match toward {
-            Side::Left => keys.find(|key| wanted(key)),
-            Side::Right => keys.rfind(|key| wanted(key)),
-        }
-    }
-
     /// Where the leaf of `key` is, or where it would go.
     pub(super) fn find(&self, key: &[u8]) -> Result<usize, usize> {
         for (at, held) in self.names().enumerate() {
@@ -207,7 +200,7 @@ impl Bunch {
     /// `at` with its own leaves, and those cut from beside that one, the
     /// highest in the tree first: as many as it takes for each to hold no
     /// more than one may.
-    pub(super) fn with(&self, at: usize, key: &[u8], digest: Digest) -> (Self, Vec<Cut>) {
+    pub(super) fn with(&self, at: usize, key: &[u8], digest: Digest) -> (Self, Vec<Cut<Self>>) {
         let mut run = self.run(1);
         run.0.insert(at.min(run.0.len()), (key, digest));
         let mut cut = Vec::new();
@@ -223,6 +216,32 @@ impl Bunch {
         (run.bunch(), cut)
     }
 
+    /// Its leaves, cut so that `stand` lies beside each part, the highest
+    /// in the tree first, each with the side `stand` is on: `None` when
+    /// they overlap.
+    pub(super) fn beside(&self, stand: &Stand<'_>) -> Option<Vec<Cut<Self>>> {
+        let mut run = self.run(0);
+        let mut cut = Vec::new();
+        loop {
+            let at = split(run.0.first()?.0, stand.first())?;
+            if stand.top().is_some_and(|top| at >= top) {
+                return None;
+            }
+            let parted = run.parted().filter(|(parting, _, _)| *parting <= at);
+            let Some((parting, left, right)) = parted else {
+                cut.push((at, side(stand.first(), at), run.bunch()));
+                return Some(cut);
+            };
+            let went = side(stand.first(), parting);
+            let (mine, other) = match went {
+                Side::Left => (left, right),
+                Side::Right => (right, left),
+            };
+            cut.push((parting, went, other.bunch()));
+            run = mine;
+        }
+    }
+
     /// It without the leaf at `at`, unless it holds no other.
     pub(super) fn without(&self, at: usize) -> Option<Self> {
         let mut run = Run(Vec::with_capacity(self.len()));
@@ -230,6 +249,13 @@ impl Bunch {
         run.0
             .extend(leaves.filter_map(|(held, leaf)| (held != at).then_some(leaf)));
         (!run.0.is_empty()).then(|| run.bunch())
+    }
+
+    /// Sets the digest of the leaf at `at`, and gives the one it replaced.
+    pub(super) fn swap(&mut self, at: usize, digest: Digest) -> Option<Digest> {
+        let place = self.place(at);
+        let held = self.0.get_mut(place..)?.first_chunk_mut()?;
+        Some(Digest::new(std::mem::replace(held, *digest.as_bytes())))
     }
 
     /// It and `after`, whose keys all come after its own, as one: unless
@@ -241,76 +267,58 @@ impl Bunch {
         (run.0.len() <= FEW && run.keys() <= SHORT).then(|| run.bunch())
     }
 
-    /// Builds something of the tree over its leaves, from the leaves up.
-    fn build<T>(
-        &self,
-        leaf: impl Fn(&[u8], Digest) -> T,
-        fork: impl Fn(Position, T, T) -> T,
-    ) -> Option<T> {
-        let mut leaves = self.leaves();
-        let (mut last, first) = leaves.next()?;
-        let mut right = leaf(last, first);
-        // The branches whose right side is still being built, each with its
-        // left: every one splits a later bit than the one before.
-        let mut open: Vec<(Position, T)> = Vec::with_capacity(self.len());
-        for (key, digest) in leaves {
-            let at = split(last, key)?;
-            while let Some((above, left)) = open.pop_if(|(above, _)| (*above).cmp(&at).is_gt()) {
-                right = fork(above, left, right);
-            }
-            open.push((at, right));
-            right = leaf(key, digest);
-            last = key;
-        }
-        while let Some((above, left)) = open.pop() {
-            right = fork(above, left, right);
-        }
-        Some(right)
-    }
-
     /// The hash of the tree over its leaves.
     pub(super) fn hash(&self) -> Option<Digest> {
-        self.build(leaf, fork)
-    }
-
-    /// The part of a witness that shows its leaves whose keys are `shown`,
-    /// and every other subtree by its hash.
-    pub(super) fn witness(&self, shown: impl Fn(&[u8]) -> bool) -> Option<Vec<Item>> {
-        self.build(
-            |key, digest| {
-                if shown(key) {
-                    vec![Item::Leaf(key.to_vec(), digest)]
-                } else {
-                    vec![Item::Pruned(leaf(key, digest))]
-                }
-            },
-            |at, left, right| match (left.as_slice(), right.as_slice()) {
-                ([Item::Pruned(left)], [Item::Pruned(right)]) => {
-                    vec![Item::Pruned(fork(at, *left, *right))]
-                }
-                _ => [vec![Item::Fork(at)], left, right].concat(),
-            },
+        let leaves = self.leaves();
+        grow(
+            leaves.map(|(key, digest)| ((key, key), leaf(key, digest))),
+            fork,
         )
     }
 }
 
-/// A write changes the digest of one leaf: one that changes which keys it
-/// holds makes another bunch.
-impl Node for Bunch {
-    type Part = (usize, Digest);
-
-    fn swap(&mut self, (at, digest): Self::Part) -> Option<Self::Part> {
-        let place = self.place(at);
-        let held = self.0.get_mut(place..)?.first_chunk_mut()?;
-        Some((at, Digest::new(std::mem::replace(held, *digest.as_bytes()))))
+/// The key furthest towards `toward` among those of `keys`, in order, that
+/// `wanted` names.
+pub(super) fn furthest<'a>(
+    mut keys: impl DoubleEndedIterator<Item = &'a [u8]>,
+    wanted: impl Fn(&[u8]) -> bool,
+    toward: Side,
+) -> Option<&'a [u8]> {
+    match toward {
+        Side::Left => keys.find(|key| wanted(key)),
+        Side::Right => keys.rfind(|key| wanted(key)),
     }
+}
+
+/// The part of a witness that shows those of `leaves`, all of a subtree's
+/// in the order of their keys, whose keys are `shown`, and every other
+/// subtree by its hash.
+pub(super) fn cut_down<'a>(
+    leaves: impl Iterator<Item = (&'a [u8], Digest)>,
+    shown: impl Fn(&[u8]) -> bool,
+) -> Option<Vec<Item>> {
+    let leaves = leaves.map(|(key, digest)| {
+        let item = if shown(key) {
+            Item::Leaf(key.to_vec(), digest)
+        } else {
+            Item::Pruned(leaf(key, digest))
+        };
+        ((key, key), vec![item])
+    });
+    grow(leaves, |at, left, right| {
+        match (left.as_slice(), right.as_slice()) {
+            ([Item::Pruned(left)], [Item::Pruned(right)]) => {
+                vec![Item::Pruned(fork(at, *left, *right))]
+            }
+            _ => [vec![Item::Fork(at)], left, right].concat(),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Bunch, FEW, KEYS, MOST, SHORT};
     use crate::merkle::Digest;
-    use crate::merkle::arena::Node as _;
     use crate::merkle::bits::Side;
     use crate::merkle::witness::Item;
 
@@ -341,7 +349,7 @@ mod tests {
         assert_eq!([held.find(b"a"), held.find(b"b")], [Ok(1), Ok(3)]);
         let missing = [held.find(b"ab"), held.find(b"ba")];
         assert_eq!(missing, [Err(2), Err(4)], "where they would go");
-        assert_eq!(held.swap((2, digest(9))), Some((2, digest(2))));
+        assert_eq!(held.swap(2, digest(9)), Some(digest(2)));
         let digests: Vec<_> = (0..5).map(|at| held.digest(at)).collect();
         let expected = [
             Some(digest(0)),
@@ -354,8 +362,14 @@ mod tests {
         assert_eq!(held.outermost(Side::Left), Some(&b""[..]));
         assert_eq!(held.outermost(Side::Right), Some(&b"b"[..]));
         let short = |key: &[u8]| key.len() == 1;
-        assert_eq!(held.furthest(short, Side::Left), Some(&b"a"[..]));
-        assert_eq!(held.furthest(short, Side::Right), Some(&b"b"[..]));
+        assert_eq!(
+            super::furthest(held.names(), short, Side::Left),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            super::furthest(held.names(), short, Side::Right),
+            Some(&b"b"[..])
+        );
     }
 
     #[test]
@@ -418,8 +432,11 @@ mod tests {
     fn a_witness_shows_the_leaves_asked_for() {
         let held = bunch(&["a", "b", "c"]);
         let hash = held.hash().unwrap();
-        assert_eq!(held.witness(|_| false), Some(vec![Item::Pruned(hash)]));
-        let shown = held.witness(|key| key == b"c").unwrap();
+        assert_eq!(
+            super::cut_down(held.leaves(), |_| false),
+            Some(vec![Item::Pruned(hash)])
+        );
+        let shown = super::cut_down(held.leaves(), |key| key == b"c").unwrap();
         assert!(
             matches!(
                 shown.as_slice(),
