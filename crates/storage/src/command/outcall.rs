@@ -19,6 +19,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 pub(crate) mod inbound;
 pub(crate) mod message;
+pub(crate) mod signed;
 
 use self::message::Message;
 use crate::across::Deadline;

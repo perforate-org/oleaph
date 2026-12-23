@@ -12,13 +12,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Collect, Command, Deadline, Encoded, Hand, KvState};
+use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, Hand, KvState};
 
+pub(crate) use self::credence::Credence;
 use super::terms::Terms;
 use crate::committee::Passing;
 
 pub(crate) mod apps;
 mod calls;
+mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
@@ -108,10 +110,11 @@ impl Asker {
 
 impl Commands {
     /// What `command`, which `asker` signed, does to `kv` at `now`,
-    /// where only what `passing` lets moves keys between shards.
+    /// where only what `passing` lets moves keys between shards, and
+    /// `credence` tells whose word on a call's caller to take.
     pub(crate) fn read(
         &self,
-        (kv, passing): (&KvState, Option<Passing<'_>>),
+        (kv, passing, credence): (&KvState, Option<Passing<'_>>, Credence<'_>),
         (asker, now): (Asker, Deadline),
         command: Vec<u8>,
     ) -> Result<Command, Unread> {
@@ -120,12 +123,15 @@ impl Commands {
                 .map_err(|_| Unread::Garbled)
                 .and_then(|encoded| {
                     let wanted = encoded.into_command();
+                    let vouched = |call: &Call| credence.vouches(kv, call, now);
                     match (wanted, asker) {
                         (Command::Install(install), Asker::Controller(_)) => {
                             calls::install(install)
                         }
-                        (Command::Call(call), _) => calls::call(call, asker.principal()),
-                        (Command::Ahead(ahead), _) => calls::ahead(ahead, asker.principal()),
+                        (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
+                        (Command::Ahead(ahead), _) => {
+                            calls::ahead(ahead, asker.principal(), vouched)
+                        }
                         (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
                     }
                     .map_err(Unread::Disallowed)
@@ -197,14 +203,14 @@ impl Eq for Commands {}
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::Principal;
+    use oleaph_crypto::{Principal, Trust};
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, Hand, Handing, Install, KvState,
         NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span, TxnId,
         Version, Way, WriteBatch, Writers,
     };
 
-    use super::{Asker, Commands, DECISIONS_KEPT, Unread};
+    use super::{Asker, Commands, Credence, DECISIONS_KEPT, Unread};
     use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
@@ -222,7 +228,15 @@ mod tests {
     fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
         let signed = (Asker::of(sender(), terms), Deadline::new(now));
-        match Commands::KeyValue.read((&KvState::default(), None), signed, bytes) {
+        match Commands::KeyValue.read(
+            (
+                &KvState::default(),
+                None,
+                Credence::new(&Trust::keys_only(), None),
+            ),
+            signed,
+            bytes,
+        ) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()

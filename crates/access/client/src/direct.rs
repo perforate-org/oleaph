@@ -27,8 +27,8 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Caller, Command, Draft, End, Face, Finished, Interpreted,
-    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Span, Version, WriteBatch,
+    Abort, Access, Answer, AppName, Command, Draft, End, Face, Finished, Interpreted, KeyValue,
+    KvOp, Outcome, Parcel, Script, Searchable, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
@@ -38,7 +38,7 @@ use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, is_told,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1105,7 +1105,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         // One that only reads takes no place in the shard's blocks.
         if self.shards.assurance(namespace) != Some(Assurance::Cft)
             && call.access() == Access::Read
-            && call.caller() == Caller::Anonymous
+            && is_told(call)
         {
             return self.query(namespace, call).await;
         }

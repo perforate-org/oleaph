@@ -275,6 +275,10 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
+        Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
+            Ok(()) => answer(replica, Call::Query(query)).await,
+            Err(why) => Reply::Failed(why.to_string()),
+        },
         // A client moves the shard's clock on itself, with a write it signs.
         Call::GraphAsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
@@ -288,7 +292,6 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
-        | Call::Query(_)
         | Call::Face(_)
         | Call::Rehearse(_)
         | Call::Hold(_)

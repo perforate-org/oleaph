@@ -615,7 +615,8 @@ impl Seat<'_> {
             ..
         } = self.charter;
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
-        let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
+        let (namespace, name) =
+            namespace.map_or((NamespaceId::DEFAULT, None), |(id, name)| (id, Some(name)));
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
         let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
@@ -625,6 +626,7 @@ impl Seat<'_> {
             caller: self.secret.signing_key(KeyPurpose::Caller),
             writers: writers.clone(),
             trust: trust.clone(),
+            name: name.clone(),
             quic: quic.clone(),
             tidings: tidings.clone(),
             pace,
@@ -634,6 +636,7 @@ impl Seat<'_> {
             .led_by_all()
             .paced(Cadence::default());
         let ledger = Ledger::new(state).on(terms).writers(writers).trust(trust);
+        let ledger = named(ledger, name.as_ref());
         let ledger = match keeps {
             Keeps::Data => ledger.listed(Arc::new(Listings::new())),
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
@@ -648,7 +651,7 @@ impl Seat<'_> {
 /// splits make.
 ///
 /// Each runs under the node's own keys, lets the same writers write,
-/// trusts the same keys and follows the registry, reaches its committee
+/// trusts the same keys, is of the same namespace and follows the registry, reaches its committee
 /// through the same transport, and hands on the shards its own splits
 /// make in the same way.
 #[derive(Debug, Clone)]
@@ -658,6 +661,7 @@ pub struct Kin {
     caller: SigningKey,
     writers: Writers,
     trust: Trust,
+    name: Option<NamespaceName>,
     quic: Quic,
     tidings: Tidings,
     pace: Pace,
@@ -728,10 +732,20 @@ impl Kin {
             .writers(self.writers.clone())
             .trust(self.trust.clone())
             .listed(Arc::new(Listings::new()));
+        let ledger = named(ledger, self.name.as_ref());
         let member = open_member(dir, config, ledger, self.pace)?;
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
         let wiring = Wiring::new(quic, shard, self.caller.clone(), tidings)?;
         Ok(wiring.start(member, peers, self.pace))
+    }
+}
+
+/// `ledger`, of the namespace called `name` if the charter names one, which
+/// the requests its apps' callers sign have to be to.
+fn named(ledger: Ledger, name: Option<&NamespaceName>) -> Ledger {
+    match name {
+        Some(name) => ledger.named(name.as_str()),
+        None => ledger,
     }
 }
 

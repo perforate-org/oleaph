@@ -57,6 +57,7 @@ oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-objects = { path = "crates/access/objects" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
+oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }

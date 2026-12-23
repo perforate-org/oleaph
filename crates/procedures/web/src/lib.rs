@@ -1,0 +1,354 @@
+//! What a request over HTTP asks of an app, and whether its caller asked it.
+//!
+//! A node that takes a request in turns it into a [`Call`]
+//! ([`Mounted::visit`], [`asked`]); a replica that does not take the node's
+//! word for who called turns the request its caller signed into the same
+//! call ([`proven`]), and takes no other ([`vouched`]). Both have to read a
+//! request alike, so how is told here, apart from any server.
+
+use oleaph_crypto::Trust;
+use oleaph_storage::{
+    Access, AppName, Call, Caller, Clock, Deadline, Error, Face, Forged, Header, Incoming,
+    SignedRequest,
+};
+
+/// The header that tells an app's handler where the node mounts it.
+///
+/// Its value is `/<namespace>/<app>`, as a reverse proxy tells an app
+/// below a path: what the handler sees of a request's path lies under it,
+/// and a page the handler serves links there. The node sets it, in place
+/// of any the client sent.
+pub const MOUNTED: &str = "x-forwarded-prefix";
+
+/// Why a request asks for no call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unasked {
+    /// Its path is not `/<namespace>/<app>/<procedure>` of a well-named
+    /// app.
+    #[error("the path names no app's procedure")]
+    Unnamed,
+    /// Its query holds a field that its path does not take, or one that
+    /// does not decode; or its body does not.
+    #[error("the query or the body does not decode")]
+    Malformed,
+    /// Its method is neither a query's nor an update's.
+    #[error("the method is neither a query's nor an update's")]
+    Method,
+}
+
+/// Where an app is mounted, and what a request asks for below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mounted {
+    /// Where the app is mounted, `/<namespace>/<app>` as the path spells
+    /// it: the handler is told in [`MOUNTED`].
+    mount: String,
+    /// What the handler is asked for: `/<rest>`, and the query.
+    target: String,
+}
+
+impl Mounted {
+    /// The namespace and the app that the path of `target`, a path and its
+    /// query, names, and what is asked for below them, if it names both.
+    #[must_use]
+    pub fn below(target: &str) -> Option<(String, AppName, Self)> {
+        let (path, query) = parted(target);
+        let mut path = path.splitn(4, '/');
+        let (Some(""), Some(namespace), Some(app)) = (path.next(), path.next(), path.next()) else {
+            return None;
+        };
+        let mount = format!("/{namespace}/{app}");
+        let namespace = unescaped_text(namespace)?;
+        let app = unescaped_text(app)?.parse().ok()?;
+        let rest = path.next().unwrap_or_default();
+        let asked = query.map_or_else(|| format!("/{rest}"), |query| format!("/{rest}?{query}"));
+        Some((
+            namespace,
+            app,
+            Self {
+                mount,
+                target: asked,
+            },
+        ))
+    }
+
+    /// What a request for `target` at an app's own origin asks for: the app
+    /// is mounted at `/`, and asked for the whole path.
+    #[must_use]
+    pub fn hosted(target: &str) -> Self {
+        Self {
+            mount: "/".to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    /// The path and query below where the app is mounted, from its `/`.
+    #[must_use]
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// The call of the handler of `app`, which is mounted here, with the
+    /// request of `method`, with `headers` and `body`, and [`MOUNTED`] in
+    /// place of any it has.
+    ///
+    /// # Errors
+    ///
+    /// [`Unasked::Method`] for a method an app's handler is not asked
+    /// with; [`Unasked::Malformed`] when the request is too large to call
+    /// with.
+    pub fn visit(
+        self,
+        app: AppName,
+        method: &str,
+        headers: impl IntoIterator<Item = Header>,
+        body: Vec<u8>,
+    ) -> Result<Call, Unasked> {
+        let method = method.parse().map_err(|_| Unasked::Method)?;
+        let headers = headers
+            .into_iter()
+            .filter(|(name, _)| &**name != MOUNTED)
+            .chain([(MOUNTED.into(), self.mount.into_bytes())])
+            .collect();
+        let incoming = Incoming::new(method, &self.target, headers, body);
+        Call::web(app, &incoming).map_err(|_| Unasked::Malformed)
+    }
+}
+
+/// The name of the namespace, and the call of an app's procedure on it,
+/// that a request of `method` for `target`, a path and its query, with
+/// `body` asks for.
+///
+/// # Errors
+///
+/// As [`Unasked`] says.
+pub fn asked(method: &str, target: &str, body: Vec<u8>) -> Result<(String, Call), Unasked> {
+    let access = match method {
+        "GET" => Access::Read,
+        "POST" | "PUT" | "PATCH" | "DELETE" => Access::Write,
+        _ => return Err(Unasked::Method),
+    };
+    let (path, query) = parted(target);
+    let mut path = path.split('/');
+    let (Some(""), Some(namespace), Some(app), Some(procedure), None) = (
+        path.next(),
+        path.next(),
+        path.next(),
+        path.next(),
+        path.next(),
+    ) else {
+        return Err(Unasked::Unnamed);
+    };
+    let namespace = unescaped_text(namespace).ok_or(Unasked::Unnamed)?;
+    let app: AppName = unescaped_text(app)
+        .and_then(|app| app.parse().ok())
+        .ok_or(Unasked::Unnamed)?;
+    let procedure = unescaped(procedure).ok_or(Unasked::Unnamed)?;
+    let Fields {
+        prefixes,
+        shared,
+        mut args,
+    } = Fields::of(query.unwrap_or_default())?;
+    if !body.is_empty() {
+        args.push(body);
+    }
+    let call = Call::app(app, procedure, prefixes, args)
+        .with_shared(shared)
+        .with_access(access);
+    Ok((namespace, call))
+}
+
+/// The prefixes a query declares, within the app's space and outside it,
+/// and the arguments it gives.
+struct Fields {
+    prefixes: Vec<Vec<u8>>,
+    shared: Vec<Vec<u8>>,
+    args: Vec<Vec<u8>>,
+}
+
+impl Fields {
+    /// The prefixes and the arguments `query` gives, each in its order.
+    fn of(query: &str) -> Result<Self, Unasked> {
+        let mut prefixes = Vec::new();
+        let mut shared = Vec::new();
+        let mut args = Vec::new();
+        for field in query.split('&').filter(|field| !field.is_empty()) {
+            let (name, value) = field.split_once('=').unwrap_or((field, ""));
+            let value = unescaped(value).ok_or(Unasked::Malformed)?;
+            match name {
+                "key" => prefixes.push(value),
+                "shared" => shared.push(value),
+                "arg" => args.push(value),
+                _ => return Err(Unasked::Malformed),
+            }
+        }
+        Ok(Self {
+            prefixes,
+            shared,
+            args,
+        })
+    }
+}
+
+/// Why a call that carries a signed request is not its signer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unproven {
+    /// It carries none, or is no app's.
+    #[error("the call carries no request its caller signed")]
+    Unsigned,
+    /// The request does not speak for its caller.
+    #[error("{0}")]
+    Forged(Forged),
+    /// The request asks for another call.
+    #[error("its caller signed a request for another call")]
+    Another,
+}
+
+/// `call` as the caller of `request`, which has `body`, makes it: by them,
+/// and, when it may write, delivered once, until the request expires.
+///
+/// # Errors
+///
+/// When a part of the request is too long to encode.
+pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Call, Error> {
+    let (sender, delivery) = request.identity(body)?;
+    let call = call.by(Caller::Principal(sender));
+    Ok(match call.access() {
+        Access::Read => call,
+        Access::Write | _ => call.delivering(delivery),
+    })
+}
+
+/// The call that `request` with `body` asks for of `app`, which meets the
+/// web as `face`, on the namespace called `namespace`.
+///
+/// It is as [`called_by`] the request's caller, and carries the request as
+/// its proof. An app's handler is told only of the headers the signature
+/// covers, and of the host.
+///
+/// # Errors
+///
+/// [`Unasked::Unnamed`] when the request is to another app, and as
+/// [`Unasked`] says.
+pub fn proven(
+    request: SignedRequest,
+    body: &[u8],
+    (namespace, app): (&str, &AppName),
+    face: Face,
+) -> Result<Call, Unasked> {
+    let (method, host, target, headers) = request.parts();
+    let mounted = mounted(&request, (namespace, app)).ok_or(Unasked::Unnamed)?;
+    let call = if face == Face::Handler {
+        let host = ("host".into(), host.as_bytes().to_vec());
+        let shown = headers.iter().cloned().chain([host]);
+        mounted.visit(app.clone(), method, shown, body.to_vec())?
+    } else {
+        let (named, call) = asked(method, target, body.to_vec())?;
+        if named != namespace || call.app_name() != Some(app) {
+            return Err(Unasked::Unnamed);
+        }
+        call
+    };
+    let call = called_by(&request, body, call).map_err(|_| Unasked::Malformed)?;
+    Ok(call.proven(request))
+}
+
+/// Checks that the caller of `call` signed the request it carries, at `now`
+/// by a shard's clock and with `trust`.
+///
+/// The request has to ask for this very call of the namespace called
+/// `namespace`, whose app meets the web as `face`.
+///
+/// # Errors
+///
+/// As [`Unproven`] says.
+pub fn vouched(
+    call: &Call,
+    (namespace, face): (&str, Face),
+    (now, trust): (Deadline, &Trust),
+) -> Result<(), Unproven> {
+    let (Some(request), Some(app)) = (call.proof(), call.app_name()) else {
+        return Err(Unproven::Unsigned);
+    };
+    let body = body_of(request, call, face).ok_or(Unproven::Another)?;
+    let _caller = request
+        .verify(&body, Clock::Shard(now), trust)
+        .map_err(Unproven::Forged)?;
+    let asked = proven(request.clone(), &body, (namespace, app), face);
+    if asked.as_ref() == Ok(call) {
+        Ok(())
+    } else {
+        Err(Unproven::Another)
+    }
+}
+
+/// The body of `request`, as `call` holds it if the request asks for it:
+/// `None` when it does not.
+fn body_of(request: &SignedRequest, call: &Call, face: Face) -> Option<Vec<u8>> {
+    match face {
+        Face::Handler => call.incoming().map(|incoming| incoming.into_parts().3),
+        Face::Procedures if call.is_web() => None,
+        Face::Procedures | _ => {
+            let (method, _, target, _) = request.parts();
+            let (_, bare) = asked(method, target, Vec::new()).ok()?;
+            let body = call.args().get(bare.args().len());
+            Some(body.cloned().unwrap_or_default())
+        }
+    }
+}
+
+/// Where `request` finds `app` of the namespace called `namespace`: at the
+/// app's origin, when its host names one as `<app>.<namespace>.<base>`, or
+/// else below its path. `None` when it is to another.
+fn mounted(request: &SignedRequest, (namespace, app): (&str, &AppName)) -> Option<Mounted> {
+    let (_, host, target, _) = request.parts();
+    let mut labels = host.splitn(3, '.');
+    let hosted = match (labels.next(), labels.next(), labels.next()) {
+        (Some(first), Some(second), Some(_base)) if second == namespace => {
+            first.parse::<AppName>().ok()
+        }
+        _ => None,
+    };
+    let (named, to, mounted) = match hosted {
+        Some(hosted) => (namespace.to_owned(), hosted, Mounted::hosted(target)),
+        None => Mounted::below(target)?,
+    };
+    (named == namespace && to == *app).then_some(mounted)
+}
+
+/// The path and the query of `target`.
+fn parted(target: &str) -> (&str, Option<&str>) {
+    target
+        .split_once('?')
+        .map_or((target, None), |(path, query)| (path, Some(query)))
+}
+
+/// `escaped` percent-decoded, as UTF-8.
+#[must_use]
+pub fn unescaped_text(escaped: &str) -> Option<String> {
+    String::from_utf8(unescaped(escaped)?).ok()
+}
+
+/// `escaped` with each `%` and the two hex digits after it made the byte
+/// they spell: `None` when a `%` is not followed by two.
+fn unescaped(escaped: &str) -> Option<Vec<u8>> {
+    let mut bytes = escaped.bytes();
+    let mut out = Vec::with_capacity(escaped.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let digits = [bytes.next()?, bytes.next()?];
+            let digits = std::str::from_utf8(&digits).ok()?;
+            if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(digits, 16).ok()?);
+        } else {
+            out.push(byte);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests;

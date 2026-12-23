@@ -24,6 +24,7 @@ use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message};
+use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::library::Library;
@@ -76,6 +77,9 @@ struct Beyond {
     delivery: Option<Delivery>,
     /// Who made it.
     caller: Caller,
+    /// The request that proves who made it, for a shard that does not take
+    /// the word of the node that made the call of it.
+    proof: Option<Box<SignedRequest>>,
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -221,7 +225,8 @@ impl Call {
     }
 
     /// Whether it calls an app's HTTP handler.
-    pub(crate) const fn is_web(&self) -> bool {
+    #[must_use]
+    pub const fn is_web(&self) -> bool {
         matches!(self.callee, Callee::Web)
     }
 
@@ -242,6 +247,35 @@ impl Call {
         self.beyond
             .as_ref()
             .map_or(Caller::Anonymous, |beyond| beyond.caller)
+    }
+
+    /// The call, carrying `request`, which its caller signed and which asks
+    /// for it.
+    #[must_use]
+    pub fn proven(mut self, request: SignedRequest) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().proof = Some(Box::new(request));
+        }
+        self
+    }
+
+    /// The request that proves who made it, if it carries one: a proof
+    /// only once whoever takes the call checked that it is the one the
+    /// request asks for.
+    #[must_use]
+    pub fn proof(&self) -> Option<&SignedRequest> {
+        self.beyond
+            .as_ref()
+            .and_then(|beyond| beyond.proof.as_deref())
+    }
+
+    /// The request it hands an app's HTTP handler, if it calls one.
+    #[must_use]
+    pub fn incoming(&self) -> Option<Incoming> {
+        self.args
+            .first()
+            .filter(|_| self.is_web())
+            .and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok())
     }
 
     /// Drops what it declares besides its keys when that is nothing.
@@ -648,7 +682,8 @@ impl Call {
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
     /// call of an app `count u32 | shared prefix*`, the delivery as
-    /// [`Delivery`] puts it and the caller as [`Caller`] puts it, then `0`,
+    /// [`Delivery`] puts it, the caller as [`Caller`] puts it and the
+    /// request that proves them as [`SignedRequest`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -681,6 +716,7 @@ impl Call {
             }
             Delivery::put(self.delivery(), out);
             self.caller().put(out)?;
+            SignedRequest::put(self.proof(), out)?;
         }
         match &self.body {
             None => out.push(WITHOUT_BODY),
@@ -731,6 +767,7 @@ impl Call {
                 shared,
                 delivery: Delivery::read(reader)?,
                 caller: Caller::read(reader)?,
+                proof: SignedRequest::read(reader)?.map(Box::new),
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {
