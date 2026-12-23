@@ -373,6 +373,11 @@ const fn signed_len(signature_len: usize) -> usize {
     DIGEST_LEN + signature_len + 2
 }
 
+/// The payload of the sealed record `record`, whose seal is not checked.
+pub(crate) fn payload(record: &[u8]) -> Result<&[u8], SealDamage> {
+    split(record).map(|split| split.payload)
+}
+
 /// Splits a sealed record into payload, previous digest and signature.
 fn split(record: &[u8]) -> Result<Split<'_>, SealDamage> {
     let (kind, rest) = record.split_last().ok_or(SealDamage::Missing)?;

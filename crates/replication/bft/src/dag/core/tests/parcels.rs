@@ -36,7 +36,7 @@ fn a_parcel_is_held_while_a_block_that_waits_names_it() {
         .blocks
         .iter()
         .find(|(_, block)| block.header().payload() == load.payload())
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id)
         .unwrap();
     network.act(0, Event::Received(Box::new(stray.clone())));
     let mut alone = 0_usize;

@@ -64,6 +64,7 @@ mod error;
 mod frame;
 mod log;
 mod lsn;
+mod marks;
 mod seal;
 mod segment;
 

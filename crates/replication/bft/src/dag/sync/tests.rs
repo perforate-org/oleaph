@@ -1,11 +1,12 @@
 //! Four members that show each other their blocks, one of them behind.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 
 use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
-use super::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
+use super::{AUTHORS, BURST, Held, Message, Reach, Reply, Waits, asks};
 use crate::checkpoint::{Height, Manifest, Part};
 use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Parcel,
@@ -16,6 +17,41 @@ use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::Digest;
 use oleaph_shard::ShardState;
+
+/// The message `reply` makes of the blocks `core` holds, all whole.
+fn whole(core: &Core, reply: Option<Reply>) -> Option<Message> {
+    let elsewhere = |_| Ok::<_, Infallible>(None);
+    let Ok(message) = reply?.message(core, elsewhere);
+    message
+}
+
+fn answer(core: &Core, asked: &Message) -> Option<Message> {
+    whole(core, super::answer(core, asked))
+}
+
+/// The block of `round` that the member in `seat` made, as `core` holds
+/// it.
+fn block_of(core: &Core, seat: usize, round: Round) -> Option<&Block> {
+    let (name, _) = core.made(node(seat), round).next()?;
+    core.block(name)
+}
+
+impl Reach {
+    fn tells(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Message> {
+        let reply = self.told(core, peer, held);
+        whole(core, reply)
+    }
+
+    fn shows(&mut self, core: &Core, peer: NodeId, name: BlockId) -> Option<Message> {
+        let reply = self.show(core, peer, name);
+        whole(core, reply)
+    }
+
+    fn replies(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Message> {
+        let reply = self.answers(core, peer, asked);
+        whole(core, reply)
+    }
+}
 
 /// Four members, each with what it knows the others hold.
 struct Table {
@@ -67,7 +103,7 @@ impl Table {
                 let apart = Message::parcel(&self.cores[seat], block);
                 self.sent.extend(apart.map(|apart| (seat, *peer, apart)));
                 let shown =
-                    self.reach[seat].show(&self.cores[seat], node(*peer), block.header().id());
+                    self.reach[seat].shows(&self.cores[seat], node(*peer), block.header().id());
                 self.sent.extend(shown.map(|shown| (seat, *peer, shown)));
             }
         }
@@ -93,7 +129,7 @@ impl Table {
             Message::Blocks(blocks) => {
                 self.carried = self.carried.saturating_add(blocks.len());
                 for block in blocks {
-                    self.reach[to].heard(&self.cores[to], node(from), &block);
+                    self.reach[to].heard(&self.cores[to], node(from), block.vertex());
                     self.tell(to, from, Event::Received(Box::new(block)), among);
                 }
             }
@@ -205,13 +241,13 @@ fn a_member_that_missed_blocks_is_shown_the_authors_own_with_the_next() {
     table.run(&[0, 1, 2], 9);
     table.sent.clear();
     let own = table.cores[0].round();
-    let last = table.cores[0].made(node(0), own).next().unwrap();
+    let last = block_of(&table.cores[0], 0, own).unwrap();
     let last = last.header().id();
     // The fourth member holds nothing. The first shows it its last
     // block, after all it made before, the earliest first: the others'
     // blocks are theirs to show.
     let mut fresh = Reach::default();
-    let shown = fresh.show(&table.cores[0], node(3), last).unwrap();
+    let shown = fresh.shows(&table.cores[0], node(3), last).unwrap();
     assert_eq!(rounds(&shown), (1..=own.get()).collect::<Vec<_>>());
     assert_eq!(authors(&shown), BTreeSet::from([node(0)]));
     // The member takes them in, asks for the others' it lacks, and
@@ -221,10 +257,10 @@ fn a_member_that_missed_blocks_is_shown_the_authors_own_with_the_next() {
     assert!(table.wanted > 0);
     assert!(table.cores[3].block(last).is_some());
     // It is taken to hold what it was shown: nothing is shown again.
-    assert_eq!(fresh.show(&table.cores[0], node(3), last), None);
+    assert_eq!(fresh.shows(&table.cores[0], node(3), last), None);
     // Of a block the first member does not hold it shows nothing.
     let none = BlockId::new([7; 32]);
-    assert_eq!(fresh.show(&table.cores[0], node(3), none), None);
+    assert_eq!(fresh.shows(&table.cores[0], node(3), none), None);
 }
 
 #[test]
@@ -234,14 +270,14 @@ fn a_long_way_behind_comes_a_burst_at_a_time() {
     table.run(&[0, 1, 2], burst + 6);
     table.sent.clear();
     let own = table.cores[0].round();
-    let last = table.cores[0].made(node(0), own).next().unwrap();
+    let last = block_of(&table.cores[0], 0, own).unwrap();
     let last = last.header().id();
     let mut fresh = Reach::default();
-    let first = fresh.show(&table.cores[0], node(3), last).unwrap();
+    let first = fresh.shows(&table.cores[0], node(3), last).unwrap();
     assert_eq!(rounds(&first), (1..=burst).collect::<Vec<_>>());
-    let rest = fresh.show(&table.cores[0], node(3), last).unwrap();
+    let rest = fresh.shows(&table.cores[0], node(3), last).unwrap();
     assert_eq!(rounds(&rest), (burst + 1..=own.get()).collect::<Vec<_>>());
-    assert_eq!(fresh.show(&table.cores[0], node(3), last), None);
+    assert_eq!(fresh.shows(&table.cores[0], node(3), last), None);
 }
 
 #[test]
@@ -256,22 +292,22 @@ fn an_author_whose_blocks_still_come_has_none_sent_again() {
             .collect::<BTreeMap<_, _>>()
     };
     let mut reach = Reach::default();
-    assert_eq!(reach.told(core, node(3), &upto([2, 2, 2])), None);
+    assert_eq!(reach.tells(core, node(3), &upto([2, 2, 2])), None);
     // The first's and the second's came further since: the third's did
     // not, and are lost.
-    let sent = reach.told(core, node(3), &upto([3, 4, 2])).unwrap();
+    let sent = reach.tells(core, node(3), &upto([3, 4, 2])).unwrap();
     assert_eq!(authors(&sent), BTreeSet::from([node(2)]));
     assert_eq!(rounds(&sent).first(), Some(&3));
     // What it was sent may be what brought it further now: what it
     // lacks of all three comes.
-    let after = reach.told(core, node(3), &upto([4, 5, 5])).unwrap();
+    let after = reach.tells(core, node(3), &upto([4, 5, 5])).unwrap();
     assert_eq!(authors(&after), (0..3).map(node).collect());
     // Of an author it did not name before, nothing says they come.
     let mut other = Reach::default();
     let mut two = upto([2, 2, 2]);
     let _third = two.remove(&node(2));
-    assert_eq!(other.told(core, node(3), &two), None);
-    let third = other.told(core, node(3), &upto([3, 3, 1])).unwrap();
+    assert_eq!(other.tells(core, node(3), &two), None);
+    let third = other.tells(core, node(3), &upto([3, 3, 1])).unwrap();
     assert_eq!(authors(&third), BTreeSet::from([node(2)]));
 }
 
@@ -292,8 +328,8 @@ fn a_member_asks_no_author_whose_blocks_still_come() {
     }
     let blocks: Vec<Block> = table.cores[1]
         .since(Round::FIRST)
-        .filter(|block| block.header().author() == node(1))
-        .cloned()
+        .filter(|(_, block)| block.header().author() == node(1))
+        .filter_map(|(name, _)| table.cores[1].block(name).cloned())
         .collect();
     for block in blocks {
         let _step = table.cores[0].handle(Event::Received(Box::new(block)));
@@ -315,7 +351,7 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     table.run(&[0, 1, 2], 6);
     table.sent.clear();
     let own = table.cores[0].round();
-    let last: Block = table.cores[0].made(node(0), own).next().unwrap().clone();
+    let last: Block = block_of(&table.cores[0], 0, own).unwrap().clone();
     // The fourth member is sent the others' last blocks alone, and
     // asks the sender of each for what it refers to, and for what
     // those refer to, until it holds them all.
@@ -323,7 +359,7 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     assert_eq!(table.wanted, last.cited().len());
     for seat in [1, 2] {
         let round = table.cores[seat].round();
-        let block = table.cores[seat].made(node(seat), round).next().unwrap();
+        let block = block_of(&table.cores[seat], seat, round).unwrap();
         table.tell(3, seat, Event::Received(Box::new(block.clone())), &[3]);
     }
     table.settle(&[3]);
@@ -362,7 +398,7 @@ fn a_message_reads_as_it_was_written() {
     let mut table = Table::new();
     table.run(&[0, 1, 2, 3], 5);
     let blocks: Vec<Block> = (1..=3)
-        .filter_map(|round| table.cores[0].made(node(1), Round::new(round)).next())
+        .filter_map(|round| block_of(&table.cores[0], 1, Round::new(round)))
         .cloned()
         .collect();
     assert_eq!(blocks.len(), 3);
@@ -444,6 +480,7 @@ fn load(tag: u8) -> Parcel {
 fn naming(core: &Core, named: Carried) -> Option<&Block> {
     (1..=core.round().get())
         .flat_map(|round| core.of(Round::new(round)))
+        .filter_map(|(name, _)| core.block(name))
         .find(|block| block.header().payload() == Payload::External(named))
 }
 
@@ -460,7 +497,7 @@ fn a_parcel_comes_with_the_block_that_names_it() {
     }
     assert_eq!(table.needed(), 0, "none had to ask for it");
     // A block that names none sends none.
-    let bare = table.cores[1].made(node(1), Round::new(1)).next().unwrap();
+    let bare = block_of(&table.cores[1], 1, Round::new(1)).unwrap();
     assert_eq!(Message::parcel(&table.cores[1], bare), None);
     let named = naming(&table.cores[1], given.named()).unwrap();
     assert_eq!(
@@ -480,11 +517,11 @@ fn a_member_asks_the_author_for_the_parcel_a_block_names() {
     // for what it reaches: the block that names the parcel, and then,
     // of its author, the parcel.
     let own = table.cores[1].round();
-    let last: Block = table.cores[1].made(node(1), own).next().unwrap().clone();
+    let last: Block = block_of(&table.cores[1], 1, own).unwrap().clone();
     table.tell(3, 1, Event::Received(Box::new(last)), &[3]);
     for seat in [0, 2] {
         let round = table.cores[seat].round();
-        let block = table.cores[seat].made(node(seat), round).next().unwrap();
+        let block = block_of(&table.cores[seat], seat, round).unwrap();
         table.tell(3, seat, Event::Received(Box::new(block.clone())), &[3]);
     }
     table.settle(&[3]);
@@ -543,7 +580,7 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
     assert_eq!(Message::holds(&table.cores[0]), Message::Holds(held));
     let after: Vec<u64> = table.cores[0]
         .since(Round::new(3))
-        .map(|block| block.header().round().get())
+        .map(|(_, block)| block.header().round().get())
         .collect();
     assert!(after.len() >= 3 && after.is_sorted(), "{after:?}");
     assert!(after.iter().all(|round| *round > 3), "{after:?}");
@@ -553,25 +590,25 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
     // that came since may be on its way.
     let nothing = table.cores[3].holds();
     let mut reach = Reach::default();
-    assert_eq!(reach.told(&table.cores[0], node(3), &nothing), None);
-    let sent = reach.told(&table.cores[0], node(3), &nothing).unwrap();
+    assert_eq!(reach.tells(&table.cores[0], node(3), &nothing), None);
+    let sent = reach.tells(&table.cores[0], node(3), &nothing).unwrap();
     let came = rounds(&sent);
     let all = table.cores[0].since(Round::FIRST).count();
     assert_eq!(came.len(), all);
     assert!(came.is_sorted(), "{came:?}");
     // What it was sent it is shown: the last block brings none of it.
     let own = table.cores[0].round();
-    let last = table.cores[0].made(node(0), own).next().unwrap().clone();
+    let last = block_of(&table.cores[0], 0, own).unwrap().clone();
     assert_eq!(
-        reach.show(&table.cores[0], node(3), last.header().id()),
+        reach.shows(&table.cores[0], node(3), last.header().id()),
         None
     );
     // One that says it holds them all is shown none of them either.
     let mut other = Reach::default();
     let whole = table.cores[0].holds();
-    assert_eq!(other.told(&table.cores[0], node(3), &whole), None);
+    assert_eq!(other.tells(&table.cores[0], node(3), &whole), None);
     assert_eq!(
-        other.show(&table.cores[0], node(3), last.header().id()),
+        other.shows(&table.cores[0], node(3), last.header().id()),
         None
     );
     // It takes them in, says so, and is sent no more.
@@ -579,18 +616,18 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
     let now = table.cores[3].holds();
     assert_eq!(now.get(&node(0)), Some(&own));
     let said = Message::Holds(now);
-    assert_eq!(reach.answers(&table.cores[0], node(3), &said), None);
+    assert_eq!(reach.replies(&table.cores[0], node(3), &said), None);
     // What it asks for by round it is sent whatever it was shown.
     let asked = Message::Round(node(0), own);
     assert_eq!(
-        reach.answers(&table.cores[0], node(3), &asked),
+        reach.replies(&table.cores[0], node(3), &asked),
         Some(Message::Blocks(vec![last]))
     );
     // One that holds the first member's blocks and lacks another's is
     // sent those alone.
     let mut partly = table.cores[0].holds();
     let _second = partly.insert(node(1), Round::new(2));
-    let rest = reach.told(&table.cores[0], node(3), &partly).unwrap();
+    let rest = reach.tells(&table.cores[0], node(3), &partly).unwrap();
     let Message::Blocks(blocks) = &rest else {
         panic!("blocks");
     };
@@ -609,7 +646,7 @@ fn a_member_hears_how_far_each_other_holds_its_own_blocks() {
     let mut reach = Reach::default();
     assert_eq!(reach.said().count(), 0);
     let held = table.cores[1].holds();
-    let _sent = reach.told(&table.cores[0], node(1), &held);
+    let _sent = reach.tells(&table.cores[0], node(1), &held);
     let said: Vec<(NodeId, Round)> = reach.said().collect();
     assert_eq!(said, [(node(1), table.cores[1].round())]);
 }
@@ -620,8 +657,8 @@ fn what_a_member_missed_comes_a_burst_at_a_time() {
     table.run(&[0, 1, 2], 40);
     let nothing = table.cores[3].holds();
     let mut reach = Reach::default();
-    assert_eq!(reach.told(&table.cores[0], node(3), &nothing), None);
-    let sent = reach.told(&table.cores[0], node(3), &nothing).unwrap();
+    assert_eq!(reach.tells(&table.cores[0], node(3), &nothing), None);
+    let sent = reach.tells(&table.cores[0], node(3), &nothing).unwrap();
     assert_eq!(rounds(&sent).len(), BURST);
     assert_eq!(rounds(&sent).first(), Some(&1));
 }
@@ -633,12 +670,12 @@ fn members_send_one_far_behind_a_burst_each_and_the_earliest_once_it_holds_no_mo
     let nothing = table.cores[3].holds();
     let mut first = Reach::default();
     let mut second = Reach::default();
-    assert_eq!(first.told(&table.cores[0], node(3), &nothing), None);
-    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
+    assert_eq!(first.tells(&table.cores[0], node(3), &nothing), None);
+    assert_eq!(second.tells(&table.cores[1], node(3), &nothing), None);
     // Each sends a burst of its own: the first the earliest, the second
     // those after.
-    let earliest = first.told(&table.cores[0], node(3), &nothing).unwrap();
-    let after = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    let earliest = first.tells(&table.cores[0], node(3), &nothing).unwrap();
+    let after = second.tells(&table.cores[1], node(3), &nothing).unwrap();
     assert_eq!(rounds(&earliest).len(), BURST);
     assert_eq!(rounds(&earliest).first(), Some(&1));
     assert!(
@@ -647,7 +684,7 @@ fn members_send_one_far_behind_a_burst_each_and_the_earliest_once_it_holds_no_mo
     );
     // It holds no more than it did: the first's burst did not come. The
     // second sends the earliest too.
-    let again = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    let again = second.tells(&table.cores[1], node(3), &nothing).unwrap();
     assert_eq!(rounds(&again).first(), Some(&1));
 }
 
@@ -657,8 +694,8 @@ fn one_that_lacks_no_more_than_the_shares_before_is_sent_the_earliest() {
     table.run(&[0, 1, 2], 4);
     let nothing = table.cores[3].holds();
     let mut second = Reach::default();
-    assert_eq!(second.told(&table.cores[1], node(3), &nothing), None);
-    let sent = second.told(&table.cores[1], node(3), &nothing).unwrap();
+    assert_eq!(second.tells(&table.cores[1], node(3), &nothing), None);
+    let sent = second.tells(&table.cores[1], node(3), &nothing).unwrap();
     assert_eq!(rounds(&sent).first(), Some(&1));
 }
 

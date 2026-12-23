@@ -449,13 +449,34 @@ pub enum Unsound {
     OtherCommands,
 }
 
+/// What the consensus reads of a block: its header, and the blocks it
+/// refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vertex {
+    header: BlockHeader,
+    refs: BTreeSet<Cited>,
+}
+
+impl Vertex {
+    /// The block's header.
+    #[must_use]
+    pub const fn header(&self) -> &BlockHeader {
+        &self.header
+    }
+
+    /// The blocks it refers to, each with its round and author.
+    #[must_use]
+    pub const fn cited(&self) -> &BTreeSet<Cited> {
+        &self.refs
+    }
+}
+
 /// A block: its header, its author's signature of it, the blocks it
 /// refers to, and the commands it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
-    header: BlockHeader,
+    vertex: Vertex,
     signature: Signature,
-    refs: BTreeSet<Cited>,
     batch: Batch,
 }
 
@@ -471,8 +492,7 @@ impl Block {
     ) -> Self {
         Self {
             signature: key.sign(&header.signed(domain)),
-            header,
-            refs,
+            vertex: Vertex { header, refs },
             batch: Batch::EMPTY,
         }
     }
@@ -484,10 +504,16 @@ impl Block {
         self
     }
 
+    /// What the consensus reads of it.
+    #[must_use]
+    pub const fn vertex(&self) -> &Vertex {
+        &self.vertex
+    }
+
     /// Its header.
     #[must_use]
     pub const fn header(&self) -> &BlockHeader {
-        &self.header
+        &self.vertex.header
     }
 
     /// Its author's signature.
@@ -499,7 +525,7 @@ impl Block {
     /// The blocks it refers to, each with its round and author.
     #[must_use]
     pub const fn cited(&self) -> &BTreeSet<Cited> {
-        &self.refs
+        &self.vertex.refs
     }
 
     /// The commands it carries.
@@ -522,25 +548,29 @@ impl Block {
         committee: &Committee,
         domain: Domain,
     ) -> Result<(BlockId, Header), Unsound> {
-        if parents(&self.refs) != self.header.parents {
+        if parents(&self.vertex.refs) != self.vertex.header.parents {
             return Err(Unsound::OtherParents);
         }
         // Commands that travel apart are not here to check: a member
         // checks them against the header when they come.
-        let whole = match self.header.payload {
+        let whole = match self.vertex.header.payload {
             Payload::External(named) => self.batch == Batch::EMPTY && Parcel::fits(named.size()),
-            Payload::Empty | Payload::Inline(_) => self.batch.payload() == self.header.payload,
+            Payload::Empty | Payload::Inline(_) => {
+                self.batch.payload() == self.vertex.header.payload
+            }
         };
         if !whole {
             return Err(Unsound::OtherCommands);
         }
-        self.header.check(committee, domain, &self.signature)?;
-        Ok((self.header.id(), self.rules()))
+        self.vertex
+            .header
+            .check(committee, domain, &self.signature)?;
+        Ok((self.vertex.header.id(), self.rules()))
     }
 
     /// What the rules read of it.
     pub(crate) fn rules(&self) -> Header {
-        self.header.rules(&self.refs)
+        self.vertex.header.rules(&self.vertex.refs)
     }
 
     /// Writes the header, the signature, the count of the blocks referred
@@ -552,10 +582,11 @@ impl Block {
     ///
     /// When `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.header.encode())?;
+        out.write_all(&self.vertex.header.encode())?;
         put_signature(out, &self.signature)?;
-        put_count(out, self.refs.len())?;
-        self.refs
+        put_count(out, self.vertex.refs.len())?;
+        self.vertex
+            .refs
             .iter()
             .try_for_each(|cited| out.write_all(&written(*cited)))?;
         put_bytes(out, &self.batch.encode())
@@ -584,9 +615,8 @@ impl Block {
         }
         let batch = Batch::decode(reader.bytes()?)?;
         Ok(Self {
-            header,
+            vertex: Vertex { header, refs },
             signature,
-            refs,
             batch,
         })
     }

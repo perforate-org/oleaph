@@ -39,7 +39,8 @@ use oleaph_wal::Options;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Command, Config, Core, Event, Handover,
-    Journal, Message, Parcel, Reach, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
+    Journal, Message, Parcel, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits,
+    asks,
 };
 use crate::attest::Attesting;
 use crate::checkpoint::{Height, Milestone, Part, Succession};
@@ -281,7 +282,7 @@ impl Member {
         let mut reach = Reach::default();
         let held = core.holds().into_iter();
         let last = held.filter_map(|(author, round)| core.made(author, round).next());
-        for block in last.filter(|block| others.contains(&block.header().author())) {
+        for (_, block) in last.filter(|(_, block)| others.contains(&block.header().author())) {
             reach.heard(&core, block.header().author(), block);
         }
         Ok(Self {
@@ -566,6 +567,7 @@ impl Member {
                 let shown = self.shows(&asked);
                 done.sends.extend(shown.map(|shown| (from, shown)));
                 let answer = self.reach.answers(&self.core, from, &asked);
+                let answer = self.filled(answer)?;
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
@@ -616,11 +618,11 @@ impl Member {
     fn hear(&mut self, from: NodeId, block: &Block, done: &mut Done) -> oleaph_wal::Result<()> {
         // One the consensus took in tells it nothing, and a member that
         // is behind is sent many of those.
-        if self.core.block(block.header().id()).is_none() {
+        if self.core.vertex(block.header().id()).is_none() {
             let received = Event::Received(Box::new(block.clone()));
             self.tell(received, Some(from), done)?;
         }
-        self.reach.heard(&self.core, from, block);
+        self.reach.heard(&self.core, from, block.vertex());
         let due = self.now.after(self.beat);
         self.waits.heard(block.header().round(), due);
         Ok(())
@@ -851,9 +853,9 @@ impl Member {
     /// # Errors
     ///
     /// When the state at a checkpoint cannot be kept.
-    fn absorb(&mut self, step: &Step, done: &mut Done) -> io::Result<Vec<Event>> {
+    fn absorb(&mut self, step: &Step, done: &mut Done) -> oleaph_wal::Result<Vec<Event>> {
         for block in step.made() {
-            self.show(block, done);
+            self.show(block, done)?;
         }
         done.timer = step.timer().or(done.timer);
         done.certified = step.certified().cloned().or_else(|| done.certified.take());
@@ -892,6 +894,8 @@ impl Member {
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
+        // The journal holds the blocks, and their commands ran.
+        self.core.bare();
         Ok(applied)
     }
 
@@ -1073,17 +1077,31 @@ impl Member {
     /// Adds to `done` the messages that show `block`, its own, to each
     /// of the others: the block with those it made before that the other
     /// is not known to hold, after the parcel it names.
-    fn show(&mut self, block: &Block, done: &mut Done) {
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::block`].
+    fn show(&mut self, block: &Block, done: &mut Done) -> oleaph_wal::Result<()> {
         let name = block.header().id();
         let apart = Message::parcel(&self.core, block);
         for other in &self.others {
-            let Some(blocks) = self.reach.show(&self.core, *other, name) else {
+            let shown = self.reach.show(&self.core, *other, name);
+            let Some(blocks) = self.filled(shown)? else {
                 continue;
             };
             done.sends
                 .extend(apart.iter().cloned().map(|apart| (*other, apart)));
             done.sends.push((*other, blocks));
         }
+        Ok(())
+    }
+
+    /// The message `reply` makes, with the blocks its consensus holds no
+    /// longer whole read from its journal.
+    fn filled(&self, reply: Option<Reply>) -> oleaph_wal::Result<Option<Message>> {
+        let written = |id| self.journal.block(id);
+        let message = reply.map(|reply| reply.message(&self.core, written));
+        Ok(message.transpose()?.flatten())
     }
 
     /// The member it asks next for what any of the others holds: each
