@@ -290,7 +290,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let value = if let Some((held, at)) = versions.get(&shard) {
                 self.value(held, *at, key).await?
             } else {
-                let (held, at) = self.begin(shard).await?;
+                let there = keys.iter().zip(&shards).filter(|(_, on)| **on == shard);
+                let there = there.map(|(wanted, _)| wanted.as_slice());
+                let (held, at) = self.begin_on(shard, there).await?;
                 let value = self.value(&held, at, key).await?;
                 let _earlier = versions.insert(held.id(), (held, at));
                 value
@@ -312,6 +314,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.page_of(namespace, &rest).await
     }
 
+    /// [`Direct::page_of`] on `shard`.
+    async fn page_on(self, shard: ShardId, span: &Span) -> Result<Page, Error> {
+        let (held, at) = self.begin_on(shard, [span.start()]).await?;
+        let Some((front, tail)) = held.keys().head(span) else {
+            return Err(Error::Misrouted(Box::new(held)));
+        };
+        let reply = self
+            .call(held.id(), Call::Parcel { at, span: front })
+            .await?;
+        let Reply::Parcel(parcel) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(Page::of(tail.as_ref(), parcel).within(span))
+    }
+
     /// [`Direct::page`] of the entries of `span` alone: the first, about a
     /// megabyte of them. The next page, if there is one, starts within the
     /// span.
@@ -323,17 +340,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, span.start())?;
-            let (held, at) = self.begin(shard).await?;
-            let Some((front, tail)) = held.keys().head(span) else {
-                return Err(Error::Misrouted(Box::new(held)));
-            };
-            let reply = self
-                .call(held.id(), Call::Parcel { at, span: front })
-                .await?;
-            let error = if let Reply::Parcel(parcel) = reply {
-                return Ok(Page::of(tail.as_ref(), parcel).within(span));
-            } else {
-                misrouted(Error::of(reply))?
+            let error = match self.page_on(shard, span).await {
+                Ok(page) => return Ok(page),
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -887,11 +896,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             return Ok(Ok(at));
         }
-        let (held, at) = self.begin(shard).await?;
-        if keys.iter().all(|key| held.keys().contains(key)) {
-            return Ok(Ok(at));
+        match self.begin_on(shard, keys.iter().map(Vec::as_slice)).await {
+            Ok((_, at)) => Ok(Ok(at)),
+            Err(error) => misrouted(error).map(Err),
         }
-        Ok(Err(Error::Misrouted(Box::new(held))))
     }
 
     /// Returns once one of `keys` of `namespace` holds a value, or once
@@ -1479,7 +1487,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .map_err(|_| Error::Failed("a value for each key".to_owned()))?;
             return Ok(((shard, at), value));
         }
-        let (held, at) = self.begin(shard).await?;
+        let (held, at) = self.begin_on(shard, [key]).await?;
         let value = self.value(&held, at, key).await?;
         Ok(((held.id(), at), value))
     }
@@ -1512,6 +1520,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             return Err(Error::of(reply));
         };
         Ok((held, at))
+    }
+
+    /// [`Direct::begin`] on `shard`, which should hold `keys`. If it holds
+    /// them no more, as after a split, the shards are learned afresh: its
+    /// leader answers [`Call::Begin`] whatever it holds, so nothing else
+    /// tells that they changed.
+    async fn begin_on<'k>(
+        self,
+        shard: ShardId,
+        keys: impl IntoIterator<Item = &'k [u8]>,
+    ) -> Result<(Shard, Version), Error> {
+        let (held, at) = self.begin(shard).await?;
+        if keys.into_iter().all(|key| held.keys().contains(key)) {
+            return Ok((held, at));
+        }
+        let _shards = self.shards.refresh().await;
+        Err(Error::Misrouted(Box::new(held)))
     }
 
     /// The value of `key` at version `at` of `shard`.

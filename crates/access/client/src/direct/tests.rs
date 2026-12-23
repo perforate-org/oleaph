@@ -751,6 +751,51 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
 }
 
 #[test]
+fn a_page_is_read_where_its_keys_went_after_a_split() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        looks: Mutex::new([vec![shard()], vec![shard()]].into()),
+        ..Scripted::new([left, begun(), Reply::Parcel(None)])
+    };
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"n")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(
+        page.expect("a page").into_parts(),
+        (Vec::new(), None),
+        "again after the split"
+    );
+    assert_eq!(shards.looks.lock().len(), 1, "it learned the shards once");
+    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
+}
+
+#[test]
+fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        looks: Mutex::new([vec![shard()]].into()),
+        ..Scripted::new([left])
+    };
+    let read = Direct::new(&shards)
+        .versioned(NamespaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
+    assert!(shards.looks.lock().is_empty(), "learned");
+    assert_eq!(*shards.calls.lock(), [Call::Begin], "before any is read");
+}
+
+#[test]
 fn a_page_of_a_span_ends_with_it() {
     let span = |end: &[u8]| {
         let end = oleaph_storage::End::Before(end.to_vec());
