@@ -84,6 +84,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
 | `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
 | `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復) |
+| `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
 | `crates/procedures/web` | HTTP の要求がアプリのどの呼び出しになるか(`oleaph-web`)と、要求に署名した本人がその呼び出しを頼んだかの検査。要求を受けたノードと、BFT 委員会のメンバーが同じ読み方をするための定義 |
@@ -223,6 +224,21 @@ $K client --dir client --peer $P1 get apple get melon
 
 シャード横断トランザクションの決定は、期限から 10 分経つとメタシャードのリーダーが
 1 分ごとに回収して忘れる。コンソールの `collect` で今すぐ回収もできる。
+
+### 常駐プログラムを動かす
+
+`oleaph worker` は、書き換えていない Discord bot(Node.js か Python)を動かし、その状態を CFT の
+名前空間に置く。動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動して
+おくと、1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
+続きから動かす。発言の処理は、途中で落ちても最後まで行われ、返信は二重にならない。
+
+```sh
+$K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
+```
+
+`--dir` の鍵はノードに `--client` で許可しておく。トークンはプログラムには渡らない。
+`SIGTERM` か Ctrl-C で止めると、送信中の返事を記録してからすぐ次の機械に渡す。仕組みと制約は
+[Lenticel](https://github.com/wiyota/lenticel) を参照。
 
 ### Redis クライアントから使う
 

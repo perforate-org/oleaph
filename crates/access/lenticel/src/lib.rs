@@ -1,0 +1,56 @@
+//! Keeps the Plot of a [Lenticel](https://github.com/wiyota/lenticel) worker
+//! in `OleaphDB`.
+//!
+//! Lenticel runs a resident program that knows nothing of crashes, such as a
+//! Discord bot, and keeps in a [`PlotStore`] what another run of it needs to go
+//! on: the events not handled yet, the requests the open turn sent, and what
+//! the program stored. [`OleaphPlot`] is such a store. With it the program
+//! outlives its node: a runner on any node that reaches the cluster claims
+//! the Plot and goes on where the last one stopped.
+//!
+//! # The fence
+//!
+//! Two runners may believe that they run the same worker, one of them cut off
+//! or paused for a while. Each claim raises the Plot's generation, and every
+//! write is a script that first checks the generation, on the shard, as it
+//! applies. So once a claim is in the shard's log, nothing an earlier owner
+//! sent applies any more, however late it arrives. A claim reads the Plot
+//! after it raised the generation, so it reads all that applied before.
+//!
+//! # The lease
+//!
+//! [`OleaphLease`] tells runners on several nodes which one of them runs the
+//! worker, and when it probably died. It only chooses: a runner that lost the
+//! lease without noticing is stopped by the fence.
+//!
+//! # The keys
+//!
+//! All keys of a worker named `w` lie in one slot, which no shard splits, so
+//! each change of a Plot is one command on one shard. The names are Redis
+//! keys with the hash tag `{w}`:
+//!
+//! | Name | Rest | Holds |
+//! | --- | --- | --- |
+//! | `{w}:__lenticel:format` | `s` | the version of this layout |
+//! | `{w}:__lenticel:gen` | `s` | the generation, in decimal |
+//! | `{w}:__lenticel:pos` | `s` | how many turns ended, in decimal |
+//! | `{w}:__lenticel:open` | `s` | the open turn |
+//! | `{w}:__lenticel:ucur` | `s` | how far the events have arrived |
+//! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
+//! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
+//! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
+//! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
+//! | `{w}:kv:<key>` | `s` | what the program stored under `key` |
+//!
+//! [`PlotStore`]: lenticel_core::PlotStore
+
+mod guard;
+mod lease;
+mod names;
+mod owned;
+mod plot;
+mod reached;
+
+pub use lease::OleaphLease;
+pub use names::{InvalidName, WorkerName};
+pub use plot::OleaphPlot;

@@ -1,0 +1,197 @@
+//! A Plot as its owner holds it, and what each change of it writes.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use lenticel_core::{
+    Arrival, EffectRecord, EffectSlot, Generation, InputPos, OpenTurn, PlotError, PlotSnapshot,
+    PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
+};
+use oleaph_storage::{Ends, KeyValue, Lives, Op, When};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::names::{Names, Part, Single};
+
+/// The state since the last claim, equal to what the shard holds, and the
+/// keys that hold it.
+#[derive(Debug)]
+pub(crate) struct Owned {
+    state: PlotState,
+    names: Names,
+    /// Keys of the open turn's requests.
+    effects: BTreeSet<Vec<u8>>,
+    /// Places of the events that wait, oldest first.
+    places: VecDeque<u64>,
+}
+
+impl Owned {
+    /// The Plot that `entries` hold, read once `generation` was raised.
+    pub(crate) fn read(
+        names: Names,
+        generation: Generation,
+        entries: Vec<KeyValue>,
+    ) -> Result<(Self, PlotSnapshot), PlotError> {
+        let mut found = Found::default();
+        for (key, value) in entries {
+            match names.part(&key) {
+                Some(part) => found.take(part, key, &value)?,
+                None => return Err(damaged("a key of an unknown kind")),
+            }
+        }
+        if found.generation != Some(generation) {
+            return Err(PlotError::StaleGeneration {
+                attempted: generation,
+                current: found.generation,
+            });
+        }
+        let (places, inbox) = found.inbox.into_iter().unzip();
+        let snapshot = PlotSnapshot::new(generation, found.position, found.open_turn)
+            .with_session_state(found.session, found.cursor)
+            .with_inbox(inbox);
+        let owned = Self {
+            state: PlotState::claimed(snapshot.clone(), found.journal),
+            names,
+            effects: found.effects,
+            places,
+        };
+        Ok((owned, snapshot))
+    }
+
+    pub(crate) const fn state(&mut self) -> &mut PlotState {
+        &mut self.state
+    }
+
+    /// Writes the position, the open turn and the cursor.
+    pub(crate) fn moved(&self) -> Result<Vec<Op>, PlotError> {
+        let position = self.state.input_pos().get().to_string();
+        Ok(vec![
+            put(self.single(Single::Position), position.into_bytes()),
+            self.optional(Single::OpenTurn, self.state.open_turn_record())?,
+            self.optional(Single::Cursor, self.state.upstream_cursor())?,
+        ])
+    }
+
+    /// As [`Self::moved`], when a turn ended: forgets its requests, and the
+    /// events that no longer wait.
+    pub(crate) fn ended(&mut self) -> Result<Vec<Op>, PlotError> {
+        let mut ops = self.moved()?;
+        let finished = self.places.len().saturating_sub(self.state.inbox().len());
+        let events = self.places.drain(..finished);
+        let events = events.map(|place| self.names.event(place));
+        let keys = events.chain(std::mem::take(&mut self.effects));
+        ops.extend(keys.map(|key| Op::Take { key }));
+        Ok(ops)
+    }
+
+    pub(crate) fn session(&self, session: &SessionBootstrap) -> Result<Vec<Op>, PlotError> {
+        let value = encoded(session)?;
+        Ok(vec![put(self.single(Single::Session), value)])
+    }
+
+    /// Writes the cursor of `arrival`, and the event if it is one.
+    pub(crate) fn arrived(&mut self, arrival: &Arrival) -> Result<Vec<Op>, PlotError> {
+        let cursor = encoded(arrival.cursor())?;
+        let mut ops = vec![put(self.single(Single::Cursor), cursor)];
+        let Arrival::Event(event) = arrival else {
+            return Ok(ops);
+        };
+        let place = match self.places.back() {
+            Some(last) => last.checked_add(1).ok_or(PlotError::GenerationOverflow)?,
+            None => 0,
+        };
+        self.places.push_back(place);
+        ops.push(put(self.names.event(place), encoded(event)?));
+        Ok(ops)
+    }
+
+    pub(crate) fn effect(
+        &mut self,
+        slot: &EffectSlot,
+        record: &EffectRecord,
+    ) -> Result<Vec<Op>, PlotError> {
+        let key = self.names.effect(&encoded(slot)?);
+        let _known = self.effects.insert(key.clone());
+        Ok(vec![put(key, encoded(&(slot, record))?)])
+    }
+
+    fn single(&self, part: Single) -> Vec<u8> {
+        self.names.single(part)
+    }
+
+    /// Writes `value`, or removes the one there was.
+    fn optional<T: Serialize>(&self, part: Single, value: Option<&T>) -> Result<Op, PlotError> {
+        let key = self.single(part);
+        Ok(match value {
+            Some(value) => put(key, encoded(value)?),
+            None => Op::Take { key },
+        })
+    }
+}
+
+/// What the entries of a Plot hold.
+#[derive(Debug, Default)]
+struct Found {
+    generation: Option<Generation>,
+    position: InputPos,
+    open_turn: Option<OpenTurn>,
+    cursor: Option<UpstreamCursor>,
+    session: Option<SessionBootstrap>,
+    /// By place, so oldest first.
+    inbox: BTreeMap<u64, ReceivedEvent>,
+    journal: BTreeMap<EffectSlot, EffectRecord>,
+    effects: BTreeSet<Vec<u8>>,
+}
+
+impl Found {
+    fn take(&mut self, part: Part, key: Vec<u8>, value: &[u8]) -> Result<(), PlotError> {
+        match part {
+            // The claim checked the format, and the lease is no part of the state.
+            Part::Single(Single::Format | Single::Lease) => {}
+            Part::Single(Single::Generation) => {
+                self.generation = Generation::from_raw(number(value)?);
+            }
+            Part::Single(Single::Position) => self.position = InputPos::new(number(value)?),
+            Part::Single(Single::OpenTurn) => self.open_turn = Some(decoded(value)?),
+            Part::Single(Single::Cursor) => self.cursor = Some(decoded(value)?),
+            Part::Single(Single::Session) => self.session = Some(decoded(value)?),
+            Part::Event(place) => {
+                let _none = self.inbox.insert(place, decoded(value)?);
+            }
+            Part::Effect => {
+                let (slot, record) = decoded(value)?;
+                let _none = self.journal.insert(slot, record);
+                let _new = self.effects.insert(key);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sets `key` to `value` for good.
+const fn put(key: Vec<u8>, value: Vec<u8>) -> Op {
+    Op::Put {
+        key,
+        value,
+        when: When::Always,
+        lives: Lives::Ending(Ends::Never),
+    }
+}
+
+fn encoded(value: &impl Serialize) -> Result<Vec<u8>, PlotError> {
+    postcard::to_stdvec(value).map_err(|error| PlotError::Backend(error.to_string()))
+}
+
+fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PlotError> {
+    postcard::from_bytes(bytes).map_err(|error| damaged(&error.to_string()))
+}
+
+fn number(digits: &[u8]) -> Result<u64, PlotError> {
+    std::str::from_utf8(digits)
+        .ok()
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| damaged("a number that is none"))
+}
+
+fn damaged(what: &str) -> PlotError {
+    PlotError::Backend(format!("the Plot cannot be read: {what}"))
+}

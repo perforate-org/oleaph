@@ -1,11 +1,12 @@
 //! Components compiled once, kept by their digest.
 
 mod cache;
+mod compiler;
 mod parted;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use oleaph_storage::{Digest, Readiness};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -15,7 +16,8 @@ use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
 use crate::host::{Host, Procedures, ProceduresPre};
 use crate::web::{self, Visitor};
-use cache::{Cache, Named};
+use cache::Named;
+use compiler::Compiler;
 use parted::Parted;
 
 /// How many bytes of compiled code it keeps: a component past them drops
@@ -140,7 +142,7 @@ impl Linked {
 
 /// The components calls ran, compiled and linked to the host.
 pub(crate) struct Components {
-    engine: Engine,
+    compiler: Compiler,
     linker: Linker<Host>,
     visitors: Linker<Visitor>,
     kept: Mutex<Kept<Digest, Linked>>,
@@ -151,19 +153,21 @@ pub(crate) struct Components {
     apart: Mutex<Apart>,
     /// Woken as each of them is done.
     compiled: Condvar,
-    /// Where compiled components are kept on disk, once given.
-    cache: OnceLock<Cache>,
 }
 
 impl Components {
-    /// None yet, to be compiled by `engine`.
-    pub(crate) fn new(engine: &Engine) -> Self {
+    /// None yet, to be compiled for `engine`.
+    ///
+    /// # Errors
+    ///
+    /// When the process may not start the threads that compile them.
+    pub(crate) fn new(engine: &Engine) -> Result<Self, wasmtime::Error> {
         let mut linker = Linker::new(engine);
         // Adding the world's imports to an empty linker defines each once.
         let defined = Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut linker, |host| host);
         debug_assert!(defined.is_ok(), "the world's imports are defined once");
-        Self {
-            engine: engine.clone(),
+        Ok(Self {
+            compiler: Compiler::new(engine)?,
             linker,
             visitors: web::linker(engine),
             kept: Mutex::new(Kept::default()),
@@ -171,8 +175,7 @@ impl Components {
             codes: Mutex::new(Kept::default()),
             apart: Mutex::default(),
             compiled: Condvar::new(),
-            cache: OnceLock::new(),
-        }
+        })
     }
 
     /// The component of `digest`, compiled from `body` unless kept. When
@@ -200,7 +203,7 @@ impl Components {
     /// Keeps the components it compiles in `dir` from now on, and reads
     /// them back from there: unless it keeps them somewhere already.
     pub(crate) fn keep_in(&self, dir: std::path::PathBuf) {
-        let _kept = self.cache.set(Cache::new(dir, &self.engine));
+        self.compiler.keep_in(dir);
     }
 
     /// Starts to compile `body`, of `digest`, on a thread of its own,
@@ -260,7 +263,7 @@ impl Components {
         let linked = if let Some(linked) = parted {
             linked
         } else {
-            let component = self.component(Named::Whole(digest), body)?;
+            let component = self.compiler.component(Named::Whole(digest), body)?;
             link(&component, &self.linker, &self.visitors)?
         };
         self.kept()
@@ -271,7 +274,9 @@ impl Components {
     /// `parted`, of `digest`, compiled and linked to its code.
     fn compile_parted(&self, digest: Digest, parted: &Parted) -> Result<Linked, wasmtime::Error> {
         let code = self.code(parted)?;
-        let component = self.component(Named::Parted(digest), parted.component())?;
+        let component = self
+            .compiler
+            .component(Named::Parted(digest), parted.component())?;
         let mut linker = self.linker.clone();
         linker.root().module(parted.name(), &code)?;
         let mut visitors = self.visitors.clone();
@@ -288,33 +293,12 @@ impl Components {
         if let Some(code) = codes.get(&name) {
             return Ok(code);
         }
-        let cache = self.cache.get();
-        let named = Named::Code(parted.name());
-        let code = if let Some(code) = cache.and_then(|cache| cache.code(&self.engine, named)) {
-            code
-        } else {
-            let code = Module::new(&self.engine, parted.code())?;
-            if let Some(cache) = cache {
-                cache.keep_code(named, &code);
-            }
-            code
-        };
+        let code = self
+            .compiler
+            .module(Named::Code(parted.name()), parted.code())?;
         codes.keep(&name, code.clone(), bytes(code.image_range()), self.most);
         drop(codes);
         Ok(code)
-    }
-
-    /// The component `named`, compiled from `body` unless kept on disk.
-    fn component(&self, named: Named<'_>, body: &[u8]) -> Result<Component, wasmtime::Error> {
-        let cache = self.cache.get();
-        if let Some(component) = cache.and_then(|cache| cache.component(&self.engine, named)) {
-            return Ok(component);
-        }
-        let component = Component::new(&self.engine, body)?;
-        if let Some(cache) = cache {
-            cache.keep_component(named, &component);
-        }
-        Ok(component)
     }
 
     /// Ends the compilation of `digest` apart as it `ended`, waking the calls that wait on it.
@@ -389,7 +373,7 @@ mod tests {
     #[test]
     fn components_as_large_as_the_guest_are_kept_by_the_dozen() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let components = Components::new(&engine);
+        let components = Components::new(&engine).unwrap();
         let digest = |byte| Digest::new([byte; 20]);
         for byte in 0..12 {
             assert!(components.get(digest(byte), GUEST).is_ok(), "compiled");
@@ -403,7 +387,7 @@ mod tests {
     #[test]
     fn components_past_the_bytes_kept_drop_those_used_longest_ago() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let mut components = Components::new(&engine);
+        let mut components = Components::new(&engine).unwrap();
         let digest = |byte| Digest::new([byte; 20]);
         assert!(components.get(digest(1), GUEST).is_ok(), "compiled");
         let one = components.kept().bytes;
@@ -422,7 +406,7 @@ mod tests {
     #[test]
     fn a_component_larger_than_all_the_bytes_kept_is_kept_alone() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let mut components = Components::new(&engine);
+        let mut components = Components::new(&engine).unwrap();
         components.most = 1;
         let digest = |byte| Digest::new([byte; 20]);
         assert!(components.get(digest(1), GUEST).is_ok(), "compiled");
@@ -455,7 +439,7 @@ mod tests {
     #[test]
     fn components_that_part_alike_share_their_code() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let components = Components::new(&engine);
+        let components = Components::new(&engine).unwrap();
         let mut other = GUEST.to_vec();
         other.extend_from_slice(&[0, 5, 4]);
         other.extend_from_slice(b"note");
@@ -479,7 +463,7 @@ mod tests {
     #[test]
     fn a_component_prepared_apart_is_waited_on_then_kept() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let components = Arc::new(Components::new(&engine));
+        let components = Arc::new(Components::new(&engine).unwrap());
         let digest = Digest::new([40; 20]);
         assert_eq!(components.readiness(digest), None, "not told to");
         assert_eq!(
@@ -509,7 +493,7 @@ mod tests {
     #[test]
     fn a_body_that_does_not_compile_is_unfit() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let components = Arc::new(Components::new(&engine));
+        let components = Arc::new(Components::new(&engine).unwrap());
         let digest = Digest::new([41; 20]);
         let bad: Arc<[u8]> = Arc::from(&b"not a component"[..]);
         assert_eq!(

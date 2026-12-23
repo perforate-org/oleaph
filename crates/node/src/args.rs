@@ -6,6 +6,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
+//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] --discord-token <file> [--discord <gateway>,<api>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -31,6 +32,14 @@
 //! `--listen`, `127.0.0.1:6379` unless given: see [`oleaph_resp`]. It
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
+//!
+//! `oleaph worker` runs a resident program, an unmodified Discord bot in
+//! Node.js or Python, whose state a CFT namespace keeps under the name
+//! `<worker>`: see [`oleaph_lenticel`]. Run it beside every node that may
+//! run the program. One of them starts it; when that one dies, another
+//! goes on within seconds, and each message is still handled. The bot's
+//! token is in the file `--discord-token` names; the program itself never
+//! sees it. `--discord` names another Discord, such as a simulated one.
 //!
 //! `--charter` names the [charter](crate::charter) of a BFT namespace, or
 //! of the global registry. A client believes a BFT namespace's committee
@@ -121,6 +130,7 @@ use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
 use oleaph_http::Hosting;
 use oleaph_infer::ModelFile;
 use oleaph_judge::Launch;
+use oleaph_lenticel::WorkerName;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
@@ -156,6 +166,8 @@ pub enum Invocation {
     /// Serve a namespace of a cluster to an AI as an MCP server, over
     /// standard input and output.
     Mcp(Joining),
+    /// Run a resident program whose state a namespace of a cluster keeps.
+    Worker(Working),
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
@@ -312,6 +324,80 @@ impl Gateway {
     #[must_use]
     pub const fn listen(&self) -> SocketAddr {
         self.listen
+    }
+}
+
+/// A resident program, a Discord bot, and how it joins the cluster that
+/// keeps its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Working {
+    joining: Joining,
+    worker: WorkerName,
+    token: PathBuf,
+    discord: Option<Discord>,
+    program: String,
+    args: Vec<String>,
+}
+
+impl Working {
+    /// How it joins its cluster, and the namespace that keeps its state.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// The name its state is under.
+    #[must_use]
+    pub const fn worker(&self) -> &WorkerName {
+        &self.worker
+    }
+
+    /// The file of the bot's token.
+    #[must_use]
+    pub fn token(&self) -> &Path {
+        &self.token
+    }
+
+    /// The Discord it talks to, unless the real one.
+    #[must_use]
+    pub const fn discord(&self) -> Option<&Discord> {
+        self.discord.as_ref()
+    }
+
+    /// The program, and its arguments.
+    #[must_use]
+    pub fn program(&self) -> (&str, &[String]) {
+        (&self.program, &self.args)
+    }
+}
+
+/// Where a Discord listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discord {
+    gateway: String,
+    api: String,
+}
+
+impl Discord {
+    /// Reads `<gateway>,<api>`.
+    fn read(text: &str) -> Option<Self> {
+        let (gateway, api) = text.split_once(',')?;
+        Some(Self {
+            gateway: gateway.to_owned(),
+            api: api.to_owned(),
+        })
+    }
+
+    /// The URL of its Gateway.
+    #[must_use]
+    pub fn gateway(&self) -> &str {
+        &self.gateway
+    }
+
+    /// The URL of its HTTP API.
+    #[must_use]
+    pub fn api(&self) -> &str {
+        &self.api
     }
 }
 
@@ -562,7 +648,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>` or `redis --dir <dir> --peer ... [--listen <addr>]`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... --discord-token <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -628,6 +714,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
+        Some("worker") => worker(args).map(Invocation::Worker),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -857,6 +944,35 @@ fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
         }
     }
     joins.joining()
+}
+
+fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError> {
+    let name = args.next().ok_or(UsageError::Missing("worker"))?;
+    let worker = read("worker", &name, |name| name.parse().ok())?;
+    let mut joins = Joins::default();
+    let (mut token, mut discord) = (None, None);
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? == Taken::Taken {
+            continue;
+        }
+        let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
+        match arg.as_str() {
+            "--discord-token" => token = Some(PathBuf::from(value("--discord-token")?)),
+            "--discord" => {
+                discord = Some(read("--discord", &value("--discord")?, Discord::read)?);
+            }
+            "--" => break,
+            _ => return Err(UsageError::Option(arg)),
+        }
+    }
+    Ok(Working {
+        joining: joins.joining()?,
+        worker,
+        token: token.ok_or(UsageError::Missing("--discord-token"))?,
+        discord,
+        program: args.next().ok_or(UsageError::Missing("--"))?,
+        args: args.collect(),
+    })
 }
 
 /// A namespace's name, the value of `option`.
@@ -1587,6 +1703,55 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(args(bad)), Err(error), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_worker_line_parses() {
+        let line = "worker bot --dir c --charter r --namespace bots --discord-token t";
+        let run = format!("{line} --discord ws://g,http://a -- node --dir bot.js");
+        let Ok(Invocation::Worker(working)) = parse(args(&run)) else {
+            panic!("parses");
+        };
+        assert_eq!(working.worker().to_string(), "bot", "worker");
+        assert_eq!(working.joining().namespace().as_str(), "bots", "namespace");
+        assert_eq!(working.token(), Path::new("t"), "token");
+        let discord = working.discord().unwrap();
+        let urls = (discord.gateway(), discord.api());
+        assert_eq!(urls, ("ws://g", "http://a"), "another Discord");
+        let rest = args("--dir bot.js");
+        assert_eq!(working.program(), ("node", rest.as_slice()), "its own");
+        let Ok(Invocation::Worker(plain)) = parse(args(&format!("{line} -- node"))) else {
+            panic!("parses");
+        };
+        assert_eq!(plain.discord(), None, "the real Discord");
+        for (bad, error) in [
+            ("worker".to_owned(), UsageError::Missing("worker")),
+            (
+                "worker a}b".to_owned(),
+                UsageError::Value {
+                    option: "worker",
+                    value: "a}b".to_owned(),
+                },
+            ),
+            (line.to_owned(), UsageError::Missing("--")),
+            (
+                format!("{line} node"),
+                UsageError::Option("node".to_owned()),
+            ),
+            (
+                "worker bot --dir c --charter r -- node".to_owned(),
+                UsageError::Missing("--discord-token"),
+            ),
+            (
+                format!("{line} --discord ws://g -- node"),
+                UsageError::Value {
+                    option: "--discord",
+                    value: "ws://g".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
         }
     }
 

@@ -69,7 +69,7 @@ impl std::fmt::Debug for Wasm {
 
 /// Why a Wasm interpreter could not be made.
 #[derive(Debug, thiserror::Error)]
-#[error("the Wasm engine refused its configuration: {0}")]
+#[error("the Wasm engine could not be set up: {0}")]
 pub struct Unmade(#[source] wasmtime::Error);
 
 impl Wasm {
@@ -78,11 +78,12 @@ impl Wasm {
     /// # Errors
     ///
     /// When the engine refuses the configuration `limits` ask for, as on
-    /// a machine that cannot reserve the memory of its instances.
+    /// a machine that cannot reserve the memory of its instances, or the
+    /// process may start no more threads.
     pub fn new(limits: Limits) -> Result<Self, Unmade> {
         let engine = Engine::new(&limits.config()).map_err(Unmade)?;
         Ok(Self {
-            components: Arc::new(Components::new(&engine)),
+            components: Arc::new(Components::new(&engine).map_err(Unmade)?),
             slots: Slots::new(limits.instances()),
             engine,
             limits,

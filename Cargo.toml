@@ -53,6 +53,7 @@ oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/resp" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-mcp = { path = "crates/access/mcp" }
+oleaph-lenticel = { path = "crates/access/lenticel" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-objects = { path = "crates/access/objects" }
 oleaph-lua = { path = "crates/procedures/lua" }
@@ -81,6 +82,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "0c706fbfab0dc13a84d2c46cc4a58dece5c419df", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
+# Lenticel runs resident programs, such as a Discord bot, and keeps what they
+# need to go on after a crash in a store: `oleaph-lenticel` is that store.
+lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "de18bcd54a17dc6ae3626f9f4af1e999b721b60f" }
+lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "de18bcd54a17dc6ae3626f9f4af1e999b721b60f", features = ["serde"] }
+lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "de18bcd54a17dc6ae3626f9f4af1e999b721b60f" }
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
@@ -122,18 +128,21 @@ http-body-util = "0.1.3"
 # The headers of a signed HTTP request, in base64url.
 base64 = "0.22"
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
-wasmtime = { version = "51.0.2", default-features = false, features = ["async", "component-model", "cranelift", "pooling-allocator", "runtime", "std"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
 wasm-encoder = { version = "0.263.0", default-features = false }
 wasmparser = { version = "0.263.0", default-features = false, features = ["component-model", "std"] }
 wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p2"] }
 wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["p2"] }
 http = "1"
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
+# The threads wasmtime compiles components on.
+rayon = "1.12"
 sha1_smol = "1"
 thiserror = "2.0.17"
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
 criterion = "0.8"
 tempfile = "3.20"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.7"
 serde = "1"
 serde_json = "1"
@@ -155,6 +164,7 @@ rustls = { version = "0.23.46", default-features = false, features = [
 # build. Pinned to the release `verus/version` names.
 verus_builtin_macros = "=0.0.0-2026-10-18-0147"
 vstd = { version = "=0.0.0-2026-10-18-0147", default-features = false, features = ["alloc", "nonzero_internals"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 tokio = { version = "1.54", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.30", default-features = false }
 # Outcalls over HTTPS, with the roots Mozilla trusts.

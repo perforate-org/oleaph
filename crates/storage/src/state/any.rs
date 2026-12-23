@@ -11,7 +11,7 @@ use super::medium::Checkpoints;
 
 use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
-use super::{Footprint, Version, Versions};
+use super::{Footprint, History, Version, Versions};
 use super::{Paged, PagedError};
 
 /// Keys in [`Memory`], or in pages with some spans in memory too, in
@@ -86,11 +86,7 @@ impl Keys for AnyMedium {
     type Error = PagedError;
     type Range<'a> = AnyRange<'a>;
 
-    fn versions(
-        &self,
-        key: &[u8],
-        newest: Version,
-    ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
+    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
         match self {
             Self::Memory(memory) => Ok(memory.versions(key, newest).sure()),
             Self::Strata(paged) => paged.versions(key, newest),

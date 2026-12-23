@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use super::{Footprint, Keys, Record, Version, Versions, put_record};
+use super::{Footprint, History, Keys, Record, Version, put_record};
 
 /// Why a held version was not cut into chunks.
 #[derive(Debug, thiserror::Error)]
@@ -251,7 +251,7 @@ fn cut_from<'a, E>(
     records: &mut impl Iterator<Item = Result<Record<'a>, E>>,
     cut: Cut,
     at: Version,
-    mut take: impl FnMut(&[u8], &Versions),
+    mut take: impl FnMut(&[u8], &History<'_>),
 ) -> Result<Option<Ends<'a>>, E> {
     let mut ends: Option<Ends<'a>> = None;
     let mut held = 0_u64;
@@ -260,7 +260,7 @@ fn cut_from<'a, E>(
         let Some(history) = history.as_of(at) else {
             continue;
         };
-        let footprint = Footprint::of(&key, &history);
+        let footprint = history.footprint(&key);
         take(&key, &history);
         held = held.saturating_add(footprint.bytes());
         let done = cut.ends_after(&key, footprint, held);
