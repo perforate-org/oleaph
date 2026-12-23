@@ -155,6 +155,12 @@ mod tests {
             held.trim(one, |name| named.contains(name), before).unwrap()
         };
         assert_eq!(trim(&[b], later), 0, "only marked");
+        let marks = held.0.vault.dated(super::GONE).unwrap();
+        let [(marked, at)] = &*marks else {
+            panic!("only what no shard names: {marks:?}");
+        };
+        assert_eq!(*marked, super::file(one, &a));
+        assert_eq!(trim(&[b], *at), 0, "not marked before");
         assert_eq!(trim(&[b], soon), 0, "marked since");
         assert_eq!(trim(&[a, b], later), 0, "named again");
         assert_eq!(trim(&[b], later), 0, "marked again");

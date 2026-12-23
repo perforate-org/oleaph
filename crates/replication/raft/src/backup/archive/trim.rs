@@ -116,3 +116,38 @@ impl Trim {
         Ok(removed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use oleaph_storage::Deadline;
+
+    use super::{GRACE, Trim};
+    use crate::backup::archive::{Archive, CHUNK, LOG, apart_from};
+
+    #[test]
+    fn what_is_just_old_enough_goes() {
+        let root = tempfile::tempdir().unwrap();
+        let trim = Trim::of(Archive::new(root.path().to_owned()));
+        let vault = &trim.0.vault;
+
+        assert_eq!(GRACE, Duration::from_hours(24));
+        vault.put(CHUNK, "a", b"a").unwrap();
+        let (_, put) = vault.dated(CHUNK).unwrap().remove(0);
+        let none = BTreeSet::new();
+        assert_eq!(trim.chunks(&none, put + GRACE).unwrap(), 0);
+        let past = put + GRACE + Duration::from_nanos(1);
+        assert_eq!(trim.chunks(&none, past).unwrap(), 1);
+
+        let first = Deadline::new(3_600_000);
+        let from = apart_from(first).millis();
+        let pages = [from - 1, from].map(|sent| format!("{sent:016x}-1"));
+        for page in &pages {
+            vault.put(LOG, page, b"").unwrap();
+        }
+        assert_eq!(trim.pages(first).unwrap(), 1);
+        assert_eq!(vault.names(LOG).unwrap(), pages[1..]);
+    }
+}

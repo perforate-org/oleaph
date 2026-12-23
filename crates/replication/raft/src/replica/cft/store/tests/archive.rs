@@ -479,6 +479,8 @@ fn a_damaged_archive_is_refused() {
         let stores = trailing(&root, &posts, &[1], 1 << 20);
         at(1_000);
         stores[0].found([(id(1), peer(1))]).unwrap();
+        // Chunks that do not change.
+        put(&stores, ShardId::FIRST, "large", &"v".repeat(4 << 20)).await;
         for millis in [2_000, 3_000] {
             let _bases = round(&stores, &archive, millis).await;
         }
@@ -505,10 +507,31 @@ fn a_damaged_archive_is_refused() {
         std::fs::write(last, "damaged").unwrap();
         assert!(archive.rewind(to).is_ok(), "none past the moment is read");
         std::fs::remove_dir_all(dir.join("chunk")).unwrap();
-        assert!(
-            matches!(archive.rewind(to), Err(Broken::Missing(_))),
-            "missing"
-        );
+        let Err(Broken::Missing(place)) = archive.rewind(to) else {
+            panic!("missing");
+        };
+        assert!(place.contains("chunk"), "{place}");
+
+        // A base does not put again what the last one named.
+        let later = 5_000 + 24 * 60 * 60 * 1_000;
+        assert_eq!(round(&stores, &archive, later).await, 2);
+        assert!(matches!(
+            archive.rewind(Deadline::new(later)),
+            Err(Broken::Missing(_))
+        ));
+        let [Verdict::Unsound(reason)] = &*checks(&archive, ShardId::FIRST) else {
+            panic!("its chunks are missing");
+        };
+        assert!(reason.contains("chunk"), "{reason}");
+
+        // As if a trim removed the earlier base after its name was read.
+        std::fs::remove_dir_all(dir.join("check")).unwrap();
+        let folder = dir.join("base").join(format!("{:016x}", 1));
+        let bases = std::fs::read_dir(&folder).unwrap();
+        let first = bases.map(|base| base.unwrap().path()).min().unwrap();
+        std::fs::remove_file(&first).unwrap();
+        std::os::unix::fs::symlink("nowhere", &first).unwrap();
+        assert_eq!(checks(&archive, ShardId::FIRST), []);
         for store in stores {
             store.shutdown().unwrap();
         }
