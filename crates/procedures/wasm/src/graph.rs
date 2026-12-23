@@ -6,8 +6,8 @@
 use lara_graph::{Direction, EdgeLabel, NodeLabel, ValueKind};
 use oleaph_graph::{
     Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
-    Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf, PropertyType,
-    PropertyValue, Removed, Unkept,
+    Ends, Failure, Finding, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
+    PropertyType, PropertyValue, Removed, Unkept,
 };
 use oleaph_storage::{Access, Call, Calling, Unread};
 
@@ -49,6 +49,29 @@ fn ask<A: Ask>(session: &mut Calling<'_, '_>, ask: A) -> Served<A::Found> {
     Ok(found
         .map_err(Refusal::from)
         .and_then(|found| A::found(found).ok_or(Refusal::Declined)))
+}
+
+/// Reads what each of `asks` asks for.
+fn ask_each<A: Ask>(session: &mut Calling<'_, '_>, asks: &[A]) -> Served<Vec<A::Found>> {
+    let reads: Vec<_> = asks.iter().map(|ask| ask.read()).collect();
+    let found = session.read_graph_each(&reads)?;
+    let told = |finding: Finding| A::found(finding?).ok_or(Refusal::Declined);
+    Ok(found.into_iter().map(told).collect())
+}
+
+/// Reads all of the edges of `each`, unless there are more between them than
+/// one call reads.
+fn list_each(
+    session: &mut Calling<'_, '_>,
+    each: &[Neighbors],
+) -> Served<Vec<Vec<GlobalVertexId>>> {
+    let degrees: Vec<_> = each.iter().copied().map(Degree::new).collect();
+    let counts = ask_each(session, &degrees)?;
+    match counts.map(|counts| counts.into_iter().fold(0, u32::saturating_add)) {
+        Ok(..=MOST_READ) => ask_each(session, each),
+        Ok(_) => Ok(Err(Refusal::Crowded)),
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 /// Reads the edges `of` with `ask`, unless there are more than one call
@@ -287,6 +310,19 @@ impl graph::Host for Host {
         let of = neighbors(a, label, direction)?;
         let found = on(self.mailbox(), move |session, _| ask_all(session, of, of)).await?;
         Ok(found.into_iter().map(GlobalVertexId::to_bits).collect())
+    }
+
+    async fn neighbors_each(
+        &mut self,
+        nodes: Vec<u64>,
+        label: u16,
+        direction: graph::Direction,
+    ) -> Result<Vec<Vec<u64>>, Refusal> {
+        let each = nodes.into_iter().map(|a| neighbors(a, label, direction));
+        let each = each.collect::<Result<Vec<_>, _>>()?;
+        let found = on(self.mailbox(), move |session, _| list_each(session, &each)).await?;
+        let bits = |near: Vec<_>| near.into_iter().map(GlobalVertexId::to_bits).collect();
+        Ok(found.into_iter().map(bits).collect())
     }
 
     async fn edges_directed(

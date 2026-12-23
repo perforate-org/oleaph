@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 
 use lara_graph::low_level::{LowLevel, NodeState};
-use lara_graph::memory::Memory;
+use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, Graph, NodeId};
 
 use super::edges::Joined;
@@ -67,6 +67,10 @@ pub(crate) fn read_in<M: Memory>(
             Found::Incident(incident(graph, *vertex, most)?)
         }
         GraphRead::Labels(vertex) => Found::Labels(contents::node_labels(graph, *vertex)?),
+        GraphRead::Room(_) => Found::Room {
+            next: numbered(graph),
+            bytes: grown(graph),
+        },
     })
 }
 
@@ -98,15 +102,25 @@ pub(super) fn list_in<M: Memory>(
             graph_in.visit_nodes_with_label(label, after, list)
         }
         None => {
-            let count = u32::try_from(graph.node_count()).unwrap_or(u32::MAX);
             let is_live = |node: &NodeId| {
                 graph_in.node_state(*node) == Ok(NodeState::Live)
                     && graph.has_node_label(*node, GHOST) == Ok(false)
             };
-            let live = (from..count).map(NodeId::new).filter(is_live);
+            let live = (from..numbered(graph)).map(NodeId::new).filter(is_live);
             { live }.try_for_each(&mut list).break_value()
         }
     };
+}
+
+/// How many nodes `graph` numbered: what it numbers the next with.
+pub(super) fn numbered<M: Memory>(graph: &Graph<M>) -> u32 {
+    u32::try_from(graph.node_count()).unwrap_or(u32::MAX)
+}
+
+/// The bytes `graph` takes.
+pub(super) fn grown<M: Memory>(graph: &Graph<M>) -> u64 {
+    let pages = LowLevel::new(graph).memory().size();
+    pages.saturating_mul(PAGE_SIZE)
 }
 
 /// What [`Partitions::edges_directed`] reads, from the graph alone.
@@ -161,6 +175,10 @@ fn between<M: Memory>(
     let (from, to) = (ends.from(), ends.to());
     is_vertex(graph, from)?;
     let node = match ghost {
+        // The edges to a ghost are of the vertex it stands for.
+        _ if to.vgp() == from.vgp() && is_vertex(graph, to) == Err(Error::Ghost(to)) => {
+            return Ok(Vec::new());
+        }
         _ if to.vgp() == from.vgp() => to.node(),
         Ghost::Node(node) => {
             // A vertex has one ghost in a partition, so its edges are all of

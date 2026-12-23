@@ -122,7 +122,8 @@ mod tests {
     use oleaph_storage::{Command, Sure as _, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use crate::state::{Reading, ShardState};
+    use crate::reading::Reading;
+    use crate::state::ShardState;
 
     /// What the state is made of: the keys, by their bytes, and the vertices
     /// each partition holds.

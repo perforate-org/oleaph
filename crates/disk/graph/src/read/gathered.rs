@@ -55,13 +55,15 @@ impl Gathered {
         self.found.values().map(|(read, _)| read)
     }
 
-    /// A sighting of each.
+    /// A sighting of each read of a vertex. What room a partition has says
+    /// only where a vertex goes, and its number tells whether that stands.
     ///
     /// # Errors
     ///
     /// [`TooMany`] when one found more than a `u32` counts.
     pub fn sightings(&self) -> Result<Sightings, TooMany> {
         let found = self.found.values();
+        let found = found.filter(|(read, _)| read.vertex().is_some());
         let seen = found.map(|(read, finding)| Sighting::of(*read, finding));
         Ok(Sightings(seen.collect::<Result<_, _>>()?))
     }

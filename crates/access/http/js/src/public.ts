@@ -1,0 +1,78 @@
+/** Public keys and signatures as Oleaph encodes them, and the principal a key authenticates. */
+
+import { sha224 } from "@noble/hashes/sha2.js";
+
+import { type Bytes, concat, prefixed } from "./bytes.ts";
+
+/** What each algorithm is called by, and how its keys lie. */
+const ALGORITHMS = {
+  "ecdsa-p256": {
+    id: 2,
+    length: 65,
+    spki: "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+  },
+  "ml-dsa-65": { id: 4, length: 1952, spki: "308207b2300b0609608648016503040312038207a100" },
+  "ml-dsa-87": { id: 7, length: 2592, spki: "30820a32300b060960864801650304031303820a2100" },
+} as const;
+
+/** An algorithm a browser or its passkeys sign with. */
+export type Algorithm = keyof typeof ALGORITHMS;
+
+/** A public key. */
+export interface PublicKey {
+  readonly algorithm: Algorithm;
+  /** An ML-DSA key as FIPS 204 encodes it, or a P-256 one's uncompressed point. */
+  readonly bytes: Bytes;
+}
+
+/** `bytes`, a key or a signature of `algorithm`, as Oleaph encodes either. */
+export function tagged(algorithm: Algorithm, bytes: Uint8Array): Bytes {
+  return concat(Uint8Array.of(ALGORITHMS[algorithm].id), prefixed(bytes));
+}
+
+function unhex(text: string): Bytes {
+  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+/** `key` as a DER `SubjectPublicKeyInfo`. */
+export function spki({ algorithm, bytes }: PublicKey): Bytes {
+  return concat(unhex(ALGORITHMS[algorithm].spki), bytes);
+}
+
+/** The key of `algorithm` that `der`, a `SubjectPublicKeyInfo`, holds. */
+export function ofSpki(algorithm: Algorithm, der: Bytes): PublicKey {
+  const { length, spki } = ALGORITHMS[algorithm];
+  if (der.length !== spki.length / 2 + length) {
+    throw new TypeError(`not a ${algorithm} public key`);
+  }
+  return { algorithm, bytes: der.slice(-length) };
+}
+
+/** The CRC-32 of `bytes`, big-endian. */
+function crc32(bytes: Uint8Array): Bytes {
+  let crc = 0xffff_ffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb8_8320 : 0);
+    }
+  }
+  const checksum = new Uint8Array(4);
+  new DataView(checksum.buffer).setUint32(0, ~crc);
+  return checksum;
+}
+
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+function base32(bytes: Uint8Array): string {
+  const bits = Array.from(bytes, (byte) => byte.toString(2).padStart(8, "0")).join("");
+  const symbols = bits.match(/.{1,5}/g) ?? [];
+  return symbols.map((five) => BASE32.charAt(Number.parseInt(five.padEnd(5, "0"), 2))).join("");
+}
+
+/** The text of the principal `key` authenticates: whom an app is told called. */
+export function principalOf(key: PublicKey): string {
+  const principal = concat(sha224(spki(key)), Uint8Array.of(2));
+  const text = base32(concat(crc32(principal), principal));
+  return (text.match(/.{1,5}/g) ?? []).join("-");
+}

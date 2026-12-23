@@ -35,6 +35,7 @@ tokio-tungstenite.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]

@@ -20,6 +20,7 @@
 //! ```
 
 mod format;
+pub mod order;
 mod reader;
 
 use std::io::{self, Write};

@@ -92,7 +92,7 @@ jobs:
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
 
   driver:
-    name: JS client against a node
+    name: JS client and signer against a node
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -116,6 +116,17 @@ jobs:
           npm run build:debug
       - run: npm run check
       - run: npm test
+      - name: The signer's types, and what it signs against the Rust signer's
+        working-directory: crates/access/http/js
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: The signer in a browser, against the node
+        working-directory: crates/access/http/js
+        run: |
+          npx playwright-core install --with-deps --only-shell chromium
+          npm run test:browser
 
   deslop:
     name: deslop-please
@@ -377,7 +388,7 @@ jobs:
             # Mutants come from Rust code.
             echo "rust=$(any '\.rs$')"
             # The crates with proofs, the proofs' setup, the dependencies.
-            echo "verus=$(any '^crates/(consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
+            echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
           } >> "$GITHUB_OUTPUT"
       - if: steps.paths.outputs.rust == 'true'

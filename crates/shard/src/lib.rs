@@ -40,6 +40,7 @@ mod ceiling;
 mod id;
 mod manifest;
 mod map;
+mod reading;
 mod shard;
 mod sketch;
 mod state;
@@ -51,9 +52,10 @@ pub use id::{Epoch, NamespaceId, ShardId};
 pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
+pub use reading::Reading;
 pub use shard::{Halves, Handover, Shard, Split};
 pub use sketch::{Look, Sketch};
 pub use state::{
-    Admission, Applied, Mark, Opened, Reading, ShardCheckpoint, ShardState, ShardStateOn, Taken,
-    Unheld, Unopened, Unsplit,
+    Admission, Applied, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn, Taken, Unheld,
+    Unopened, Unsplit,
 };

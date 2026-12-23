@@ -3,15 +3,15 @@
 
 use lara_graph::{Direction, NodeLabel};
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found, GlobalVertexId,
-    GraphRead, Neighbors, Vgp,
+    Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found,
+    GlobalVertexId, GraphRead, Labeled, Neighbors, PropertyValue, Vgp,
 };
-use oleaph_shard::{ShardId, Split};
+use oleaph_shard::{Reading, ShardId, Split};
 use oleaph_storage::group::{Slot, holds_partition};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
-    Digest, Interpreted, Kept, Memory, Missing, Outcome, Primary, Scout, Sure as _, TxnId, Unread,
-    run_apart,
+    Digest, Graphing as _, Interpreted, Kept, Memory, Missing, Outcome, Primary, Scout, Sure as _,
+    TxnId, Unread, run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -100,8 +100,9 @@ impl Two {
             let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
             let ran = match run_apart(call, Deadline::new(0), (&mut scout, nowhere), &kept) {
                 Ok(ran) => ran,
-                Err(Missing::Graph(read)) => {
-                    scout.looked(read, self.finds(&read));
+                Err(Missing::Graph(reads)) => {
+                    let found = reads.iter().map(|read| (*read, self.finds(read)));
+                    found.for_each(|(read, finding)| scout.looked(read, finding));
                     continue;
                 }
                 Err(missing) => panic!("{missing:?}: no call here reads a key"),
@@ -334,33 +335,183 @@ fn an_app_reaches_as_much_across_shards_as_it_is_granted() {
     }
 }
 
-/// Across shards a call changes edges and removes vertices, no more.
+/// The label and the property the calls here change.
+const TAG: NodeLabel = NodeLabel::new(2);
+const LEVEL: AnyProperty = AnyProperty::new(0);
+
+fn level(level: u32) -> PropertyValue {
+    PropertyValue::of(&level).unwrap()
+}
+
+/// Whether `vertex` has the label, and what it has under the property.
+const fn owned(vertex: GlobalVertexId) -> [GraphRead; 2] {
+    [
+        GraphRead::Labels(vertex),
+        GraphRead::Property(vertex, LEVEL),
+    ]
+}
+
+/// What a vertex has of its own is changed with the rest, on the shard of
+/// each, and stays till that is decided.
 #[test]
-fn a_call_across_shards_adds_no_vertex_and_labels_none() {
-    let two = Two::new("write-graph");
-    let [a, ..] = two.vertices;
-    let labels = calling(move |session| {
-        let _labelled = change(
-            session,
-            Change::AddNodeLabel {
-                vertex: a,
-                label: NodeLabel::new(2),
-            },
-        )?;
+fn a_call_labels_vertices_and_sets_their_values_across_shards() {
+    let mut two = Two::new("write-graph");
+    let [a, b, c, _] = two.vertices;
+    let set = |vertex, value| Change::SetProperty {
+        vertex,
+        property: LEVEL,
+        value: level(value),
+    };
+    let first = two.sides[1].apply(Command::Graph(set(c, 1)));
+    assert!(matches!(first, Outcome::Graphed { .. }), "{first:?}");
+    let call = calling(move |session| {
+        for (vertex, was) in [(a, None), (c, Some(level(1)))] {
+            let valued = change(session, set(vertex, 7))?;
+            assert_eq!(valued, Answer::Applied(GraphApplied::Valued(was)));
+            let labeled = change(session, Change::AddNodeLabel { vertex, label: TAG })?;
+            assert_eq!(
+                labeled,
+                Answer::Applied(GraphApplied::Labeled(Labeled::New))
+            );
+            let [labels, value] = owned(vertex);
+            let found = [session.read_graph(&labels)?, session.read_graph(&value)?];
+            assert_eq!(found[0], Ok(Found::Labels(vec![TAG])), "its own change");
+            assert_eq!(found[1], Ok(Found::Property(Some(level(7)))));
+        }
         Ok(done())
     });
-    let places = calling(move |session| {
-        let place = session.place(&[a])?;
-        let bare = Change::PlaceNode {
-            place,
-            labels: Vec::new(),
-        };
-        let _added = change(session, bare)?;
-        Ok(done())
-    });
-    for call in [labels, places] {
-        assert_eq!(two.run(&call).ran.map(|_| ()), Err(Abort::Ungraphed));
+    let read = two.run(&call).read;
+    let claim = two.claim(&call, read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    let before = two.sides[0].state.kv().version();
+    let left = &mut two.sides[0];
+    let held = left.apply(Command::Graph(set(a, 3)));
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { .. })),
+        "{held:?}"
+    );
+    let other = left.apply(Command::Graph(set(b, 3)));
+    assert!(matches!(other, Outcome::Graphed { .. }), "{other:?}");
+    two.commit(1);
+    for vertex in [a, c] {
+        let [labels, value] = owned(vertex);
+        assert_eq!(two.finds(&labels), Ok(Found::Labels(vec![TAG])));
+        assert_eq!(two.finds(&value), Ok(Found::Property(Some(level(7)))));
     }
+    let [labels, value] = owned(a);
+    let mut then = Reading::from(&two.sides[0].state).look(before);
+    assert_eq!(then.read(&labels), Ok(Ok(Found::Labels(Vec::new()))));
+    assert_eq!(then.read(&value), Ok(Ok(Found::Property(None))));
+}
+
+/// A call that adds a labeled vertex near `near`, which `from` leads to, and
+/// replies it.
+fn growing(near: GlobalVertexId, from: GlobalVertexId) -> Call {
+    calling(move |session| {
+        let place = session.place(&[near])?;
+        let labels = vec![TAG];
+        let answer = change(session, Change::PlaceNode { place, labels })?;
+        let Answer::Applied(GraphApplied::Added(vertex)) = answer else {
+            panic!("{answer:?}");
+        };
+        let linked = change(session, Change::AddEdge(Ends::new(from, FOLLOWS, vertex)))?;
+        assert_eq!(linked, Answer::Applied(GraphApplied::Linked), "to it");
+        let found = session.read_graph(&GraphRead::Labels(vertex))?;
+        assert_eq!(found, Ok(Found::Labels(vec![TAG])), "there at once");
+        Ok(Interpreted::Replied(vertex.to_bits().to_string().into()))
+    })
+}
+
+/// The vertex a call replied.
+fn grown(run: &Apart) -> GlobalVertexId {
+    let Ok((Interpreted::Replied(bits), _)) = &run.ran else {
+        panic!("{:?}", run.ran);
+    };
+    let bits = String::from_utf8(bits.clone()).unwrap();
+    GlobalVertexId::from_bits(bits.parse().unwrap()).unwrap()
+}
+
+/// A vertex has the number its call told of, whatever is added while it is
+/// not decided, and is none till it commits.
+#[test]
+fn a_call_adds_a_vertex_across_shards() {
+    let mut two = Two::new("write-graph");
+    let [a, _, c, d] = two.vertices;
+    let call = growing(c, a);
+    let run = two.run(&call);
+    let added = grown(&run);
+    let labels = GraphRead::Labels(added);
+    assert_eq!(added.vgp(), c.vgp(), "beside its neighbor");
+    let claim = two.claim(&call, run.read);
+    let before = two.sides[1].state.kv().version();
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    assert!(two.finds(&labels).is_err(), "not yet");
+    let right = &mut two.sides[1];
+    let link = Change::AddEdge(Ends::new(d, FOLLOWS, added));
+    let refused = right.apply(Command::Graph(link.clone()));
+    assert!(!is_linked(&refused), "to no vertex: {refused:?}");
+    let other = right.apply(Command::Graph(Change::AddNode {
+        vgp: added.vgp(),
+        labels: Vec::new(),
+    }));
+    let Outcome::Graphed {
+        answer: Answer::Applied(GraphApplied::Added(other)),
+        ..
+    } = other
+    else {
+        panic!("{other:?}");
+    };
+    assert_ne!(other, added, "its number is taken");
+    two.commit(1);
+    assert_eq!(two.finds(&labels), Ok(Found::Labels(vec![TAG])));
+    assert_eq!(two.finds(&leaving(a)), Ok(found(vec![added])));
+    assert_eq!(two.finds(&entering(added)), Ok(found(vec![a])));
+    let mut then = Reading::from(&two.sides[1].state).look(before);
+    assert!(then.read(&labels).unwrap().is_err(), "added since");
+    assert!(is_linked(&two.sides[1].apply(Command::Graph(link))));
+}
+
+fn is_linked(outcome: &Outcome) -> bool {
+    let linked = Answer::Applied(GraphApplied::Linked);
+    matches!(outcome, Outcome::Graphed { answer, .. } if *answer == linked)
+}
+
+/// One that aborts leaves no vertex, and its number to no other; one told
+/// another number than it would get is not prepared.
+#[test]
+fn a_vertex_of_a_call_that_aborts_is_none() {
+    let mut two = Two::new("write-graph");
+    let [a, _, c, _] = two.vertices;
+    let call = growing(c, a);
+    let run = two.run(&call);
+    let added = grown(&run);
+    let claim = two.claim(&call, run.read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    let [kept, late] = two.prepare(2, &claim);
+    assert!(matches!(kept, Outcome::Prepared(_)), "{kept:?}");
+    assert_eq!(late, Outcome::Aborted(Abort::Redrawn));
+    let nodes = |of: &Two| {
+        let graph = of.sides[1].state.graph().graph(added.vgp());
+        graph.map(|graph| (graph.node_count(), graph.live_node_count()))
+    };
+    let while_prepared = nodes(&two);
+    let mut noted = Vec::new();
+    for (txn, side) in [(1, 0), (2, 0), (1, 1)] {
+        let primary = Primary::new(SPACE, Vec::new());
+        let undo = Decide::new(TxnId::new(txn), primary, EXPIRES, Decision::Abort);
+        noted = two.sides[side].apply_telling(Command::Decide(undo)).1;
+    }
+    assert_eq!(noted, [added.vgp()], "what is proved of it changed");
+    let (numbered, live) = nodes(&two).unwrap();
+    let fewer = Some((numbered, live.checked_add(1).unwrap()));
+    assert_eq!(while_prepared, fewer, "its node went");
+    assert!(two.finds(&GraphRead::Labels(added)).is_err(), "none");
+    let again = grown(&two.run(&call));
+    assert_eq!(again.vgp(), added.vgp());
+    assert_ne!(again, added, "never one");
 }
 
 /// A call that failed read what it did, and changes nothing.

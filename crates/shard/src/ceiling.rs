@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use oleaph_storage::{Footprint, Medium};
 
-use crate::state::Reading;
+use crate::reading::Reading;
 
 /// The largest [`Footprint`] a shard keeps before it splits in two.
 ///
@@ -142,7 +142,8 @@ mod tests {
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::{BadCeiling, Ceiling};
-    use crate::state::{Reading, ShardState};
+    use crate::reading::Reading;
+    use crate::state::ShardState;
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())

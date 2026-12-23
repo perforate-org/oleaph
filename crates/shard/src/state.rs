@@ -7,15 +7,15 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding,
-    GlobalVertexId, GraphRead, Keeping, Partitions, Past, Removal, Roster, StoredError, Vgp,
+    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
+    Partitions, Past, Removal, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held,
-    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
-    Uncut, Unhanded, Unsettled, Version, View, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Freezing, Hand, Handing, Held, Interpreted, Keys,
+    KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError, Passage,
+    Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded,
+    Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -38,9 +38,9 @@ pub enum Admission {
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
 use crate::manifest::Manifest;
+use crate::reading::Reading;
 use crate::shard::{Halves, Shard, Split};
-use crate::sketch::{Look, Sketch};
-use crate::weight::Weight;
+use crate::sketch::Sketch;
 
 /// What applying an entry to a shard did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +70,9 @@ enum Work {
     Change(Change),
     /// What a part of a transaction across shards, decided now, holds.
     Edges(EdgeIntents),
-    /// The span such a part gives away or takes.
-    Hands(Handing),
+    /// The span such a part gives away or takes, and the parts prepared
+    /// here that add vertices: the decisions that come along may drop one.
+    Hands(Handing, Vec<(TxnId, EdgeIntents)>),
     /// Pages of a partition on its way in.
     Stage(Vec<u8>),
     /// What a call made of the graph as it ran.
@@ -206,150 +207,10 @@ impl<M: Eq> Eq for ShardStateOn<M> {}
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
-/// What a read sees of a shard's state: the shard, its keys and its graph,
-/// as they are while the read runs.
-#[derive(Debug)]
-pub struct Reading<'s, M> {
-    shard: &'s Shard,
-    kv: &'s KvStateOn<M>,
-    graph: &'s Partitions,
-    past: &'s Past,
-}
-
-impl<M> Clone for Reading<'_, M> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<M> Copy for Reading<'_, M> {}
-
 impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
     /// What a read sees of `state`.
     fn from(state: &'s ShardStateOn<M>) -> Self {
-        Self {
-            shard: &state.shard,
-            kv: &state.kv,
-            graph: &state.graph,
-            past: &state.past,
-        }
-    }
-}
-
-impl<'s, M> Reading<'s, M> {
-    /// The shard, whose keys tell what of its state it answers for: a read
-    /// of any other may find what is left of a span the shard gave away,
-    /// or the first of one on its way in.
-    #[must_use]
-    pub const fn shard(self) -> &'s Shard {
-        self.shard
-    }
-
-    /// The shard's keys.
-    #[must_use]
-    pub const fn kv(self) -> &'s KvStateOn<M> {
-        self.kv
-    }
-
-    /// The shard's graph.
-    #[must_use]
-    pub const fn graph(self) -> &'s Partitions {
-        self.graph
-    }
-
-    /// Its graph for a call that is tried on it as it is now, and whose
-    /// changes come to nothing.
-    #[must_use]
-    pub fn sketch(self) -> Sketch<'s>
-    where
-        M: Keys,
-    {
-        let graph = (self.shard.keys(), self.graph);
-        Sketch::new(graph, Vec::new(), self.kv.version())
-    }
-
-    /// Its graph as of version `at`, for a call that only reads.
-    #[must_use]
-    pub const fn look(self, at: Version) -> Look<'s> {
-        Look::new((self.shard.keys(), self.graph), self.past, at)
-    }
-
-    /// The bytes the shard takes, its keys and its graph.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn footprint(self) -> Result<Footprint, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).footprint()
-    }
-
-    /// The key to split the shard at so that what it holds, its keys and
-    /// its graph, is cut in two halves as nearly even as whole keys and
-    /// partitions allow, as [`KvStateOn::middle`] cuts its keys. A partition
-    /// stays with the keys of its slot. `None` when no split leaves both
-    /// sides something.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn middle(self) -> Result<Option<Vec<u8>>, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).middle()
-    }
-
-    /// Runs `read` in the graph as of `moment`, as
-    /// [`KvStateOn::as_of`] reads the keys.
-    ///
-    /// # Errors
-    ///
-    /// The outer error as [`KvStateOn::as_of`] says, and
-    /// [`Unsettled::Forgotten`] when this replica has not held the graph
-    /// since `moment`: another may have. The inner one as
-    /// [`Past::read`] says.
-    pub fn graph_as_of(self, moment: Deadline, read: &GraphRead) -> Result<Finding, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.graph_view(moment)?;
-        let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read(self.graph, read, sees))
-    }
-
-    /// The vertices `roster` finds in the graph as of `moment`, as
-    /// [`Self::graph_as_of`] reads it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::graph_as_of`]'s outer error.
-    pub fn vertices_as_of(
-        self,
-        moment: Deadline,
-        roster: &Roster,
-    ) -> Result<Vec<GlobalVertexId>, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.graph_view(moment)?;
-        let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.list(self.graph, roster, sees))
-    }
-
-    /// The keys as of `moment`, whose versions the graph's past reaches.
-    fn graph_view(self, moment: Deadline) -> Result<View<'s, M>, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.kv.as_of(moment)?;
-        if self.past.reaches(view.at().get()) {
-            Ok(view)
-        } else {
-            Err(Unsettled::Forgotten)
-        }
+        Self::new(&state.shard, &state.kv, (&state.graph, &state.past))
     }
 }
 
@@ -492,7 +353,7 @@ impl<M: Keys> ShardStateOn<M> {
             let part = held.part();
             part.hands().map_or_else(
                 || Work::Edges(part.edges().clone()),
-                |handing| Work::Hands(handing.clone()),
+                |handing| Work::Hands(handing.clone(), self.adding()),
             )
         } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = &command {
             Work::Stage(pages.clone())
@@ -515,7 +376,7 @@ impl<M: Keys> ShardStateOn<M> {
             let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
             (work, outcome)
         };
-        if let (Work::Hands(handing), Outcome::Decided(at)) = (&work, &outcome) {
+        if let (Work::Hands(handing, _), Outcome::Decided(at)) = (&work, &outcome) {
             self.change_hands(at.version(), handing);
         } else if self.expected() != expected {
             // It was dropped, and what was staged with it.
@@ -535,15 +396,26 @@ impl<M: Keys> ShardStateOn<M> {
                 edges.vgps().for_each(touched);
                 Outcome::Decided(at)
             }
+            (Work::Edges(edges), outcome @ Outcome::Aborted(Abort::RolledBack(_))) => {
+                self.give_up(&edges, touched);
+                outcome
+            }
             (Work::Stage(pages), Outcome::Committed(at)) => {
                 // Checked as the command was let through.
                 let staged = self.graph.stage(&pages);
                 staged.into_iter().for_each(touched);
                 Outcome::Committed(at)
             }
-            (Work::Hands(handing), Outcome::Decided(at)) => {
-                partitions_in(handing.span()).for_each(touched);
+            (Work::Hands(handing, adding), Outcome::Decided(at)) => {
+                partitions_in(handing.span()).for_each(&mut touched);
+                self.give_up_dropped(&adding, touched);
                 Outcome::Decided(at)
+            }
+            (Work::Drafted(drafted), outcome @ Outcome::Prepared(_)) => {
+                // The numbers kept for the vertices its part adds.
+                drafted.vgps().for_each(touched);
+                let _unchanged = drafted.adopt_into(&mut self.graph);
+                outcome
             }
             (Work::Drafted(drafted), outcome) => {
                 // One that failed or aborted made nothing of it.
@@ -650,12 +522,21 @@ impl<M: Keys> ShardStateOn<M> {
             .chain(beyond)
             .filter_map(|vgp| Slot::new(vgp.get()))
             .find_map(|slot| self.kv.shuts(&slot.start()));
-        shut.or_else(|| self.kv.blocks_vertex(change.vertex()?))
-            .or_else(|| {
-                let edges = change.intent().map(EdgeIntents::from);
-                let edges = edges.or_else(|| removal.map(EdgeIntents::from))?;
-                self.kv.blocks_edges(&edges)
-            })
+        shut.or_else(|| {
+            let changes = EdgeIntents::of(change);
+            let changes = changes.or_else(|| removal.map(EdgeIntents::from))?;
+            self.kv.blocks_edges(&changes)
+        })
+    }
+
+    /// The parts prepared here that add vertices.
+    fn adding(&self) -> Vec<(TxnId, EdgeIntents)> {
+        let parts = self.kv.pending();
+        let parts = parts.map(|prepare| (prepare.id(), prepare.part().edges()));
+        parts
+            .filter(|(_, edges)| edges.additions().next().is_some())
+            .map(|(id, edges)| (id, edges.clone()))
+            .collect()
     }
 
     /// The changes to edges of the parts prepared here.
@@ -695,6 +576,16 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Carries out `edges`, of a part that committed, at `version`.
     fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+        for vertex in edges.additions() {
+            // Its number was kept as the part was prepared.
+            if let Ok(effect) = self.graph.fill(vertex) {
+                let bare = Change::AddNode {
+                    vgp: vertex.vgp(),
+                    labels: Vec::new(),
+                };
+                self.past.note(version.get(), &bare, &effect);
+            }
+        }
         for removal in edges.removals() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.remove(removal) {
@@ -709,7 +600,33 @@ impl<M: Keys> ShardStateOn<M> {
                 self.past.note_edge(version.get(), edge, &effect);
             }
         }
+        for owned in edges.owned() {
+            // Checked as the part was prepared too.
+            if let Ok(effect) = self.graph.make(owned) {
+                self.past.note(version.get(), owned, &effect);
+            }
+        }
         self.past.forget(self.kv.horizon().get());
+    }
+
+    /// Gives up the numbers kept for the parts of `adding` not prepared here
+    /// any more, telling `touched` where.
+    fn give_up_dropped(&mut self, adding: &[(TxnId, EdgeIntents)], mut touched: impl FnMut(Vgp)) {
+        for (id, edges) in adding {
+            if self.kv.prepared(*id).is_none() {
+                self.give_up(edges, &mut touched);
+            }
+        }
+    }
+
+    /// Gives up the numbers kept for the vertices `edges`, of a part that
+    /// aborted, would have added, telling `touched` where.
+    fn give_up(&mut self, edges: &EdgeIntents, mut touched: impl FnMut(Vgp)) {
+        for vertex in edges.additions() {
+            touched(vertex.vgp());
+            // Only a graph that is damaged lost one.
+            self.graph.give_up(vertex).unwrap_or_default();
+        }
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
@@ -1257,8 +1174,10 @@ mod tests {
         Vgp,
     };
 
+    use crate::reading::Reading;
+
     use super::{
-        Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
+        Admission, Applied, Cursor, Mark, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
     };
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};

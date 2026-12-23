@@ -71,6 +71,31 @@ impl Graph<'_> {
             .collect())
     }
 
+    /// What [`Graph::neighbors_directed`] finds of each of `nodes`, in their
+    /// order. To go on from many nodes, as to the friends of friends, ask
+    /// for them all at once: a call across shards runs again for what it
+    /// lacks of the others, once for all of these and not for each.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::neighbors_directed`], and [`Refusal::Crowded`] when they
+    /// have more than 65,536 edges between them.
+    pub fn neighbors_each<V>(
+        &self,
+        nodes: &[NodeId],
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Vec<Vec<NodeId>>, Error> {
+        let nodes: Vec<u64> = nodes.iter().copied().map(bits).collect();
+        let found = host::neighbors_each(&nodes, label.id(), directed(direction));
+        let each = |bits: Vec<u64>| bits.into_iter().map(node).collect();
+        Ok(found
+            .map_err(Refusal::from)?
+            .into_iter()
+            .map(each)
+            .collect())
+    }
+
     /// The nodes [`Graph::neighbors_directed`] finds, each with what its
     /// edge carries.
     ///
@@ -211,7 +236,9 @@ impl GraphMut<'_> {
     /// lead to or from: in the partition of most of them while there is
     /// room, where edges between them are the cheapest. It adds no edge.
     ///
-    /// The node is on the shard the call runs on.
+    /// Without neighbors the node goes beside the one the call added before,
+    /// or anywhere on the shard the call runs on; a call that runs across
+    /// shards may add it to any.
     ///
     /// # Errors
     ///

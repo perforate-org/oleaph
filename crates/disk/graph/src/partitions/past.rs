@@ -238,7 +238,11 @@ impl Past {
         } else {
             graph.read(read)
         };
-        let unseen = self.unseen(read.vertex(), sees)?;
+        // How large a partition is, is told of now alone.
+        let Some(vertex) = read.vertex() else {
+            return now;
+        };
+        let unseen = self.unseen(vertex, sees)?;
         // One gone since has nothing now, and all it had to undo.
         let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };

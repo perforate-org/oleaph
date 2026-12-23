@@ -7,6 +7,11 @@ use std::fmt;
 use std::io::{self, Write};
 use std::ops::Bound;
 
+use oleaph_codec::order::before;
+#[cfg(verus_keep_ghost)]
+use oleaph_codec::order::{
+    between, order_is_strict, order_is_total, order_is_transitive, precedes,
+};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
@@ -47,22 +52,6 @@ const END_UNBOUNDED: u8 = 0;
 const END_BEFORE: u8 = 1;
 
 verus! {
-
-/// Whether `a` comes before `b` in the order of keys, in proofs: byte by
-/// byte, and a key before every longer key it starts.
-pub open spec fn precedes(a: Seq<u8>, b: Seq<u8>) -> bool
-    decreases a.len(),
-{
-    if a.len() == 0 {
-        b.len() > 0
-    } else if b.len() == 0 {
-        false
-    } else if a[0] != b[0] {
-        a[0] < b[0]
-    } else {
-        precedes(a.drop_first(), b.drop_first())
-    }
-}
 
 /// Where a [`Span`] ends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -132,19 +121,6 @@ impl End {
             Self::Unbounded => Self::Unbounded,
         }
     }
-}
-
-/// Whether `key` is between `start` and `end`, in proofs.
-pub open spec fn between(start: Bound<&[u8]>, end: Bound<&[u8]>, key: Seq<u8>) -> bool {
-    (match start {
-        Bound::Unbounded => true,
-        Bound::Included(from) => !precedes(key, from@),
-        Bound::Excluded(from) => precedes(from@, key),
-    }) && (match end {
-        Bound::Unbounded => true,
-        Bound::Included(to) => !precedes(to@, key),
-        Bound::Excluded(to) => precedes(key, to@),
-    })
 }
 
 /// A non-empty half-open range of keys, `[start, end)`: every key from
@@ -395,16 +371,6 @@ impl Span {
     }
 }
 
-/// Whether `a` comes before `b` in the order of keys. Trusted: it is the
-/// order of byte slices, which Verus has no specification of.
-#[verifier::external_body]
-fn before(a: &[u8], b: &[u8]) -> (earlier: bool)
-    ensures
-        earlier == precedes(a@, b@),
-{
-    a < b
-}
-
 /// A copy of `key`. Trusted: Verus has no specification of `to_vec`.
 #[verifier::external_body]
 fn copy(key: &[u8]) -> (copy: Vec<u8>)
@@ -422,52 +388,6 @@ fn is_successor(key: &[u8], before: &[u8]) -> (next: bool)
         next == (key@ == before@.push(0)),
 {
     key.split_last() == Some((&0, before))
-}
-
-/// No key comes before itself, and of two keys one comes first unless
-/// they are the same.
-proof fn order_is_total(a: Seq<u8>, b: Seq<u8>)
-    ensures
-        a == b || precedes(a, b) || precedes(b, a),
-        !precedes(a, a),
-    decreases a.len(),
-{
-    if a.len() > 0 && b.len() > 0 && a[0] == b[0] {
-        order_is_total(a.drop_first(), b.drop_first());
-        if a.drop_first() == b.drop_first() {
-            assert(a == seq![a[0]] + a.drop_first());
-            assert(b == seq![b[0]] + b.drop_first());
-        }
-    }
-    if a.len() > 0 {
-        order_is_total(a.drop_first(), a.drop_first());
-    }
-}
-
-/// Two keys never come before each other.
-proof fn order_is_strict(a: Seq<u8>, b: Seq<u8>)
-    ensures
-        !(precedes(a, b) && precedes(b, a)),
-    decreases a.len(),
-{
-    if a.len() > 0 && b.len() > 0 && a[0] == b[0] {
-        order_is_strict(a.drop_first(), b.drop_first());
-    }
-}
-
-/// The order of keys is transitive.
-proof fn order_is_transitive(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
-    ensures
-        precedes(a, b) && precedes(b, c) ==> precedes(a, c),
-        !precedes(b, a) && !precedes(c, b) ==> !precedes(c, a),
-    decreases a.len() + b.len() + c.len(),
-{
-    if a.len() > 0 && b.len() > 0 && c.len() > 0 {
-        order_is_transitive(a.drop_first(), b.drop_first(), c.drop_first());
-    }
-    order_is_total(a, b);
-    order_is_total(b, c);
-    order_is_total(a, c);
 }
 
 /// No key comes between `before` and `before` followed by a zero.

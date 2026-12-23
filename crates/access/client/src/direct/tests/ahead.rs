@@ -34,6 +34,8 @@ struct Pair {
     told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
+    /// How often a shard was asked to run a call ahead.
+    rehearsals: Mutex<usize>,
     next: Mutex<u128>,
 }
 
@@ -71,6 +73,7 @@ impl Pair {
             late: Mutex::new(None),
             told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
+            rehearsals: Mutex::new(0),
             next: Mutex::new(0),
         }
     }
@@ -102,6 +105,11 @@ impl Pair {
             panic!("no value");
         };
         values.into_iter().flatten().flatten().collect()
+    }
+
+    fn count_rehearsal(&self) {
+        let mut rehearsals = self.rehearsals.lock();
+        *rehearsals = rehearsals.checked_add(1).unwrap();
     }
 
     /// The shards sent a part to prepare, one entry for each try.
@@ -144,7 +152,10 @@ impl Shards for Pair {
         Some(match call {
             Call::Txn(..) => Reply::Certified(vec![1]),
             Call::Query(asked) => asked.answer(replica, Deadline::new(NOW)).await,
-            Call::Rehearse(asked) => asked.answer(replica, Deadline::new(NOW)).await,
+            Call::Rehearse(asked) => {
+                self.count_rehearsal();
+                asked.answer(replica, Deadline::new(NOW)).await
+            }
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
@@ -273,6 +284,91 @@ fn a_call_links_and_follows_edges_across_shards() {
         assert_eq!(pair.run("reach", &[&a]), Ok(replied(&b)), "{assurance:?}");
         let reads = crate::fixture::call("reach", &[&d]).with_access(Access::Read);
         assert_eq!(pair.run_call(&reads), Ok(replied(&b)), "{assurance:?}");
+    }
+}
+
+/// What a call reads at once of other shards costs it one more run, however
+/// many vertices it is of.
+#[test]
+fn a_call_reads_many_vertices_of_another_shard_in_one_run_more() {
+    let (pair, [a, b, c, d]) = graphed(Assurance::Bft, "write-graph");
+    let mut runs = Vec::new();
+    for (near, far) in [(&c, &a), (&d, &b)] {
+        for ends in [[&a, near], [near, far]] {
+            let linked = pair.run("link", &ends.map(String::as_str));
+            assert!(matches!(linked, Ok(Interpreted::Replied(_))), "{linked:?}");
+        }
+        *pair.rehearsals.lock() = 0;
+        let Ok(Interpreted::Replied(reached)) = pair.run("reach", &[&a]) else {
+            panic!("it reaches {far}");
+        };
+        let reached = String::from_utf8(reached).unwrap();
+        assert!(reached.contains(far.as_str()), "{reached}");
+        runs.push(*pair.rehearsals.lock());
+    }
+    assert_eq!(runs, [2, 2], "one for the vertices near, one to its end");
+}
+
+/// What two vertices have of their own is changed on the shard of each, and
+/// a call run again finds what the one before it left.
+#[test]
+fn a_call_changes_what_vertices_have_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("tag", &[&a]), Ok(replied("1")));
+        assert_eq!(pair.run("tag", &[&a, &c]), Ok(replied("2 1")));
+        assert_eq!(pair.run("tag", &[&c, &a]), Ok(replied("2 3")));
+    }
+}
+
+/// A vertex added is there once the call told of it, with its edges, and the
+/// next is another.
+#[test]
+fn a_call_adds_vertices_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, b, c, _]) = graphed(assurance, "write-graph");
+        let mut added = Vec::new();
+        for near in [[&a, &c], [&a, &c], [&c, &b]] {
+            let Ok(Interpreted::Replied(vertex)) = pair.run("join", &near.map(String::as_str))
+            else {
+                panic!("{assurance:?}");
+            };
+            let vertex = String::from_utf8(vertex).unwrap();
+            assert_eq!(pair.run("there", &[&vertex]), Ok(replied("true")));
+            assert!(!added.contains(&vertex), "{assurance:?}: {vertex} twice");
+            added.push(vertex);
+        }
+        assert_eq!(pair.run("tag", &[&added[0], &c]), Ok(replied("2 1")));
+        assert_eq!(
+            pair.run("link", &[&b, &a]),
+            Ok(replied(&format!("{} {a}", added[2])))
+        );
+    }
+}
+
+/// Another vertex took the number the call told of: it runs again, and its
+/// vertex goes to a partition close by, where the others do not.
+#[test]
+fn a_call_whose_vertex_would_get_another_number_runs_again() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let Ok(Interpreted::Replied(first)) = pair.run("join", &[&c, &c, &a]) else {
+            panic!("{assurance:?}");
+        };
+        // Beside `c`, and before the ghost of `a` its edge brought.
+        let first: u64 = String::from_utf8(first).unwrap().parse().unwrap();
+        *pair.late.lock() = Some(crate::fixture::call("join", &[&c, &c, &a]));
+        pair.told.lock().clone_from(&(first + 2).to_string());
+        let second = pair.run("join", &[&c, &c, &a]);
+        let Ok(Interpreted::Replied(second)) = second else {
+            panic!("{assurance:?}: {second:?}");
+        };
+        let second: u64 = String::from_utf8(second).unwrap().parse().unwrap();
+        let [first, second] = [first, second].map(|vertex| vertex >> 32);
+        assert!(
+            (1..64).contains(&(first ^ second)),
+            "{assurance:?}: {first} and {second}"
+        );
     }
 }
 

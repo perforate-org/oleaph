@@ -412,6 +412,10 @@ const FAILING: &[(&str, &str)] = &[
 
 /// Queries that are refused, and what for.
 const REFUSED: &[(&str, &str)] = &[
+    (
+        "MATCH (n:Person) RETURN n NEXT RETURN n.name UNION ALL RETURN 'one more'",
+        "a set operation after NEXT",
+    ),
     ("INSERT (:Person)", "a change"),
     (
         "START TRANSACTION READ ONLY RETURN 1 AS x",

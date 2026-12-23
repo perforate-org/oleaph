@@ -160,6 +160,29 @@ fn a_node_of_too_many_edges_is_crowded() {
     assert_eq!(link(&mut state, 1), "17 refused: crowded");
 }
 
+/// Reads of many nodes at once find what each finds alone, in their order,
+/// and no more edges between them than one call reads.
+#[test]
+fn many_nodes_are_read_at_once() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let ends = Ends::new(vertex(&a), FRIEND, vertex(&b));
+    for version in 2..9 {
+        let _linked = command(&mut state, version, Command::Graph(Change::AddEdge(ends)));
+    }
+    let mut each = |version, players: &[&str]| {
+        text(&apply(
+            &mut state,
+            version,
+            call("friends-each", &[], players),
+        ))
+    };
+    assert_eq!(each(9, &[&b, &a, &b]), "[0, 8, 0]");
+    assert_eq!(each(10, &[&a, &a]), "[8, 8]");
+    assert_eq!(each(11, &[&a, &a, &a]), "refused: crowded");
+    assert_eq!(each(12, &[]), "[]");
+}
+
 /// A call that reaches for a node another shard holds comes to nothing.
 #[test]
 fn a_procedure_that_reaches_past_its_shard_stops() {

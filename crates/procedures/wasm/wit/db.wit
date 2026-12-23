@@ -78,10 +78,9 @@ interface shared {
 /// all.
 ///
 /// One that reaches for a node of another shard than it runs on runs again
-/// across both: there it reads all, adds and removes edges, and removes
-/// nodes. A call across shards that adds a node, or sets a property or a
-/// label, writes nothing, and nor does one that a timer, a message or an
-/// outcall's answer started and that reaches for a node of another shard.
+/// across both, and does the same there. A call that a timer, a message or an
+/// outcall's answer started writes nothing once it reaches for a node of
+/// another shard.
 interface graph {
   /// A node: two zero bytes, its partition as a `u16` and its number there
   /// as a `u32`, from the highest: the key a client's map keeps it under,
@@ -133,7 +132,7 @@ interface graph {
     unkept,
     /// The label or the property is kept for the database.
     reserved,
-    /// The node has more edges than one operation reads, 65536, or removes,
+    /// The nodes have more edges than one operation reads, 65536, or removes,
     /// 16384.
     crowded,
     /// The graph refused for another reason.
@@ -165,7 +164,12 @@ interface graph {
   /// The nodes at the other end of `a`'s edges of `label` in `direction`,
   /// once for each edge, in no set order.
   neighbors-directed: func(a: node, label: u16, direction: direction) -> result<list<node>, refusal>;
-  /// The same, each with what its edge carries, if anything.
+  /// What `neighbors-directed` finds of each of `nodes`, in their order:
+  /// `crowded` when they have more edges than one operation reads between
+  /// them. What lies on other shards is read at once, and not node by node.
+  neighbors-each: func(nodes: list<node>, label: u16, direction: direction) -> result<list<list<node>>, refusal>;
+  /// What `neighbors-directed` finds, each with what its edge carries, if
+  /// anything.
   edges-directed: func(a: node, label: u16, direction: direction) -> result<list<tuple<node, option<value>>>, refusal>;
   /// What each edge from `a` to `b` carries, if anything, the least first.
   edges-between: func(a: node, b: node, label: u16) -> result<list<option<value>>, refusal>;

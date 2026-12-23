@@ -7,12 +7,13 @@
 )]
 
 use lara_graph::low_level::LowLevel;
+use lara_graph::memory::{Memory as _, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel, Value};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Change, Ends, Error, GHOST, GlobalVertexId, Labeled, Partitions,
-    PropertyType, PropertyValue, Removed, Vgp,
+    AnyProperty, Applied, Change, Ends, Error, Found, GHOST, GlobalVertexId, GraphRead, Labeled,
+    Partitions, PropertyType, PropertyValue, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest as _;
@@ -221,4 +222,18 @@ fn a_ghost_leaves_the_properties_as_few_as_they_were() {
         assert_eq!(partitions.property(alice, property), Ok(Some(value)));
     }
     assert_eq!(kept(&partitions), [0, 1, u16::MAX], "each one further");
+}
+
+#[test]
+fn a_partition_tells_the_next_number_and_the_bytes_it_takes() {
+    let (partitions, alice) = one();
+    let pages = LowLevel::new(partitions.graph(alice.vgp()).unwrap())
+        .memory()
+        .size();
+    assert!(pages > 0, "a graph of one vertex takes some");
+    let room = Found::Room {
+        next: 1,
+        bytes: pages * PAGE_SIZE,
+    };
+    assert_eq!(partitions.read(&GraphRead::Room(alice.vgp())), Ok(room));
 }
