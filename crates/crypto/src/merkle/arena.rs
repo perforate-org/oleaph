@@ -274,15 +274,15 @@ impl<N, W> Arena<N, W> {
 
 /// Nodes that writes replace whole: each keeps what it was at the last
 /// seal once, however often a write changes it before the next.
-impl<N: Clone> Arena<N, N> {
+impl<T: Clone> Arena<T, T> {
     /// The node at `at` as the seal of generation `then`, not released
     /// yet, names it.
-    pub(super) fn held(&self, at: At, then: Generation) -> Option<&N> {
+    pub(super) fn held(&self, at: At, then: Generation) -> Option<&T> {
         self.since(at, then).last().or_else(|| self.get(at))
     }
 
     /// The node at `at`, to change in generation `now`.
-    pub(super) fn change(&mut self, at: At, now: Generation) -> Option<&mut N> {
+    pub(super) fn change(&mut self, at: At, now: Generation) -> Option<&mut T> {
         let slot = self.slot(at)?;
         if self.past.took(now, slot.since) {
             return self.get_mut(at);

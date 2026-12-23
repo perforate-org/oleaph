@@ -18,6 +18,13 @@ const MOST: usize = 8;
 /// most, so that a write into it copies few.
 const KEYS: usize = 512;
 
+/// How many leaves bunches joined hold at most: half of [`MOST`].
+const FEW: usize = MOST >> 1;
+
+/// How many bytes the keys of bunches joined take at most: half of
+/// [`KEYS`].
+const SHORT: usize = KEYS >> 1;
+
 /// How many bytes a digest takes.
 const DIGEST: usize = 32;
 
@@ -36,22 +43,9 @@ pub(super) struct Bunch(Box<[u8]>);
 /// with keys of any length.
 struct Run<'a>(Vec<(&'a [u8], Digest)>);
 
-/// The bunches a bunch became as a leaf came to it.
-pub(super) struct Grown {
-    /// The one that holds the new leaf.
-    pub(super) bunch: Bunch,
-    /// Those cut from it, the one highest in the tree first.
-    pub(super) cut: Vec<Cut>,
-}
-
-/// A bunch cut from beside another.
-pub(super) struct Cut {
-    /// Where the keys of the two part.
-    pub(super) at: Position,
-    /// The side the other one is on.
-    pub(super) went: Side,
-    pub(super) bunch: Bunch,
-}
+/// A bunch cut from beside another: where the keys of the two part, and
+/// the side the other one is on.
+pub(super) type Cut = (Position, Side, Bunch);
 
 impl Run<'_> {
     /// How many bytes its keys take.
@@ -71,7 +65,9 @@ impl Run<'_> {
         }
         let ((first, _), (last, _)) = (self.0.first()?, self.0.last()?);
         let at = split(first, last)?;
-        let left = self.0.partition_point(|(key, _)| side(key, at) == Side::Left);
+        let left = self
+            .0
+            .partition_point(|(key, _)| side(key, at) == Side::Left);
         let (left, right) = self.0.split_at_checked(left)?;
         Some((at, Self(left.to_vec()), Self(right.to_vec())))
     }
@@ -112,12 +108,18 @@ impl Bunch {
 
     /// Where its digests start.
     fn digests(&self) -> usize {
-        self.len().saturating_sub(1).saturating_mul(END).saturating_add(1)
+        self.len()
+            .saturating_sub(1)
+            .saturating_mul(END)
+            .saturating_add(1)
     }
 
     /// Its keys, one after another.
     fn keys(&self) -> &[u8] {
-        let heads = self.len().saturating_mul(DIGEST).saturating_add(self.digests());
+        let heads = self
+            .len()
+            .saturating_mul(DIGEST)
+            .saturating_add(self.digests());
         self.0.get(heads..).unwrap_or_default()
     }
 
@@ -188,11 +190,7 @@ impl Bunch {
     }
 
     /// Its key furthest towards `toward` among those that `wanted` names.
-    pub(super) fn furthest(
-        &self,
-        wanted: impl Fn(&[u8]) -> bool,
-        toward: Side,
-    ) -> Option<&[u8]> {
+    pub(super) fn furthest(&self, wanted: impl Fn(&[u8]) -> bool, toward: Side) -> Option<&[u8]> {
         let mut keys = self.names();
         match toward {
             Side::Left => keys.find(|key| wanted(key)),
@@ -212,27 +210,24 @@ impl Bunch {
         Err(self.len())
     }
 
-    /// What it becomes with a leaf of `key`, which it does not hold, at
-    /// `at`: as many bunches as it takes for each to hold no more than
-    /// one may.
-    pub(super) fn with(&self, at: usize, key: &[u8], digest: Digest) -> Grown {
+    /// The bunch that holds a leaf of `key`, which it does not hold, at
+    /// `at` with its own leaves, and those cut from beside that one, the
+    /// highest in the tree first: as many as it takes for each to hold no
+    /// more than one may.
+    pub(super) fn with(&self, at: usize, key: &[u8], digest: Digest) -> (Self, Vec<Cut>) {
         let mut run = self.run(1);
         run.0.insert(at.min(run.0.len()), (key, digest));
         let mut cut = Vec::new();
-        while let Some((at, left, right)) = run.halves() {
-            let went = side(key, at);
+        while let Some((parting, left, right)) = run.halves() {
+            let went = side(key, parting);
             let (mine, other) = match went {
                 Side::Left => (left, right),
                 Side::Right => (right, left),
             };
-            let bunch = other.bunch();
-            cut.push(Cut { at, went, bunch });
+            cut.push((parting, went, other.bunch()));
             run = mine;
         }
-        Grown {
-            bunch: run.bunch(),
-            cut,
-        }
+        (run.bunch(), cut)
     }
 
     /// It without the leaf at `at`, unless it holds no other.
@@ -250,7 +245,7 @@ impl Bunch {
     pub(super) fn joined(&self, after: &Self) -> Option<Self> {
         let mut run = self.run(after.len());
         run.0.extend(after.leaves());
-        (run.0.len() <= MOST / 2 && run.keys() <= KEYS / 2).then(|| run.bunch())
+        (run.0.len() <= FEW && run.keys() <= SHORT).then(|| run.bunch())
     }
 
     /// Builds something of the tree over its leaves, from the leaves up.
@@ -260,8 +255,8 @@ impl Bunch {
         fork: impl Fn(Position, T, T) -> T,
     ) -> Option<T> {
         let mut leaves = self.leaves();
-        let (mut last, digest) = leaves.next()?;
-        let mut right = leaf(last, digest);
+        let (mut last, first) = leaves.next()?;
+        let mut right = leaf(last, first);
         // The branches whose right side is still being built, each with its
         // left: every one splits a later bit than the one before.
         let mut open: Vec<(Position, T)> = Vec::with_capacity(self.len());
@@ -303,5 +298,133 @@ impl Bunch {
                 _ => [vec![Item::Fork(at)], left, right].concat(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bunch, FEW, MOST, SHORT};
+    use crate::merkle::Digest;
+    use crate::merkle::bits::Side;
+    use crate::merkle::witness::Item;
+
+    fn digest(content: usize) -> Digest {
+        Digest::of(&content.to_le_bytes())
+    }
+
+    /// A bunch of `keys`, in order, each with the digest of its place.
+    fn bunch<K: AsRef<[u8]>>(keys: &[K]) -> Bunch {
+        let mut bunch = Bunch::one(keys[0].as_ref(), digest(0));
+        for (at, key) in keys.iter().enumerate().skip(1) {
+            let (grown, cut) = bunch.with(at, key.as_ref(), digest(at));
+            assert!(cut.is_empty(), "one bunch holds them");
+            bunch = grown;
+        }
+        bunch
+    }
+
+    fn keys(bunch: &Bunch) -> Vec<Vec<u8>> {
+        bunch.names().map(<[u8]>::to_vec).collect()
+    }
+
+    #[test]
+    fn a_bunch_gives_back_its_leaves() {
+        let mut held = bunch(&["", "a", "abc", "b"]);
+        assert_eq!(held.len(), 4, "all of them");
+        assert_eq!(keys(&held), [&b""[..], b"a", b"abc", b"b"]);
+        assert_eq!([held.find(b"a"), held.find(b"b")], [Ok(1), Ok(3)]);
+        let missing = [held.find(b"ab"), held.find(b"ba")];
+        assert_eq!(missing, [Err(2), Err(4)], "where they would go");
+        held.set(2, digest(9));
+        let digests: Vec<_> = (0..5).map(|at| held.digest(at)).collect();
+        let expected = [
+            Some(digest(0)),
+            Some(digest(1)),
+            Some(digest(9)),
+            Some(digest(3)),
+            None,
+        ];
+        assert_eq!(digests, expected);
+        assert_eq!(held.outermost(Side::Left), Some(&b""[..]));
+        assert_eq!(held.outermost(Side::Right), Some(&b"b"[..]));
+        let short = |key: &[u8]| key.len() == 1;
+        assert_eq!(held.furthest(short, Side::Left), Some(&b"a"[..]));
+        assert_eq!(held.furthest(short, Side::Right), Some(&b"b"[..]));
+    }
+
+    #[test]
+    fn a_full_bunch_is_cut_where_its_keys_part() {
+        let full: Vec<[u8; 1]> = (0..MOST).map(|at| [u8::try_from(at).unwrap()]).collect();
+        let held = bunch(&full);
+        let (mine, cut) = held.with(MOST, &[0x80], digest(8));
+        assert_eq!(keys(&mine), [[0x80]], "the new leaf is by itself");
+        let [(at, went, other)] = cut.as_slice() else {
+            panic!("cut once");
+        };
+        assert_eq!((*went, other.len()), (Side::Right, MOST));
+        assert_eq!((at.byte(), at.bit()), (0, 1), "at the first bit");
+    }
+
+    #[test]
+    fn keys_too_long_for_one_bunch_are_cut_until_each_fits() {
+        let long = |last: u8| [vec![0; SHORT], vec![last]].concat();
+        let held = bunch(&[long(0)]);
+        let (mine, cut) = held.with(1, &long(1), digest(1));
+        assert_eq!(keys(&mine), [long(1)]);
+        assert_eq!(cut.len(), 1, "together they are too long");
+    }
+
+    #[test]
+    fn a_key_of_any_length_gets_a_bunch() {
+        let huge = vec![1; 100_000];
+        let several = bunch(&[&[0][..], &[1, 0], &[1, 1]]);
+        let (mine, cut) = several.with(3, &huge, digest(3));
+        assert_eq!(keys(&mine), [huge], "a key of any length fits alone");
+        let sizes: Vec<_> = cut.iter().map(|(.., bunch)| bunch.len()).collect();
+        assert_eq!(sizes, [1, 1, 1], "from beside it, the highest first");
+    }
+
+    #[test]
+    fn small_bunches_are_joined() {
+        let half: Vec<[u8; 1]> = (0..FEW).map(|at| [u8::try_from(at).unwrap()]).collect();
+        let (left, right) = half.split_at(1);
+        let joined = bunch(left).joined(&bunch(right)).unwrap();
+        assert_eq!(keys(&joined), half);
+        let more = bunch(&[[0x80]]);
+        assert_eq!(joined.joined(&more), None, "more than half of a bunch");
+        let long = bunch(&[vec![9; SHORT]]);
+        assert_eq!(bunch(left).joined(&long), None, "keys too long");
+        let fits = bunch(&[vec![9; SHORT - 1]]);
+        assert!(bunch(left).joined(&fits).is_some(), "half of the bytes");
+    }
+
+    #[test]
+    fn a_leaf_leaves_its_bunch() {
+        let held = bunch(&["a", "b", "c"]);
+        let left = held.without(1).unwrap();
+        assert_eq!(keys(&left), [b"a", b"c"]);
+        assert_eq!(left.digest(1), Some(digest(2)), "with its digest");
+        assert_eq!(bunch(&["a"]).without(0), None, "the last");
+    }
+
+    #[test]
+    fn a_witness_shows_the_leaves_asked_for() {
+        let held = bunch(&["a", "b", "c"]);
+        let hash = held.hash().unwrap();
+        assert_eq!(held.witness(|_| false), Some(vec![Item::Pruned(hash)]));
+        let shown = held.witness(|key| key == b"c").unwrap();
+        assert!(
+            matches!(
+                shown.as_slice(),
+                [
+                    Item::Fork(_),
+                    Item::Pruned(_),
+                    Item::Fork(_),
+                    Item::Pruned(_),
+                    Item::Leaf(..)
+                ]
+            ),
+            "the others by their hashes: {shown:?}"
+        );
     }
 }

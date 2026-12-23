@@ -278,31 +278,34 @@ impl Tree {
         let mut items = Vec::new();
         let mut pending = vec![(root, sealed.hash)];
         while let Some((place, hash)) = pending.pop() {
-            match place {
+            let at = match place {
                 Place::Bunch(at) => {
-                    let bunch = self.bunch(at, then);
-                    items.extend(
-                        bunch
-                            .and_then(|bunch| bunch.witness(|key| shown.meets(key, key)))
-                            .unwrap_or_default(),
-                    );
+                    items.extend(self.shown(at, then, &shown));
+                    continue;
                 }
-                Place::Fork(at) => {
-                    let Some(fork) = self.forks.held(at, then) else {
-                        continue;
-                    };
-                    let ends = self.ends(fork);
-                    items.push(if ends.is_some_and(|(first, last)| !shown.meets(first, last)) {
-                        Item::Pruned(hash)
-                    } else {
-                        pending.push((fork.right.node.place(), fork.right.hash));
-                        pending.push((fork.left.node.place(), fork.left.hash));
-                        Item::Fork(fork.at)
-                    });
-                }
+                Place::Fork(at) => at,
+            };
+            let Some(fork) = self.forks.held(at, then) else {
+                continue;
+            };
+            let ends = self.ends(fork);
+            if ends.is_some_and(|(first, last)| !shown.meets(first, last)) {
+                items.push(Item::Pruned(hash));
+                continue;
             }
+            items.push(Item::Fork(fork.at));
+            pending.push((fork.right.node.place(), fork.right.hash));
+            pending.push((fork.left.node.place(), fork.left.hash));
         }
         Witness::new(items)
+    }
+
+    /// The part of a witness that shows what is `shown` of the bunch at
+    /// `at`, as it was at a generation.
+    fn shown(&self, at: At, then: Generation, shown: &Shown<'_>) -> Vec<Item> {
+        self.bunch(at, then)
+            .and_then(|bunch| bunch.witness(|key| shown.meets(key, key)))
+            .unwrap_or_default()
     }
 
     /// The key under `from`, as it was at a generation, that is nearest to
@@ -341,8 +344,8 @@ impl Tree {
         let edge = match near {
             Place::Bunch(at) => at,
             Place::Fork(at) => {
-                let near = self.forks.held(at, then)?;
-                near.child(toward.other()).node.edge()
+                let below = self.forks.held(at, then)?;
+                below.child(toward.other()).node.edge()
             }
         };
         Some(if self.key(edge, toward.other()).is_some_and(outside) {
@@ -453,10 +456,10 @@ impl Batch<'_> {
                 match held.find(key) {
                     Ok(leaf) => return self.replace(at, leaf, digest),
                     Err(place) => {
-                        let grown = held.with(place, key, digest);
+                        let (bunch, cut) = held.with(place, key, digest);
                         self.tree.bunches.free(at, self.tree.generation);
-                        self.hold(grown.bunch)?;
-                        self.part(grown.cut)?;
+                        self.hold(bunch)?;
+                        self.part(cut)?;
                     }
                 }
             }
@@ -497,7 +500,7 @@ impl Batch<'_> {
 
     /// Hangs the bunches cut from beside the one the path leads to.
     fn part(&mut self, cut: Vec<Cut>) -> Option<()> {
-        for Cut { at, went, bunch } in cut {
+        for (at, went, bunch) in cut {
             let hash = bunch.hash()?;
             let other = self.tree.bunches.put(bunch, self.tree.generation)?;
             self.branch(at, went, (Place::Bunch(other), hash))?;
@@ -734,13 +737,16 @@ mod tests {
 
     /// Writes to a tree: a key and its new digest, or none to remove it.
     fn writes() -> impl Strategy<Value = Vec<(Vec<u8>, Option<u8>)>> {
-        proptest::collection::vec(
-            (
-                proptest::collection::vec(0u8..3, 0..4),
-                proptest::option::of(any::<u8>()),
-            ),
-            0..40,
-        )
+        proptest::collection::vec((key(), proptest::option::of(any::<u8>())), 0..80)
+    }
+
+    /// A key that often is close to another: short, or too long to share a
+    /// bunch.
+    fn key() -> impl Strategy<Value = Vec<u8>> {
+        let short = proptest::collection::vec(0u8..3, 0..4);
+        let long =
+            (0u8..3, 0u8..3).prop_map(|(first, last)| [vec![first; 300], vec![last]].concat());
+        prop_oneof![9 => short, 1 => long]
     }
 
     fn digest(content: u8) -> Digest {
@@ -804,6 +810,36 @@ mod tests {
         let _old = tree.batch().insert(&[b'a', 0], digest(1));
         let kept: &Fork = tree.forks.get(root).unwrap();
         assert_eq!(kept.right.hash, marked, "left as it was");
+    }
+
+    #[test]
+    fn leaves_are_bunched() {
+        let mut tree = Tree::new();
+        for key in 0..64_u8 {
+            assert_eq!(tree.insert(&[key], digest(0)), None, "new");
+        }
+        assert_eq!(tree.bunches.places().1, 8, "as many as each may hold");
+        assert_eq!(tree.forks.places().1, 7, "branches between them");
+        for key in (0..64_u8).filter(|key| key % 8 != 0) {
+            assert_eq!(tree.remove(&[key]), Some(digest(0)), "removed");
+        }
+        assert_eq!(tree.len(), 8, "one of each");
+        assert_eq!(tree.bunches.places().1, 2, "joined, four in each");
+        assert_eq!(tree.forks.places().1, 1, "a branch between them");
+    }
+
+    #[test]
+    fn a_batch_goes_on_after_it_emptied_the_tree() {
+        let mut tree = Tree::new();
+        let mut batch = tree.batch();
+        assert_eq!(batch.insert(b"a", digest(1)), None, "new");
+        assert_eq!(batch.remove(b"a"), Some(digest(1)), "removed");
+        assert_eq!(batch.remove(b"a"), None, "gone");
+        assert_eq!(batch.insert(b"b", digest(2)), None, "new");
+        drop(batch);
+        let mut other = Tree::new();
+        assert_eq!(other.insert(b"b", digest(2)), None, "new");
+        assert_eq!(tree.root(), other.root(), "holds the same");
     }
 
     #[test]
