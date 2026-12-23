@@ -72,6 +72,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: The data layout's types and tests
+        working-directory: crates/access/data/js
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          npm test
       - name: The SDK's types and tests
         working-directory: crates/procedures/js
         run: |
@@ -84,6 +90,32 @@ jobs:
           crates/procedures/wasm/tests/js-node/build.sh
       - run: cargo clippy -p oleaph-wasm --all-targets --features js-guest --locked
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
+
+  driver:
+    name: JS client against a node
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/access/napi
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the node, and the client's native half
+        run: |
+          npm ci --no-audit --no-fund --prefix ../data/js
+          npm ci --no-audit --no-fund
+          cargo build -p oleaph-node --locked
+          npm run build:debug
+      - run: npm run check
+      - run: npm test
 
   deslop:
     name: deslop-please
@@ -401,6 +433,7 @@ jobs:
     needs:
       - check
       - js
+      - driver
       - deslop
       - qlty
       - ael

@@ -152,6 +152,25 @@ async fn changes(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
     );
 }
 
+/// A value looked at, then written to while it stands.
+async fn looks(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
+    let dave = player("dave", 1);
+    let (held, nothing) = db.look(map, &dave).await.unwrap();
+    assert_eq!(held, None, "nothing yet");
+    let early = Guarded::new().put(map, &dave, &1);
+    db.run_while(early, nothing.clone()).await.unwrap();
+    let late = Guarded::new().put(map, &dave, &2);
+    let outdated = db.run_while(late, nothing.clone()).await;
+    let says = |error: &oleaph_client::Error| error.is_outdated();
+    assert!(
+        matches!(&outdated, Err(Error::Client(error)) if says(error)),
+        "written since: {outdated:?}"
+    );
+    db.run_while(Guarded::new(), nothing).await.unwrap();
+    let (first, _) = db.look(map, &dave).await.unwrap();
+    assert_eq!(first, Some(1), "the first write stands");
+}
+
 #[test]
 fn typed_maps_read_and_write_across_a_split() {
     SimRuntime::with_seed(5).block_on(async {
@@ -166,6 +185,7 @@ fn typed_maps_read_and_write_across_a_split() {
         writes_and_reads(db, &map).await;
         guarded(db, &map).await;
         changes(db, &map).await;
+        looks(db, &map).await;
         cluster.shutdown().unwrap();
     });
 }

@@ -3,7 +3,7 @@
  * a reader may pick one without reading its code.
  */
 
-import type { Map } from "./map.ts";
+import type { Map } from "@oleaph/data";
 
 /** What an argument holds. */
 export type Kind = "text" | "integer" | "boolean" | "bytes";

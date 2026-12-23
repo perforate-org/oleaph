@@ -15,7 +15,7 @@ type Said = string | boolean | Said[];
 type Entry = { kind: Kind; value: Said; hex: string };
 
 const layout = JSON.parse(
-  readFileSync(new URL("../../../access/data/tests/layout.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../tests/layout.json", import.meta.url), "utf8"),
 ) as {
   keys: Entry[];
   values: Entry[];

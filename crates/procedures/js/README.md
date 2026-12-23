@@ -35,7 +35,7 @@ export const { call, catalog } = procedures({
 npx oleaph-js build app.ts app.wasm
 ```
 
-- Keys and values lie as `oleaph-data` lays them out
+- Keys and values are `@oleaph/data`, which lays them out as `oleaph-data` does
   (`crates/access/data/tests/layout.json` holds the bytes both check), so
   a JS app, a Rust app and a client read each other's maps.
 - The app runs on every replica alike: `Date.now()` reads the call's

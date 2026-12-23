@@ -11,7 +11,7 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{Quic, Store, Wall};
 use oleaph_shard::ShardId;
 
-use crate::charter::anchors::Anchors;
+use oleaph_join::Anchors;
 
 /// How often the node checks whether to collect.
 pub const EVERY: Duration = Duration::from_secs(60);
