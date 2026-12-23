@@ -83,7 +83,7 @@ fn meet(id: u64) -> Vec<u8> {
 
 /// What the machine holds: its keys, as a state in memory.
 fn keys(machine: &ShardMachine) -> ShardState {
-    machine.read(|state| ShardState::new(state.shard().clone(), state.kv().to_memory().unwrap()))
+    machine.read(|state| state.to_memory().unwrap())
 }
 
 /// A machine that met n1 and n2 and applied `count` keys, at indexes 3

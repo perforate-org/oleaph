@@ -357,6 +357,18 @@ impl<M: Keys> ShardStateOn<M> {
         }
     }
 
+    /// A copy in memory, wherever this one keeps its keys, that shares the
+    /// pages of its graph.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to read a key.
+    pub fn to_memory(&self) -> Result<ShardState, M::Error> {
+        let mut copy = ShardStateOn::new(self.shard.clone(), self.kv.to_memory()?);
+        copy.graph = self.graph.clone();
+        Ok(copy)
+    }
+
     /// What the shard is.
     #[must_use]
     pub const fn shard(&self) -> &Shard {
@@ -1494,6 +1506,14 @@ mod tests {
             panic!("a vertex is added: {applied:?}");
         };
         vertex
+    }
+
+    #[test]
+    fn a_copy_in_memory_holds_the_graph_too() {
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), put("apple")).sure();
+        let _vertex = vertex(&mut state, 2, 1);
+        assert_eq!(state.to_memory().sure(), state);
     }
 
     #[test]
