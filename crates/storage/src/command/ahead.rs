@@ -1,5 +1,6 @@
-//! Calls whose keys lie on several shards, on shards that trust no
-//! coordinator.
+//! Calls whose keys and vertices lie on several shards: how one runs away
+//! from them ([`run_apart`]), and what shards that trust no coordinator are
+//! told of it.
 //!
 //! A call across shards runs ahead, at its coordinator, on what it reads
 //! from each of them, and commits what it wrote in two phases
@@ -10,7 +11,8 @@
 //!
 //! 1. runs the call on what the claim says it read, which gives the parts
 //!    of the transaction on every shard, and so its outline;
-//! 2. checks what the claim says of its own keys against them; and
+//! 2. checks what the claim says of its own keys, and of its own part of
+//!    the graph, against them; and
 //! 3. prepares its own part, as if it had been sent it
 //!    ([`Prepare`]).
 //!
@@ -22,17 +24,153 @@
 //! (`specs/ahead/ahead.qnt`).
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::{
+    Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Place,
+    Touched, Unmade,
+};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept};
-use crate::command::script::scout::{Scout, put_len};
+use crate::command::call::{Call, Kept, Ran};
+use crate::command::script::Holding;
+use crate::command::script::graphing::Graphing;
+use crate::command::script::scout::{Missing, Scout, put_len};
 use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
-use crate::outcome::Abort;
+use crate::group::holds_partition;
+use crate::outcome::{Abort, Interpreted};
 use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
+
+/// The keys a call runs on away from their shards, with a [`Scout`] that
+/// keeps all the call read of them.
+pub trait Scouting: Holding {
+    /// What was read.
+    fn scout(&mut self) -> &mut Scout;
+}
+
+impl Scouting for Scout {
+    fn scout(&mut self) -> &mut Scout {
+        self
+    }
+}
+
+/// What a read finds of the graph held where a call away from its shards
+/// runs, or [`Abort::Ungraphed`] when it is of another shard's.
+pub type Nearby<'near> = dyn FnMut(&GraphRead) -> Result<Finding, Abort> + Send + 'near;
+
+/// The graph as a call away from its shards finds it: as what was gathered
+/// tells, with the call's own changes, and `near` for the rest, if the call
+/// runs where some of it is held.
+struct Afar<'near> {
+    gathered: Gathered,
+    apart: Apart,
+    near: &'near mut Nearby<'near>,
+    /// The first read it could not answer.
+    lacks: Option<GraphRead>,
+}
+
+impl Afar<'_> {
+    /// What `read` finds near, or why the call stops there.
+    fn look(&mut self, read: GraphRead) -> Result<Finding, Abort> {
+        let found = (self.near)(&read);
+        if found == Err(Abort::Ungraphed) {
+            let _first = self.lacks.get_or_insert(read);
+        }
+        found
+    }
+}
+
+impl Graphing for Afar<'_> {
+    fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+        loop {
+            match self.apart.read(&self.gathered, read) {
+                Ok(finding) => return Ok(finding),
+                Err(lacks) => {
+                    let found = self.look(lacks)?;
+                    self.gathered.note(lacks, found);
+                }
+            }
+        }
+    }
+
+    fn make(&mut self, change: Change) -> Result<Answer, Abort> {
+        loop {
+            match self.apart.make(&self.gathered, &change) {
+                Ok(answer) => return Ok(answer),
+                Err(Unmade::Lacks(lacks)) => {
+                    let found = self.look(lacks)?;
+                    self.gathered.note(lacks, found);
+                }
+                Err(Unmade::Beyond) => return Err(Abort::Ungraphed),
+            }
+        }
+    }
+
+    /// No vertex is added away from the graph.
+    fn place(&mut self, _near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        Err(Abort::Ungraphed)
+    }
+
+    /// Nothing: each shard finds what stands in the way of its part.
+    fn touched(&self) -> &Touched {
+        static NOTHING: Touched = Touched::NONE;
+        &NOTHING
+    }
+}
+
+/// Runs `call` at `now` as [`Call::run_beside`] does, away from the shards
+/// its keys and vertices lie on.
+///
+/// It runs on what the scout of `holding` read of them, and on what `near`
+/// finds of the graph where it runs, which the scout keeps: what it came to,
+/// and what it changes in the graph and read there.
+///
+/// Of the graph it changes only edges, and removes vertices with
+/// theirs: anything else stops it, with [`Abort::Ungraphed`].
+///
+/// # Errors
+///
+/// When `holding` fails, or what the call reads of the graph that was
+/// not read yet.
+pub fn run_apart<H>(
+    call: &Call,
+    now: Deadline,
+    (holding, near): (&mut H, &mut Nearby<'_>),
+    kept: &Kept,
+) -> Result<Result<(Ran, EdgeIntents), Abort>, H::Error>
+where
+    H: Scouting + Send,
+    H::Error: From<Missing> + Send,
+{
+    let mut afar = Afar {
+        gathered: holding.scout().take_gathered(),
+        apart: Apart::default(),
+        near,
+        lacks: None,
+    };
+    let ran = call.run_beside(now, (holding, &mut afar), kept);
+    let Afar {
+        gathered,
+        apart,
+        lacks,
+        ..
+    } = afar;
+    let changed = match &ran {
+        Ok(Ok(ran)) if matches!(ran.reply(), Interpreted::Replied(_)) => apart,
+        // One that failed changes nothing, but read what it did.
+        _ => Apart::default(),
+    };
+    let changed = changed.into_intents(&gathered);
+    holding.scout().put_gathered(gathered);
+    let ran = ran?;
+    if let Some(lacks) = lacks {
+        return Err(Missing::Graph(lacks).into());
+    }
+    // What is too much to tell of cannot be sent to a shard either.
+    Ok(ran.and_then(|ran| Ok((ran, changed.map_err(|_too_many| Abort::Ungraphed)?))))
+}
 
 /// What a coordinator says of a call of an app it ran: what the call read,
 /// from which shards, and when.
@@ -91,22 +229,25 @@ impl Claim {
         all
     }
 
-    /// The parts of the transaction the call makes when it wrote `writes`,
-    /// one for each shard, or `None` when it read or wrote keys of none of
-    /// them.
-    fn parts(&self, writes: &WriteBatch) -> Result<Option<Vec<Part>>> {
+    /// The parts of the transaction the call makes when it wrote `writes`
+    /// and did `drawn` in the graph, one for each shard, or `None` when it
+    /// read or wrote what none of them holds.
+    fn parts(&self, writes: &WriteBatch, drawn: &EdgeIntents) -> Result<Option<Vec<Part>>> {
         let Some(app) = self.call.app_name() else {
             return Ok(None);
         };
         let all = self.keys();
-        if !self.read.lies_in(&all) || !writes.fits(&all) {
+        let reaches = drawn.reached().all(|vgp| holds_partition(&all, vgp));
+        if !self.read.lies_in(&all) || !writes.fits(&all) || !reaches {
             return Ok(None);
         }
         let claim = self.claimed()?;
         let part = |(keys, at): &(Spans, Version)| {
             let reads = self.read.within(keys).reads();
             let transaction = Transaction::new(*at, reads, writes.within(keys));
-            Part::new(self.namespace, transaction).claimed(app.clone(), self.digest, claim)
+            Part::new(self.namespace, transaction)
+                .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
+                .claimed(app.clone(), self.digest, claim)
         };
         Ok(Some(self.shards.iter().map(part).collect()))
     }
@@ -234,7 +375,11 @@ impl Ahead {
             Err(abort) => return Founded::refused(0, abort),
         };
         let mut read = self.claim.read.clone();
-        let ran = match self.claim.call.run(self.claim.now, &mut read, &kept) {
+        // All it read, its claim tells.
+        let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
+        let claim = &self.claim;
+        let ran = run_apart(&claim.call, claim.now, (&mut read, nowhere), &kept);
+        let (ran, drawn) = match ran {
             Ok(Ok(ran)) => ran,
             Ok(Err(abort)) => return Founded::refused(0, abort),
             // What it burned until then is not told: it counts as all it
@@ -249,15 +394,15 @@ impl Ahead {
         if !asked.is_empty() {
             return Founded::refused(burned, Abort::Unanswerable);
         }
-        let part = self.prepared(&writes).ok_or(unfounded);
+        let part = self.prepared((&writes, &drawn)).ok_or(unfounded);
         Founded { burned, part }
     }
 
-    /// The part of the shard it is for when the call wrote `writes`, and
-    /// what the claim says of the shard's keys, unless the claim does not
-    /// hold together.
-    fn prepared(self, writes: &WriteBatch) -> Option<(Prepare, Scout)> {
-        let parts = self.claim.parts(writes).ok()??;
+    /// The part of the shard it is for when the call wrote `writes` and did
+    /// `drawn` in the graph, and what the claim says of the shard's keys,
+    /// unless the claim does not hold together.
+    fn prepared(self, (writes, drawn): (&WriteBatch, &EdgeIntents)) -> Option<(Prepare, Scout)> {
+        let parts = self.claim.parts(writes, drawn).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
         let read = self.claim.read.within(self.keys()?);
@@ -312,5 +457,47 @@ impl Founded {
     /// of them, or why there is none.
     pub(crate) fn into_part(self) -> std::result::Result<(Prepare, Scout), Abort> {
         self.part
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+
+    use super::*;
+    use crate::group::Slot;
+    use crate::span::{End, Span};
+
+    #[test]
+    fn a_claim_has_parts_for_its_own_shards_alone() {
+        let at = |slot| Slot::new(slot).unwrap().start().to_vec();
+        let held = Span::new(at(1), End::Before(at(2))).unwrap();
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        let parts = |read: &[u16], written: &[u16], linked: &[u16]| {
+            let mut scout = Scout::default();
+            for slot in read {
+                scout.read(at(*slot), None);
+            }
+            let writes = written
+                .iter()
+                .fold(WriteBatch::new(), |batch, slot| batch.put(at(*slot), "1"));
+            let links = linked.iter().map(|vgp| {
+                let vertex = |node| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(node));
+                EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(2), vertex(1)))
+            });
+            let claim = Claim::new(
+                (NamespaceId::DEFAULT, call.clone()),
+                (Digest::component(b"shop"), Deadline::new(0)),
+                scout,
+                vec![(Spans::from(held.clone()), Version::ZERO)],
+            );
+            let parts = claim.unwrap().parts(&writes, &links.collect());
+            parts.unwrap().map(|parts| parts.len())
+        };
+        assert_eq!(parts(&[1], &[1], &[1]), Some(1), "all its own");
+        assert_eq!(parts(&[2], &[1], &[1]), None, "a key read of none");
+        assert_eq!(parts(&[1], &[2], &[1]), None, "one written of none");
+        assert_eq!(parts(&[1], &[1], &[2]), None, "an edge of none");
     }
 }

@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`) |
-| `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `ShardStateOn::refuses`・`carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ |
+| `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ。アプリの呼び出しがシャードをまたいで読んだグラフ(`Apart`・`Sightings`)は、準備のときに同じ値かを確かめ、決定まで変えさせない |
 | `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
@@ -233,6 +233,10 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   辺の届くシャードを漏らした削除と、消えた頂点への辺を断る。
 - 端に入る辺の数には限り(`Room`)がある。足す部分は、準備済みの部分が足す分も入れて空きがなければ
   断る。決定を伝えられた後には断れないからである。
+- 両シャードに触る呼び出しは、シャードの外で、読んだ本数の上で走る。読むだけのもの(`see`)と、
+  1 本もなければ足すもの(`linkOnce`)がある。各シャードは準備のときに本数が読んだとおりかを
+  確かめる(版でなく値で比べるので、間に増えて減った辺は構わない)。読んだものを変える部分とは
+  互いに待ち、読むだけの呼び出しどうしは待たない。
 - コミットの時刻・`closed`・読み手は `snapshot` と同じ。
 
 ### edges: 保証すること(`safety`、不変条件)
@@ -242,13 +246,15 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - `truthful`: 「ない」と答えたとき、コミット済みで消されていない辺は 1 本もない。
 - `bothEnds`: 読み手が見る本数は、出る側と入る側で等しい。
 - `neverBack`: 消えた頂点に辺は足されない。
+- `foundAsCommitted`: 呼び出しが両端で読んだ本数は、それより前にコミットしたものが残す本数。
 - `noneLeft`: 決定を全部伝えられたシャードの本数は、コミットどおり。頂点の削除で辺は残らない。
 
 ### edges: 保証しないこと
 
 - **有限の範囲だけ**: 足す 2 つ、消す 2 つ、読み手 1 人、時刻 5 まで(空きが 1 本分の
   `tight` は消すのは 1 つ、頂点を消す `vertex` は辺を消すのは 1 つ、頂点を消すのは両シャードに届くものと
-  A だけのものを 1 つずつ)。`quint verify` は 3 ステップまで。
+  A だけのものを 1 つずつ、呼び出しの `calls` は読むだけのものと足すものを 2 つずつ、足す辺と消す辺を
+  1 つずつ)。`quint verify` は 3 ステップまで。
   実装との照合は `crates/shard/tests/edges.rs` の乱択試験と `crates/checks/sim/tests/isolation/graph.rs`
   の故障込みのシミュレーションで行う。
 - 必要より強い規則: 消す部分を足す部分が待つことは、このプロパティには要らない(消す辺は準備のときに
@@ -331,6 +337,8 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   そこから 1 を引き、2 つめに足す。どちらのシャードに何を書くかは、両方の数で決まる。
 - 調整役は誰も信用できない。どのシャードにも任意の一覧(読んだと言う数と、触れたと言う
   シャード)を送れて、任意の決定を任意の順に伝えられ、いつ止まってもよい。
+- 数は、鍵の値でもグラフの読みの結果でもよい。実装の一覧(`Scout`)は両方を持ち、鍵は版と値で、
+  グラフは値で確かめる(`edges` の `see`・`linkOnce`)。
 - シャードは一覧の上で呼び出しを走らせ、自分の数が一覧のとおりで、ロックがないときだけ自分の
   分を準備する。準備した分は一覧の名前(`ClaimDigest`)を持つ。
 - 決定には、相手のシャードが同じ一覧の分を準備した(プライマリ)か、プライマリがその一覧で決めた

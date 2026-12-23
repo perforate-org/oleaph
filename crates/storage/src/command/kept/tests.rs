@@ -1,4 +1,5 @@
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
@@ -385,12 +386,18 @@ fn an_app_writes_no_entry_that_charges_another() {
         WriteBatch::new().put(b"objects/b/k/a".to_vec(), value)
     };
     let digest = Digest::component(&body);
-    assert_eq!(procedures.written_by(&shop, digest, &entry("shop")), Ok(()));
     assert_eq!(
-        procedures.written_by(&shop, digest, &entry("cart")),
+        procedures.written_by(&shop, digest, (&entry("shop"), &EdgeIntents::default())),
+        Ok(())
+    );
+    assert_eq!(
+        procedures.written_by(&shop, digest, (&entry("cart"), &EdgeIntents::default())),
         Err(Abort::Ungranted),
         "another app's charge"
     );
     let deleted = WriteBatch::new().delete(b"objects/b/k/a".to_vec());
-    assert_eq!(procedures.written_by(&shop, digest, &deleted), Ok(()));
+    assert_eq!(
+        procedures.written_by(&shop, digest, (&deleted, &EdgeIntents::default())),
+        Ok(())
+    );
 }

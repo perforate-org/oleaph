@@ -345,6 +345,7 @@ impl<M: Medium> KvStateOn<M> {
         &mut self,
         version: Version,
         ahead: Ahead,
+        graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let id = ahead.id();
@@ -366,7 +367,7 @@ impl<M: Medium> KvStateOn<M> {
         if !self.bears_out(&read)? {
             return Ok(Outcome::Aborted(Abort::Unfounded(id)));
         }
-        let outcome = self.prepare(version, prepare)?;
+        let outcome = self.prepare(version, prepare, graph)?;
         if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
             self.procedures.burned(&app, burned);
         }

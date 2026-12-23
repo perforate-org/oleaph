@@ -1,7 +1,7 @@
 //! Changes to a shard's partitions that may yet come to nothing: what a
 //! call of a procedure makes of its graph as it runs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
@@ -50,7 +50,7 @@ impl<'held> Draft<'held> {
     ///
     /// As [`Partitions::read`].
     pub fn read(&self, read: &GraphRead, touched: &mut Touched) -> Finding {
-        touched.note_read(read.vertex());
+        touched.note_read(read);
         self.holding(read.vgp()).read(read)
     }
 
@@ -142,8 +142,8 @@ impl Drafted {
 /// decided yet may be in the way of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Touched {
-    /// The vertices it read anything of.
-    read: BTreeSet<GlobalVertexId>,
+    /// What it read, by the reads' bytes.
+    read: BTreeMap<Vec<u8>, GraphRead>,
     /// Those whose own labels and properties it changed.
     own: BTreeSet<GlobalVertexId>,
     /// The edges and vertices it added or removed.
@@ -155,7 +155,7 @@ pub struct Touched {
 impl Touched {
     /// Nothing read or changed.
     pub const NONE: Self = Self {
-        read: BTreeSet::new(),
+        read: BTreeMap::new(),
         own: BTreeSet::new(),
         edges: Vec::new(),
         vgps: BTreeSet::new(),
@@ -168,23 +168,24 @@ impl Touched {
     }
 
     /// Whether `part`, of a transaction not decided yet, is in its way: it
-    /// changes what was read, or what was changed in another way.
+    /// changes what was read, or what was changed in another way, or it read
+    /// what was changed.
     #[must_use]
     pub fn contends(&self, part: &EdgeIntents) -> bool {
-        self.read.iter().any(|vertex| part.touches(*vertex))
-            || self.own.iter().any(|vertex| part.removes(*vertex))
+        self.read.values().any(|read| part.changes(read))
+            || self.own.iter().any(|vertex| part.holds(*vertex))
             || self.edges.iter().any(|edges| part.contends(edges))
     }
 
     /// Every partition it read or changed, ascending.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
-        let read = self.read.iter().map(|vertex| vertex.vgp());
+        let read = self.read.values().map(GraphRead::vgp);
         self.vgps.iter().copied().chain(read)
     }
 
-    /// Notes that something of `vertex` is read.
-    fn note_read(&mut self, vertex: GlobalVertexId) {
-        let _new: bool = self.read.insert(vertex);
+    /// Notes that `read` is made.
+    fn note_read(&mut self, read: &GraphRead) {
+        let _before = self.read.insert(read.key(), *read);
     }
 
     /// Notes that `change` is to be made in `held`.
@@ -194,7 +195,7 @@ impl Touched {
         self.edges.extend(change.intent().map(EdgeIntents::from));
         if let Change::RemoveNode(vertex) = change {
             // One refused was looked at all the same.
-            self.note_read(*vertex);
+            self.note_read(&GraphRead::Incident(*vertex, u32::MAX));
             if let Ok(removal) = held.removal_of(*vertex) {
                 self.vgps.extend(removal.vgps());
                 self.edges.push(removal.into());
@@ -210,8 +211,8 @@ mod tests {
     use super::{Draft, Touched};
     use crate::change::Change;
     use crate::change::place::Place;
-    use crate::id::{GlobalVertexId, Vgp};
-    use crate::intent::{EdgeIntent, EdgeIntents, Ends};
+    use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::intent::{EdgeIntent, EdgeIntents};
     use crate::partitions::{Applied, Error, Partitions};
     use crate::read::{GraphRead, Neighbors};
     use crate::removal::Removal;
@@ -364,8 +365,9 @@ mod tests {
 
         let mut reads = Touched::NONE;
         assert!(Draft::over(&held).read(&neighbors(b), &mut reads).is_ok());
-        assert!(reads.contends(&adds(away, b)), "an edge of it");
-        assert!(!reads.contends(&adds(away, a)), "of another");
+        assert!(reads.contends(&adds(b, away)), "an edge of it");
+        assert!(!reads.contends(&adds(away, b)), "the other way");
+        assert!(!reads.contends(&adds(a, away)), "of another");
         let entering = EdgeIntent::link(edge(b, c)).halves()[1];
         assert!(!reads.contends(&entering.into()), "the other end");
         assert!(reads.contends(&removes(b, &[8])));

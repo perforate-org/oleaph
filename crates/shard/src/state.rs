@@ -473,7 +473,10 @@ impl<M: Keys> ShardStateOn<M> {
         };
         // The keys move to the version, then the graph changes at it.
         let stamp = (version, moment);
-        let (work, outcome) = if matches!(command, Command::Call(_) | Command::Outcalled(_)) {
+        let (work, outcome) = if matches!(
+            command,
+            Command::Call(_) | Command::Outcalled(_) | Command::Prepare(_) | Command::Ahead(_)
+        ) {
             let promised = self.promised().copied().collect();
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
@@ -573,10 +576,12 @@ impl<M: Keys> ShardStateOn<M> {
         Ok((!(lands && alike)).then_some(Unhanded::Unlike))
     }
 
-    /// Why the shard's graph does not take `command` as things stand: a
-    /// part prepared here has an edge it changes, or it is a part the graph
-    /// could not carry out. In that order: an edge is missing only once
-    /// none is on its way.
+    /// Why the shard does not take `command` as things stand: a part
+    /// prepared here is in the way of the change it makes to the graph, or
+    /// it stages or hands over what the shard does not find as it says.
+    ///
+    /// What a part of a transaction reads and changes of the graph is looked
+    /// at as it is prepared, see [`Sketch`].
     fn refuses(&self, command: &Command) -> Result<Option<Abort>, M::Error> {
         if let Command::Graph(change) = command {
             return Ok(self.blocks(change));
@@ -600,26 +605,7 @@ impl<M: Keys> ShardStateOn<M> {
         {
             return Ok(Some(why.into()));
         }
-        let edges = prepare.part().edges();
-        let blocked = self.kv.blocks_edges(edges);
-        Ok(blocked.or_else(|| Some(Abort::Graph(self.unable(edges)?.into()))))
-    }
-
-    /// Why the graph could not carry out `edges`, beside what the parts
-    /// prepared here do.
-    fn unable(&self, edges: &EdgeIntents) -> Option<GraphError> {
-        let unremoved = edges
-            .removals()
-            .find_map(|removal| self.graph.check_removal(removal).err());
-        let mut beside: Vec<&EdgeIntent> = self.promised().collect();
-        unremoved.or_else(|| {
-            edges.iter().find_map(|edge| {
-                let checked = self.graph.check(edge);
-                let checked = checked.and_then(|()| self.graph.check_room(edge, &beside));
-                beside.push(edge);
-                checked.err()
-            })
-        })
+        Ok(None)
     }
 
     /// What a part prepared here has in the way of `change`.
