@@ -1,7 +1,6 @@
 //! Calls on the cluster that block, as those of a
 //! [`PlotStore`](lenticel_core::PlotStore) do.
 
-use std::fmt;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 
@@ -11,18 +10,11 @@ use oleaph_storage::{Answer, KeyValue, Script, Span};
 use tokio::runtime::Handle;
 
 /// A namespace, reached through tasks of a runtime.
+#[derive(Debug)]
 pub(crate) struct Reached<S> {
     shards: Arc<S>,
     namespace: NamespaceId,
     runtime: Handle,
-}
-
-impl<S> fmt::Debug for Reached<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reached")
-            .field("namespace", &self.namespace)
-            .finish_non_exhaustive()
-    }
 }
 
 impl<S: Shards + Send + 'static> Reached<S> {
