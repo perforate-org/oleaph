@@ -732,7 +732,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Fork, Place, Tree};
+    use super::{Below, Fork, Place, Tree};
     use crate::merkle::Digest;
 
     /// Writes to a tree: a key and its new digest, or none to remove it.
@@ -810,6 +810,29 @@ mod tests {
         let _old = tree.batch().insert(&[b'a', 0], digest(1));
         let kept: &Fork = tree.forks.get(root).unwrap();
         assert_eq!(kept.right.hash, marked, "left as it was");
+    }
+
+    #[test]
+    fn a_bunch_left_as_it_was_is_not_hashed_again() {
+        let mut tree = Tree::new();
+        let keys = std::iter::once(0_u8).chain(0x40..0x48).chain(0x80..0x88);
+        for key in keys {
+            assert_eq!(tree.insert(&[key], digest(0)), None, "new");
+        }
+        // Without the first key, the bunch beside it takes the place of
+        // the branch above both, with the hash that branch knew: marked.
+        let marked = digest(9);
+        let Some((Place::Fork(root), _)) = tree.root else {
+            panic!("the root is a branch");
+        };
+        let Place::Fork(left) = tree.forks.get(root).unwrap().left.node.place() else {
+            panic!("a branch over the first key");
+        };
+        tree.forks.change(left, 0).unwrap().right.hash = marked;
+        assert_eq!(tree.remove(&[0]), Some(digest(0)), "removed");
+        let kept = tree.forks.get(root).unwrap().left;
+        assert!(matches!(kept.node, Below::Bunch(_)), "moved up");
+        assert_eq!(kept.hash, marked, "as it was");
     }
 
     #[test]

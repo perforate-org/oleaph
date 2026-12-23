@@ -232,10 +232,10 @@ impl Bunch {
 
     /// It without the leaf at `at`, unless it holds no other.
     pub(super) fn without(&self, at: usize) -> Option<Self> {
-        let mut run = self.run(0);
-        if at < run.0.len() {
-            let _gone = run.0.remove(at);
-        }
+        let mut run = Run(Vec::with_capacity(self.len()));
+        let leaves = self.leaves().enumerate();
+        run.0
+            .extend(leaves.filter_map(|(held, leaf)| (held != at).then_some(leaf)));
         (!run.0.is_empty()).then(|| run.bunch())
     }
 
@@ -262,7 +262,7 @@ impl Bunch {
         let mut open: Vec<(Position, T)> = Vec::with_capacity(self.len());
         for (key, digest) in leaves {
             let at = split(last, key)?;
-            while let Some((above, left)) = open.pop_if(|(above, _)| *above > at) {
+            while let Some((above, left)) = open.pop_if(|(above, _)| (*above).cmp(&at).is_gt()) {
                 right = fork(above, left, right);
             }
             open.push((at, right));
@@ -303,7 +303,7 @@ impl Bunch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bunch, FEW, MOST, SHORT};
+    use super::{Bunch, FEW, KEYS, MOST, SHORT};
     use crate::merkle::Digest;
     use crate::merkle::bits::Side;
     use crate::merkle::witness::Item;
@@ -390,6 +390,7 @@ mod tests {
         let (left, right) = half.split_at(1);
         let joined = bunch(left).joined(&bunch(right)).unwrap();
         assert_eq!(keys(&joined), half);
+        assert_eq!([FEW * 2, SHORT * 2], [MOST, KEYS], "half of a bunch");
         let more = bunch(&[[0x80]]);
         assert_eq!(joined.joined(&more), None, "more than half of a bunch");
         let long = bunch(&[vec![9; SHORT]]);
