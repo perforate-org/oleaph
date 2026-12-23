@@ -1000,8 +1000,9 @@ mod tests {
         let (written, waits) = std::sync::mpsc::channel();
         let write = move || waits.recv().map_err(std::io::Error::other);
         let mut writing = Writing::start("writes".to_owned(), write).unwrap();
-        assert!(!writing.is_finished());
+        let was_finished = writing.is_finished();
         written.send(7).unwrap();
+        assert!(!was_finished);
         writing.wait();
         assert!(writing.is_finished());
         assert_eq!(writing.finish().unwrap(), 7);
