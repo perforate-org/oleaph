@@ -34,6 +34,7 @@
 
 mod arena;
 mod bits;
+mod bunch;
 mod dense;
 mod tree;
 mod witness;
