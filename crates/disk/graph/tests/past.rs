@@ -11,8 +11,8 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
-    Failure, GlobalVertexId, Neighbors, NodeLabels, Partitions, Past, PropertyOf, PropertyValue,
-    Refusal, ValueType, Vgp,
+    Failure, GlobalVertexId, Incident, Neighbors, NodeLabels, Partitions, Past, PropertyOf,
+    PropertyValue, Refusal, ValueType, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -24,10 +24,12 @@ const AGE: AnyProperty = AnyProperty::new(0);
 
 const PROPERTIES: [AnyProperty; 2] = [AGE, AnyProperty::new(1)];
 
-/// A vertex's labels, and what it has under each of [`PROPERTIES`].
+/// A vertex's labels, what it has under each of [`PROPERTIES`], and its
+/// edges.
 type Contents = (
     Result<Vec<NodeLabel>, Refusal>,
     [Result<Option<PropertyValue>, Refusal>; 2],
+    Result<Vec<Ends>, Refusal>,
 );
 
 /// The vertices a read finds, or why it finds none.
@@ -59,8 +61,13 @@ impl Shard {
     fn apply(&mut self, change: &Change) -> Applied {
         self.version = self.version.checked_add(1).unwrap();
         let effect = self.graph.make(change).unwrap();
-        self.past.note(self.version, change, effect);
+        self.past.note(self.version, change, &effect);
         effect.applied()
+    }
+
+    /// Whether `change` is made, tried on a copy.
+    fn takes(&self, change: &Change) -> bool {
+        self.graph.clone().make(change).is_ok()
     }
 
     fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
@@ -101,7 +108,22 @@ impl Shard {
         let sees = |made| made <= version;
         let labels = self.seen(NodeLabels::new(vertex), sees);
         let values = PROPERTIES.map(|property| self.seen(PropertyOf::new(vertex, property), sees));
-        (labels, values)
+        let edges = sorted(self.seen(Incident::new(vertex, u32::MAX), sees));
+        (labels, values, edges)
+    }
+
+    /// The edges of `vertex` as they are now, told from its neighbors.
+    fn incident(&self, vertex: GlobalVertexId) -> Result<Vec<Ends>, Refusal> {
+        let mut edges = Vec::new();
+        for label in (0..3).map(EdgeLabel::new) {
+            for to in self.graph.neighbors(vertex, label, Direction::Outgoing)? {
+                edges.push(Ends::new(vertex, label, to));
+            }
+            let into = self.graph.neighbors(vertex, label, Direction::Incoming)?;
+            let others = into.into_iter().filter(|from| *from != vertex);
+            edges.extend(others.map(|from| Ends::new(from, label, vertex)));
+        }
+        Ok(edges)
     }
 
     fn contents(&self, vertex: GlobalVertexId) -> Contents {
@@ -110,6 +132,7 @@ impl Shard {
         (
             labels.map_err(Refusal::from),
             values.map(|value| value.map_err(Refusal::from)),
+            sorted(self.incident(vertex)),
         )
     }
 }
@@ -146,7 +169,7 @@ fn a_vertex_not_added_yet_is_missing() {
         failure: Failure::Missing,
     };
     assert_eq!(shard.at(0, out(a)), Err(missing), "before");
-    let before = (Err(missing), [Err(missing); 2]);
+    let before = (Err(missing), [Err(missing); 2], Err(missing));
     assert_eq!(shard.contents_at(0, a), before, "nor has it anything");
     assert_eq!(shard.at(1, out(a)), Ok(vec![]), "since");
 }
@@ -213,6 +236,51 @@ fn an_edge_gone_since_carries_what_it_did() {
     );
 }
 
+/// A vertex gone since is read with all it had, and its neighbor with the
+/// edge between them.
+#[test]
+fn a_vertex_gone_since_has_all_it_had() {
+    let mut shard = Shard::new();
+    let [a, b] = [1, 2].map(|vgp| shard.vertex(vgp));
+    let label = NodeLabel::new(7);
+    let _labeled = shard.apply(&Change::AddNodeLabel { vertex: a, label });
+    let value = PropertyValue::of(&31_u32).unwrap();
+    let _valued = shard.apply(&Change::SetProperty {
+        vertex: a,
+        property: AGE,
+        value,
+    });
+    let ends = Ends::new(a, LABEL, b);
+    let _linked = shard.apply(&Change::AddEdge(ends));
+    let removed = shard.apply(&Change::RemoveNode(a));
+    assert_eq!(removed, Applied::Removed, "with its edge");
+    let had = (Ok(vec![label]), [Ok(Some(value)), Ok(None)], Ok(vec![ends]));
+    assert_eq!(shard.contents_at(5, a), had);
+    assert_eq!(shard.contents_at(6, a), shard.contents(a), "gone");
+    assert!(shard.contents(a).0.is_err(), "for good");
+    let into = Neighbors::new(b, LABEL, Direction::Incoming);
+    assert_eq!(shard.at(5, into), Ok(vec![a]));
+    assert_eq!(shard.at(6, into), Ok(vec![]));
+    let some = shard.seen(Incident::new(a, 0), |made| made <= 5);
+    assert_eq!(some, Ok(vec![]), "no more than asked for");
+}
+
+#[test]
+fn as_many_edges_are_read_as_are_asked_for() {
+    let mut shard = Shard::new();
+    let [a, b, c, d] = [1, 1, 2, 3].map(|vgp| shard.vertex(vgp));
+    let around = [(a, b), (a, c), (d, a)].map(|(from, to)| Ends::new(from, LABEL, to));
+    for ends in around {
+        let _linked = shard.apply(&Change::AddEdge(ends));
+    }
+    for (most, there) in [(0, 0), (1, 1), (2, 2), (3, 3), (4, 3)] {
+        let now = Incident::found(shard.graph.read(&Incident::new(a, most).read()).unwrap());
+        assert_eq!(now.unwrap().len(), there, "now, {most} at most");
+        let past = shard.seen(Incident::new(a, most), |_| true).unwrap();
+        assert_eq!(past.len(), there, "in the past, {most} at most");
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Vertex(u16),
@@ -223,6 +291,7 @@ enum Op {
     Unset(usize, u16),
     Label(usize, u16),
     Unlabel(usize, u16),
+    Drop(usize),
 }
 
 impl Op {
@@ -235,6 +304,7 @@ impl Op {
         };
         Some(match self {
             Self::Vertex(_) => return None,
+            Self::Drop(vertex) => Change::RemoveNode(pick(vertices, vertex)?),
             Self::Add(from, label, to) => Change::AddEdge(ends(from, label, to)?),
             Self::Carry(from, label, to, value) => Change::AddEdgeWithValue {
                 ends: ends(from, label, to)?,
@@ -277,6 +347,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (any::<usize>(), 0_u16..2).prop_map(|(at, id)| Op::Unset(at, id)),
         2 => (any::<usize>(), 0_u16..3).prop_map(|(at, id)| Op::Label(at, id)),
         1 => (any::<usize>(), 0_u16..3).prop_map(|(at, id)| Op::Unlabel(at, id)),
+        1 => any::<usize>().prop_map(Op::Drop),
     ]
 }
 
@@ -314,6 +385,10 @@ proptest! {
                 vertices.push(shard.vertex(vgp));
             } else {
                 let Some(change) = op.change(&vertices) else { continue };
+                // One of a vertex gone since is refused.
+                if !shard.takes(&change) {
+                    continue;
+                }
                 let _applied = shard.apply(&change);
             }
             let found: Vec<_> = reads(&vertices)

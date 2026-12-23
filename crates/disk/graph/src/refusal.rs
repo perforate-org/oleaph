@@ -3,7 +3,8 @@
 //! ```text
 //! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
 //!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
-//!         | 7 reserved-property
+//!         | 7 reserved-property | 8 scattered u64(vertex)
+//!         | 9 crowded u64(vertex)
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
 //! ```
 
@@ -18,6 +19,8 @@ const GHOST: u8 = 4;
 const FAILED: u8 = 5;
 const NO_EDGE: u8 = 6;
 const RESERVED_PROPERTY: u8 = 7;
+const SCATTERED: u8 = 8;
+const CROWDED: u8 = 9;
 
 const FULL: u8 = 1;
 const MISSING: u8 = 2;
@@ -56,6 +59,12 @@ pub enum Refusal {
     /// See [`Error::Absent`](crate::Error::Absent).
     #[error("there is no such edge")]
     Absent,
+    /// See [`Error::Scattered`](crate::Error::Scattered).
+    #[error("{0} has edges beyond the partitions it would be removed from")]
+    Scattered(GlobalVertexId),
+    /// See [`Error::Crowded`](crate::Error::Crowded).
+    #[error("{0} has too many edges to be removed at once")]
+    Crowded(GlobalVertexId),
 }
 
 /// What kind of refusal a partition's graph gave.
@@ -110,10 +119,9 @@ impl Refusal {
             Self::ReservedLabel => out.push(RESERVED_LABEL),
             Self::ReservedProperty => out.push(RESERVED_PROPERTY),
             Self::Absent => out.push(NO_EDGE),
-            Self::Ghost(vertex) => {
-                out.push(GHOST);
-                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
-            }
+            Self::Ghost(vertex) => put_vertex(out, GHOST, vertex),
+            Self::Scattered(vertex) => put_vertex(out, SCATTERED, vertex),
+            Self::Crowded(vertex) => put_vertex(out, CROWDED, vertex),
             Self::Failed { vgp, failure } => {
                 put_vgp(out, FAILED, vgp);
                 out.push(match failure {
@@ -140,6 +148,8 @@ impl Refusal {
             RESERVED_PROPERTY => Self::ReservedProperty,
             NO_EDGE => Self::Absent,
             GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
+            SCATTERED => Self::Scattered(GlobalVertexId::decode(reader)?),
+            CROWDED => Self::Crowded(GlobalVertexId::decode(reader)?),
             FAILED => Self::Failed {
                 vgp: Vgp::new(reader.read::<u16>()?),
                 failure: match reader.read::<u8>()? {
@@ -154,6 +164,11 @@ impl Refusal {
             other => return Err(DecodeError::Tag(other)),
         })
     }
+}
+
+fn put_vertex(out: &mut Vec<u8>, tag: u8, vertex: GlobalVertexId) {
+    out.push(tag);
+    out.extend_from_slice(&vertex.to_bits().to_le_bytes());
 }
 
 fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {

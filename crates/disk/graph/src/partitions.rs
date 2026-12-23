@@ -1,9 +1,9 @@
 //! The partitions a shard holds, and how a change and a read reach them.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lara_graph::low_level::LowLevel;
+use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
@@ -11,22 +11,27 @@ pub(crate) mod answer;
 pub(crate) mod chunks;
 mod contents;
 mod edges;
+pub(crate) mod memory;
+pub(crate) mod past;
 pub(crate) mod reads;
+pub(crate) mod removal;
 mod room;
 pub(crate) mod seen;
 pub(crate) mod stored;
 
 use crate::change::Change;
-use crate::change::intent::{Act, EdgeIntent, Ends};
 use crate::id::{GlobalVertexId, Vgp};
-use crate::memory::SharedMemory;
+use crate::intent::{Act, EdgeIntent, Ends};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
+use crate::partitions::memory::SharedMemory;
 use crate::partitions::reads::{Ghost, Unread};
+use crate::partitions::removal::{Lost, MOST_EDGES, Side, Vanished};
 use crate::partitions::room::Adding;
 use crate::read::found::Finding;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::Refusal;
+use crate::removal::Removal;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
@@ -35,8 +40,11 @@ use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 pub const GHOST: NodeLabel = NodeLabel::new(u16::MAX);
 
 /// What a ghost stands for: the vertex, as [`GlobalVertexId::to_bits`].
-/// Only ghosts have it: vertices are refused it.
-const STANDS_FOR: Property<u64> = Property::new(u16::MAX);
+/// Only ghosts have it: the properties of vertices are kept past it
+/// ([`contents`]). It is the first, as a graph looks at every property up to
+/// the last it has declared when a node goes, and ghosts come and go with
+/// edges.
+const STANDS_FOR: Property<u64> = Property::new(0);
 
 /// The partitions a shard holds, each its own graph on memory `M`.
 ///
@@ -86,28 +94,43 @@ pub enum Applied {
     Labeled(Labeled),
     /// Whether it took a label away from a vertex.
     Unlabeled(Removed),
+    /// It removed a vertex.
+    Removed,
 }
 
 /// What a change did, and what [`Past`](crate::Past) keeps of it besides to
 /// undo it for a read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effect {
     applied: Applied,
     /// What the edge it removed carried.
     took: Option<EdgeValue>,
+    /// What went with the vertex it removed: boxed, as few changes do.
+    vanished: Option<Box<Vanished>>,
 }
 
 impl Effect {
     /// What it did, as its sender is told.
     #[must_use]
-    pub const fn applied(self) -> Applied {
+    pub const fn applied(&self) -> Applied {
         self.applied
     }
 
     /// What the edge it removed carried, if it removed one that carried
     /// anything.
-    pub(crate) const fn took(self) -> Option<EdgeValue> {
+    pub(crate) const fn took(&self) -> Option<EdgeValue> {
         self.took
+    }
+
+    /// What went with the vertex it removed, if it removed one.
+    pub(crate) fn vanished(&self) -> Option<&Vanished> {
+        self.vanished.as_deref()
+    }
+
+    /// The partitions it removed a vertex from, ascending: those its edges
+    /// led to among them, which the change does not name.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
+        self.vanished().into_iter().flat_map(Vanished::vgps)
     }
 }
 
@@ -116,6 +139,7 @@ impl From<Applied> for Effect {
         Self {
             applied,
             took: None,
+            vanished: None,
         }
     }
 }
@@ -163,6 +187,14 @@ pub enum Error {
     /// that removes one says [`Removed::Absent`] instead.
     #[error("there is no such edge")]
     Absent,
+    /// The vertex to remove has edges to partitions not held here, or not
+    /// named with it: it takes a transaction across them all.
+    #[error("{0} has edges beyond the partitions it would be removed from")]
+    Scattered(GlobalVertexId),
+    /// The vertex to remove has more edges than one command takes away
+    /// ([`MOST_EDGES`](crate::MOST_EDGES)): some must go first.
+    #[error("{0} has too many edges to be removed at once")]
+    Crowded(GlobalVertexId),
     /// The partition's graph refused.
     #[error("{vgp}: {source}")]
     Graph {
@@ -182,6 +214,8 @@ impl From<Error> for Refusal {
             Error::ReservedProperty => Self::ReservedProperty,
             Error::Ghost(vertex) => Self::Ghost(vertex),
             Error::Absent => Self::Absent,
+            Error::Scattered(vertex) => Self::Scattered(vertex),
+            Error::Crowded(vertex) => Self::Crowded(vertex),
             Error::Graph { vgp, source } => Self::Failed {
                 vgp,
                 failure: source.into(),
@@ -245,10 +279,12 @@ impl<M: Memory + Default> Partitions<M> {
     ///
     /// [`Error::ReservedLabel`] for a vertex given or taken [`GHOST`],
     /// [`Error::ReservedProperty`] for the property ghosts have,
-    /// [`Error::Ghost`] for a ghost named as a vertex, and [`Error::Graph`] when a
-    /// partition's graph refuses, as for an end that is not a live node.
+    /// [`Error::Ghost`] for a ghost named as a vertex, [`Error::Scattered`]
+    /// and [`Error::Crowded`] for a vertex one command here cannot remove,
+    /// and [`Error::Graph`] when a partition's graph refuses, as for an end
+    /// that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
-        self.make(change).map(Effect::applied)
+        self.make(change).map(|effect| effect.applied())
     }
 
     /// Applies `change` as [`Self::apply`] does, and says what it did in
@@ -264,6 +300,7 @@ impl<M: Memory + Default> Partitions<M> {
                 return self.carry_out(&EdgeIntent::link_with_value(*ends, *value));
             }
             Change::RemoveEdge(ends) => return self.carry_out(&EdgeIntent::unlink(*ends)),
+            Change::RemoveNode(vertex) => return self.remove_whole(*vertex),
             Change::AddNode { vgp, labels } => self.add(*vgp, labels),
             Change::PlaceNode { place, labels } => {
                 self.add(place.choose(|vgp| self.grown(vgp)), labels)
@@ -292,6 +329,16 @@ impl<M: Memory + Default> Partitions<M> {
         applied.map(Effect::from)
     }
 
+    /// Removes `vertex`, all of whose edges are here.
+    fn remove_whole(&mut self, vertex: GlobalVertexId) -> Result<Effect, Error> {
+        let removal = self.removal_of(vertex)?;
+        // An edge leads to a vertex, so a partition with none is elsewhere.
+        if !removal.vgps().all(|vgp| self.held.contains_key(&vgp)) {
+            return Err(Error::Scattered(vertex));
+        }
+        self.remove(&removal)
+    }
+
     /// Makes `change` in the graph of `vertex`'s partition.
     fn at(
         &mut self,
@@ -317,7 +364,7 @@ impl<M: Memory + Default> Partitions<M> {
     /// # Errors
     ///
     /// As [`Self::apply`]. None after [`Self::check`] let it pass, as long
-    /// as no intent that [contends](EdgeIntent::contends) with it was
+    /// as no intent that [contends](crate::EdgeIntents::contends) with it was
     /// carried out since, its vertices stay, and [`Self::check_room`]
     /// found it room beside every other edge added since.
     pub fn carry_out(&mut self, intent: &EdgeIntent) -> Result<Effect, Error> {
@@ -661,9 +708,91 @@ impl<M: Memory> Partitions<M> {
             effect = Effect {
                 applied: Applied::Unlinked(removed),
                 took,
+                vanished: None,
             };
         }
         Ok(effect)
+    }
+
+    /// The removal of `vertex`, whose edges may lead anywhere.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Crowded`] when it has more edges than [`MOST_EDGES`], and
+    /// otherwise as [`Self::neighbors`].
+    pub fn removal_of(&self, vertex: GlobalVertexId) -> Result<Removal, Error> {
+        let graph = self.graph_of(vertex)?;
+        is_vertex(graph, vertex)?;
+        let kinds = edges::kinds(graph, vertex.node());
+        let edges = kinds.iter().fold(0_u32, |edges, (label, direction)| {
+            edges.saturating_add(graph.degree(vertex.node(), *label, *direction))
+        });
+        if edges > MOST_EDGES {
+            return Err(Error::Crowded(vertex));
+        }
+        let mut reach = BTreeSet::new();
+        for (label, direction) in kinds {
+            for node in &graph.neighbors_directed(vertex.node(), label, direction) {
+                let _new: bool = reach.insert(resolve(graph, vertex.vgp(), node)?.vgp());
+            }
+        }
+        Ok(Removal::new(vertex, reach))
+    }
+
+    /// Whether `removal` can be carried out: in the partition of its vertex,
+    /// the vertex is there, and every partition its edges lead to is one of
+    /// the removal's. Other partitions cannot tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scattered`] when it leaves a partition out, and otherwise
+    /// as [`Self::removal_of`].
+    pub fn check_removal(&self, removal: &Removal) -> Result<(), Error> {
+        let vertex = removal.vertex();
+        if !removal.vgps().any(|vgp| vgp == vertex.vgp()) {
+            return Ok(());
+        }
+        // A partition not held yet is one with no vertex.
+        if !self.held.contains_key(&vertex.vgp()) {
+            return Err(Error::Graph {
+                vgp: vertex.vgp(),
+                source: lara_graph::Error::UnknownNode,
+            });
+        }
+        let there = self.removal_of(vertex)?;
+        if there.vgps().all(|vgp| removal.reaches(vgp)) {
+            Ok(())
+        } else {
+            Err(Error::Scattered(vertex))
+        }
+    }
+
+    /// Removes the vertex of `removal` from the partitions of it held here:
+    /// its node, or its ghost, and every edge at it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check_removal`], before anything changes, and
+    /// [`Error::Graph`] when a graph is damaged. None after
+    /// [`Self::check_removal`] let it pass, as long as nothing that is [in
+    /// its way](crate::EdgeIntents::contends) was carried out since.
+    pub fn remove(&mut self, removal: &Removal) -> Result<Effect, Error> {
+        self.check_removal(removal)?;
+        let vertex = removal.vertex();
+        let mut gone = Vanished::default();
+        for vgp in removal.vgps() {
+            // One not held yet has no ghost.
+            if let Some(partition) = self.held.get_mut(&vgp)
+                && let Some(node) = partition.node(vgp, vertex)
+            {
+                gone.add(vgp, partition.remove(vgp, vertex, node)?);
+            }
+        }
+        Ok(Effect {
+            applied: Applied::Removed,
+            took: None,
+            vanished: Some(Box::new(gone)),
+        })
     }
 
     /// The bytes `vgp`'s memory grew to, none when it is not held: the same
@@ -699,16 +828,19 @@ fn neighbors_in<M: Memory>(
         .collect()
 }
 
-/// Checks that `vertex` is a vertex of `graph`, its partition's, not a
-/// ghost.
+/// Checks that `vertex` is a vertex of `graph`, its partition's: not a
+/// ghost, nor one removed.
 fn is_vertex<M: Memory>(graph: &Graph<M>, vertex: GlobalVertexId) -> Result<(), Error> {
-    let has = graph
-        .has_node_label(vertex.node(), GHOST)
-        .map_err(|source| Error::Graph {
-            vgp: vertex.vgp(),
-            source,
-        })?;
-    if has {
+    let of = |source| Error::Graph {
+        vgp: vertex.vgp(),
+        source,
+    };
+    match LowLevel::new(graph).node_state(vertex.node()).map_err(of)? {
+        NodeState::Live => {}
+        NodeState::Deleting => return Err(of(lara_graph::Error::Deleting)),
+        NodeState::Deleted => return Err(of(lara_graph::Error::Deleted)),
+    }
+    if graph.has_node_label(vertex.node(), GHOST).map_err(of)? {
         Err(Error::Ghost(vertex))
     } else {
         Ok(())
@@ -860,5 +992,54 @@ impl<M: Memory> Partition<M> {
             let _: Option<NodeId> = self.ghosts.remove(&vertex);
         }
         Ok(())
+    }
+
+    /// Removes `node`, which is or stands for `vertex` in this partition,
+    /// `vgp`, with every edge at it, and the ghosts that leaves with none:
+    /// what the vertices here lost.
+    fn remove(
+        &mut self,
+        vgp: Vgp,
+        vertex: GlobalVertexId,
+        node: NodeId,
+    ) -> Result<Vec<(GlobalVertexId, Lost)>, Error> {
+        let sides = self.sides(vgp, node)?;
+        let mut lost = Vec::new();
+        for side in &sides {
+            let (other, mirrored) = side.mirrored(vertex);
+            // A loop is at its one vertex twice as it is.
+            if other.vgp() == vgp && other != vertex {
+                lost.push((other, Lost::Edge(mirrored)));
+            }
+        }
+        if vertex.vgp() == vgp {
+            lost.extend(sides.iter().map(|side| (vertex, Lost::Edge(*side))));
+            let own = contents::all(&self.graph, vertex)?.into_iter();
+            lost.extend(own.map(|its| (vertex, its)));
+        }
+        self.graph
+            .remove_node(node)
+            .map_err(|source| Error::Graph { vgp, source })?;
+        let _: Option<NodeId> = self.ghosts.remove(&vertex);
+        for other in sides.iter().map(Side::other) {
+            if other.vgp() != vgp
+                && let Some(ghost) = self.node(vgp, other)
+            {
+                self.forget_quietly(vgp, other, ghost);
+            }
+        }
+        Ok(lost)
+    }
+
+    /// Every edge at `node` of this partition, `vgp`, as the node sees it.
+    fn sides(&self, vgp: Vgp, node: NodeId) -> Result<Vec<Side>, Error> {
+        let mut sides = Vec::new();
+        for (label, direction) in edges::kinds(&self.graph, node) {
+            for (other, value) in edges::directed(&self.graph, node, label, direction) {
+                let other = resolve(&self.graph, vgp, other)?;
+                sides.push(Side::new(label, direction, other).carrying(value));
+            }
+        }
+        Ok(sides)
     }
 }

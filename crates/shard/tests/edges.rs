@@ -1,8 +1,8 @@
 //! Edges between two shards, changed in two phases, against one list of
 //! the changes in the order of the moments they committed at: whatever
 //! order the shards hear in, each end shows the edges of that list as of
-//! every moment its shard closed, and a shard that says an edge is not
-//! there is right.
+//! every moment its shard closed, and a shard that says an edge or a
+//! vertex is not there is right.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -14,14 +14,15 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, Failure,
-    Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Vgp,
+    Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends,
+    Failure, Found, GlobalVertexId, GraphRead, Neighbors, PropertyValue, Refusal, Removal,
+    ValueType, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KvState, Memory,
-    Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
+    Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
 };
 use proptest::prelude::*;
 use thiserror as _;
@@ -65,15 +66,31 @@ impl Side {
         graph.label_room(vertex.node())
     }
 
-    /// What `vertex` is next to as of `moment`, sorted.
-    fn read(&self, vertex: GlobalVertexId, way: Direction, moment: u64) -> Vec<GlobalVertexId> {
+    /// What `vertex` is next to as of `moment`, sorted: nothing when it is
+    /// not there.
+    fn read(
+        &self,
+        vertex: GlobalVertexId,
+        way: Direction,
+        moment: u64,
+    ) -> Option<Vec<GlobalVertexId>> {
         let read = GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, way));
-        let found = Reading::from(&self.state).graph_as_of(Deadline::new(moment), &read);
-        let Ok(Ok(Found::Neighbors(mut found))) = found else {
-            panic!("{found:?}");
-        };
-        found.sort_unstable();
-        found
+        match Reading::from(&self.state).graph_as_of(Deadline::new(moment), &read) {
+            Ok(Ok(Found::Neighbors(mut found))) => {
+                found.sort_unstable();
+                Some(found)
+            }
+            Ok(Err(refusal)) if refusal == missing(vertex) => None,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Why a graph refuses what names `vertex`, which is not there.
+const fn missing(vertex: GlobalVertexId) -> Refusal {
+    Refusal::Failed {
+        vgp: vertex.vgp(),
+        failure: Failure::Missing,
     }
 }
 
@@ -118,8 +135,8 @@ impl Two {
     }
 }
 
-/// A transaction that changes one edge, from a vertex to another, and how
-/// far it came.
+/// A transaction that changes one edge, from a vertex to another, or
+/// removes the vertex the edge would lead to, and how far it came.
 #[derive(Debug, Clone)]
 struct Txn {
     act: Act,
@@ -130,11 +147,12 @@ struct Txn {
     fate: Fate,
 }
 
-/// What it does to the edge.
+/// What it does to the edge, or to the vertex with all of its edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
     Link,
     Unlink,
+    Vanish,
 }
 
 /// What became of it.
@@ -158,17 +176,58 @@ const fn side_of(at: usize) -> usize {
 
 impl Txn {
     fn sides(&self) -> Vec<usize> {
+        if self.act == Act::Vanish {
+            // Wherever an edge may lead.
+            return vec![0, 1];
+        }
         let mut sides = vec![side_of(self.from), side_of(self.to)];
         sides.sort_unstable();
         sides.dedup();
         sides
     }
 
+    /// Whether it removes the vertex `at`.
+    fn removes(&self, at: usize) -> bool {
+        self.act == Act::Vanish && self.to == at
+    }
+
+    /// Whether it touches the vertex `at`.
+    const fn names(&self, at: usize) -> bool {
+        self.from == at || self.to == at
+    }
+
+    /// Whether it and `other` are in each other's way.
+    fn contends(&self, other: &Self) -> bool {
+        match (self.act, other.act) {
+            (Act::Vanish, Act::Vanish) => true,
+            (Act::Vanish, Act::Link | Act::Unlink) => other.names(self.to),
+            (Act::Link | Act::Unlink, Act::Vanish) => self.names(other.to),
+            (Act::Link, Act::Link) => false,
+            (Act::Link | Act::Unlink, Act::Link | Act::Unlink) => {
+                (self.from, self.to) == (other.from, other.to)
+            }
+        }
+    }
+
+    /// The part of `side`.
     fn part(&self, two: &Two, side: usize) -> Part {
+        let version = two.sides[side].state.kv().version();
+        let part = Draft::new(version).into_part(SPACE);
+        part.changing(self.intents(two, side))
+    }
+
+    /// What it does on `side`.
+    fn intents(&self, two: &Two, side: usize) -> EdgeIntents {
         let ends = Ends::new(two.vertices[self.from], FOLLOWS, two.vertices[self.to]);
         let whole = match self.act {
             Act::Link => EdgeIntent::link(ends),
             Act::Unlink => EdgeIntent::unlink(ends),
+            Act::Vanish => {
+                let reach = two.vertices.map(GlobalVertexId::vgp);
+                let held = |vgp: Vgp| side_of(reach.iter().position(|each| *each == vgp).unwrap());
+                let removal = Removal::new(two.vertices[self.to], reach);
+                return removal.share(|vgp| held(vgp) == side).into();
+            }
         };
         let [leaving, entering] = whole.halves();
         let edge = match self.sides().len() {
@@ -176,9 +235,12 @@ impl Txn {
             _ if side_of(self.from) == side => leaving,
             _ => entering,
         };
-        let version = two.sides[side].state.kv().version();
-        let part = Draft::new(version).into_part(SPACE);
-        part.changing(EdgeIntents::from(edge))
+        edge.into()
+    }
+
+    /// Whether it committed by `moment`.
+    const fn by(&self, moment: u64) -> bool {
+        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().millis() <= moment)
     }
 
     fn primary(&self) -> Primary {
@@ -215,7 +277,11 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 }
 
 fn txns() -> impl Strategy<Value = Vec<Txn>> {
-    let act = prop_oneof![Just(Act::Link), Just(Act::Unlink)];
+    let act = prop_oneof![
+        4 => Just(Act::Link),
+        2 => Just(Act::Unlink),
+        1 => Just(Act::Vanish),
+    ];
     let txn = (act, 0..2_usize, 1..4_usize).prop_map(|(act, from, to)| Txn {
         act,
         from,
@@ -226,10 +292,19 @@ fn txns() -> impl Strategy<Value = Vec<Txn>> {
     proptest::collection::vec(txn, 8)
 }
 
+/// Whether the vertex `at` is still there once the commits by `moment` are.
+fn there(txns: &[Txn], at: usize, moment: u64) -> bool {
+    let gone = |txn: &Txn| txn.removes(at) && txn.by(moment);
+    !txns.iter().any(gone)
+}
+
 /// How many edges `txn` changes are there once the commits by `moment` are.
 fn edges(txns: &[Txn], from: usize, to: usize, moment: u64) -> usize {
+    if !(there(txns, from, moment) && there(txns, to, moment)) {
+        return 0;
+    }
     let by = |act: Act| {
-        let committed = |txn: &&Txn| matches!(txn.fate, Fate::Decided(Decided::Committed(at)) if at.moment().millis() <= moment);
+        let committed = |txn: &&Txn| txn.by(moment);
         let same = |txn: &&Txn| (txn.act, txn.from, txn.to) == (act, from, to);
         txns.iter().filter(same).filter(committed).count()
     };
@@ -248,7 +323,7 @@ fn check(two: &Two, txns: &[Txn], moment: u64) {
                 let (from, to) = edge(other);
                 std::iter::repeat_n(two.vertices[other], edges(txns, from, to, moment))
             };
-            (0..4).flat_map(times).collect::<Vec<_>>()
+            there(txns, vertex, moment).then(|| (0..4).flat_map(times).collect::<Vec<_>>())
         };
         let leaving = expected(&|other| (vertex, other));
         assert_eq!(
@@ -280,30 +355,29 @@ fn prepare(two: &mut Two, txns: &mut [Txn], at: usize, side: usize) {
     );
     let prepare = Prepare::new(id(at), txn.primary(), EXPIRES, outline.unwrap(), part);
     let outcome = two.sides[side].apply(Command::Prepare(prepare));
-    let there = edges(txns, txn.from, txn.to, u64::MAX);
+    let linked = edges(txns, txn.from, txn.to, u64::MAX) > 0;
+    let gone = |vertex: usize| txn.names(vertex) && !there(txns, vertex, u64::MAX);
     match outcome {
         Outcome::Prepared(stamp) => {
             assert!(
-                txn.act == Act::Link || there > 0,
+                txn.act != Act::Unlink || linked,
                 "an edge to remove is there"
             );
             txns[at].prepared[side] = Some(stamp.moment());
         }
         Outcome::Aborted(Abort::Graph(Refusal::Absent)) => {
-            assert!(txn.act == Act::Unlink && there == 0, "it was not there");
+            assert!(txn.act == Act::Unlink && !linked, "it was not there");
+            txns[at].fate = Fate::Refused;
+        }
+        Outcome::Aborted(Abort::Graph(refusal)) => {
+            let which =
+                (0..4).find(|&vertex| gone(vertex) && refusal == missing(two.vertices[vertex]));
+            assert!(which.is_some(), "a vertex not there: {refusal:?}");
             txns[at].fate = Fate::Refused;
         }
         Outcome::Aborted(Abort::Held { by, .. }) => {
             let holder = &txns[usize::try_from(by.get()).unwrap()];
-            assert_eq!(
-                (holder.from, holder.to),
-                (txn.from, txn.to),
-                "the same edge"
-            );
-            assert!(
-                holder.act == Act::Unlink || txn.act == Act::Unlink,
-                "one removes it"
-            );
+            assert!(holder.contends(txn), "{holder:?} is in the way of {txn:?}");
             txns[at].fate = Fate::Refused;
         }
         other @ (Outcome::Committed(_) | _) => panic!("{other:?}"),
@@ -642,4 +716,129 @@ fn a_part_leaves_room_for_its_own_edges() {
         matches!(refused, Outcome::Aborted(Abort::Graph(_))),
         "{refused:?}"
     );
+}
+
+/// Shares of the removal of `vertex`, whose edges lead to `reach`, for the
+/// first shard, prepared as transaction `txn`.
+fn vanishing(two: &Two, txn: usize, vertex: usize, reach: &[usize]) -> Command {
+    let reach = reach.iter().map(|&at| two.vertices[at].vgp());
+    let removal = Removal::new(two.vertices[vertex], reach);
+    let part = Draft::new(two.sides[0].state.kv().version()).into_part(SPACE);
+    let part = part.changing(removal.share(|vgp| vgp.get() < 8192).into());
+    let primary = Primary::new(SPACE, Vec::new());
+    Command::Prepare(Prepare::alone(id(txn), primary, EXPIRES, part).unwrap())
+}
+
+#[test]
+fn a_vertex_goes_alone_only_when_no_edge_of_it_leads_elsewhere() {
+    let mut two = Two::new();
+    let [from, to, _, _] = two.vertices;
+    let mut txns = vec![follow(Act::Link)];
+    prepare(&mut two, &mut txns, 0, 0);
+    let held = two.sides[0].apply(Command::Graph(Change::RemoveNode(from)));
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { .. })),
+        "an edge of it is on its way: {held:?}"
+    );
+    prepare(&mut two, &mut txns, 0, 1);
+    decide(&mut two, &mut txns, 0);
+    let scattered = Refusal::Scattered(from);
+    let alone = two.sides[0].change(Change::RemoveNode(from));
+    assert_eq!(alone, Answer::Refused(scattered), "to the other shard");
+    let short = vanishing(&two, 1, 0, &[1]);
+    let aborted = two.sides[0].apply(short);
+    let left_out = Outcome::Aborted(Abort::Graph(scattered));
+    assert_eq!(aborted, left_out, "it names no such partition");
+
+    let linked = two.sides[0].change(Change::AddEdge(Ends::new(to, FOLLOWS, to)));
+    assert_eq!(linked, Answer::Applied(GraphApplied::Linked));
+    let removed = two.sides[0].change(Change::RemoveNode(to));
+    assert_eq!(removed, Answer::Applied(GraphApplied::Removed));
+    let again = two.sides[0].change(Change::RemoveNode(to));
+    assert_eq!(again, Answer::Refused(missing(to)), "once");
+}
+
+/// Every partition a vertex goes from is told of, though the command names
+/// only the vertex: what proves the graph follows them.
+#[test]
+fn a_vertex_removed_tells_of_every_partition_it_leaves() {
+    let mut two = Two::new();
+    let [from, to, _, _] = two.vertices;
+    let left = &mut two.sides[0];
+    let linked = left.change(Change::AddEdge(Ends::new(from, FOLLOWS, to)));
+    assert_eq!(linked, Answer::Applied(GraphApplied::Linked));
+    let mut touched = std::collections::BTreeSet::new();
+    let command = Command::Graph(Change::RemoveNode(from));
+    let note = |noted: Noted<'_>| {
+        if let Noted::Partition(vgp) = noted {
+            let _new = touched.insert(vgp);
+        }
+    };
+    let applied = left
+        .state
+        .apply_noting(Version::new(50), Deadline::new(2), command, note);
+    assert!(
+        matches!(applied.sure(), Applied::Data(Outcome::Graphed { .. })),
+        "it applied"
+    );
+    assert_eq!(touched, [from.vgp(), to.vgp()].into());
+}
+
+/// While a vertex is on its way out, nothing about it changes; what does
+/// not touch it goes on.
+#[test]
+fn a_vertex_being_removed_is_left_as_it_is() {
+    let mut two = Two::new();
+    let [from, to, _, _] = two.vertices;
+    let command = vanishing(&two, 0, 0, &[1, 2]);
+    let prepared = two.sides[0].apply(command);
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let left = &mut two.sides[0];
+    let (label, column) = (lara_graph::NodeLabel::new(1), AnyProperty::new(0));
+    let value = PropertyValue::of(&1_u32).unwrap();
+    let set = |vertex| Change::SetProperty {
+        vertex,
+        property: column,
+        value,
+    };
+    let changes = [
+        Change::AddNodeLabel {
+            vertex: from,
+            label,
+        },
+        Change::RemoveNodeLabel {
+            vertex: from,
+            label,
+        },
+        set(from),
+        Change::RemoveProperty {
+            vertex: from,
+            property: column,
+            of: ValueType::of::<u32>().unwrap(),
+        },
+        Change::AddEdge(Ends::new(from, FOLLOWS, to)),
+        Change::RemoveEdge(Ends::new(to, FOLLOWS, from)),
+        Change::RemoveNode(from),
+        Change::RemoveNode(to),
+    ];
+    for change in changes {
+        let outcome = left.apply(Command::Graph(change.clone()));
+        assert!(
+            matches!(outcome, Outcome::Aborted(Abort::Held { .. })),
+            "{change:?}: {outcome:?}"
+        );
+    }
+    for change in [
+        Change::AddNodeLabel { vertex: to, label },
+        set(to),
+        Change::AddEdge(Ends::new(to, FOLLOWS, to)),
+    ] {
+        let answer = left.change(change.clone());
+        assert!(
+            matches!(answer, Answer::Applied(_)),
+            "{change:?}: {answer:?}"
+        );
+    }
+    commit(left, 0);
+    assert_eq!(left.change(set(from)), Answer::Refused(missing(from)));
 }

@@ -219,6 +219,167 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
     assert_eq!(edges_prepared(&shards), [vec![back]]);
 }
 
+/// What the shards answer to one transaction across them, once each says
+/// which keys it holds: that each part prepares, and it commits; or, given
+/// `refusal`, that the second shard's part is refused, and it aborts, which
+/// only the first is left to be told.
+fn transacted(refusal: Option<oleaph_graph::Refusal>) -> Vec<Reply> {
+    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let (prepared, decided) = (Outcome::Prepared(stamp), Outcome::Decided(stamp));
+    let committed = || [prepared.clone(), prepared.clone(), decided.clone(), decided];
+    let aborted = |why| {
+        let rolled_back = Abort::RolledBack(TxnId::new(1));
+        let refused = [Abort::Graph(why), rolled_back].map(Outcome::Aborted);
+        std::iter::once(prepared.clone()).chain(refused).collect()
+    };
+    let outcomes: Vec<Outcome> = refusal.map_or_else(|| committed().into(), aborted);
+    let shards = two(outcomes.into_iter().map(applied));
+    let mut replies = shards.replies.lock();
+    replies.drain(..).collect()
+}
+
+/// Two shards that answer `replies`, asked to remove `vertex`: what it came
+/// to, and what they were asked to prepare and to read, in order.
+fn removing(
+    replies: impl IntoIterator<Item = Reply>,
+    vertex: oleaph_graph::GlobalVertexId,
+) -> (Result<oleaph_graph::Answer, Error>, Scripted) {
+    let (_, middle) = edge_across();
+    let shards = Scripted {
+        second: Some(Vec::leak(middle.to_vec())),
+        ..Scripted::new(replies)
+    };
+    let answer = change_graph(&shards, oleaph_graph::Change::RemoveNode(vertex));
+    (answer, shards)
+}
+
+/// How many edges each read of the edges at `vertex` asked for.
+fn asked(shards: &Scripted, vertex: oleaph_graph::GlobalVertexId) -> Vec<u32> {
+    let calls = shards.calls.lock().clone();
+    let reads = calls.iter().filter_map(|call| {
+        let Call::LatestGraph(oleaph_graph::GraphRead::Incident(at, most)) = call else {
+            return None;
+        };
+        assert_eq!(*at, vertex, "of the vertex to remove");
+        Some(*most)
+    });
+    reads.collect()
+}
+
+/// What each part `shards` were asked to prepare does to the graph.
+fn intents(shards: &Scripted) -> Vec<oleaph_graph::EdgeIntents> {
+    let calls = shards.calls.lock().clone();
+    let parts = calls.iter().filter_map(|call| {
+        let Call::Propose(Command::Prepare(prepare)) = call else {
+            return None;
+        };
+        Some(prepare.part().edges().clone())
+    });
+    parts.collect()
+}
+
+/// The parts of the removal of the vertex `ends` leave, on its shard and on
+/// that of the other end.
+fn shares(ends: oleaph_graph::Ends) -> [oleaph_graph::EdgeIntents; 2] {
+    let removal = oleaph_graph::Removal::new(ends.from(), [ends.to().vgp()]);
+    [ends.from(), ends.to()].map(|end| removal.share(|vgp| vgp == end.vgp()).into())
+}
+
+const fn incident(edges: Vec<oleaph_graph::Ends>) -> Reply {
+    Reply::Graph(Ok(oleaph_graph::Found::Incident(edges)))
+}
+
+#[test]
+fn a_vertex_with_no_edge_elsewhere_is_removed_in_one_command() {
+    use oleaph_graph::{Answer as Graph, Applied, Change};
+    let (ends, _) = edge_across();
+    let removed = Graph::Applied(Applied::Removed);
+    let (answer, shards) = removing([graphed(removed)], ends.from());
+    assert_eq!(answer, Ok(removed));
+    let sent = Call::Propose(Command::Graph(Change::RemoveNode(ends.from())));
+    assert_eq!(*shards.calls.lock(), [sent]);
+}
+
+#[test]
+fn a_vertex_with_edges_elsewhere_is_removed_across_the_shards() {
+    use oleaph_graph::{Answer as Graph, Applied, MOST_EDGES, Refusal};
+    let (ends, _) = edge_across();
+    let scattered = Refusal::Scattered(ends.from());
+    let before = || [graphed(Graph::Refused(scattered)), incident(vec![ends])];
+    let (answer, shards) = removing(before().into_iter().chain(transacted(None)), ends.from());
+    assert_eq!(answer, Ok(Graph::Applied(Applied::Removed)));
+    assert_eq!(asked(&shards, ends.from()), [MOST_EDGES]);
+    assert_eq!(intents(&shards), shares(ends));
+    assert!(shards.pauses.lock().is_empty(), "nothing in the way");
+
+    // An edge to yet another partition came after its edges were read.
+    let again = [incident(vec![ends, ends])];
+    let replies = before()
+        .into_iter()
+        .chain(transacted(Some(scattered)))
+        .chain(again)
+        .chain(transacted(None));
+    let (later, twice) = removing(replies, ends.from());
+    assert_eq!(later, Ok(Graph::Applied(Applied::Removed)));
+    assert_eq!(asked(&twice, ends.from()), [MOST_EDGES; 2], "read again");
+    assert_eq!(twice.pauses.lock().len(), 1, "after a while");
+}
+
+#[test]
+fn a_vertex_gone_meanwhile_is_told_so() {
+    use oleaph_graph::{Answer as Graph, Failure, Refusal};
+    let (ends, _) = edge_across();
+    let scattered = graphed(Graph::Refused(Refusal::Scattered(ends.from())));
+    let missing = Refusal::Failed {
+        vgp: ends.from().vgp(),
+        failure: Failure::Missing,
+    };
+    let unread = [scattered.clone(), Reply::Graph(Err(missing))];
+    let (answer, _) = removing(unread, ends.from());
+    assert_eq!(answer, Ok(Graph::Refused(missing)), "as its edges are read");
+    let unremoved = [scattered, incident(vec![ends])]
+        .into_iter()
+        .chain(transacted(Some(missing)));
+    let (later, _) = removing(unremoved, ends.from());
+    assert_eq!(later, Ok(Graph::Refused(missing)), "as it is removed");
+}
+
+/// Edges are taken from a vertex of too many, as many at once as it is
+/// asked for, until those read are all there were.
+#[test]
+fn a_vertex_of_too_many_edges_is_thinned_before_it_goes() {
+    use oleaph_graph::{Answer as Graph, Applied, EdgeIntent, EdgeIntents, MOST_EDGES, Refusal};
+    let (ends, _) = edge_across();
+    let crowded = Refusal::Crowded(ends.from());
+    let far = |node| {
+        let to = oleaph_graph::GlobalVertexId::new(ends.to().vgp(), lara_graph::NodeId::new(node));
+        oleaph_graph::Ends::new(ends.from(), ends.label(), to)
+    };
+    let many: Vec<_> = (0..4_096).map(far).collect();
+    let replies = [graphed(Graph::Refused(crowded)), incident(many.clone())]
+        .into_iter()
+        .chain(transacted(None))
+        .chain([incident(vec![ends, ends])])
+        .chain(transacted(None))
+        .chain([incident(vec![ends])])
+        .chain(transacted(None));
+    let (answer, shards) = removing(replies, ends.from());
+    assert_eq!(answer, Ok(Graph::Applied(Applied::Removed)));
+    assert_eq!(asked(&shards, ends.from()), [4_096, 4_096, MOST_EDGES]);
+    let halves = |edges: &[oleaph_graph::Ends]| {
+        [0, 1].map(|end| {
+            let unlinks = edges.iter().filter_map(|each| {
+                let halves = EdgeIntent::unlink(*each).halves();
+                halves.get(end).copied()
+            });
+            EdgeIntents::of(unlinks).expect("no two of one edge")
+        })
+    };
+    let expected = [halves(&many), halves(&[ends]), shares(ends)];
+    assert_eq!(intents(&shards), expected.concat(), "one of two alike");
+    assert!(shards.pauses.lock().is_empty(), "nothing in the way");
+}
+
 /// A read of neighbors that found `vertices`.
 const fn neighbors(vertices: Vec<oleaph_graph::GlobalVertexId>) -> oleaph_graph::Found {
     oleaph_graph::Found::Neighbors(vertices)
@@ -508,4 +669,31 @@ fn a_vertex_the_graph_refuses_is_told_and_another_answer_is_no_vertex() {
     let beyond = add_vertex(&shards, &[u16::MAX]);
     assert!(matches!(beyond, Err(Error::Failed(_))), "no slot");
     assert!(shards.calls.lock().is_empty(), "nothing sent");
+}
+
+/// A vertex whose edges change as it is removed is looked at again.
+#[test]
+fn a_vertex_whose_edges_changed_is_read_again() {
+    use oleaph_graph::{Answer as Graph, Applied, MOST_EDGES, Refusal};
+    let (ends, _) = edge_across();
+    let crowded = Refusal::Crowded(ends.from());
+    let scattered = Refusal::Scattered(ends.from());
+    // It got too many edges since they were read, and then lost one just
+    // before it was taken.
+    let replies = [graphed(Graph::Refused(scattered)), incident(vec![ends])]
+        .into_iter()
+        .chain(transacted(Some(crowded)))
+        .chain([incident(vec![ends])])
+        .chain(transacted(Some(Refusal::Absent)))
+        .chain([incident(vec![ends])])
+        .chain(transacted(None))
+        .chain([incident(vec![ends])])
+        .chain(transacted(None));
+    let (answer, shards) = removing(replies, ends.from());
+    assert_eq!(answer, Ok(Graph::Applied(Applied::Removed)));
+    assert_eq!(
+        asked(&shards, ends.from()),
+        [MOST_EDGES, 4_096, 4_096, MOST_EDGES]
+    );
+    assert_eq!(shards.pauses.lock().len(), 2, "after a while each");
 }

@@ -4,6 +4,7 @@
 //! answer  = 1 added u64(vertex) | 2 linked | 3 unlinked (1 gone | 2 absent)
 //!         | 4 refused refusal | 5 valued (1 value | 2 absent)
 //!         | 6 labeled (1 new | 2 already) | 7 unlabeled (1 gone | 2 absent)
+//!         | 8 removed
 //! ```
 //!
 //! `value` is as [`PropertyValue`]'s module writes it, and `refusal` as
@@ -11,8 +12,8 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::change::intent::{Act, EdgeIntent};
 use crate::id::GlobalVertexId;
+use crate::intent::{Act, EdgeIntent};
 use crate::partitions::{Applied, Error, Labeled, Removed};
 use crate::refusal::Refusal;
 use crate::value::PropertyValue;
@@ -24,6 +25,7 @@ const REFUSED: u8 = 4;
 const VALUED: u8 = 5;
 const LABELED: u8 = 6;
 const UNLABELED: u8 = 7;
+const REMOVED: u8 = 8;
 
 const GONE: u8 = 1;
 const ABSENT: u8 = 2;
@@ -97,6 +99,7 @@ impl Answer {
             Self::Applied(Applied::Unlabeled(removed)) => {
                 out.extend_from_slice(&[UNLABELED, removed.tag()]);
             }
+            Self::Applied(Applied::Removed) => out.push(REMOVED),
             Self::Refused(refusal) => {
                 out.push(REFUSED);
                 refusal.encode(out);
@@ -127,6 +130,7 @@ impl Answer {
                 other => return Err(DecodeError::Tag(other)),
             })),
             UNLABELED => Self::Applied(Applied::Unlabeled(Removed::decode(reader)?)),
+            REMOVED => Self::Applied(Applied::Removed),
             REFUSED => Self::Refused(Refusal::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
@@ -185,11 +189,14 @@ mod tests {
             Just(Refusal::ReservedProperty),
             Just(Refusal::Absent),
             vertices().prop_map(Refusal::Ghost),
+            vertices().prop_map(Refusal::Scattered),
+            vertices().prop_map(Refusal::Crowded),
             (vgps(), failure).prop_map(|(vgp, failure)| Refusal::Failed { vgp, failure }),
         ];
         prop_oneof![
             vertices().prop_map(|vertex| Answer::Applied(Applied::Added(vertex))),
             Just(Answer::Applied(Applied::Linked)),
+            Just(Answer::Applied(Applied::Removed)),
             Just(Answer::Applied(Applied::Unlinked(Removed::Gone))),
             Just(Answer::Applied(Applied::Unlinked(Removed::Absent))),
             proptest::option::of(values()).prop_map(|was| Answer::Applied(Applied::Valued(was))),

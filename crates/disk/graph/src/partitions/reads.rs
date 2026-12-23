@@ -1,13 +1,15 @@
 //! A read of a vertex, from its partition's graph alone: what a replica
 //! runs on its own pages, and a client on those it is shown.
 
+use lara_graph::low_level::LowLevel;
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, Graph, NodeId};
 
 use super::edges::Joined;
+use super::removal::Side;
 use super::{Error, contents, edges, is_vertex, neighbors_in, resolve};
-use crate::change::intent::Ends;
 use crate::id::GlobalVertexId;
+use crate::intent::Ends;
 use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::EdgeValue;
@@ -58,6 +60,10 @@ pub(crate) fn read_in<M: Memory>(
         GraphRead::Property(vertex, property) => {
             Found::Property(contents::property_of(graph, *vertex, *property)?)
         }
+        GraphRead::Incident(vertex, most) => {
+            let most = usize::try_from(*most).unwrap_or(usize::MAX);
+            Found::Incident(incident(graph, *vertex, most)?)
+        }
         GraphRead::Labels(vertex) => Found::Labels(contents::node_labels(graph, *vertex)?),
     })
 }
@@ -79,6 +85,29 @@ pub(super) fn edges_in<M: Memory>(
 pub(super) fn degree_in<M: Memory>(graph: &Graph<M>, of: &Neighbors) -> Result<u32, Error> {
     is_vertex(graph, of.vertex())?;
     Ok(graph.degree(of.vertex().node(), of.label(), of.direction()))
+}
+
+/// Some of the edges of `vertex` in `graph`, its partition's: `most` of
+/// them, or all it has, each once.
+fn incident<M: Memory>(
+    graph: &Graph<M>,
+    vertex: GlobalVertexId,
+    most: usize,
+) -> Result<Vec<Ends>, Error> {
+    is_vertex(graph, vertex)?;
+    let node = vertex.node();
+    let mut found = Vec::new();
+    for (label, direction) in edges::kinds(graph, node) {
+        let mut edges = LowLevel::new(graph).iter_values(node, label, direction);
+        while found.len() < most
+            && let Some((other, _)) = edges.next_edge()
+        {
+            let side = Side::new(label, direction, resolve(graph, vertex.vgp(), other)?);
+            // A loop is one edge, though its vertex has both ends.
+            found.extend(side.is_first(vertex).then(|| side.ends(vertex)));
+        }
+    }
+    Ok(found)
 }
 
 /// What [`Partitions::edges_between`] reads, from the graph and `ghost`, that

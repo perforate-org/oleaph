@@ -116,6 +116,29 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         Ok(node(added))
     }
 
+    /// Removes `node` with its labels, its properties and every edge at it.
+    ///
+    /// It goes at once, wherever its edges lead: one round trip when one
+    /// shard holds all of their nodes, one transaction across the shards
+    /// that do otherwise. Only a node of more than 16,384 edges loses some
+    /// first, in transactions of their own: whoever reads it then finds the
+    /// rest, and if this fails part way they stay, for another call to
+    /// remove. A node once removed never comes back, nor does its
+    /// [`NodeId`]. What a [`Map`](crate::Map) keeps under it is not the
+    /// graph's, and stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when `node` is not there, and [`Error::Client`] as
+    /// [`Graph::add_edge`].
+    pub async fn remove_node(self, node: NodeId) -> Result<(), Error> {
+        let applied = self.change(Change::RemoveNode(vertex(node))).await?;
+        let Applied::Removed = applied else {
+            return Err(unexpected(applied));
+        };
+        Ok(())
+    }
+
     /// Adds an edge from `a` to `b`, alongside any there is already: one
     /// round trip when one shard holds both, one transaction across the
     /// two otherwise.

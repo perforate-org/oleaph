@@ -19,7 +19,7 @@ use lara_graph::memory::{Memory as _, PAGE_SIZE};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::Vgp;
-use crate::memory::{PAGE, SharedMemory};
+use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::{Error, Partitions};
 
 /// The most pages a chunk carries: 1 MiB.

@@ -6,11 +6,12 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use lara_graph::EdgeLabel;
+use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    Applied, Change, EdgeIntent, Ends, Error, GlobalVertexId, Partitions, Removed, Vgp,
+    Applied, Change, EdgeIntent, Ends, Error, GlobalVertexId, MOST_EDGES, Partitions, Removal,
+    Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -49,31 +50,114 @@ fn on_two(intent: EdgeIntent) -> [Option<EdgeIntent>; 2] {
     [on(&left), on(&right)]
 }
 
+/// What is done to the vertices.
+#[derive(Debug, Clone)]
+enum Op {
+    Change(bool, usize, u16, usize),
+    Drop(usize),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => (any::<bool>(), 0..8_usize, 0..2_u16, 0..8_usize)
+            .prop_map(|(links, from, label, to)| Op::Change(links, from, label, to)),
+        1 => (0..8_usize).prop_map(Op::Drop),
+    ]
+}
+
 proptest! {
     #[test]
-    fn two_shards_hold_what_one_would(
-        changes in proptest::collection::vec((any::<bool>(), 0..8_usize, 0..2_u16, 0..8_usize), 0..40)
-    ) {
+    fn two_shards_hold_what_one_would(ops in proptest::collection::vec(op(), 0..40)) {
         let mut one = Partitions::default();
         let vertices = vertices(&mut one);
         let mut left = one.clone();
         let right = left.split_off(MIDDLE);
         let mut two = [left, right];
-        for (links, from, label, to) in changes {
+        for op in ops {
+            let (links, from, label, to) = match op {
+                Op::Change(links, from, label, to) => (links, from, label, to),
+                Op::Drop(at) => {
+                    let Ok(whole) = one.removal_of(vertices[at]) else { continue };
+                    prop_assert_eq!(one.remove(&whole).unwrap().applied(), Applied::Removed);
+                    let halves = [|vgp| vgp < MIDDLE, |vgp| vgp >= MIDDLE];
+                    for (shard, holds) in two.iter_mut().zip(halves) {
+                        let part = whole.share(holds);
+                        prop_assert_eq!(shard.check_removal(&part), Ok(()));
+                        let removed = shard.remove(&part).unwrap();
+                        let here: Vec<_> = whole.vgps().filter(|vgp| holds(*vgp)).collect();
+                        prop_assert_eq!(removed.vgps().collect::<Vec<_>>(), here);
+                    }
+                    continue;
+                }
+            };
             let ends = Ends::new(vertices[from], EdgeLabel::new(label), vertices[to]);
             let whole = if links { EdgeIntent::link(ends) } else { EdgeIntent::unlink(ends) };
-            let effect = one.carry_out(&whole).unwrap();
+            let Ok(effect) = one.carry_out(&whole) else { continue };
             for (shard, part) in two.iter_mut().zip(on_two(whole)) {
                 let Some(part) = part else { continue };
                 let absent = effect.applied() == Applied::Unlinked(Removed::Absent);
                 let expected = if absent { Err(Error::Absent) } else { Ok(()) };
                 prop_assert_eq!(shard.check(&part), expected, "as the one says");
-                prop_assert_eq!(shard.carry_out(&part), Ok(effect));
+                prop_assert_eq!(shard.carry_out(&part), Ok(effect.clone()));
             }
         }
         let far = one.split_off(MIDDLE);
         prop_assert!(two == [one, far], "the same bytes");
     }
+}
+
+fn link(graph: &mut Partitions, from: GlobalVertexId, to: GlobalVertexId) {
+    let ends = Ends::new(from, EdgeLabel::new(1), to);
+    let linked = graph.apply(&Change::AddEdge(ends));
+    assert_eq!(linked, Ok(Applied::Linked), "both are there");
+}
+
+/// A shard that holds a vertex but not all its edges lead to removes it only
+/// as part of a removal that names the rest.
+#[test]
+fn a_vertex_is_not_removed_from_some_of_its_partitions_alone() {
+    let mut graph = Partitions::default();
+    let vertices = vertices(&mut graph);
+    let (near, far) = (vertices[0], vertices[7]);
+    link(&mut graph, near, far);
+    link(&mut graph, vertices[2], near);
+    let whole = graph.removal_of(near).unwrap();
+    let right = graph.split_off(MIDDLE);
+    let before = graph.clone();
+    let scattered = Err(Error::Scattered(near));
+    assert_eq!(graph.apply(&Change::RemoveNode(near)), scattered);
+    let short = Removal::new(near, [Vgp::new(1)]);
+    assert_eq!(graph.check_removal(&short), scattered.map(|_: Applied| ()));
+    assert_eq!(graph.remove(&short).unwrap_err(), Error::Scattered(near));
+    assert_eq!(graph, before, "nothing changed");
+    // The other shard does not hold the vertex, and takes the word for it.
+    assert_eq!(right.check_removal(&short.share(|_| false)), Ok(()));
+    let part = whole.share(|vgp| vgp < MIDDLE);
+    assert_eq!(graph.remove(&part).unwrap().applied(), Applied::Removed);
+    assert!(graph.check_removal(&part).is_err(), "gone already");
+}
+
+/// A vertex goes in one command up to so many edges, a loop counted at both
+/// its ends.
+#[test]
+fn a_vertex_of_too_many_edges_is_refused() {
+    let mut graph = Partitions::default();
+    let vertices = vertices(&mut graph);
+    let (hub, other) = (vertices[0], vertices[1]);
+    for _ in 0..MOST_EDGES {
+        link(&mut graph, other, hub);
+    }
+    assert!(graph.removal_of(hub).is_ok(), "as many as may be");
+    link(&mut graph, hub, other);
+    let crowded = Err(Error::Crowded(hub));
+    assert_eq!(graph.apply(&Change::RemoveNode(hub)), crowded);
+    let ends = Ends::new(hub, EdgeLabel::new(1), other);
+    let _unlinked = graph.apply(&Change::RemoveEdge(ends)).unwrap();
+    assert_eq!(graph.apply(&Change::RemoveNode(hub)), Ok(Applied::Removed));
+    assert_eq!(
+        graph.neighbors(other, EdgeLabel::new(1), Direction::Outgoing),
+        Ok(vec![])
+    );
 }
 
 #[test]

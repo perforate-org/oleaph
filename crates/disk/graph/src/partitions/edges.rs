@@ -89,6 +89,23 @@ pub(super) fn values<M: Memory>(graph: &Graph<M>, joined: Joined) -> Vec<Option<
     values
 }
 
+/// The label of each of `node`'s edges, and which way they lie at it, each
+/// pair once.
+pub(super) fn kinds<M: Memory>(graph: &Graph<M>, node: NodeId) -> Vec<(EdgeLabel, Direction)> {
+    let directions = [
+        Direction::Outgoing,
+        Direction::Incoming,
+        Direction::Undirected,
+    ];
+    directions
+        .into_iter()
+        .flat_map(|direction| {
+            let labels = graph.edge_labels(node, direction).into_iter();
+            labels.map(move |label| (label, direction))
+        })
+        .collect()
+}
+
 /// The node at the other end of each of `node`'s edges of `label` in
 /// `direction`, with what the edge carries, in `graph`'s order.
 pub(super) fn directed<M: Memory>(

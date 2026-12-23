@@ -74,7 +74,8 @@ fn a_vertex_takes_every_edge_promised_to_it() {
     };
     assert_eq!((promised.len(), refused), (3, Some(full)));
     for intent in &promised {
-        let carried_out = partitions.carry_out(intent).map(Effect::applied);
+        let carried_out = partitions.carry_out(intent);
+        let carried_out = carried_out.as_ref().map(Effect::applied);
         assert_eq!(carried_out, Ok(Applied::Linked));
     }
 }

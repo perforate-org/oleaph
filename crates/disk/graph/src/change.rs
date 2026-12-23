@@ -1,15 +1,14 @@
 //! The changes a replica applies to the partitions it holds, and how they
 //! are written in a log.
 
-pub(crate) mod intent;
 pub(crate) mod place;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::change::intent::{EdgeIntent, Ends};
 use crate::change::place::Place;
 use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::{EdgeIntent, Ends};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue, ValueType};
 
 const ADD_NODE: u8 = 1;
@@ -21,6 +20,7 @@ const REMOVE_PROPERTY: u8 = 6;
 const ADD_NODE_LABEL: u8 = 7;
 const REMOVE_NODE_LABEL: u8 = 8;
 const ADD_EDGE_WITH_VALUE: u8 = 9;
+const REMOVE_NODE: u8 = 10;
 
 /// A change to a shard's graph.
 ///
@@ -93,11 +93,16 @@ pub enum Change {
         /// The label.
         label: NodeLabel,
     },
+    /// A vertex fewer, and with it its labels, its properties and every
+    /// edge at it, when each partition those lead to is held here and they
+    /// are not too many for one command.
+    RemoveNode(GlobalVertexId),
 }
 
 impl Change {
     /// The partitions it changes, or may choose among to change one, each
-    /// once, ascending.
+    /// once, ascending: of a vertex it removes, the vertex's own alone, as
+    /// only the graph knows where its edges lead.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
         let place = match self {
             Self::AddNode { vgp, .. } => Some(Place::from(*vgp)),
@@ -105,7 +110,8 @@ impl Change {
             Self::SetProperty { vertex, .. }
             | Self::RemoveProperty { vertex, .. }
             | Self::AddNodeLabel { vertex, .. }
-            | Self::RemoveNodeLabel { vertex, .. } => Some(Place::from(vertex.vgp())),
+            | Self::RemoveNodeLabel { vertex, .. }
+            | Self::RemoveNode(vertex) => Some(Place::from(vertex.vgp())),
             Self::AddEdge(_) | Self::AddEdgeWithValue { .. } | Self::RemoveEdge(_) => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
@@ -114,7 +120,7 @@ impl Change {
     }
 
     /// What it means to do to an edge, on a shard that holds both ends;
-    /// `None` when it is a vertex it adds or changes.
+    /// `None` when it is a vertex it adds, changes or removes.
     #[must_use]
     pub const fn intent(&self) -> Option<EdgeIntent> {
         match self {
@@ -123,12 +129,30 @@ impl Change {
             | Self::SetProperty { .. }
             | Self::RemoveProperty { .. }
             | Self::AddNodeLabel { .. }
-            | Self::RemoveNodeLabel { .. } => None,
+            | Self::RemoveNodeLabel { .. }
+            | Self::RemoveNode(_) => None,
             Self::AddEdge(ends) => Some(EdgeIntent::link(*ends)),
             Self::AddEdgeWithValue { ends, value } => {
                 Some(EdgeIntent::link_with_value(*ends, *value))
             }
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
+        }
+    }
+
+    /// The vertex whose own labels or properties it changes, if it does.
+    #[must_use]
+    pub const fn vertex(&self) -> Option<GlobalVertexId> {
+        match self {
+            Self::SetProperty { vertex, .. }
+            | Self::RemoveProperty { vertex, .. }
+            | Self::AddNodeLabel { vertex, .. }
+            | Self::RemoveNodeLabel { vertex, .. } => Some(*vertex),
+            Self::AddNode { .. }
+            | Self::PlaceNode { .. }
+            | Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_)
+            | Self::RemoveNode(_) => None,
         }
     }
 
@@ -145,6 +169,7 @@ impl Change {
     /// AddNodeLabel:    7 | vertex u64 | label u16
     /// RemoveNodeLabel: 8 | vertex u64 | label u16
     /// AddEdgeWithValue: 9 | from u64 | label u16 | to u64 | value
+    /// RemoveNode:     10 | vertex u64
     /// ```
     ///
     /// `value` and `type` are as [`PropertyValue`]'s module writes them.
@@ -202,6 +227,10 @@ impl Change {
             Self::RemoveNodeLabel { vertex, label } => {
                 put_at(out, REMOVE_NODE_LABEL, *vertex, label.id());
             }
+            Self::RemoveNode(vertex) => {
+                out.push(REMOVE_NODE);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -250,6 +279,7 @@ impl Change {
                 vertex: GlobalVertexId::decode(reader)?,
                 label: NodeLabel::new(reader.read::<u16>()?),
             }),
+            REMOVE_NODE => Ok(Self::RemoveNode(GlobalVertexId::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -335,6 +365,7 @@ mod tests {
                 }),
             ends().prop_map(Change::AddEdge),
             ends().prop_map(Change::RemoveEdge),
+            vertices().prop_map(Change::RemoveNode),
             (ends(), carried()).prop_map(|(ends, value)| Change::AddEdgeWithValue { ends, value }),
             (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
                 Change::SetProperty {
@@ -359,6 +390,20 @@ mod tests {
                 label: NodeLabel::new(id),
             }),
         ]
+    }
+
+    #[test]
+    fn a_change_names_the_vertex_whose_own_it_changes() {
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
+        let (at, label) = (vertex(1), NodeLabel::new(2));
+        assert_eq!(
+            Change::AddNodeLabel { vertex: at, label }.vertex(),
+            Some(at)
+        );
+        let ends = Ends::new(at, EdgeLabel::new(2), vertex(3));
+        for other in [Change::AddEdge(ends), Change::RemoveNode(at)] {
+            assert_eq!(other.vertex(), None, "its edges alone: {other:?}");
+        }
     }
 
     proptest! {

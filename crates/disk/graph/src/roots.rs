@@ -16,8 +16,8 @@ use oleaph_crypto::merkle::Invalid;
 use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 
 use crate::id::{Vgp, number};
-use crate::memory::PAGE;
 use crate::partitions::Partitions;
+use crate::partitions::memory::PAGE;
 use crate::partitions::seen::Seen;
 use crate::read::GraphRead;
 use crate::read::found::Finding;
@@ -306,8 +306,8 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use crate::change::Change;
-    use crate::change::intent::Ends;
     use crate::id::GlobalVertexId;
+    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::read::Neighbors;
     use crate::read::found::Found;
