@@ -171,7 +171,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Ranked(_)
         | Reply::Indexed(_)
         | Reply::Graph(_)
-        | Reply::GraphAsOf(_)
+        | Reply::AsOf(_)
         | Reply::Moved(_)
         | Reply::Unsettled(_)
         | Reply::Found(..)

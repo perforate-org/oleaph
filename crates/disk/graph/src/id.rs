@@ -81,6 +81,12 @@ impl GlobalVertexId {
         NodeId::new(self.node)
     }
 
+    /// The vertex named next, in its partition or the one after; `None`
+    /// past the last.
+    pub(crate) fn next(self) -> Option<Self> {
+        Self::from_bits(self.to_bits().checked_add(1)?)
+    }
+
     /// The vertex as 64 bits.
     #[must_use]
     pub const fn to_bits(self) -> u64 {

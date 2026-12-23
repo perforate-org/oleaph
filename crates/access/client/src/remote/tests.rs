@@ -19,9 +19,9 @@ use oleaph_storage::{
 use proptest::prelude::*;
 use std::sync::Mutex;
 
-use super::AsOf;
 #[cfg(feature = "bft")]
 use super::STATUSED;
+use super::{AsOf, Look, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status, answer,
@@ -422,7 +422,51 @@ fn as_of(millis: u64, vgp: u16) -> Call {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    Call::GraphAsOf(AsOf::new(oleaph_storage::Deadline::new(millis), vec![read]))
+    Call::AsOf(AsOf::new(
+        oleaph_storage::Deadline::new(millis),
+        vec![Look::Vertex(read)],
+    ))
+}
+
+fn look() -> impl Strategy<Value = Look> {
+    let (label, direction) = (
+        lara_graph::EdgeLabel::new(2),
+        lara_graph::Direction::Outgoing,
+    );
+    let roster = |carried: Option<u16>, one: u16, other: u16, most: u32| {
+        let [first, last] = [one.min(other), one.max(other)].map(oleaph_graph::Vgp::new);
+        let labeled = carried.map(lara_graph::NodeLabel::new);
+        Look::Vertices(oleaph_graph::Roster::new(labeled, first..=last, most))
+    };
+    prop_oneof![
+        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Vertex(neighbors_of(
+            vertex(vgp, node),
+            label,
+            direction
+        ))),
+        (
+            any::<(Option<u16>, u16, u16)>(),
+            1..=oleaph_graph::Roster::MOST
+        )
+            .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
+        bytes().prop_map(Look::Value),
+    ]
+}
+
+fn sight() -> impl Strategy<Value = Sight> {
+    prop_oneof![
+        any::<(u16, u32)>().prop_map(|(vgp, node)| Sight::Vertex(Ok(
+            oleaph_graph::Found::Neighbors(vec![vertex(vgp, node)])
+        ))),
+        proptest::collection::vec(any::<(u16, u32)>(), 0..4).prop_map(|page| {
+            Sight::Vertices(
+                page.into_iter()
+                    .map(|(vgp, node)| vertex(vgp, node))
+                    .collect(),
+            )
+        }),
+        proptest::option::of(bytes()).prop_map(Sight::Value),
+    ]
 }
 
 /// Adds a vertex to partition 7 of `replica`.
@@ -442,17 +486,19 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
     let at = applied(&replica);
     assert_eq!(
         ask(&replica, as_of(9, 7)),
-        Reply::GraphAsOf(vec![Err(oleaph_graph::Refusal::Failed {
+        Reply::AsOf(vec![Sight::Vertex(Err(oleaph_graph::Refusal::Failed {
             vgp: oleaph_graph::Vgp::new(7),
             failure: oleaph_graph::Failure::Missing,
-        })]),
+        }))]),
         "before it was added"
     );
     assert_eq!(applied(&replica), at, "nothing written for it");
     replica.tick(11);
     assert_eq!(
         ask(&replica, as_of(10, 7)),
-        Reply::GraphAsOf(vec![Ok(oleaph_graph::Found::Neighbors(Vec::new()))]),
+        Reply::AsOf(vec![Sight::Vertex(Ok(oleaph_graph::Found::Neighbors(
+            Vec::new()
+        )))]),
         "once the clock moved past it"
     );
     assert!(applied(&replica) > at, "by a tick");
@@ -470,6 +516,51 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
         ask(&follower, as_of(10, 7)),
         Reply::NotLeader(Some(NodeId::new(2)))
     );
+}
+
+#[test]
+fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    add_vertex(&replica);
+    let _put = replica.apply(Command::Kv(WriteBatch::new().put("k", "v")));
+    replica.tick(20);
+    let _later = replica.apply(Command::Kv(WriteBatch::new().put("k", "w")));
+    replica.tick(30);
+    let _latest = replica.apply(Command::Kv(WriteBatch::new().put("other", "x")));
+    let list = |first, last| {
+        let vgps = [first, last].map(oleaph_graph::Vgp::new);
+        Look::Vertices(oleaph_graph::Roster::new(None, vgps[0]..=vgps[1], 9))
+    };
+    let looks = |moment| {
+        let moment = oleaph_storage::Deadline::new(moment);
+        let value = |key: &str| Look::Value(key.into());
+        Call::AsOf(AsOf::new(
+            moment,
+            vec![value("k"), list(0, 9), value("none")],
+        ))
+    };
+    let found = |value: Option<&str>, listed| {
+        Reply::AsOf(vec![
+            Sight::Value(value.map(Into::into)),
+            Sight::Vertices(listed),
+            Sight::Value(None),
+        ])
+    };
+    assert_eq!(ask(&replica, looks(9)), found(None, vec![]), "before both");
+    let vertices = vec![vertex(7, 0)];
+    assert_eq!(ask(&replica, looks(15)), found(Some("v"), vertices.clone()));
+    assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices));
+    let half = Fake::new(Route::Here);
+    half.tick(20);
+    let alone = |look| Call::AsOf(AsOf::new(oleaph_storage::Deadline::new(10), vec![look]));
+    for unheld in [Look::Value("z".into()), list(0, 9)] {
+        assert_eq!(
+            ask(&half, alone(unheld)),
+            Reply::Misrouted(left()),
+            "not its"
+        );
+    }
 }
 
 #[test]
@@ -500,7 +591,7 @@ fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
     );
     assert_eq!(applied(&replica), at, "no write would help");
     assert!(
-        matches!(ask(&replica, as_of(10, 7)), Reply::GraphAsOf(_)),
+        matches!(ask(&replica, as_of(10, 7)), Reply::AsOf(_)),
         "it commits past 10"
     );
 }
@@ -708,6 +799,11 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
     .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
 }
 
+fn looking() -> impl Strategy<Value = AsOf> {
+    (any::<u64>(), proptest::collection::vec(look(), 0..4))
+        .prop_map(|(moment, looks)| AsOf::new(oleaph_storage::Deadline::new(moment), looks))
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -756,7 +852,7 @@ fn call() -> impl Strategy<Value = Call> {
                 lara_graph::Direction::Incoming,
             ))
         }),
-        (any::<u64>(), any::<u16>()).prop_map(|(moment, vgp)| as_of(moment, vgp)),
+        looking().prop_map(Call::AsOf),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
@@ -854,10 +950,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u16>().prop_map(|vgp| Reply::Graph(Err(oleaph_graph::Refusal::Unheld(
             oleaph_graph::Vgp::new(vgp)
         )))),
-        proptest::collection::vec(any::<(u16, u32)>(), 0..3).prop_map(|found| {
-            let one = |(vgp, number)| Ok(oleaph_graph::Found::Neighbors(vec![vertex(vgp, number)]));
-            Reply::GraphAsOf(found.into_iter().map(one).collect())
-        }),
+        proptest::collection::vec(sight(), 0..4).prop_map(Reply::AsOf),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
             closed: oleaph_storage::Deadline::new(closed)
@@ -1087,7 +1180,7 @@ fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
         lara_graph::Direction::Outgoing,
     );
     let moment = oleaph_storage::Deadline::new(4);
-    let reads = |count| Call::GraphAsOf(AsOf::new(moment, vec![read; count]));
+    let reads = |count| Call::AsOf(AsOf::new(moment, vec![Look::Vertex(read); count]));
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), reads(count)),
         super::MOST_LATEST,

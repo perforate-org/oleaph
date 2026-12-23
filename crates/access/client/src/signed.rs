@@ -280,7 +280,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Err(why) => Reply::Failed(why.to_string()),
         },
         // A client moves the shard's clock on itself, with a write it signs.
-        Call::GraphAsOf(asked) => asked.answer(replica).await,
+        Call::AsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
         | Call::Get { .. }
         | Call::Latest(_)

@@ -1,5 +1,5 @@
-//! Reads of the graph that see every shard as of one moment, and the
-//! traversals made of them.
+//! Reads of the graph and of keys that see every shard as of one moment,
+//! and the traversals made of them.
 //!
 //! A traversal picks its moment once, from the clock the coordinators
 //! share, and reads each hop on every shard as of it. A transaction
@@ -9,17 +9,19 @@
 //! the moment moves it on, or is waited for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
-use lara_graph::{Direction, EdgeLabel};
-use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_graph::{Ask, GlobalVertexId, Neighbors, Refusal, Roster, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::group::Slot;
 use oleaph_storage::{Command, Deadline, Unsettled};
 
-use super::{Direct, answer_to, misrouted, pauses};
+use super::{Direct, Pauses, answer_to, misrouted, pauses};
 use crate::across::partition_start;
-use crate::remote::{AsOf, Call, MOST_LATEST, Reply};
+use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reply, Sight};
 use crate::shards::{Error, Shards};
 
 /// One hop of a traversal: the edges it follows from each vertex.
@@ -50,8 +52,38 @@ pub struct Snapshot<'shards, S> {
     moment: Deadline,
 }
 
-/// Reads of one call, each with its place among all.
-type Part = Vec<(usize, GraphRead)>;
+/// Looks of one call, each with what tells it from the others.
+type Part<K> = Vec<(K, Look)>;
+
+/// What a call found, or what it left unread and why.
+type Asked<K> = Result<Vec<(K, Sight)>, (Vec<K>, Error)>;
+
+/// What calls made at once came to.
+struct Round<K> {
+    found: Vec<(K, Sight)>,
+    /// What asking again may find.
+    unread: Vec<K>,
+    /// Why some is unread.
+    waits: Option<Error>,
+}
+
+/// Every partition a shard may hold.
+const fn every_partition() -> RangeInclusive<Vgp> {
+    Vgp::new(Slot::FIRST.get())..=Vgp::new(Slot::LAST.get())
+}
+
+/// The vertices a look for a page of them found.
+fn page(sight: Sight) -> Result<Vec<GlobalVertexId>, Error> {
+    let Sight::Vertices(page) = sight else {
+        return Err(unfit());
+    };
+    Ok(page)
+}
+
+/// A shard answered something other than what each look asks for.
+fn unfit() -> Error {
+    Error::Failed("an answer for each read".to_owned())
+}
 
 impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// The graph of `namespace` on `shards` as it is now, on the clock
@@ -109,45 +141,134 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Error> {
-        let mut found: BTreeMap<usize, Finding> = BTreeMap::new();
+        let looks = asks.iter().map(|ask| Look::Vertex(ask.read())).collect();
+        let found = self.look(looks).await?.into_iter().map(|sight| {
+            let Sight::Vertex(found) = sight else {
+                return Err(unfit());
+            };
+            answer_to::<A>(found)
+        });
+        found.collect()
+    }
+
+    /// What each of `keys` held, in their order: on every shard as of
+    /// the snapshot's moment, as its graph.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn values(
+        &self,
+        keys: impl IntoIterator<Item = Vec<u8>> + Send,
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let looks = keys.into_iter().map(Look::Value).collect();
+        let found = self.look(looks).await?.into_iter().map(|sight| {
+            let Sight::Value(value) = sight else {
+                return Err(unfit());
+            };
+            Ok(value)
+        });
+        found.collect()
+    }
+
+    /// The vertices of the graph, ascending: those that carry `label`, or
+    /// all of them without one. It asks every shard at once, a page after
+    /// another.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
+        let mut listed = Vec::new();
+        let mut unread = vec![Roster::new(label, every_partition(), Roster::MOST)];
+        let mut pauses = pauses();
+        while !unread.is_empty() {
+            let round = self.round(self.rosters(&unread)?).await?;
+            let mut left = round.unread;
+            for (roster, sight) in round.found {
+                let listed_here = page(sight)?;
+                left.extend(roster.rest(&listed_here));
+                listed.extend(listed_here);
+            }
+            unread = left;
+            if let Some(error) = round.waits {
+                self.pause(&mut pauses, error).await?;
+            }
+        }
+        listed.sort_unstable();
+        Ok(listed)
+    }
+
+    /// What each of `looks` finds, in their order.
+    async fn look(&self, looks: Vec<Look>) -> Result<Vec<Sight>, Error> {
+        let mut found: BTreeMap<usize, Sight> = BTreeMap::new();
+        let mut unread: Vec<_> = looks.iter().enumerate().collect();
         let mut pauses = pauses();
         loop {
-            let unread = asks
-                .iter()
-                .map(|ask| ask.read())
-                .enumerate()
-                .filter(|(place, _)| !found.contains_key(place));
-            let calls = self.by_shard(unread)?;
-            let asked = calls.into_iter().map(|(shard, part)| self.ask(shard, part));
-            let mut waits = None;
-            for part in join_all(asked).await {
-                match part? {
-                    Ok(part) => found.extend(part),
-                    Err(error) => waits = Some(error),
-                }
-            }
-            let Some(error) = waits else {
-                return found.into_values().map(answer_to::<A>).collect();
+            let round = self.round(self.by_shard(&unread)?).await?;
+            found.extend(round.found);
+            let Some(error) = round.waits else {
+                return Ok(found.into_values().collect());
             };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.direct.shards.pause(pause).await;
+            unread.retain(|(place, _)| !found.contains_key(place));
+            self.pause(&mut pauses, error).await?;
         }
     }
 
-    /// `reads`, each with its place, by the shard that holds its vertex,
-    /// at most [`MOST_LATEST`] to a call.
-    fn by_shard(
-        &self,
-        reads: impl Iterator<Item = (usize, GraphRead)>,
-    ) -> Result<Vec<(ShardId, Part)>, Error> {
-        let mut shards: BTreeMap<ShardId, Part> = BTreeMap::new();
-        for (place, read) in reads {
-            let shard = self
-                .direct
-                .locate(self.namespace, &partition_start(read.vgp())?)?;
-            shards.entry(shard).or_default().push((place, read));
+    /// Waits before the next round, unless `error` was met too often.
+    async fn pause(&self, pauses: &mut Pauses, error: Error) -> Result<(), Error> {
+        let pause = pauses.next().ok_or(error)?;
+        self.direct.shards.pause(pause).await;
+        Ok(())
+    }
+
+    /// Makes `calls` at once.
+    async fn round<K: Send>(&self, calls: Vec<(ShardId, Part<K>)>) -> Result<Round<K>, Error> {
+        let asked = calls.into_iter().map(|(shard, part)| self.ask(shard, part));
+        let mut round = Round {
+            found: Vec::new(),
+            unread: Vec::new(),
+            waits: None,
+        };
+        for part in join_all(asked).await {
+            match part? {
+                Ok(found) => round.found.extend(found),
+                Err((keys, error)) => {
+                    round.unread.extend(keys);
+                    round.waits = Some(error);
+                }
+            }
+        }
+        Ok(round)
+    }
+
+    /// `rosters`, each cut to the partitions that one shard holds: a call
+    /// for each.
+    fn rosters(&self, rosters: &[Roster]) -> Result<Vec<(ShardId, Part<Roster>)>, Error> {
+        let runs = self.direct.shards.partitions(self.namespace);
+        if runs.is_empty() {
+            return Err(Error::Unmapped(self.namespace));
+        }
+        let cut = |roster: &Roster| {
+            let roster = *roster;
+            runs.iter().filter_map(move |(run, shard)| {
+                let cut = roster.within(run)?;
+                Some((*shard, vec![(cut, Look::Vertices(cut))]))
+            })
+        };
+        Ok(rosters.iter().flat_map(cut).collect())
+    }
+
+    /// `looks`, each with its place, by the shard that holds what it
+    /// reads, at most [`MOST_LATEST`] to a call.
+    fn by_shard(&self, looks: &[(usize, &Look)]) -> Result<Vec<(ShardId, Part<usize>)>, Error> {
+        let mut shards: BTreeMap<ShardId, Part<usize>> = BTreeMap::new();
+        for (place, look) in looks {
+            let shard = self.holder(look)?;
+            shards
+                .entry(shard)
+                .or_default()
+                .push((*place, (*look).clone()));
         }
         let mut calls = Vec::new();
         for (shard, part) in shards {
@@ -156,32 +277,43 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(calls)
     }
 
-    /// What `part` finds on `shard`, by place; the inner error when
-    /// asking again may do.
-    async fn ask(
-        &self,
-        shard: ShardId,
-        part: Part,
-    ) -> Result<Result<Vec<(usize, Finding)>, Error>, Error> {
-        let (places, reads): (Vec<_>, Vec<_>) = part.into_iter().unzip();
-        let call = Call::GraphAsOf(AsOf::new(self.moment, reads));
+    /// The shard that holds what `look` reads, or starts to.
+    fn holder(&self, look: &Look) -> Result<ShardId, Error> {
+        let of = |vgp| self.direct.locate(self.namespace, &partition_start(vgp)?);
+        match look {
+            Look::Vertex(read) => of(read.vgp()),
+            Look::Vertices(roster) => of(*roster.partitions().start()),
+            Look::Value(key) => self.direct.locate(self.namespace, key),
+        }
+    }
+
+    /// What `part` finds on `shard`; the inner error when asking again
+    /// may do, with what to ask for.
+    async fn ask<K>(&self, shard: ShardId, part: Part<K>) -> Result<Asked<K>, Error> {
+        let (keys, looks): (Vec<_>, Vec<_>) = part.into_iter().unzip();
+        let call = Call::AsOf(AsOf::new(self.moment, looks));
         let reply = self.direct.call(shard, call).await?;
-        if let Reply::GraphAsOf(found) = reply {
-            return if found.len() == places.len() {
-                Ok(Ok(places.into_iter().zip(found).collect()))
+        if let Reply::AsOf(found) = reply {
+            return if found.len() == keys.len() {
+                Ok(Ok(keys.into_iter().zip(found).collect()))
             } else {
-                Err(Error::Failed("an answer for each read".to_owned()))
+                Err(unfit())
             };
         }
-        let error = Error::of(reply);
+        Ok(Err((keys, self.waits(shard, Error::of(reply)).await?)))
+    }
+
+    /// `error`, for which `shard` answered nothing, when asking again may
+    /// pass it.
+    async fn waits(&self, shard: ShardId, error: Error) -> Result<Error, Error> {
         if let Error::Refused(abort) = error {
-            return self.direct.refused(shard, abort).await.map(Err);
+            return self.direct.refused(shard, abort).await;
         }
         if matches!(error, Error::Unsettled(Unsettled::Open { .. })) {
             self.move_on(shard).await?;
-            return Ok(Err(error));
+            return Ok(error);
         }
-        misrouted(error).map(Err)
+        misrouted(error)
     }
 
     /// Moves the clock of `shard` on with a [`Command::Tick`], if no

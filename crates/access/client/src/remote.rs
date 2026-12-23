@@ -71,7 +71,7 @@ use self::answering::query;
 pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
-pub use self::as_of::AsOf;
+pub use self::as_of::{AsOf, Look, Sight};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
 pub use self::moving::{Moved, Moving};
@@ -115,7 +115,7 @@ const CARDS: u8 = 26;
 const HOLD: u8 = 27;
 const CHUNK: u8 = 28;
 const LATEST_GRAPH: u8 = 29;
-const GRAPH_AS_OF: u8 = 30;
+const AS_OF: u8 = 30;
 const MOVING: u8 = 31;
 const QUERY: u8 = 32;
 const FACE: u8 = 33;
@@ -155,7 +155,7 @@ const JUDGED: u8 = 30;
 const HELD: u8 = 31;
 const CHUNKED: u8 = 32;
 const GRAPH: u8 = 33;
-const GRAPH_THEN: u8 = 34;
+const THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
 const MOVED: u8 = 36;
 const FACED: u8 = 37;
@@ -266,9 +266,9 @@ pub enum Call {
     /// fault tolerant shard's leader answers it.
     LatestGraph(GraphRead),
     /// Reads of vertices in the shard's graph, all as of one
-    /// moment: a [`Reply::GraphAsOf`]. Reads of several shards as of
+    /// moment: a [`Reply::AsOf`]. Reads of several shards as of
     /// one moment see one state of the whole graph.
-    GraphAsOf(AsOf),
+    AsOf(AsOf),
     /// What the replica has of a span on its way from one crash fault
     /// tolerant shard to another: a [`Reply::Moved`].
     Moving(Moving),
@@ -498,9 +498,9 @@ pub enum Reply {
     Indexed(Indexed),
     /// What a [`GraphRead`] found.
     Graph(Finding),
-    /// The answer to [`Call::GraphAsOf`]: what each read found, in
+    /// The answer to [`Call::AsOf`]: what each read found, in
     /// their order.
-    GraphAsOf(Vec<Finding>),
+    AsOf(Vec<Sight>),
     /// The replica cannot read as of the moment asked for: not yet, or
     /// not any more. A transaction in the way is a [`Reply::Refused`]
     /// for [`Abort::Held`] instead.
@@ -696,7 +696,7 @@ impl Call {
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
             Self::LatestGraph(_)
-            | Self::GraphAsOf(_)
+            | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Begin
             | Self::Propose(_)
@@ -761,7 +761,7 @@ impl Call {
                 indexing.encode(out)?;
             }
             Self::LatestGraph(read) => put_read(out, read),
-            Self::GraphAsOf(asked) => asked.encode(out)?,
+            Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
@@ -854,7 +854,7 @@ impl Call {
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
             | Self::LatestGraph(_)
-            | Self::GraphAsOf(_)
+            | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Await { .. }
             | Self::Propose(_)
@@ -897,7 +897,7 @@ impl Call {
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             LATEST_GRAPH => Ok(Self::LatestGraph(GraphRead::decode(reader)?)),
-            GRAPH_AS_OF => Ok(Self::GraphAsOf(AsOf::decode(reader)?)),
+            AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
@@ -1002,7 +1002,7 @@ impl Reply {
             | Self::Ranked(_)
             | Self::Indexed(_)
             | Self::Graph(_)
-            | Self::GraphAsOf(_)
+            | Self::AsOf(_)
             | Self::Moved(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
@@ -1084,7 +1084,7 @@ impl Reply {
                 out.push(GRAPH);
                 oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
             }
-            Self::GraphAsOf(found) => as_of::put_found(&mut out, found)?,
+            Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
@@ -1176,7 +1176,7 @@ impl Reply {
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
-            GRAPH_THEN => Self::GraphAsOf(as_of::read_found(&mut reader)?),
+            THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),

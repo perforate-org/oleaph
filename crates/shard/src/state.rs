@@ -8,14 +8,14 @@ use std::ops::DerefMut;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding,
-    GraphRead, Keeping, Partitions, Past, Removal, StoredError, Vgp,
+    GlobalVertexId, GraphRead, Keeping, Partitions, Past, Removal, Roster, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held,
     Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
     PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
-    Uncut, Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
+    Uncut, Unhanded, Unsettled, Version, View, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -315,13 +315,41 @@ impl<'s, M> Reading<'s, M> {
     where
         M: Keys,
     {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.read(self.graph, read, sees))
+    }
+
+    /// The vertices `roster` finds in the graph as of `moment`, as
+    /// [`Self::graph_as_of`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn vertices_as_of(
+        self,
+        moment: Deadline,
+        roster: &Roster,
+    ) -> Result<Vec<GlobalVertexId>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.list(self.graph, roster, sees))
+    }
+
+    /// The keys as of `moment`, whose versions the graph's past reaches.
+    fn graph_view(self, moment: Deadline) -> Result<View<'s, M>, Unsettled>
+    where
+        M: Keys,
+    {
         let view = self.kv.as_of(moment)?;
-        if !self.past.reaches(view.at().get()) {
-            return Err(Unsettled::Forgotten);
+        if self.past.reaches(view.at().get()) {
+            Ok(view)
+        } else {
+            Err(Unsettled::Forgotten)
         }
-        Ok(self
-            .past
-            .read(self.graph, read, |version| view.sees(Version::new(version))))
     }
 }
 

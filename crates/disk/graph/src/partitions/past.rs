@@ -21,6 +21,7 @@ use crate::change::Change;
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
 use crate::partitions::removal::{Lost, Side, Vanished};
+use crate::partitions::roster::Roster;
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::found::{Finding, Found};
 use crate::read::{GraphRead, Neighbors};
@@ -245,6 +246,34 @@ impl Past {
         Ok(found)
     }
 
+    /// What `roster` finds in `graph`, whose past this is, as it was once the
+    /// changes of the versions `sees` holds of had applied, and no others.
+    ///
+    /// It holds of the versions [`Past::read`] does.
+    #[must_use]
+    pub fn list(
+        &self,
+        graph: &Partitions,
+        roster: &Roster,
+        sees: impl Fn(u64) -> bool,
+    ) -> Vec<GlobalVertexId> {
+        let differs: BTreeMap<GlobalVertexId, Standing> = self
+            .done
+            .range(roster.vertices())
+            .filter_map(|(vertex, all)| {
+                let unseen = all.iter().filter(|(version, _)| !sees(*version));
+                let standing = stood(unseen.map(|(_, done)| done), roster.label())?;
+                Some((*vertex, standing))
+            })
+            .collect();
+        let mut listed = graph.list(roster, |vertex| !differs.contains_key(&vertex));
+        let then = |(vertex, standing)| (standing == Standing::Listed).then_some(vertex);
+        listed.extend(differs.into_iter().filter_map(then));
+        listed.sort_unstable();
+        listed.truncate(roster.most());
+        listed
+    }
+
     /// What was done at `vertex` by the versions `sees` does not hold of,
     /// oldest first.
     ///
@@ -314,6 +343,37 @@ pub(super) fn undone<'a>(
         }
         _ => {}
     }
+}
+
+/// Whether a [`Roster`] found a vertex before some changes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Listed,
+    Unlisted,
+}
+
+/// Whether a roster of the vertices with `label`, or of all, found a vertex
+/// before the changes `unseen` of it, oldest first; `None` when they do not
+/// tell, and it is found then if it is now.
+///
+/// The first that tells says what the vertex was before it, whatever
+/// came after.
+fn stood<'a>(unseen: impl Iterator<Item = &'a Done>, label: Option<NodeLabel>) -> Option<Standing> {
+    let mut unseen = unseen;
+    unseen.find_map(|done| match done {
+        // Nothing is done at a vertex before it is added.
+        Done::Vertex => Some(Standing::Unlisted),
+        Done::Labeled(of) if label == Some(*of) => Some(Standing::Unlisted),
+        Done::Unlabeled(of) if label == Some(*of) => Some(Standing::Listed),
+        // Its labels went before it did.
+        Done::Gone if label.is_none() => Some(Standing::Listed),
+        Done::Added(_)
+        | Done::Removed(_)
+        | Done::Valued { .. }
+        | Done::Labeled(_)
+        | Done::Unlabeled(_)
+        | Done::Gone => None,
+    })
 }
 
 /// Whether `neighbors` follows the edge `side` is of.
