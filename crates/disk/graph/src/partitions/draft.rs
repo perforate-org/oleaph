@@ -140,7 +140,7 @@ impl Drafted {
 
 /// What a run read and changed through a [`Draft`]: what a part of a transaction not
 /// decided yet may be in the way of.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Touched {
     /// The vertices it read anything of.
     read: BTreeSet<GlobalVertexId>,

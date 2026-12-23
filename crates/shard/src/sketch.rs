@@ -60,11 +60,10 @@ impl<'shard> Sketch<'shard> {
         let all = slots().fold(0_u16, |all, some| all.saturating_add(count(some)));
         let mut left = drawn.get().checked_rem(all)?;
         for some in slots() {
-            let here = count(some);
-            if left < here {
+            let Some(after) = left.checked_sub(count(some)) else {
                 return Some(Vgp::new(some.first().get().saturating_add(left)));
-            }
-            left = left.saturating_sub(here);
+            };
+            left = after;
         }
         None
     }

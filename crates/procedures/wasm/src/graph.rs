@@ -21,7 +21,7 @@ type Served<T> = Result<Result<T, Refusal>, Unread>;
 /// The most edges of a node one host call reads: as many as fit a small
 /// guest's memory, and a shard reads in well under a millisecond. Fewer in
 /// tests, which add them one by one.
-const MOST_READ: u32 = if cfg!(test) { 1 << 4 } else { 1 << 16 };
+const MOST_READ: u32 = if cfg!(test) { 16 } else { 65_536 };
 
 /// The vertex a procedure names `node`.
 fn vertex(node: u64) -> Result<GlobalVertexId, Refusal> {
@@ -387,5 +387,22 @@ impl From<ValueKind> for Kind {
             ValueKind::Float => Self::Float,
             ValueKind::Custom | _ => Self::Custom,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use oleaph_graph::{Applied, GlobalVertexId, Vgp};
+
+    use super::done;
+    use crate::host::oleaph::db::graph::Refusal;
+
+    #[test]
+    fn a_change_that_tells_nothing_is_done_or_was_another() {
+        assert!(matches!(done(Applied::Linked), Ok(())));
+        let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(0));
+        let another = done(Applied::Added(vertex));
+        assert!(matches!(another, Err(Refusal::Declined)));
     }
 }

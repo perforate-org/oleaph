@@ -425,7 +425,7 @@ mod tests {
     use lara_graph::Value as _;
     use oleaph_data::{KeyPart as _, NodeId};
 
-    use super::{bits, edge_value, host, node, property_value, typed};
+    use super::{bits, edge_value, host, node, property_value, typed, width};
     use crate::error::{Error, Refusal};
 
     #[test]
@@ -442,6 +442,7 @@ mod tests {
     fn a_value_reads_back_as_its_type_only() {
         let edge = typed::<i32>(&(-5_i32).to_bytes());
         assert_eq!(edge.bytes, (-5_i32).to_le_bytes());
+        assert_eq!(width::<i32>(), edge.bytes.len());
         assert_eq!(edge_value(Some(&edge)), Ok(-5_i32));
         assert_eq!(edge_value(Some(&edge)), Ok((-5_i32).to_le_bytes()), "raw");
         let mistyped = Error::from(Refusal::Mistyped);
