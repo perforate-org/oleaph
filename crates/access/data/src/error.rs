@@ -26,4 +26,7 @@ pub enum Malformed {
     /// A truth value that is neither 0 nor 1.
     #[error("not a truth value")]
     Truth,
+    /// A node's id with a reserved bit set.
+    #[error("not a node's id")]
+    Node,
 }
