@@ -32,8 +32,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::Sure as _;
-use oleaph_storage::{Call, Deadline, Memory, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::sync::{Asked, Namer, Transfer};
@@ -46,7 +45,7 @@ use crate::attest::Attesting;
 use crate::checkpoint::{Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Claim as Shown, Depot, Disallowed, Ledger, Letter, Listed, Lookup, Posted, Proof, Settled,
     Terms, Turn, Unlisted, moment, start,
@@ -340,13 +339,16 @@ impl Member {
     /// A proof of `claim` against the attested root of the ledger at
     /// `height`: [`Member::applied`], or one of the last few heights it
     /// applied, for a claim of keys alone.
-    #[must_use]
-    pub fn prove(&self, height: Height, claim: &Shown) -> Option<Proof> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove(&self, height: Height, claim: &Shown) -> Result<Option<Proof>, Fault> {
         self.ledger.prove_back(height, claim)
     }
 
     /// What `read` makes of the state its ledger holds, its keys and its graph.
-    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R) -> R {
+    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Fielded>) -> R) -> R {
         read(self.ledger.reading())
     }
 
@@ -474,10 +476,15 @@ impl Member {
     /// import's sender asked for a split or the state is above
     /// `ceiling`: the key the sender asked, or else the key that halves
     /// the state.
-    #[must_use]
-    pub fn split_point(&self, ceiling: Ceiling) -> Option<Vec<u8>> {
-        let asked = self.ledger.asked().map(<[u8]>::to_vec);
-        asked.or_else(|| ceiling.split_point(self.ledger.reading()).sure())
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<Vec<u8>>, Fault> {
+        match self.ledger.asked() {
+            Some(asked) => Ok(Some(asked.to_vec())),
+            None => Ok(ceiling.split_point(self.ledger.reading())?),
+        }
     }
 
     /// What it consents to, and what the heights it applied in its
@@ -1010,7 +1017,7 @@ impl Member {
         let prior = self.ledger.now();
         let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
         let advanced = commands.iter().copied();
-        let mut settled = self.ledger.pass(time, advanced, &self.vouchers);
+        let mut settled = self.ledger.pass(time, advanced, &self.vouchers)?;
         let mut ended = None;
         let changes = commands.iter().zip(&mut settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
@@ -1043,7 +1050,7 @@ impl Member {
         let ran: Vec<Ran> = ran.collect();
         let named = named.contains(&self.ledger.height());
         if named || ended.is_some() {
-            self.ledger.name();
+            self.ledger.name()?;
         }
         if named && Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());

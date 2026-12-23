@@ -24,7 +24,7 @@ use oleaph_meta::global::Between;
 use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Command, Deadline, End, Hand, Span, Sure as _, Version};
+use oleaph_storage::{Command, Deadline, End, Hand, Span, Version};
 
 use super::endorse::{Unendorsed, read};
 use crate::charter::Committees;
@@ -232,8 +232,8 @@ pub async fn keep_up(committees: &Committees, shard: ShardId) {
     let late = terms
         .giving(shard)
         .is_some_and(|open| open.until().has_passed(now));
-    let littered = replica.read(|state| state.kv().moving().is_littered().sure());
-    let littered = littered.await.is_ok_and(|littered| littered);
+    let littered = replica.read(|state| state.kv().moving().is_littered());
+    let littered = matches!(littered.await, Ok(Ok(true)));
     let due = [
         late.then_some(Command::Tick),
         littered.then_some(Command::Hand(Hand::Sweep)),

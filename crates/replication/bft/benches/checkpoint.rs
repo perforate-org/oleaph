@@ -11,7 +11,7 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_bft::Manifest;
-use oleaph_shard::ShardState;
+use oleaph_shard::FieldedShard;
 use oleaph_storage::{Command, Version, WriteBatch};
 use {
     blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_consensus as _,
@@ -20,8 +20,8 @@ use {
 };
 
 /// A state of `keys` keys of 16 bytes, each with a value of 64 bytes.
-fn state(keys: u64) -> ShardState {
-    let mut state = ShardState::default();
+fn state(keys: u64) -> FieldedShard {
+    let mut state = FieldedShard::default();
     for chunk in 0..keys.div_ceil(1024) {
         let mut batch = WriteBatch::new();
         for index in 0..1024 {

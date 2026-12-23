@@ -19,7 +19,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{ShardId, ShardState, Split};
+use oleaph_shard::{FieldedShard, ShardId, ShardState, Split};
 use oleaph_storage::Span;
 
 use super::certified::{Certified, Keys, Unproved};
@@ -30,7 +30,7 @@ use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::order::Order;
-use crate::rejection::Rejection;
+use crate::rejection::{Rejection, Undone};
 use crate::wire::{put_count, read_count};
 
 /// Keys of a shard and their values, in key order.
@@ -127,8 +127,8 @@ impl Listing {
     pub(crate) fn follow(
         self,
         terms: &mut Terms,
-        mut split: impl FnMut(&Split, Terms) -> Result<(), Unlisted>,
-    ) -> Result<u64, Unlisted> {
+        mut split: impl FnMut(&Split, Terms) -> Result<(), Undone<Unlisted>>,
+    ) -> Result<u64, Undone<Unlisted>> {
         let Self {
             version,
             peers,
@@ -383,7 +383,7 @@ impl Eq for Directing {}
 /// alike, and their first state needs no certificate of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parted {
-    state: ShardState,
+    state: FieldedShard,
     apps: Apps,
     terms: Terms,
 }
@@ -392,7 +392,7 @@ impl Parted {
     /// The new shard holding `state`, on `terms`, as a split hands it on,
     /// with no app installed.
     #[must_use]
-    pub const fn new(state: ShardState, terms: Terms) -> Self {
+    pub const fn new(state: FieldedShard, terms: Terms) -> Self {
         Self {
             state,
             apps: Apps::new(),
@@ -447,19 +447,18 @@ impl Parted {
         let terms = Terms::decode(&mut reader)?;
         let apps = Apps::decode(&mut reader, &mut chunks)?;
         reader.finish()?;
-        let state = ShardState::assemble(chunks)?;
+        let state = ShardState::assemble(chunks)?.into_medium();
         Ok(Self::new(state, terms).with(apps))
     }
 
     /// The keys, what it keeps for its apps, and its terms.
-    pub(super) fn into_parts(self) -> (ShardState, Apps, Terms) {
+    pub(super) fn into_parts(self) -> (FieldedShard, Apps, Terms) {
         (self.state, self.apps, self.terms)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Sure;
     use std::borrow::Cow;
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -577,7 +576,11 @@ mod tests {
     fn listed(ledger: &Ledger, by: [u64; 2], domain: Domain) -> Listed {
         let certificate = certificate(ledger, &by, domain, Time::new(1));
         let span = Toy.spans(ShardId::new(7)).remove(0);
-        Listed::new(vec![Certified::new(ledger.prove_keys(&span), certificate)]).unwrap()
+        Listed::new(vec![Certified::new(
+            ledger.prove_keys(&span).unwrap(),
+            certificate,
+        )])
+        .unwrap()
     }
 
     /// Shard 7, which believes the registry's committee and follows it if
@@ -641,7 +644,7 @@ mod tests {
         let batch = keys
             .iter()
             .fold(WriteBatch::new(), |batch, key| batch.put(*key, *key));
-        let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
+        let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).unwrap();
         Ledger::new(ShardState::new(shard, kv))
             .on(believing().with(Setting::Follow(ShardId::new(1))))
             .listed(Arc::new(Toy))
@@ -652,7 +655,7 @@ mod tests {
         let keys = ledger
             .kv()
             .keys()
-            .map(Sure::sure)
+            .map(Result::unwrap)
             .map(Cow::into_owned)
             .collect();
         (keys, ledger.shard().to_string())
@@ -675,7 +678,7 @@ mod tests {
             panic!("one new shard: {parted:?}");
         };
         assert_eq!(
-            Ledger::born(right.clone()).terms().to_string(),
+            Ledger::born(right.clone()).unwrap().terms().to_string(),
             "0: on word, peer s1, mix ns5, follow s1 at 3",
             "its own leaves, at the same version"
         );
@@ -737,7 +740,11 @@ mod tests {
             parted.iter().map(Parted::shard).collect::<Vec<_>>(),
             [ShardId::new(8), ShardId::new(9)]
         );
-        let parted: Vec<_> = parted.into_iter().map(Ledger::born).collect();
+        let parted: Vec<_> = parted
+            .into_iter()
+            .map(Ledger::born)
+            .map(Result::unwrap)
+            .collect();
         let told: Vec<_> = parted.iter().map(told).collect();
         assert_eq!(
             told,
@@ -796,7 +803,7 @@ mod tests {
         );
         let _outcome = kv
             .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
-            .sure();
+            .unwrap();
         let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
         let mut ledger = Ledger::new(ShardState::new(shard.clone(), kv))
             .on(believing().with(Setting::Follow(ShardId::new(1))))

@@ -777,7 +777,9 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
     let provable = |held: &Table, seat: usize| -> Vec<u64> {
         let claim = Claim::Keys(Span::FULL);
         let proves = |height: &u64| {
-            let proof = held.members[seat].prove(Height::new(*height), &claim);
+            let proof = held.members[seat]
+                .prove(Height::new(*height), &claim)
+                .unwrap();
             proof.is_some()
         };
         (1..=5).filter(proves).collect()

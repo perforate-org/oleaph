@@ -1001,7 +1001,9 @@ impl Replay {
         );
         self.view += 1;
         let listing = listed.order().unwrap().encode();
-        let settled = replica.advance(Time::ZERO, [listing.as_slice()], &first);
+        let settled = replica
+            .advance(Time::ZERO, [listing.as_slice()], &first)
+            .unwrap();
         let [Settled::Listed(version, born)] = settled.as_slice() else {
             panic!(
                 "{}: s{s} follows version {v}, but settled {settled:?}",
@@ -1016,7 +1018,9 @@ impl Replay {
         );
         for parted in born {
             let new = parted.shard().get();
-            let ledger = Ledger::born(parted.clone()).listed(Arc::new(Listings::new()));
+            let ledger = Ledger::born(parted.clone())
+                .unwrap()
+                .listed(Arc::new(Listings::new()));
             assert!(
                 self.replicas.insert(new, ledger).is_none(),
                 "{}: s{s} splits off s{new}, which has a replica",
