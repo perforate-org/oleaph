@@ -41,8 +41,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Deadline, NamespaceId, Span};
 
 use super::feeds::{Feed, Feeds};
-use super::rules::{Asker, Passing};
-use crate::committee::{Conveyance, Domain, Signatures, Vouchers};
+use crate::committee::{Conveyance, Domain, Passing, Signatures, Vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
@@ -187,15 +186,6 @@ impl Terms {
     #[must_use]
     pub fn controls(&self, sender: Principal) -> bool {
         self.controllers.contains(&sender)
-    }
-
-    /// `sender`, by what it may ask of the shard.
-    pub(crate) fn asker(&self, sender: Principal) -> Asker {
-        if self.controls(sender) {
-            Asker::Controller(sender)
-        } else {
-            Asker::Writer(sender)
-        }
     }
 
     /// How many amendments made them: the serial the next one names.

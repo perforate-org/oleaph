@@ -27,11 +27,11 @@ use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::{Commands, Disallowed, Passing, Rules, Unread};
+use super::rules::{Asker, Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Height, Interval, Milestone};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
@@ -1006,7 +1006,7 @@ impl Ledger {
     /// What becomes of the command `ingress` carries, with `grounds`.
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
-        let signed = (self.terms.asker(sender), moment(self.receipts.now()));
+        let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let seen = (self.state.kv(), self.passing());
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
