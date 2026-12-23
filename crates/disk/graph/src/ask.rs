@@ -1,0 +1,131 @@
+//! Reads of a vertex whose callers know what they find, each a type of its
+//! own.
+
+use lara_graph::NodeLabel;
+
+use crate::change::intent::Ends;
+use crate::id::GlobalVertexId;
+use crate::read::found::Found;
+use crate::read::{GraphRead, Neighbors};
+use crate::value::{AnyProperty, EdgeValue, PropertyValue};
+
+/// A read whose caller knows what it finds.
+pub trait Ask: Copy {
+    /// What it finds.
+    type Found;
+
+    /// The read, as it travels.
+    fn read(self) -> GraphRead;
+
+    /// What it finds, of `found`; `None` when that is no answer to it.
+    fn found(found: Found) -> Option<Self::Found>;
+}
+
+/// Declares that `$ask` is the read `$read`, which finds a `$found`.
+macro_rules! asks {
+    ($ask:ty, |$self:ident| $read:expr, $variant:ident($found:ty)) => {
+        impl Ask for $ask {
+            type Found = $found;
+
+            fn read($self) -> GraphRead {
+                $read
+            }
+
+            fn found(found: Found) -> Option<$found> {
+                if let Found::$variant(found) = found {
+                    Some(found)
+                } else {
+                    None
+                }
+            }
+        }
+    };
+}
+
+asks!(
+    Neighbors,
+    |self| GraphRead::Neighbors(self),
+    Neighbors(Vec<GlobalVertexId>)
+);
+asks!(
+    EdgesDirected,
+    |self| GraphRead::Edges(self.0),
+    Edges(Vec<(GlobalVertexId, Option<EdgeValue>)>)
+);
+asks!(Degree, |self| GraphRead::Degree(self.0), Degree(u32));
+asks!(
+    EdgesBetween,
+    |self| GraphRead::Between(self.0),
+    Between(Vec<Option<EdgeValue>>)
+);
+asks!(
+    PropertyOf,
+    |self| GraphRead::Property(self.0, self.1),
+    Property(Option<PropertyValue>)
+);
+asks!(
+    NodeLabels,
+    |self| GraphRead::Labels(self.0),
+    Labels(Vec<NodeLabel>)
+);
+
+/// The vertices [`Neighbors`] finds, each with what its edge carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgesDirected(Neighbors);
+
+impl EdgesDirected {
+    /// The edges to `neighbors`.
+    #[must_use]
+    pub const fn new(neighbors: Neighbors) -> Self {
+        Self(neighbors)
+    }
+}
+
+/// How many vertices [`Neighbors`] finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degree(Neighbors);
+
+impl Degree {
+    /// The count of `neighbors`.
+    #[must_use]
+    pub const fn new(neighbors: Neighbors) -> Self {
+        Self(neighbors)
+    }
+}
+
+/// What each edge between two vertices carries, the least first; none when
+/// there is no such edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgesBetween(Ends);
+
+impl EdgesBetween {
+    /// The edges `ends`.
+    #[must_use]
+    pub const fn new(ends: Ends) -> Self {
+        Self(ends)
+    }
+}
+
+/// What a vertex has under a property, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropertyOf(GlobalVertexId, AnyProperty);
+
+impl PropertyOf {
+    /// What `vertex` has under `property`.
+    #[must_use]
+    pub const fn new(vertex: GlobalVertexId, property: AnyProperty) -> Self {
+        Self(vertex, property)
+    }
+}
+
+/// A vertex's labels, ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeLabels(GlobalVertexId);
+
+impl NodeLabels {
+    /// The labels of `vertex`.
+    #[must_use]
+    pub const fn new(vertex: GlobalVertexId) -> Self {
+        Self(vertex)
+    }
+}

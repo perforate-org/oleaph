@@ -38,9 +38,13 @@ count="$(wc -l < "$left")"
 # `--iterate` leaves out the mutants an earlier run caught: here, all but
 # those left. (`--re` would not do: it does not hold back the mutants that
 # delete a field.)
-cargo mutants --workspace --list \
+#
+# CI colors what cargo prints, a list too, but never the files of mutants
+# left: in color, no line of the one is a line of the other.
+list=(--workspace --list --colors never)
+cargo mutants "${list[@]}" \
   | { grep -Fxv -f "$left" || true; } > "$all/mutants.out/previously_caught.txt"
-selected="$(cargo mutants --workspace --list --iterate --output "$all" | wc -l)"
+selected="$(cargo mutants "${list[@]}" --iterate --output "$all" | wc -l)"
 if [ "$count" -eq 0 ] || [ "$selected" -ne "$count" ]; then
   echo "$count mutants are left, but $selected are selected"
   exit 1

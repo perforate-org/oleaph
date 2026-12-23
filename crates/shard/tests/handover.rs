@@ -15,7 +15,7 @@ use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::Reader;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
-    Neighbors, Vgp,
+    GraphRead, Neighbors, Vgp,
 };
 use oleaph_shard::{
     Applied, Cutting, Manifest, Missing, NamespaceId, Reading, Shard, ShardId, ShardState, Split,
@@ -322,10 +322,10 @@ fn a_span_and_its_partitions_change_hands() {
         Err(Unreadable::Forgotten { .. })
     ));
     assert!(taker.state.kv().view(Version::new(came.get() - 1)).is_ok());
-    let followed = Neighbors::new(here, FOLLOWS, Direction::Outgoing);
+    let followed = GraphRead::Neighbors(Neighbors::new(here, FOLLOWS, Direction::Outgoing));
     let reading = Reading::from(&taker.state);
     assert_eq!(
-        reading.neighbors_as_of(at.moment(), &followed),
+        reading.graph_as_of(at.moment(), &followed),
         Err(oleaph_storage::Unsettled::Open {
             closed: at.moment().before()
         })

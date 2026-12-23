@@ -62,13 +62,13 @@ proptest! {
         for (links, from, label, to) in changes {
             let ends = Ends::new(vertices[from], EdgeLabel::new(label), vertices[to]);
             let whole = if links { EdgeIntent::link(ends) } else { EdgeIntent::unlink(ends) };
-            let applied = one.carry_out(&whole).unwrap();
+            let effect = one.carry_out(&whole).unwrap();
             for (shard, part) in two.iter_mut().zip(on_two(whole)) {
                 let Some(part) = part else { continue };
-                let absent = applied == Applied::Unlinked(Removed::Absent);
+                let absent = effect.applied() == Applied::Unlinked(Removed::Absent);
                 let expected = if absent { Err(Error::Absent) } else { Ok(()) };
                 prop_assert_eq!(shard.check(&part), expected, "as the one says");
-                prop_assert_eq!(shard.carry_out(&part), Ok(applied));
+                prop_assert_eq!(shard.carry_out(&part), Ok(effect));
             }
         }
         let far = one.split_off(MIDDLE);

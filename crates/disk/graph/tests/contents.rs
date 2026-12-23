@@ -1,0 +1,198 @@
+//! What a vertex has of its own, its labels and its properties, as changes
+//! leave it and as they answer.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test code: a failure should panic with context"
+)]
+
+use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel, Value};
+use oleaph_codec as _;
+use oleaph_crypto as _;
+use oleaph_graph::{
+    AnyProperty, Applied, Change, Ends, Error, GHOST, GlobalVertexId, Labeled, Partitions,
+    PropertyValue, Removed, ValueType, Vgp,
+};
+use oleaph_pages as _;
+use proptest as _;
+use tempfile as _;
+use thiserror as _;
+
+const AGE: AnyProperty = AnyProperty::new(0);
+const PERSON: NodeLabel = NodeLabel::new(0);
+const CITY: NodeLabel = NodeLabel::new(1);
+/// The property ghosts have.
+const RESERVED: AnyProperty = AnyProperty::new(u16::MAX);
+
+fn vertex(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+    let vgp = Vgp::new(vgp);
+    let labels = Vec::new();
+    match partitions.apply(&Change::AddNode { vgp, labels }) {
+        Ok(Applied::Added(vertex)) => vertex,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set<V: Value>(vertex: GlobalVertexId, property: AnyProperty, value: &V) -> Change {
+    Change::SetProperty {
+        vertex,
+        property,
+        value: PropertyValue::of(value).unwrap(),
+    }
+}
+
+fn remove<V: Value>(vertex: GlobalVertexId, property: AnyProperty) -> Change {
+    Change::RemoveProperty {
+        vertex,
+        property,
+        of: ValueType::of::<V>().unwrap(),
+    }
+}
+
+/// A shard with one vertex.
+fn one() -> (Partitions, GlobalVertexId) {
+    let mut partitions = Partitions::default();
+    let alice = vertex(&mut partitions, 1);
+    (partitions, alice)
+}
+
+#[test]
+fn a_value_replaces_the_one_before_and_answers_it() {
+    let (mut partitions, alice) = one();
+    let value = |age: u32| Some(PropertyValue::of(&age).unwrap());
+    assert_eq!(partitions.property(alice, AGE), Ok(None), "never set");
+    let first = partitions.apply(&set(alice, AGE, &30_u32));
+    assert_eq!(first, Ok(Applied::Valued(None)));
+    let second = partitions.apply(&set(alice, AGE, &31_u32));
+    assert_eq!(second, Ok(Applied::Valued(value(30))));
+    assert_eq!(partitions.property(alice, AGE), Ok(value(31)));
+    let bob = vertex(&mut partitions, 1);
+    assert_eq!(partitions.property(bob, AGE), Ok(None), "another vertex");
+    let removed = partitions.apply(&remove::<u32>(alice, AGE));
+    assert_eq!(removed, Ok(Applied::Valued(value(31))));
+    let again = partitions.apply(&remove::<u32>(alice, AGE));
+    assert_eq!(again, Ok(Applied::Valued(None)), "nothing left");
+    assert_eq!(partitions.property(alice, AGE), Ok(None));
+}
+
+#[test]
+fn a_property_keeps_the_type_of_its_first_value() {
+    let (mut partitions, alice) = one();
+    let _set = partitions.apply(&set(alice, AGE, &30_u32)).unwrap();
+    for change in [
+        set(alice, AGE, &30_i32),
+        set(alice, AGE, &30_u64),
+        remove::<i32>(alice, AGE),
+        remove::<u64>(alice, AGE),
+    ] {
+        let refused = partitions.apply(&change);
+        assert!(matches!(refused, Err(Error::Graph { .. })), "{refused:?}");
+    }
+    let kept = partitions.property(alice, AGE).unwrap().unwrap();
+    assert_eq!(kept.read::<u32>(), Some(30), "as it was");
+}
+
+#[test]
+fn a_label_is_given_and_taken_once() {
+    let (mut partitions, alice) = one();
+    let vertex = alice;
+    let label = PERSON;
+    let mut apply = |change| partitions.apply(&change);
+    let give = |given| Change::AddNodeLabel {
+        vertex,
+        label: given,
+    };
+    assert_eq!(apply(give(CITY)), Ok(Applied::Labeled(Labeled::New)));
+    assert_eq!(apply(give(label)), Ok(Applied::Labeled(Labeled::New)));
+    assert_eq!(apply(give(label)), Ok(Applied::Labeled(Labeled::Already)));
+    let take = || Change::RemoveNodeLabel { vertex, label };
+    assert_eq!(apply(take()), Ok(Applied::Unlabeled(Removed::Gone)));
+    assert_eq!(apply(take()), Ok(Applied::Unlabeled(Removed::Absent)));
+    assert_eq!(partitions.node_labels(alice), Ok(vec![CITY]));
+}
+
+#[test]
+fn what_ghosts_have_is_refused_to_vertices() {
+    let (mut partitions, alice) = one();
+    let mut apply = |change| partitions.apply(&change);
+    let property = Err(Error::ReservedProperty);
+    assert_eq!(apply(set(alice, RESERVED, &7_u64)), property);
+    assert_eq!(apply(remove::<u64>(alice, RESERVED)), property);
+    let (vertex, label) = (alice, GHOST);
+    let labeled = Err(Error::ReservedLabel);
+    assert_eq!(apply(Change::AddNodeLabel { vertex, label }), labeled);
+    assert_eq!(apply(Change::RemoveNodeLabel { vertex, label }), labeled);
+    let read = partitions.property(alice, RESERVED);
+    assert_eq!(read, Err(Error::ReservedProperty));
+}
+
+/// An edge to another partition leaves a ghost beside the vertex: it is no
+/// vertex to change or read, and stands for the same one whatever the
+/// vertices have.
+#[test]
+fn a_ghost_is_no_vertex_to_change() {
+    let (mut partitions, alice) = one();
+    let bob = vertex(&mut partitions, 2);
+    let follows = EdgeLabel::new(0);
+    let linked = partitions.apply(&Change::AddEdge(Ends::new(alice, follows, bob)));
+    assert_eq!(linked, Ok(Applied::Linked));
+    let ghost = GlobalVertexId::new(Vgp::new(1), NodeId::new(1));
+    let vertex = ghost;
+    let label = PERSON;
+    for change in [
+        set(ghost, AGE, &1_u32),
+        remove::<u32>(ghost, AGE),
+        Change::AddNodeLabel { vertex, label },
+        Change::RemoveNodeLabel { vertex, label },
+    ] {
+        assert_eq!(partitions.apply(&change), Err(Error::Ghost(ghost)));
+    }
+    assert_eq!(partitions.property(ghost, AGE), Err(Error::Ghost(ghost)));
+    assert_eq!(partitions.node_labels(ghost), Err(Error::Ghost(ghost)));
+    let _set = partitions
+        .apply(&set(alice, AnyProperty::new(0), &9_u64))
+        .unwrap();
+    let found = partitions.neighbors(alice, follows, Direction::Outgoing);
+    assert_eq!(found, Ok(vec![bob]));
+}
+
+#[test]
+fn a_vertex_not_there_is_neither_changed_nor_read() {
+    let (mut partitions, _alice) = one();
+    let before = partitions.clone();
+    let elsewhere = Vgp::new(5);
+    let nobody = [Vgp::new(1), elsewhere].map(|vgp| GlobalVertexId::new(vgp, NodeId::new(9)));
+    for vertex in nobody {
+        let label = PERSON;
+        for change in [
+            set(vertex, AGE, &1_u32),
+            remove::<u32>(vertex, AGE),
+            Change::AddNodeLabel { vertex, label },
+            Change::RemoveNodeLabel { vertex, label },
+        ] {
+            let refused = partitions.apply(&change);
+            assert!(matches!(refused, Err(Error::Graph { .. })), "{refused:?}");
+        }
+    }
+    assert!(partitions == before, "nothing changed, nor is more held");
+    let [_, away] = nobody;
+    let unheld = Error::Unheld(elsewhere);
+    assert_eq!(partitions.property(away, AGE), Err(unheld));
+    assert_eq!(partitions.node_labels(away), Err(unheld));
+}
+
+/// Whoever routes a change sends it where its vertex lives.
+#[test]
+fn a_change_names_its_vertexs_partition() {
+    let (_, alice) = one();
+    let (vertex, label) = (alice, PERSON);
+    for change in [
+        set(alice, AGE, &1_u32),
+        remove::<u32>(alice, AGE),
+        Change::AddNodeLabel { vertex, label },
+        Change::RemoveNodeLabel { vertex, label },
+    ] {
+        assert_eq!(change.vgps().collect::<Vec<_>>(), [Vgp::new(1)]);
+        assert_eq!(change.intent(), None);
+    }
+}

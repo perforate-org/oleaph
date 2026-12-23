@@ -9,7 +9,7 @@
 //!         | 9 txn u128(id) u8(1 prepared, 2 decided, 3 any) | 10 grounded bytes(command) count u32 bytes(proof)*
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
-//!         | 30 neighbors as-of (as `remote/as_of.rs` writes them)
+//!         | 30 graph as-of (as `remote/as_of.rs` writes them)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -20,7 +20,7 @@
 //!         | 16 listed bytes | 17 successions bytes
 //!         | 18 reshaped bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
-//!         | 34 neighbors found | 35 unsettled
+//!         | 34 graph found | 35 unsettled
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
-use oleaph_graph::{Neighboring, Neighbors};
+use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
@@ -112,8 +112,8 @@ const ROUTE: u8 = 25;
 const CARDS: u8 = 26;
 const HOLD: u8 = 27;
 const CHUNK: u8 = 28;
-const LATEST_NEIGHBORS: u8 = 29;
-const NEIGHBORS_AS_OF: u8 = 30;
+const LATEST_GRAPH: u8 = 29;
+const GRAPH_AS_OF: u8 = 30;
 const MOVING: u8 = 31;
 const QUERY: u8 = 32;
 const FACE: u8 = 33;
@@ -149,8 +149,8 @@ const PROCEDURES: u8 = 29;
 const JUDGED: u8 = 30;
 const HELD: u8 = 31;
 const CHUNKED: u8 = 32;
-const NEIGHBORS: u8 = 33;
-const NEIGHBORS_THEN: u8 = 34;
+const GRAPH: u8 = 33;
+const GRAPH_THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
 const MOVED: u8 = 36;
 const FACED: u8 = 37;
@@ -254,14 +254,14 @@ pub enum Call {
     /// [`Call::LatestRanking`] reads a sorted set. A [`Reply::Indexed`].
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
-    /// A read of a vertex's neighbors in the shard's graph as of the
-    /// newest command the replica applied. A [`Reply::Neighbors`]. A crash
+    /// A read of a vertex in the shard's graph as of the
+    /// newest command the replica applied. A [`Reply::Graph`]. A crash
     /// fault tolerant shard's leader answers it.
-    LatestNeighbors(Neighbors),
-    /// Reads of vertices' neighbors in the shard's graph, all as of one
-    /// moment: a [`Reply::NeighborsAsOf`]. Reads of several shards as of
+    LatestGraph(GraphRead),
+    /// Reads of vertices in the shard's graph, all as of one
+    /// moment: a [`Reply::GraphAsOf`]. Reads of several shards as of
     /// one moment see one state of the whole graph.
-    NeighborsAsOf(AsOf),
+    GraphAsOf(AsOf),
     /// What the replica has of a span on its way from one crash fault
     /// tolerant shard to another: a [`Reply::Moved`].
     Moving(Moving),
@@ -475,11 +475,11 @@ pub enum Reply {
     Ranked(Ranked),
     /// What an [`Indexing`] found.
     Indexed(Indexed),
-    /// What a read of [`Neighbors`] found.
-    Neighbors(Neighboring),
-    /// The answer to [`Call::NeighborsAsOf`]: what each read found, in
+    /// What a [`GraphRead`] found.
+    Graph(Finding),
+    /// The answer to [`Call::GraphAsOf`]: what each read found, in
     /// their order.
-    NeighborsAsOf(Vec<Neighboring>),
+    GraphAsOf(Vec<Finding>),
     /// The replica cannot read as of the moment asked for: not yet, or
     /// not any more. A transaction in the way is a [`Reply::Refused`]
     /// for [`Abort::Held`] instead.
@@ -669,8 +669,8 @@ impl Call {
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
-            Self::LatestNeighbors(_)
-            | Self::NeighborsAsOf(_)
+            Self::LatestGraph(_)
+            | Self::GraphAsOf(_)
             | Self::Moving(_)
             | Self::Begin
             | Self::Propose(_)
@@ -731,8 +731,8 @@ impl Call {
                 out.push(LATEST_INDEXING);
                 indexing.encode(out)?;
             }
-            Self::LatestNeighbors(neighbors) => put_neighbors(out, neighbors),
-            Self::NeighborsAsOf(asked) => asked.encode(out)?,
+            Self::LatestGraph(read) => put_read(out, read),
+            Self::GraphAsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
@@ -817,8 +817,8 @@ impl Call {
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
-            | Self::LatestNeighbors(_)
-            | Self::NeighborsAsOf(_)
+            | Self::LatestGraph(_)
+            | Self::GraphAsOf(_)
             | Self::Moving(_)
             | Self::Await { .. }
             | Self::Propose(_)
@@ -858,8 +858,8 @@ impl Call {
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
-            LATEST_NEIGHBORS => Ok(Self::LatestNeighbors(Neighbors::decode(reader)?)),
-            NEIGHBORS_AS_OF => Ok(Self::NeighborsAsOf(AsOf::decode(reader)?)),
+            LATEST_GRAPH => Ok(Self::LatestGraph(GraphRead::decode(reader)?)),
+            GRAPH_AS_OF => Ok(Self::GraphAsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
@@ -957,8 +957,8 @@ impl Reply {
             | Self::Entries(_)
             | Self::Ranked(_)
             | Self::Indexed(_)
-            | Self::Neighbors(_)
-            | Self::NeighborsAsOf(_)
+            | Self::Graph(_)
+            | Self::GraphAsOf(_)
             | Self::Moved(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
@@ -1034,11 +1034,11 @@ impl Reply {
             }
             Self::Ranked(ranked) => put_ranked(&mut out, ranked)?,
             Self::Indexed(indexed) => put_indexed(&mut out, indexed)?,
-            Self::Neighbors(found) => {
-                out.push(NEIGHBORS);
+            Self::Graph(found) => {
+                out.push(GRAPH);
                 oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
             }
-            Self::NeighborsAsOf(found) => as_of::put_found(&mut out, found)?,
+            Self::GraphAsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
@@ -1127,8 +1127,8 @@ impl Reply {
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
-            NEIGHBORS => Self::Neighbors(oleaph_graph::found::decode(&mut reader)?),
-            NEIGHBORS_THEN => Self::NeighborsAsOf(as_of::read_found(&mut reader)?),
+            GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
+            GRAPH_THEN => Self::GraphAsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
@@ -1526,10 +1526,10 @@ pub trait Reach: Sync {
     ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
-/// Appends a read of `neighbors`, tagged.
-fn put_neighbors(out: &mut Vec<u8>, neighbors: &Neighbors) {
-    out.push(LATEST_NEIGHBORS);
-    neighbors.encode(out);
+/// Appends `read`, tagged.
+fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
+    out.push(LATEST_GRAPH);
+    read.encode(out);
 }
 
 /// Appends `ranked`, tagged.

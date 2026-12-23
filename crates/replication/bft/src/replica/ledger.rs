@@ -714,10 +714,9 @@ impl Ledger {
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
-            Claim::Neighbors(neighbors) => {
-                self.tree
-                    .prove_neighbors(self.summary(), self.state.graph(), neighbors)
-            }
+            Claim::Graph(read) => self
+                .tree
+                .prove_graph(self.summary(), self.state.graph(), read),
             Claim::State => self.prove_keys(&self.first_key()),
         }
     }
@@ -745,7 +744,7 @@ impl Ledger {
                 .tree
                 .prove_keys_back(height, kv, &self.first_key(), None),
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
-            Claim::Receipt(..) | Claim::Neighbors(_) => None,
+            Claim::Receipt(..) | Claim::Graph(_) => None,
         }
     }
 

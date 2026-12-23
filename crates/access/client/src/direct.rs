@@ -21,8 +21,8 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Change, EdgeIntent, GlobalVertexId,
-    Neighboring, Neighbors, Refusal,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntent, Finding,
+    GlobalVertexId, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -656,27 +656,28 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The neighbors `neighbors` reads in the graph of `namespace`, as the
-    /// shard that holds the vertex's partition applied it last: on a
-    /// Byzantine fault tolerant shard, as enough of its members answer
-    /// alike. Why the graph read none, as a refusal.
+    /// What `ask` finds in the graph of `namespace`, as the shard that holds
+    /// the vertex's partition applied it last: on a Byzantine fault tolerant
+    /// shard, as enough of its members answer alike. Why the graph read
+    /// nothing, as a refusal.
     ///
     /// # Errors
     ///
     /// [`Error::Failed`] when the vertex's partition names no slot, and as
     /// [`Direct::range`].
-    pub async fn neighbors(
+    pub async fn read_graph<A: Ask>(
         self,
         namespace: NamespaceId,
-        neighbors: Neighbors,
-    ) -> Result<Neighboring, Error> {
-        let start = partition_start(neighbors.vgp())?;
+        ask: A,
+    ) -> Result<Result<A::Found, Refusal>, Error> {
+        let read = ask.read();
+        let start = partition_start(read.vgp())?;
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &start)?;
-            let reply = self.call(shard, Call::LatestNeighbors(neighbors)).await?;
-            let error = if let Reply::Neighbors(found) = reply {
-                return Ok(found);
+            let reply = self.call(shard, Call::LatestGraph(read)).await?;
+            let error = if let Reply::Graph(finding) = reply {
+                return answer_to::<A>(finding);
             } else {
                 misrouted(Error::of(reply))?
             };
@@ -1588,6 +1589,19 @@ impl Slot {
 fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
     matches!(error, Error::Misrouted(held)
         if held.keys().contains(home) && !call.fits(held.keys()))
+}
+
+/// `finding` as what `A` finds.
+///
+/// # Errors
+///
+/// [`Error::Failed`] when it answers another read than an `A`.
+fn answer_to<A: Ask>(finding: Finding) -> Result<Result<A::Found, Refusal>, Error> {
+    let another = || Error::Failed("an answer to the read".to_owned());
+    finding.map_or_else(
+        |refusal| Ok(Err(refusal)),
+        |found| A::found(found).ok_or_else(another).map(Ok),
+    )
 }
 
 /// `error`, if trying again could pass it: the shard split, and the

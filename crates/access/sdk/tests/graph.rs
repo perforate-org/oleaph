@@ -11,7 +11,7 @@ use oleaph_client::Shards as _;
 use oleaph_graph::{Failure, Refusal};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
-    Batch, Db, Direction, EdgeLabel, Error, Graph, Map, NodeId, NodeLabel, Snapshot, Step,
+    Batch, Db, Direction, EdgeLabel, Error, Graph, Map, NodeId, NodeLabel, Property, Snapshot, Step,
 };
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
@@ -21,6 +21,9 @@ use openraft_rt_sim::SimRuntime;
 const PERSON: NodeLabel = NodeLabel::new(0);
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const BLOCKS: EdgeLabel = EdgeLabel::new(1);
+const RATED: EdgeLabel<i32> = EdgeLabel::new(2);
+const ADMIN: NodeLabel = NodeLabel::new(1);
+const AGE: Property<u32> = Property::new(0);
 
 /// The first partition of the second shard: half the slots before it.
 const MIDDLE: u16 = 8_192;
@@ -104,6 +107,150 @@ async fn at_once(seen: &Snapshot<'_, Cluster>, [alice, bob, carol]: [NodeId; 3])
     );
 }
 
+/// The graph as it is now, once its moment has passed: no later change is
+/// of that moment.
+async fn settled(graph: Graph<'_, Cluster>, node: NodeId) -> Snapshot<'_, Cluster> {
+    let seen = graph.snapshot();
+    let _labels = seen.node_labels(node).await.unwrap();
+    seen
+}
+
+/// What nodes have of their own: labels and properties.
+async fn contents(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
+    assert_eq!(
+        graph.node_labels(alice).await.unwrap(),
+        [PERSON],
+        "as added"
+    );
+    assert!(graph.add_node_label(alice, ADMIN).await.unwrap(), "new");
+    assert!(!graph.add_node_label(alice, ADMIN).await.unwrap(), "had it");
+    let before = settled(graph, alice).await;
+    assert!(graph.remove_node_label(alice, PERSON).await.unwrap(), "had");
+    assert!(
+        !graph.remove_node_label(alice, PERSON).await.unwrap(),
+        "once"
+    );
+    assert_eq!(
+        graph.node_labels(alice).await.unwrap(),
+        [ADMIN],
+        "the other"
+    );
+    assert!(!graph.has_node_label(alice, PERSON).await.unwrap(), "gone");
+    assert!(graph.has_node_label(alice, ADMIN).await.unwrap(), "stays");
+    let had = before.node_labels(alice).await.unwrap();
+    assert_eq!(had, [PERSON, ADMIN], "as of its moment");
+    assert!(before.has_node_label(alice, PERSON).await.unwrap(), "then");
+    assert!(!before.has_node_label(bob, ADMIN).await.unwrap(), "never");
+
+    for (node, age) in [(alice, 31), (carol, 27)] {
+        assert_eq!(graph.property(node, AGE).await.unwrap(), None, "unset");
+        graph.set_property(node, AGE, age).await.unwrap();
+        assert_eq!(
+            graph.property(node, AGE).await.unwrap(),
+            Some(age),
+            "as set"
+        );
+    }
+    let seen = settled(graph, alice).await;
+    let was = graph.remove_property(alice, AGE).await.unwrap();
+    assert_eq!(was, Some(31), "what it was");
+    assert_eq!(
+        graph.remove_property(alice, AGE).await.unwrap(),
+        None,
+        "once"
+    );
+    assert_eq!(graph.property(alice, AGE).await.unwrap(), None, "gone");
+    assert_eq!(
+        seen.property(alice, AGE).await.unwrap(),
+        Some(31),
+        "as of its moment"
+    );
+    let each = seen.property_each(&[carol, bob, alice], AGE).await.unwrap();
+    assert_eq!(each, [Some(27), None, Some(31)], "in the order asked");
+    let signed: Property<i32> = Property::new(AGE.id());
+    let set = graph.set_property(carol, signed, 1).await;
+    assert!(refused(&set, Failure::Mistyped), "another type");
+    let read = graph.property(carol, signed).await;
+    assert!(refused(&read, Failure::Mistyped), "nor read as one");
+    let wide = graph
+        .set_property(carol, Property::new(5), [0_u8; 17])
+        .await;
+    assert!(matches!(wide, Err(Error::Unkept(_))), "too wide: {wide:?}");
+}
+
+/// Edges that carry values, within a shard and between the two.
+async fn values(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
+    for (to, rate) in [(bob, 3), (carol, 5), (carol, 4)] {
+        graph
+            .add_edge_with_value(alice, to, RATED, rate)
+            .await
+            .unwrap();
+    }
+    let seen = settled(graph, alice).await;
+    let least = graph.edge_value(alice, carol, RATED).await.unwrap();
+    assert_eq!(least, Some(4), "the least of two");
+    assert_eq!(
+        graph.edge_value(carol, alice, RATED).await.unwrap(),
+        None,
+        "the other way"
+    );
+    let out = Direction::Outgoing;
+    let mut rated = graph.edges_directed(alice, RATED, out).await.unwrap();
+    rated.sort_unstable();
+    let mut all = [(bob, 3), (carol, 4), (carol, 5)];
+    all.sort_unstable();
+    assert_eq!(rated, all, "every edge, with its value");
+    assert_eq!(
+        graph.degree(alice, RATED, out).await.unwrap(),
+        3,
+        "of three"
+    );
+
+    assert!(
+        graph.remove_edge(alice, carol, RATED).await.unwrap(),
+        "one of two"
+    );
+    let into = Direction::Incoming;
+    let left = graph.edges_directed(carol, RATED, into).await.unwrap();
+    assert_eq!(left, [(alice, 5)], "the least went, at both ends");
+    assert!(
+        graph.remove_edge(alice, bob, RATED).await.unwrap(),
+        "the only one"
+    );
+    assert!(
+        !graph.contains_edge(alice, bob, RATED).await.unwrap(),
+        "gone"
+    );
+    assert!(
+        graph.contains_edge(alice, carol, RATED).await.unwrap(),
+        "one left"
+    );
+    assert_eq!(graph.degree(alice, RATED, out).await.unwrap(), 1, "of one");
+
+    let mut had = seen.edges_directed(alice, RATED, out).await.unwrap();
+    had.sort_unstable();
+    assert_eq!(had, all, "as of its moment");
+    assert_eq!(
+        seen.degree(carol, RATED, into).await.unwrap(),
+        2,
+        "both, then"
+    );
+    assert!(
+        seen.contains_edge(alice, bob, RATED).await.unwrap(),
+        "there, then"
+    );
+    assert!(
+        !seen.contains_edge(bob, alice, RATED).await.unwrap(),
+        "never that way"
+    );
+    let was = seen.edge_value(alice, carol, RATED).await.unwrap();
+    assert_eq!(was, Some(4), "the least, then");
+
+    let another: EdgeLabel<u32> = EdgeLabel::new(RATED.id());
+    let read = graph.edge_value(alice, carol, another).await;
+    assert!(refused(&read, Failure::Mistyped), "another type");
+}
+
 /// What a program keeps about its nodes, as a map of them.
 async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
     let names: Map<NodeId, String> = Map::named(NamespaceId::DEFAULT, "names");
@@ -123,14 +270,13 @@ async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
 }
 
 /// Whether `outcome` is a refusal for a node that is not there.
-const fn missing<T>(outcome: &Result<T, Error>) -> bool {
-    matches!(
-        outcome,
-        Err(Error::Refused(Refusal::Failed {
-            failure: Failure::Missing,
-            ..
-        }))
-    )
+fn missing<T>(outcome: &Result<T, Error>) -> bool {
+    refused(outcome, Failure::Missing)
+}
+
+/// Whether `outcome` is the graph's refusal for `why`.
+fn refused<T>(outcome: &Result<T, Error>, why: Failure) -> bool {
+    matches!(outcome, Err(Error::Refused(Refusal::Failed { failure, .. })) if *failure == why)
 }
 
 #[test]
@@ -166,6 +312,8 @@ fn a_graph_reads_and_changes_across_a_split() {
             "gone since"
         );
 
+        contents(graph, nodes).await;
+        values(graph, nodes).await;
         records(db, nodes).await;
 
         let nobody = NodeId::new(alice.partition(), u32::MAX - 1);
