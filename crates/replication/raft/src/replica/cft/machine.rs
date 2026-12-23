@@ -20,7 +20,7 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{Abort, AnyMedium, Outcome, Restrata, Spans, Version};
+use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Spans, Version};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -162,6 +162,30 @@ struct Inner {
     announcing: Announcing,
 }
 
+/// What a copy of a shard's state is of: see [`ShardMachine::picture`].
+#[derive(Debug)]
+pub(crate) struct Picture {
+    held: Held,
+    clock: Deadline,
+}
+
+impl Picture {
+    /// The last entry the state holds.
+    pub(crate) const fn applied(&self) -> Index {
+        self.held.applied
+    }
+
+    /// What the shard's clock shows.
+    pub(crate) const fn clock(&self) -> Deadline {
+        self.clock
+    }
+
+    /// What the replica keeps with the state, encoded.
+    pub(crate) fn into_meta(self) -> Vec<u8> {
+        meta_of(&self.held).1
+    }
+}
+
 /// The image a replica stores, and where its state ends.
 #[derive(Debug)]
 struct Stored {
@@ -272,6 +296,25 @@ impl ShardMachine {
         (inner.held.applied, read(&inner.state))
     }
 
+    /// Gives a copy of the shard's state to `put`, a chunk at a time, while
+    /// the replica goes on applying: what a base in an archive holds.
+    /// `put` keeps what it needs in a `T`, which begins anew when the copy
+    /// must.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read, or `put` fails.
+    pub(crate) fn picture<T: Default>(
+        &self,
+        mut put: impl FnMut(&mut T, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<(Picture, T)> {
+        ShardStateOn::copy(
+            || self.0.write(),
+            |inner: &Inner| (inner.picture(), T::default()),
+            |(_, kept), chunk| put(kept, chunk),
+        )
+    }
+
     /// Moves its keys a step towards keeping the keys of the spans
     /// `paged` in pages and the rest in memory (see
     /// [`restrata`](crate::keys::restrata)).
@@ -327,6 +370,14 @@ const fn checkpointed(_kept: &Held, _stored: &Held) -> bool {
 }
 
 impl Inner {
+    /// What a copy of the state as it is now is of.
+    fn picture(&self) -> Picture {
+        Picture {
+            held: self.held.clone(),
+            clock: self.state.kv().now(),
+        }
+    }
+
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Order::decode(command).map_err(|error| Error::Io(io::Error::other(error)))?;

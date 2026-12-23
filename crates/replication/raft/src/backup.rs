@@ -49,6 +49,7 @@ use crate::replica::cft::store::Store;
 use crate::snapshot::codec::{cut, put_state, state};
 use crate::types::{NodeId, Peer};
 
+pub(crate) mod archive;
 pub(crate) mod rewind;
 
 const FORMAT: Format = Format::new(*b"OLBK", 1);

@@ -82,6 +82,9 @@ pub enum Played {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unplayable {
+    /// No shard has an image of before the moment.
+    #[error("the archive begins after the moment asked for")]
+    Early,
     /// The image was taken after the moment.
     #[error("the image of {shard} is of {}, after the moment asked for", clock.millis())]
     Late {
@@ -183,6 +186,15 @@ impl Rewind {
             let _track: &mut Track = self.tracks.entry(right.state.shard().id()).or_insert(right);
         }
         Ok(played)
+    }
+
+    /// Whether every shard at hand is at the moment, so that no entry may
+    /// change it further.
+    #[must_use]
+    pub fn is_there(&self) -> bool {
+        self.tracks
+            .values()
+            .all(|track| track.reach == Reach::There)
     }
 
     /// Each shard's state at the moment, for a new cluster to start from.

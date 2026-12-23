@@ -1,0 +1,259 @@
+//! Clusters that send what they apply to an archive, and what comes back
+//! of them.
+
+use std::collections::BTreeSet;
+use std::num::NonZeroU64;
+use std::path::Path;
+
+use oleaph_shard::{ShardId, ShardState};
+use oleaph_storage::{Command, Deadline, WriteBatch};
+use openraft_rt::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
+
+use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
+use crate::backup::Backup;
+use crate::backup::archive::{Archive, Broken};
+use crate::backup::rewind::Unplayable;
+use crate::replica::cft::store::Store;
+
+/// Sets the clock of every node to `millis`.
+fn at(millis: u64) {
+    MOMENT.set(Some(Deadline::new(millis)));
+}
+
+/// Stores of `nodes` under `root` that keep `most` bytes of what they
+/// apply.
+fn trailing(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+    nodes: &[u64],
+    most: u64,
+) -> Vec<Store<Test, Posts>> {
+    let settings = settings().trailing(NonZeroU64::new(most).unwrap());
+    nodes
+        .iter()
+        .map(|&node| open_with(root, posts, member(node), settings))
+        .collect()
+}
+
+/// Writes `key` through whoever leads the shard that holds it.
+async fn put(stores: &[Store<Test, Posts>], shard: ShardId, key: &str, value: &str) {
+    let leader = leader(stores, shard).await;
+    let _index = leader
+        .write(WriteBatch::new().put(key, value))
+        .await
+        .unwrap();
+}
+
+/// Has every shard's clock reach `millis`, then a round of each store:
+/// how many bases they sent.
+async fn round(stores: &[Store<Test, Posts>], archive: &Archive, millis: u64) -> usize {
+    at(millis);
+    let shards: BTreeSet<ShardId> = stores
+        .iter()
+        .flat_map(Store::replicas)
+        .map(|replica| replica.shard_id())
+        .collect();
+    for shard in shards {
+        let leader = leader(stores, shard).await;
+        drop(leader.replicate(Command::Tick).await.unwrap());
+    }
+    stores
+        .iter()
+        .map(|store| archive.round(store, Deadline::new(millis)).unwrap())
+        .map(|sent| sent.bases)
+        .sum()
+}
+
+/// The value of `key` in the shard `shard` of `backup`.
+fn value(backup: &Backup, shard: ShardId, key: &str) -> Option<Vec<u8>> {
+    let state = backup.shards().find(|state| state.shard().id() == shard)?;
+    let value = state.kv().get(key.as_bytes()).unwrap()?;
+    Some(value.into_owned())
+}
+
+fn files(dir: &Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
+    SimRuntime::with_seed(11).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        assert!(archive.is_empty().unwrap(), "nothing sent");
+        assert_eq!(archive.until().unwrap(), None);
+        assert!(matches!(
+            archive.rewind(Deadline::new(5)),
+            Err(Broken::Unplayable(Unplayable::Early))
+        ));
+        let posts = Posts::default();
+        let mut stores = trailing(&root, &posts, &[1, 2, 3], 1 << 20);
+        at(1_000);
+        stores[0]
+            .found((1..=3).map(|node| (id(node), peer(node))))
+            .unwrap();
+        for store in &stores {
+            holds(store, ShardId::FIRST).await;
+            holds(store, ShardId::META).await;
+        }
+        put(&stores, ShardId::FIRST, "b", "one").await;
+        let first = round(&stores, &archive, 2_000).await;
+        assert_eq!(first, 2, "each shard's first");
+        assert!(!archive.is_empty().unwrap());
+        assert_eq!(archive.until().unwrap(), Some(Deadline::new(1_999)));
+
+        at(3_000);
+        put(&stores, ShardId::FIRST, "b", "two").await;
+        // The leader goes before it sends that: the next one does.
+        let led = leader(&stores, ShardId::FIRST).await.id();
+        let gone = stores.iter().position(|store| store.id() == led).unwrap();
+        let _inbox = posts.0.lock().inboxes.remove(&led);
+        stores.remove(gone).shutdown().unwrap();
+        for _ in 0..100 {
+            SimRuntime::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        at(4_000);
+        put(&stores, ShardId::FIRST, "b", "three").await;
+        let right = ShardId::new(7);
+        let leading = leader(&stores, ShardId::FIRST).await;
+        let _halves = leading.split(b"m", right).await.unwrap();
+        drop(leading);
+        at(5_000);
+        put(&stores, right, "z", "four").await;
+        let second = round(&stores, &archive, 6_000).await;
+        assert_eq!(second, 1, "the new shard's alone");
+        // The follower's trail holds nothing the archive does.
+        at(7_000);
+        put(&stores, right, "z", "five").await;
+        let _bases = round(&stores, &archive, 8_000).await;
+
+        let kept = |millis| archive.rewind(Deadline::new(millis)).unwrap();
+        for (millis, b, z) in [
+            (2_000, Some("one"), None),
+            (2_999, Some("one"), None),
+            (3_000, Some("two"), None),
+            (4_500, Some("three"), None),
+            (5_000, Some("three"), Some("four")),
+            (6_999, Some("three"), Some("four")),
+            (7_000, Some("three"), Some("five")),
+        ] {
+            let backup = kept(millis);
+            let bytes = |value: Option<&str>| value.map(|value| value.as_bytes().to_vec());
+            assert_eq!(value(&backup, ShardId::FIRST, "b"), bytes(b), "{millis}");
+            assert_eq!(value(&backup, right, "z"), bytes(z), "{millis}");
+        }
+        assert_eq!(archive.until().unwrap(), Some(Deadline::new(7_999)));
+        assert!(matches!(
+            archive.rewind(Deadline::new(8_000)),
+            Err(Broken::Unplayable(Unplayable::Short { .. }))
+        ));
+        let now: Vec<ShardState> = Backup::of(&stores[0]).unwrap().shards().cloned().collect();
+        let then: Vec<ShardState> = kept(7_999).shards().cloned().collect();
+        assert_eq!(then.len(), now.len(), "every shard");
+        for (rewound, held) in then.iter().zip(&now) {
+            assert_eq!(rewound.shard(), held.shard());
+        }
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
+    SimRuntime::with_seed(12).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("archive");
+        let archive = Archive::new(dir.clone());
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 3 << 20);
+        // Its bases come from pages that never see them as checkpoints.
+        stores[0].keep_in_pages(ShardId::FIRST).unwrap();
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        assert_eq!(round(&stores, &archive, 2_000).await, 2);
+        assert_eq!(round(&stores, &archive, 2_500).await, 0, "enough");
+        let before = files(&dir.join("chunk"));
+
+        // As much as the base took, over and over.
+        at(3_000);
+        for each in 0..20 {
+            put(&stores, ShardId::FIRST, "k", &"v".repeat(100_000 + each)).await;
+        }
+        assert_eq!(round(&stores, &archive, 4_000).await, 1, "outweighed");
+        assert!(files(&dir.join("chunk")) > before, "of new chunks");
+
+        // More than the replica keeps.
+        at(5_000);
+        for each in 0..20 {
+            put(&stores, ShardId::FIRST, "k", &"w".repeat(200_000 + each)).await;
+        }
+        assert_eq!(round(&stores, &archive, 6_000).await, 1, "lost");
+        let _bases = round(&stores, &archive, 7_000).await;
+        assert!(
+            matches!(
+                archive.rewind(Deadline::new(5_000)),
+                Err(Broken::Unplayable(Unplayable::Gap { .. }))
+            ),
+            "among the lost"
+        );
+        let then = value(
+            &archive.rewind(Deadline::new(6_500)).unwrap(),
+            ShardId::FIRST,
+            "k",
+        );
+        assert_eq!(then.map(|value| value.len()), Some(200_019), "after them");
+        let old = value(
+            &archive.rewind(Deadline::new(3_999)).unwrap(),
+            ShardId::FIRST,
+            "k",
+        );
+        assert_eq!(old.map(|value| value.len()), Some(100_019), "before them");
+
+        let day = 24 * 60 * 60 * 1_000;
+        assert_eq!(round(&stores, &archive, 5_999 + day).await, 1, "META");
+        assert_eq!(round(&stores, &archive, 6_000 + day).await, 1, "FIRST");
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_damaged_archive_is_refused() {
+    SimRuntime::with_seed(13).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("archive");
+        let archive = Archive::new(dir.clone());
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        for millis in [2_000, 3_000] {
+            let _bases = round(&stores, &archive, millis).await;
+        }
+        let to = Deadline::new(2_500);
+        assert!(archive.rewind(to).is_ok());
+        for folder in ["log", "chunk"] {
+            for file in std::fs::read_dir(dir.join(folder)).unwrap() {
+                let path = file.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap();
+                let mut flipped = bytes.clone();
+                *flipped.last_mut().unwrap() ^= 1;
+                std::fs::write(&path, flipped).unwrap();
+                assert!(
+                    matches!(archive.rewind(to), Err(Broken::Damaged { .. })),
+                    "{}",
+                    path.display()
+                );
+                std::fs::write(&path, bytes).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(dir.join("chunk")).unwrap();
+        assert!(matches!(archive.rewind(to), Err(Broken::Io(_))), "missing");
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}

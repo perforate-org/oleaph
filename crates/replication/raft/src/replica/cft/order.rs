@@ -11,6 +11,7 @@
 
 use oleaph_cft::Members;
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_storage::Deadline;
 
 use crate::proposal::{Body, Proposal};
 use crate::types::{NodeId, Peer};
@@ -92,6 +93,13 @@ impl Order {
         };
         reader.finish()?;
         Ok(order)
+    }
+
+    /// The moment the command `encoded` holds is stamped with, when it is
+    /// one for the keys, without decoding it.
+    pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
+        let command = encoded.strip_prefix(&[COMMAND])?;
+        Reader::new(command).read().ok().map(Deadline::new)
     }
 }
 

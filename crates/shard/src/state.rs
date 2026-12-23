@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
-use std::ops::DerefMut;
+use std::ops::{ControlFlow, DerefMut};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
@@ -12,10 +12,10 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held,
-    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
-    Uncut, Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Interpreted,
+    Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError,
+    Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut,
+    Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -37,6 +37,9 @@ pub enum Admission {
 /// sends, a chunk at a time, while the state goes on.
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
+mod cursor;
+
+use self::cursor::{Cursor, PAGES, paged};
 use crate::manifest::Manifest;
 use crate::shard::{Halves, Shard, Split};
 use crate::sketch::{Look, Sketch};
@@ -127,10 +130,6 @@ pub enum Mark {
     /// The last page of a chunk of the graph's pages.
     Pages(oleaph_graph::Mark),
 }
-
-/// What begins a chunk of the graph's pages: a count of keys no chunk of
-/// keys has.
-const PAGES: [u8; 8] = 0_u64.to_le_bytes();
 
 /// A state taken to be sent: see [`ShardStateOn::cut`].
 #[derive(Debug)]
@@ -858,19 +857,13 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        'held: loop {
+        loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
-            // Its head, then a chunk a key at most, its pages, then the end.
-            let state = guard.as_mut();
-            let most = state
-                .kv
-                .most_chunks()
-                .saturating_add(state.graph.chunk_count())
-                .saturating_add(2);
+            let most = guard.as_mut().most_chunks();
             let start = guard.as_mut().start(meta)?;
             drop(guard);
-            let mut cursor = match start {
+            let cursor = match start {
                 Start::Frozen(freezing, head, graph) => {
                     let mut checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
                     checkpoint.graph = *graph;
@@ -879,16 +872,98 @@ impl<M: Keys> ShardStateOn<M> {
                 Start::Held(cursor) => cursor,
             };
             let mut chunks = Vec::new();
-            for _ in 0..most {
-                match cursor.next_chunk(lock().as_mut()) {
-                    Ok(Some(chunk)) => chunks.push(chunk),
-                    Ok(None) => return Ok((kept, Taken::Chunks(chunks))),
-                    Err(Uncut::Moved) => continue 'held,
-                    Err(error) => return Err(io::Error::from(error).into()),
-                }
+            let keep = |chunk| {
+                chunks.push(chunk);
+                Ok(())
+            };
+            if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
+                return Ok((kept, Taken::Chunks(chunks)));
             }
-            return Err(io::Error::other("the chunks of a state did not end").into());
         }
+    }
+
+    /// Gives the chunks [`ShardState::chunks_after`] cuts of the state as it
+    /// is to `put`, one at a time, while entries go on applying, wherever
+    /// its keys are kept: unlike [`ShardStateOn::cut`] it checkpoints no
+    /// pages, and holds one chunk in memory.
+    ///
+    /// `taken` runs under the lock as the state is held; `put` gets what it
+    /// gave with each chunk, outside the lock, and it comes back at the
+    /// end. When the shard splits or the state is replaced meanwhile, both
+    /// begin again.
+    ///
+    /// # Errors
+    ///
+    /// When a key, a value or a lock is too long for its prefix, the medium
+    /// fails, or `put` does.
+    pub fn copy<G, T>(
+        mut lock: impl FnMut() -> G,
+        mut taken: impl FnMut(&G::Target) -> T,
+        mut put: impl FnMut(&mut T, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<T>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        loop {
+            let mut guard = lock();
+            let mut kept = taken(&guard);
+            let most = guard.as_mut().most_chunks();
+            let cursor = guard.as_mut().hold()?;
+            drop(guard);
+            let drained = Self::drain(cursor, &mut lock, most, |chunk| put(&mut kept, chunk))?;
+            if drained.is_break() {
+                return Ok(kept);
+            }
+        }
+    }
+
+    /// Cuts every chunk from `cursor` on, at most `most`, each under the
+    /// lock `lock` takes alone, and gives it to `put` outside:
+    /// [`ControlFlow::Break`] after the last, and
+    /// [`ControlFlow::Continue`] when the state must be held again first.
+    fn drain<G>(
+        mut cursor: Cursor,
+        lock: &mut impl FnMut() -> G,
+        most: u64,
+        mut put: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<ControlFlow<()>>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        for _ in 0..most {
+            let chunk = lock().as_mut().next_chunk(&mut cursor);
+            match chunk {
+                Ok(Some(chunk)) => put(chunk)?,
+                Ok(None) => return Ok(ControlFlow::Break(())),
+                Err(Uncut::Moved) => return Ok(ControlFlow::Continue(())),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(io::Error::other("the chunks of a state did not end"))
+    }
+
+    /// The chunk `cursor` is at: see [`Cursor::next_chunk`].
+    fn next_chunk(&mut self, cursor: &mut Cursor) -> Result<Option<Vec<u8>>, Uncut>
+    where
+        M: Medium,
+    {
+        cursor.next_chunk(&self.shard, &mut self.kv)
+    }
+
+    /// How many chunks the state is cut into at most: its head, one a key,
+    /// its graph's pages, and the end.
+    fn most_chunks(&self) -> u64
+    where
+        M: Medium,
+    {
+        self.kv
+            .most_chunks()
+            .saturating_add(self.graph.chunk_count())
+            .saturating_add(2)
     }
 
     /// Starts taking the state as it is: sets the pages of its keys
@@ -1043,13 +1118,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let head = self.head()?;
-        Ok(Cursor {
-            shard: self.shard.clone(),
-            head: Some(head),
-            held: Some(self.kv.hold()),
-            graph: self.graph.clone(),
-            pages: None,
-        })
+        Ok(Cursor::hold(&self.shard, head, &mut self.kv, &self.graph))
     }
 
     /// Moves keys a step towards where `layering` says they go, as
@@ -1185,57 +1254,6 @@ enum Start {
     Held(Cursor),
 }
 
-/// Where cutting a held state a chunk at a time goes on: see
-/// [`ShardStateOn::hold`].
-#[derive(Debug)]
-struct Cursor {
-    shard: Shard,
-    /// The head, encoded when the state was held, until it is cut.
-    head: Option<Vec<u8>>,
-    /// The keys as held, until they are all cut.
-    held: Option<Held>,
-    /// The graph as held: a copy that shares its pages.
-    graph: Partitions,
-    /// The last page cut.
-    pages: Option<oleaph_graph::Mark>,
-}
-
-impl Cursor {
-    /// The next chunk of the held state, or `None` past the last.
-    ///
-    /// # Errors
-    ///
-    /// [`Uncut::Moved`] when the shard split, or its state was replaced or
-    /// held again, since: hold it again. [`Uncut::Io`] when a key or value
-    /// is too long for its prefix.
-    fn next_chunk<M: Medium>(
-        &mut self,
-        state: &mut ShardStateOn<M>,
-    ) -> Result<Option<Vec<u8>>, Uncut> {
-        if state.shard != self.shard {
-            return Err(Uncut::Moved);
-        }
-        if let Some(head) = self.head.take() {
-            return Ok(Some(head));
-        }
-        if let Some(held) = &mut self.held {
-            if let Some(chunk) = held.next_chunk(&mut state.kv, Cut::DEFAULT)? {
-                return Ok(Some(chunk));
-            }
-            self.held = None;
-        }
-        Ok(self.graph.chunk_after(self.pages).map(|(chunk, mark)| {
-            self.pages = Some(mark);
-            paged(&chunk)
-        }))
-    }
-}
-
-/// A chunk of the graph's pages as the state's chunks carry it.
-fn paged(chunk: &[u8]) -> Vec<u8> {
-    [PAGES.as_slice(), chunk].concat()
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
@@ -1244,9 +1262,9 @@ mod tests {
 
     use oleaph_storage::{
         Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End,
-        Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Method,
-        Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Unsettled, Version,
-        When, WriteBatch, Writers, interpret_with,
+        Incoming, Install, Interpret, Interpreted, KvState, Language, Library, Lives, Memory,
+        Method, Noted, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Uncut,
+        Unsettled, Version, When, WriteBatch, Writers, interpret_with,
     };
 
     use lara_graph::{Direction, EdgeLabel};
@@ -1256,7 +1274,7 @@ mod tests {
     };
 
     use super::{
-        Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Uncut, Unsplit,
+        Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Unsplit,
     };
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
@@ -1284,7 +1302,7 @@ mod tests {
     /// does not fill memory.
     fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>, Uncut> {
         let most = state.kv().keys().count().saturating_add(2);
-        std::iter::from_fn(|| cursor.next_chunk(state).transpose())
+        std::iter::from_fn(|| state.next_chunk(cursor).transpose())
             .take(most)
             .collect()
     }
@@ -1320,7 +1338,7 @@ mod tests {
         assert_eq!(chunks.len(), 3, "its head, its keys and its pages");
         let mut cursor = state.hold().unwrap();
         let mut cut = Vec::new();
-        cut.push(cursor.next_chunk(&mut state).unwrap().unwrap());
+        cut.push(state.next_chunk(&mut cursor).unwrap().unwrap());
         // The graph changes while the state is cut: the cut does not.
         let _later = vertex(&mut state, 3, 7);
         cut.extend(cut_held(&mut state, &mut cursor).unwrap());
@@ -1352,6 +1370,49 @@ mod tests {
             matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
             "cut as it cuts: {taken:?}"
         );
+        let copied = ShardState::copy(
+            || machine.borrow_mut(),
+            |_| Vec::new(),
+            |copied, chunk| {
+                copied.push(chunk);
+                Ok(())
+            },
+        );
+        assert_eq!(copied.unwrap(), chunks, "copied as it cuts");
+    }
+
+    #[test]
+    fn a_state_that_splits_while_it_is_copied_is_copied_again() {
+        let mut state = ShardState::default();
+        for (version, key) in (1..).zip(["apple", "zebra"]) {
+            let _applied = state.apply(Version::new(version), put(key)).sure();
+        }
+        let machine = std::cell::RefCell::new(Machine(state));
+        let mut takes = 0;
+        let copied = ShardState::copy(
+            || machine.borrow_mut(),
+            |_| {
+                takes += 1;
+                Vec::new()
+            },
+            |copied, chunk| {
+                copied.push(chunk);
+                // It splits once: no split of the same epoch applies after.
+                let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
+                let mut machine = machine.borrow_mut();
+                let _split = machine.0.split(&split, Memory::default()).sure();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(takes, 2, "begun again");
+        assert_eq!(copied, chunks(&machine.borrow().0), "the half it is now");
+        let failed = ShardState::copy(
+            || machine.borrow_mut(),
+            |_| (),
+            |(), _| Err(std::io::Error::other("full")),
+        );
+        assert!(failed.is_err(), "nowhere to put it");
     }
 
     #[test]
@@ -1364,7 +1425,7 @@ mod tests {
         let mut cursor = state.hold().unwrap();
         let mut chunks = chunks(&then).into_iter();
         assert_eq!(
-            cursor.next_chunk(&mut state).unwrap(),
+            state.next_chunk(&mut cursor).unwrap(),
             chunks.next(),
             "the head as it was"
         );
@@ -1376,7 +1437,7 @@ mod tests {
             chunks.collect::<Vec<_>>(),
             "the keys as they were"
         );
-        assert_eq!(cursor.next_chunk(&mut state).unwrap(), None, "done");
+        assert_eq!(state.next_chunk(&mut cursor).unwrap(), None, "done");
     }
 
     #[test]
@@ -1384,11 +1445,11 @@ mod tests {
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), put("apple")).sure();
         let mut first = state.hold().unwrap();
-        assert!(first.next_chunk(&mut state).unwrap().is_some(), "its head");
+        assert!(state.next_chunk(&mut first).unwrap().is_some(), "its head");
         let _later = state.apply(Version::new(2), put("banana")).sure();
         let mut second = state.hold().unwrap();
         assert!(
-            matches!(first.next_chunk(&mut state), Err(Uncut::Moved)),
+            matches!(state.next_chunk(&mut first), Err(Uncut::Moved)),
             "the first"
         );
         assert_eq!(
@@ -1403,19 +1464,16 @@ mod tests {
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), put("apple")).sure();
         let mut cursor = state.hold().unwrap();
-        assert!(cursor.next_chunk(&mut state).unwrap().is_some(), "its head");
+        assert!(state.next_chunk(&mut cursor).unwrap().is_some(), "its head");
         let mut replaced = ShardState::default();
         assert!(
-            matches!(cursor.next_chunk(&mut replaced), Err(Uncut::Moved)),
+            matches!(replaced.next_chunk(&mut cursor), Err(Uncut::Moved)),
             "replaced"
         );
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (_halves, _right) = state.split(&split, Memory::default()).sure().unwrap();
         assert!(
-            matches!(cursor.next_chunk(&mut state), Err(Uncut::Moved)),
+            matches!(state.next_chunk(&mut cursor), Err(Uncut::Moved)),
             "split"
         );
     }
@@ -1432,10 +1490,7 @@ mod tests {
     fn applying_notes_the_keys_it_writes_and_no_others() {
         let mut state = ShardState::default();
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (_halves, _right) = state.split(&split, Memory::default()).sure().unwrap();
         let mut noted = Vec::new();
         let applied = state
             .apply_noting(Version::new(1), Deadline::new(0), put("apple"), |change| {
@@ -1473,19 +1528,14 @@ mod tests {
             );
         }
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (halves, right) = state.split(&split, Memory::default()).sure().unwrap();
         assert_eq!(state.shard(), halves.left(), "left");
         assert_eq!(right.shard(), halves.right(), "right");
         assert_eq!(state.kv().iter().count(), 1, "left keys");
         assert_eq!(right.kv().iter().count(), 2, "right keys");
         assert_eq!(right.kv().version(), Version::new(3), "same version");
         assert_eq!(
-            state
-                .split(&split, oleaph_storage::Memory::default())
-                .sure(),
+            state.split(&split, Memory::default()).sure(),
             Err(Unsplit::Misfit(halves.left().clone())),
             "a stale split"
         );
@@ -1583,10 +1633,7 @@ mod tests {
 
         let slot = oleaph_storage::group::Slot::new(8192).unwrap();
         let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
-        let (_halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
         assert_eq!(state.graph().held().collect::<Vec<_>>(), [Vgp::new(1)]);
         assert_eq!(right.graph().held().collect::<Vec<_>>(), [Vgp::new(9000)]);
         assert_eq!(
@@ -1668,7 +1715,7 @@ mod tests {
 
         let slot = oleaph_storage::group::Slot::new(8192).unwrap();
         let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
-        let halves = state.split(&split, oleaph_storage::Memory::default());
+        let halves = state.split(&split, Memory::default());
         let (_halves, right) = halves.sure().unwrap();
         assert_eq!(as_of(&state, 20, out), found(vec![high]), "the left half");
         let into = Neighbors::new(high, follows, Direction::Incoming);
@@ -1846,9 +1893,7 @@ mod tests {
         );
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
         assert_eq!(
-            state
-                .split(&split, oleaph_storage::Memory::default())
-                .sure(),
+            state.split(&split, Memory::default()).sure(),
             Err(Unsplit::Locked),
             "locked"
         );
@@ -1860,10 +1905,7 @@ mod tests {
             Decision::Commit(Deadline::new(0)),
         ));
         let _committed = state.apply(Version::new(2), decide).sure();
-        let (_halves, right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
         assert!(
             right.kv().get(b"zucchini").sure().is_some(),
             "split once decided"
@@ -1899,10 +1941,7 @@ mod tests {
     fn a_state_put_back_together_from_its_chunks_is_the_same() {
         let mut state = ShardState::default();
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state
-            .split(&split, oleaph_storage::Memory::default())
-            .sure()
-            .unwrap();
+        let (_halves, _right) = state.split(&split, Memory::default()).sure().unwrap();
         for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
             let _applied = state.apply(Version::new(version), put(key)).sure();
         }

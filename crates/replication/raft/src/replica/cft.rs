@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
-    Part, Patience, Record, Standing, Start, Status, Syncs, Time,
+    Part, Patience, Record, Standing, Start, Status, Syncs, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -45,7 +45,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, ShardMachine};
+use self::machine::{Followed, Ground, Picture, ShardMachine};
 use self::order::Order;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
@@ -110,6 +110,8 @@ pub struct Replica<C: Config> {
     counting: RuntimeInstant<C>,
     /// The callers that wait for keys to be written, as the leader.
     waiters: Waiters,
+    /// What it applied lately, when its settings ask for it.
+    trail: Option<Trail>,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -169,6 +171,11 @@ impl<C: Config> Replica<C> {
         let start = Start::new(config, opened, post, machine.clone())
             .compaction(settings.compaction())
             .waiting(settings.waiting());
+        let trail = settings.trail().map(|bytes| Trail::new(bytes.get()));
+        let start = match &trail {
+            Some(trail) => start.trailing(trail.clone()),
+            None => start,
+        };
         let start = match planted {
             Planted::Before => start,
             Planted::Now => start.sprouting(ground.sprout(shard)),
@@ -201,6 +208,7 @@ impl<C: Config> Replica<C> {
             load: Load::default(),
             counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
             waiters: Waiters::default(),
+            trail,
             config: std::marker::PhantomData,
         })
     }
@@ -440,6 +448,29 @@ impl<C: Config> Replica<C> {
             let _set = self.committed.set(Committed);
         }
         status.last().index() > Index::ZERO
+    }
+
+    /// What it applied after `index`, up to `bytes` bytes of it, when its
+    /// settings have it keep that ([`Settings::trailing`]).
+    pub(crate) fn trailed(&self, index: Index, bytes: u64) -> Option<Trailed> {
+        self.trail.as_ref().map(|trail| trail.after(index, bytes))
+    }
+
+    /// Lets go of what it keeps of the entries up to `index`: the archive
+    /// holds them.
+    pub(crate) fn archived(&self, index: Index) {
+        if let Some(trail) = &self.trail {
+            trail.forget(index);
+        }
+    }
+
+    /// Gives a copy of the shard's state to `put`, a chunk at a time: see
+    /// [`ShardMachine::picture`].
+    pub(crate) fn picture<T: Default>(
+        &self,
+        put: impl FnMut(&mut T, Vec<u8>) -> std::io::Result<()>,
+    ) -> std::io::Result<(Picture, T)> {
+        self.machine.picture(put)
     }
 
     /// A copy in memory of the shard's state as this replica applied it.
