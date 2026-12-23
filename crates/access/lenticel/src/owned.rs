@@ -145,8 +145,8 @@ struct Found {
 impl Found {
     fn take(&mut self, part: Part, key: Vec<u8>, value: &[u8]) -> Result<(), PlotError> {
         match part {
-            // The claim checked it.
-            Part::Single(Single::Format) => {}
+            // The claim checked the format, and the lease is no part of the state.
+            Part::Single(Single::Format | Single::Lease) => {}
             Part::Single(Single::Generation) => {
                 self.generation = Generation::from_raw(number(value)?);
             }

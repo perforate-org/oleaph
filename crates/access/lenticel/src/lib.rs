@@ -17,6 +17,12 @@
 //! sent applies any more, however late it arrives. A claim reads the Plot
 //! after it raised the generation, so it reads all that applied before.
 //!
+//! # The lease
+//!
+//! [`OleaphLease`] tells runners on several nodes which one of them runs the
+//! worker, and when it probably died. It only chooses: a runner that lost the
+//! lease without noticing is stopped by the fence.
+//!
 //! # The keys
 //!
 //! All keys of a worker named `w` lie in one slot, which no shard splits, so
@@ -31,16 +37,20 @@
 //! | `{w}:__lenticel:open` | `s` | the open turn |
 //! | `{w}:__lenticel:ucur` | `s` | how far the events have arrived |
 //! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
+//! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
 //! | `{w}:kv:<key>` | `s` | what the program stored under `key` |
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
+mod guard;
+mod lease;
 mod names;
 mod owned;
 mod plot;
 mod reached;
 
+pub use lease::OleaphLease;
 pub use names::{InvalidName, WorkerName};
 pub use plot::OleaphPlot;

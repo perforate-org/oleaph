@@ -57,16 +57,18 @@ pub(crate) enum Single {
     OpenTurn,
     Cursor,
     Session,
+    Lease,
 }
 
 impl Single {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Format,
         Self::Generation,
         Self::Position,
         Self::OpenTurn,
         Self::Cursor,
         Self::Session,
+        Self::Lease,
     ];
 
     const fn label(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Single {
             Self::OpenTurn => "open",
             Self::Cursor => "ucur",
             Self::Session => "sess",
+            Self::Lease => "lease",
         }
     }
 }

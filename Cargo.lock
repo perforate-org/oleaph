@@ -1910,7 +1910,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "lenticel-conformance"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3#1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3"
+source = "git+https://github.com/wiyota/lenticel?rev=b18e4b5be00ac40d09c304b0ef97191762722be0#b18e4b5be00ac40d09c304b0ef97191762722be0"
 dependencies = [
  "lenticel-core",
  "proptest",
@@ -1919,7 +1919,7 @@ dependencies = [
 [[package]]
 name = "lenticel-core"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3#1e5e2bd89835ce51c2c9998ab4866f89dbcee8b3"
+source = "git+https://github.com/wiyota/lenticel?rev=b18e4b5be00ac40d09c304b0ef97191762722be0#b18e4b5be00ac40d09c304b0ef97191762722be0"
 dependencies = [
  "jiff",
  "serde",

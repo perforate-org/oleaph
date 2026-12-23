@@ -13,6 +13,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
+use crate::guard::only_if;
 use crate::names::{Names, Single, WorkerName};
 use crate::owned::Owned;
 use crate::reached::Reached;
@@ -131,12 +132,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     /// shard applies it: what they answered.
     fn fenced(&self, generation: Generation, ops: Vec<Op>) -> Result<Vec<Answer>, PlotError> {
         let key = self.names.single(Single::Generation);
-        let owner = i64::try_from(generation.get()).map_err(|_| PlotError::GenerationOverflow)?;
-        let fence = Op::Add {
-            key: key.clone(),
-            by: 0,
-            within: Bounds::new(owner, owner).ok_or(PlotError::GenerationOverflow)?,
-        };
+        let fence = only_if(key.clone(), generation.get()).ok_or(PlotError::GenerationOverflow)?;
         let script = ops
             .into_iter()
             .fold(Script::new().then(fence), Script::then);

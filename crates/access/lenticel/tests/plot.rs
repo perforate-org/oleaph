@@ -9,15 +9,17 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use lenticel_conformance::{answers_like_memory, calls};
+use lenticel_conformance::{answers_like_memory, calls, keeps_a_lease};
 use lenticel_core::{
     Arrival, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord, EffectSlot,
-    FencedCommand, Generation, InputPos, KeyExpiry, PlotError, PlotStore as _, ReceivedEvent,
-    SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
+    FencedCommand, Generation, Held, Holder, InputPos, KeyExpiry, Lease as _, PlotError,
+    PlotStore as _, ReceivedEvent, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger,
+    UpstreamCursor, WriteOp,
 };
 use oleaph_client::{Call, Reply, Shards};
-use oleaph_lenticel::{OleaphPlot, WorkerName};
+use oleaph_lenticel::{OleaphLease, OleaphPlot, WorkerName};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -153,6 +155,15 @@ impl Cluster {
 
     fn plot(&self, worker: &str) -> OleaphPlot<OneShard> {
         OleaphPlot::new(
+            Arc::clone(&self.shard),
+            NamespaceId::DEFAULT,
+            &worker.parse::<WorkerName>().unwrap(),
+            self.runtime.handle().clone(),
+        )
+    }
+
+    fn lease(&self, worker: &str) -> OleaphLease<OneShard> {
+        OleaphLease::new(
             Arc::clone(&self.shard),
             NamespaceId::DEFAULT,
             &worker.parse::<WorkerName>().unwrap(),
@@ -345,4 +356,41 @@ fn a_plot_of_another_version_is_not_claimed() {
         matches!(&refused, Err(PlotError::Backend(why)) if why.contains("format 2")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_lease_has_one_holder_at_a_time() {
+    let cluster = Cluster::new();
+    keeps_a_lease(&mut cluster.lease("bot"), |passed| {
+        let millis = u64::try_from(passed.as_millis()).unwrap();
+        let _before = cluster.shard.now.fetch_add(millis, Ordering::Relaxed);
+    });
+}
+
+#[test]
+fn a_lease_whose_answer_is_lost_is_still_held() {
+    const TERM: Duration = Duration::from_secs(6);
+    let cluster = Cluster::new();
+    let mut lease = cluster.lease("bot");
+    let (one, other) = (Holder::random(), Holder::random());
+    cluster.shard.lose_next_answer();
+    let lost = lease.hold(one, TERM);
+    assert!(lost.is_err(), "{lost:?}");
+    assert_eq!(lease.hold(other, TERM), Ok(Held::ByAnother), "it applied");
+    assert_eq!(lease.hold(one, TERM), Ok(Held::ByCaller), "asked again");
+}
+
+#[test]
+fn a_lease_is_apart_from_the_plot_and_from_other_workers() {
+    const TERM: Duration = Duration::from_secs(6);
+    let cluster = Cluster::new();
+    let holder = Holder::random();
+    let held = cluster.lease("bot").hold(holder, TERM);
+    assert_eq!(held, Ok(Held::ByCaller), "free");
+    let apart = cluster.lease("other").hold(Holder::random(), TERM);
+    assert_eq!(apart, Ok(Held::ByCaller), "of its own");
+    let mut plot = cluster.plot("bot");
+    let generation = plot.claim().unwrap().generation();
+    assert_eq!(generation, Generation::INITIAL, "the lease raises nothing");
+    assert_eq!(plot.verify_generation(generation), Ok(()), "the owner");
 }
