@@ -171,7 +171,7 @@ impl Prepare {
     pub(crate) fn touches(&self, span: &Span) -> bool {
         let decided =
             self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
-        let mut vgps = self.part.edges().vgps();
+        let mut vgps = self.part.edges().reached();
         let spans = Spans::from(span);
         decided
             || self.transaction().touches(span)
@@ -253,8 +253,9 @@ pub struct Part {
     /// write it, if one did: boxed, as parts travel inside futures that
     /// grow with them.
     by: Option<Box<Author>>,
-    /// What it does to edges and vertices of the shard's graph.
-    edges: EdgeIntents,
+    /// What it does to edges and vertices of the shard's graph, and read
+    /// there.
+    edges: Box<EdgeIntents>,
     /// The span it hands to another shard, or takes from one, if it does:
     /// boxed, as `by` is.
     handing: Option<Box<Handing>>,
@@ -263,12 +264,12 @@ pub struct Part {
 impl Part {
     /// `transaction`, in `namespace`.
     #[must_use]
-    pub const fn new(namespace: NamespaceId, transaction: Transaction) -> Self {
+    pub fn new(namespace: NamespaceId, transaction: Transaction) -> Self {
         Self {
             namespace,
             transaction,
             by: None,
-            edges: EdgeIntents::NONE,
+            edges: Box::default(),
             handing: None,
         }
     }
@@ -277,10 +278,14 @@ impl Part {
     /// it commits: of each, the ends the shard holds.
     #[must_use]
     pub fn changing(self, edges: EdgeIntents) -> Self {
-        Self { edges, ..self }
+        Self {
+            edges: Box::new(edges),
+            ..self
+        }
     }
 
-    /// What it does to edges and vertices of the shard's graph.
+    /// What it does to edges and vertices of the shard's graph, and read
+    /// there.
     #[must_use]
     pub const fn edges(&self) -> &EdgeIntents {
         &self.edges
@@ -309,10 +314,10 @@ impl Part {
     }
 
     /// Whether `held` holds every key it touches, and the partitions of
-    /// every end of an edge it changes or vertex it removes.
+    /// every vertex it read or changes an edge of.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
-        let mut vgps = self.edges.vgps();
+        let mut vgps = self.edges.reached();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
         self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands
     }
@@ -1279,9 +1284,9 @@ mod tests {
         }
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
-        // Before the counts of the edges it changes and of the vertices it
-        // removes, none, and what it hands over, nothing.
-        if let Some(tag) = bad.iter_mut().nth_back(9) {
+        // Before the counts of the edges it changes, of the vertices it
+        // removes and of its reads, none, and what it hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(13) {
             *tag = 2;
         }
         assert_eq!(

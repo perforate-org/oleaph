@@ -94,6 +94,8 @@ const CROWDED: u8 = 30;
 const UNFOUNDED: u8 = 31;
 /// The tag of [`Abort::Ungraphed`].
 const UNGRAPHED: u8 = 32;
+/// The tag of [`Abort::Redrawn`].
+const REDRAWN: u8 = 33;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -438,11 +440,18 @@ pub enum Abort {
     /// grant that lets it.
     #[error("the app is not granted those keys outside its space, or the graph")]
     Ungranted,
-    /// A call reached for the graph where it is not held: a partition of
-    /// another shard, or any, as a call across shards runs. It wrote
+    /// A call reached for a part of the graph not held where it runs, on
+    /// another shard: a call of an app may run again across them. One across
+    /// shards tried to change more of the graph than edges and whether a
+    /// vertex is there: to add a vertex, or to change what one has. It wrote
     /// nothing.
-    #[error("the call reached for a part of the graph not held where it runs")]
+    #[error("the call reached for a part of the graph it may not from where it runs")]
     Ungraphed,
+    /// What a transaction across shards read of the graph is not what the
+    /// shard finds there now: its part locked nothing. Running it again
+    /// reads it again.
+    #[error("the graph changed after the transaction read it")]
+    Redrawn,
     /// A part of a transaction across shards that a call of an app wrote
     /// ran ahead on another version of the app than the shard has
     /// installed: it locked nothing. Running the call again runs the
@@ -606,6 +615,7 @@ impl Abort {
             Self::Unawaited => out.push(UNAWAITED),
             Self::Ungranted => out.push(UNGRANTED),
             Self::Ungraphed => out.push(UNGRAPHED),
+            Self::Redrawn => out.push(REDRAWN),
             Self::Reinstalled => out.push(REINSTALLED),
             Self::Expired => out.push(EXPIRED),
             Self::Early => out.push(EARLY),
@@ -669,6 +679,7 @@ impl Abort {
             UNAWAITED => Self::Unawaited,
             UNGRANTED => Self::Ungranted,
             UNGRAPHED => Self::Ungraphed,
+            REDRAWN => Self::Redrawn,
             REINSTALLED => Self::Reinstalled,
             EXPIRED => Self::Expired,
             EARLY => Self::Early,
@@ -997,6 +1008,7 @@ mod tests {
             Just(Abort::Unawaited),
             Just(Abort::Ungranted),
             Just(Abort::Ungraphed),
+            Just(Abort::Redrawn),
             Just(Abort::Reinstalled),
             Just(Abort::Expired),
             Just(Abort::Early),

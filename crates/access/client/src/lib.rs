@@ -63,7 +63,10 @@ mod fixture {
     use std::ops::Bound;
     use std::sync::Arc;
 
-    use oleaph_graph::{Answer, Applied, Change, GlobalVertexId, GraphRead};
+    use lara_graph::{Direction, EdgeLabel};
+    use oleaph_graph::{
+        Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
+    };
     use oleaph_storage::{
         AppName, Body, Call, Calling, End, Face, Interpret, Interpreted, Language, Library,
         Published, Said, WriteBatch,
@@ -75,7 +78,10 @@ mod fixture {
     /// `copy` writes the value of the key its first argument names to each
     /// key the others name, and replies it; `node` adds a vertex and
     /// replies it, or fails given an argument; `there` replies whether
-    /// the vertex its argument names is there; `say` publishes, and replies
+    /// the vertex its argument names is there; `link` adds an edge from
+    /// the vertex its first argument names to the one the second does, and
+    /// replies what the first leads to; `reach` replies what those lead to
+    /// that the vertex its argument names leads to; `say` publishes, and replies
     /// `ok`.
     struct Shop;
 
@@ -116,6 +122,8 @@ mod fixture {
                 }
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),
+                Some(b"link") => return link(call, session),
+                Some(b"reach") => return reach(call, session),
                 _ => session.publish(Published::new("news", Said::Text("hi".into()))),
             }
             Interpreted::Replied(b"ok".to_vec())
@@ -152,11 +160,55 @@ mod fixture {
 
     /// Replies whether the vertex its argument names is there.
     fn there(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let bits = String::from_utf8(call.args().first().unwrap().clone()).unwrap();
-        let vertex = GlobalVertexId::from_bits(bits.parse().unwrap()).unwrap();
+        let vertex = vertex(call, 0);
         let found = session.read_graph(&GraphRead::Labels(vertex));
         let is_there = found.is_ok_and(|found| found.is_ok());
         Interpreted::Replied(is_there.to_string().into_bytes())
+    }
+
+    /// The vertex that argument `at` of `call` names.
+    fn vertex(call: &Call, at: usize) -> GlobalVertexId {
+        let bits = String::from_utf8(call.args().get(at).unwrap().clone()).unwrap();
+        GlobalVertexId::from_bits(bits.parse().unwrap()).unwrap()
+    }
+
+    /// What `vertex` leads to, or that the call was stopped.
+    fn follow(
+        session: &mut Calling<'_, '_>,
+        vertex: GlobalVertexId,
+    ) -> Result<Vec<GlobalVertexId>, Interpreted> {
+        let read = Neighbors::new(vertex, EdgeLabel::new(0), Direction::Outgoing);
+        match session.read_graph(&GraphRead::Neighbors(read)) {
+            Ok(Ok(Found::Neighbors(found))) => Ok(found),
+            other => Err(Interpreted::Failed(format!("{other:?}").into_bytes())),
+        }
+    }
+
+    /// `vertices` as a reply.
+    fn told(vertices: &[GlobalVertexId]) -> Interpreted {
+        let bits = vertices.iter().map(|vertex| vertex.to_bits().to_string());
+        Interpreted::Replied(bits.collect::<Vec<_>>().join(" ").into_bytes())
+    }
+
+    /// Adds an edge and replies what its first end leads to.
+    fn link(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let (from, to) = (vertex(call, 0), vertex(call, 1));
+        let ends = Ends::new(from, EdgeLabel::new(0), to);
+        let _answer = session.change_graph(Change::AddEdge(ends));
+        follow(session, from).map_or_else(|stopped| stopped, |found| told(&found))
+    }
+
+    /// Replies what is two edges from the vertex its argument names.
+    fn reach(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let near = follow(session, vertex(call, 0));
+        let far = near.and_then(|near| {
+            let mut far = Vec::new();
+            for vertex in near {
+                far.extend(follow(session, vertex)?);
+            }
+            Ok(far)
+        });
+        far.map_or_else(|stopped| stopped, |found| told(&found))
     }
 
     /// The app's name.

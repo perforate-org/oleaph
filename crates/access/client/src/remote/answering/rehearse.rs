@@ -3,9 +3,9 @@
 //!
 //! A client that coordinates a call across Byzantine fault tolerant shards
 //! needs no copy of the app: the members of one of the shards hold it, and
-//! run it for the client, on their own keys and on what the client read
-//! from the other shards. Where the call reaches a key of another shard
-//! the client did not read yet, they say which. Nothing is written: every
+//! run it for the client, on their own keys and graph and on what the client
+//! read from the other shards. Where the call reaches a key or a vertex of
+//! another shard the client did not read yet, they say which. Nothing is written: every
 //! shard runs the call again on all it read before it prepares its part
 //! ([`Claim`](oleaph_storage::Claim)).
 //!
@@ -13,16 +13,21 @@
 //! rehearse  = u64(at) u64(now) bytes(command) scout
 //! rehearsed = 0 bytes(key) | 1 span
 //!           | 2 digest outcome scout u32(count) bytes(key)*
+//!           | 3 graph read
 //! ```
 
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_graph::{Finding, GraphRead, Vgp, found};
+use oleaph_shard::Look;
+use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Holding, Interpreted, KvOp, KvStateOn, Lifetime, Medium,
-    Missing, Outcome, Scout, Span, Spans, Version, View,
+    Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
+    Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Version, View, run_apart,
 };
 
 use super::held;
@@ -33,9 +38,13 @@ use crate::remote::{REHEARSE, REHEARSED, Reply, bounds, put_count};
 /// every shard in one command, of 4 MiB at most.
 const MOST_READ: usize = 2 << 20;
 
+/// The most bytes that what it finds in the graph there takes, beside.
+const MOST_DRAWN: usize = 1 << 20;
+
 const LACKS_KEY: u8 = 0;
 const LACKS_SPAN: u8 = 1;
 const RAN: u8 = 2;
+const LACKS_GRAPH: u8 = 3;
 
 /// A call of an app to run ahead at a version of the shard and at a moment
 /// its client names, on what the client read from other shards.
@@ -104,7 +113,14 @@ impl Rehearse {
             |state| {
                 let (kv, keys) = (state.kv(), state.shard().keys());
                 Ok(match kv.view(self.at) {
-                    Ok(view) => Ok(self.run(kv, Home::new(view, keys, self.read.clone()))?),
+                    Ok(view) => {
+                        let home = Home::new(view, keys, self.read.clone());
+                        let near = Near {
+                            look: state.look(self.at),
+                            left: Some(MOST_DRAWN),
+                        };
+                        Ok(self.run(kv, home, near)?)
+                    }
                     Err(unreadable) => Err(unreadable),
                 })
             },
@@ -112,9 +128,14 @@ impl Rehearse {
         .await
     }
 
-    /// What the call comes to on `kv`, whose keys and those the client read
-    /// `home` holds.
-    fn run<M: Medium>(&self, kv: &KvStateOn<M>, mut home: Home<'_, M>) -> Result<Reply, M::Error>
+    /// What the call comes to on `kv`, whose keys and all the client read
+    /// `home` holds, and on the shard's graph, `near`.
+    fn run<M: Medium>(
+        &self,
+        kv: &KvStateOn<M>,
+        mut home: Home<'_, M>,
+        mut near: Near<'_>,
+    ) -> Result<Reply, M::Error>
     where
         M::Error: Send,
     {
@@ -126,20 +147,33 @@ impl Rehearse {
         let Some(digest) = kept.digest() else {
             return Ok(aborted(Abort::Uninstalled));
         };
-        let ran = match self.call.run(self.now, &mut home, &kept) {
+        let ran = run_apart(
+            &self.call,
+            self.now,
+            (&mut home, &mut |read| near.find(read)),
+            &kept,
+        );
+        let too_much = |most: usize, of: &str| {
+            Reply::Failed(format!(
+                "a call across shards reads {most} bytes{of} at most"
+            ))
+        };
+        if near.left.is_none() {
+            return Ok(too_much(MOST_DRAWN, " of the graph"));
+        }
+        let (ran, drawn) = match ran {
             Ok(Ok(ran)) => ran,
             Ok(Err(abort)) => return Ok(aborted(abort)),
             Err(Stopped::Lacks(missing)) => {
                 return Ok(Reply::Rehearsed(Box::new(Rehearsed::Lacks(missing))));
             }
-            Err(Stopped::Full) => {
-                return Ok(Reply::Failed(format!(
-                    "a call across shards reads {MOST_READ} bytes at most"
-                )));
-            }
+            Err(Stopped::Full) => return Ok(too_much(MOST_READ, "")),
             Err(Stopped::Medium(error)) => return Err(error),
         };
         let (reply, writes, asked, stopped) = ran.into_parts();
+        // The partitions it changed, by the keys they go with.
+        let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
+        let drawn = drawn.into_iter().filter_map(|vgp| Slot::new(vgp.get()));
         Ok(match stopped {
             Some(abort) => aborted(abort),
             None if !asked.is_empty() => aborted(Abort::Unanswerable),
@@ -152,6 +186,7 @@ impl Rehearse {
                     .iter()
                     .map(KvOp::key)
                     .map(<[u8]>::to_vec)
+                    .chain(drawn.map(|slot| slot.start().to_vec()))
                     .collect(),
             }))),
         })
@@ -183,7 +218,8 @@ pub struct Rehearsal {
 
 impl Rehearsal {
     /// A call of the version of `digest` of its app, that replied `reply`,
-    /// read `read` and wrote the keys `written`.
+    /// read `read` and wrote the keys `written`: for a partition of the
+    /// graph it changed, the first of the slot it goes with.
     #[must_use]
     pub const fn new(
         digest: Digest,
@@ -199,7 +235,8 @@ impl Rehearsal {
         }
     }
 
-    /// The keys it wrote, in the order it wrote them.
+    /// The keys it wrote, in the order it wrote them, and then those of the
+    /// partitions it changed.
     #[must_use]
     pub fn written(&self) -> &[Vec<u8>] {
         &self.written
@@ -225,6 +262,11 @@ impl Rehearsed {
                 out.push(LACKS_SPAN);
                 span.encode(out)
             }
+            Self::Lacks(Missing::Graph(read)) => {
+                out.push(LACKS_GRAPH);
+                read.encode(out);
+                Ok(())
+            }
             Self::Ran(rehearsal) => {
                 out.push(RAN);
                 rehearsal.digest.encode(out);
@@ -248,6 +290,7 @@ impl Rehearsed {
         Ok(match reader.read::<u8>()? {
             LACKS_KEY => Self::Lacks(Missing::Key(reader.bytes()?.to_vec())),
             LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),
+            LACKS_GRAPH => Self::Lacks(Missing::Graph(GraphRead::decode(reader)?)),
             RAN => {
                 let digest = Digest::decode(reader)?;
                 let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {
@@ -274,6 +317,29 @@ enum Stopped<E> {
     Full,
     /// The shard's own keys could not be read.
     Medium(E),
+}
+
+/// The graph of the shard that runs a call ahead, as of a version, of which
+/// the call reads so many bytes.
+struct Near<'state> {
+    look: Look<'state>,
+    /// The bytes it may find yet, `None` once it found more.
+    left: Option<usize>,
+}
+
+impl Near<'_> {
+    /// What `read` finds.
+    fn find(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+        let finding = self.look.read(read)?;
+        let mut bytes = Vec::new();
+        let size = found::encode(&finding, &mut bytes).map(|()| bytes.len());
+        self.left = size
+            .ok()
+            .zip(self.left)
+            .and_then(|(spent, left)| left.checked_sub(spent));
+        // What the call is stopped with, its client is not told.
+        self.left.map_or(Err(Abort::Exhausted), |_| Ok(finding))
+    }
 }
 
 /// The keys of the shard that runs a call ahead, as of a version, and what
@@ -322,7 +388,7 @@ impl<'state, M: Medium> Home<'state, M> {
                 self.read.scanned(&own, entries);
                 Ok(())
             }
-            missing @ Missing::Key(_) => Err(Stopped::Lacks(missing)),
+            missing @ (Missing::Key(_) | Missing::Graph(_)) => Err(Stopped::Lacks(missing)),
         }
     }
 
@@ -347,6 +413,18 @@ impl<'state, M: Medium> Home<'state, M> {
             }
         }
         ask(&mut self.read).map_err(Stopped::Lacks)
+    }
+}
+
+impl<M: Medium> Scouting for Home<'_, M> {
+    fn scout(&mut self) -> &mut Scout {
+        &mut self.read
+    }
+}
+
+impl<E> From<Missing> for Stopped<E> {
+    fn from(missing: Missing) -> Self {
+        Self::Lacks(missing)
     }
 }
 
@@ -395,7 +473,10 @@ mod tests {
         MessageId, Missing, Outcome, Scout, Span, Version, WriteBatch,
     };
 
-    use super::{Home, MOST_READ, Rehearsal, Rehearse, Rehearsed};
+    use lara_graph::NodeLabel;
+    use oleaph_graph::{Answer, Applied, Change, Found, GraphRead, Vgp, found};
+
+    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed};
     use crate::fixture::call;
     use crate::remote::Reply;
     use crate::remote::tests::{Fake, NOW, applied, with_app};
@@ -544,6 +625,47 @@ mod tests {
                 assert_eq!(matches!(reply, Reply::Failed(_)), !fits, "{length}");
             }
         }
+    }
+
+    /// What a call finds in the graph there takes so many bytes, all its
+    /// reads together: one more, and it is told nothing.
+    #[test]
+    fn a_call_finds_so_many_bytes_in_the_graph_of_the_shard_that_runs_it() {
+        let replica = Fake::of(replica_shard(), Route::Here);
+        let add = Change::AddNode {
+            vgp: Vgp::new(3),
+            labels: vec![NodeLabel::new(2)],
+        };
+        let outcome = replica.apply(Command::Graph(add));
+        let Outcome::Graphed {
+            answer: Answer::Applied(Applied::Added(vertex)),
+            ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        let read = GraphRead::Labels(vertex);
+        let finding = Ok(Found::Labels(vec![NodeLabel::new(2)]));
+        let mut bytes = Vec::new();
+        found::encode(&finding, &mut bytes).unwrap();
+        let size = bytes.len();
+        let looked = |left: usize| {
+            let looked = replica.read(|state| {
+                let look = state.look(state.kv().version());
+                let mut near = Near {
+                    look,
+                    left: Some(left),
+                };
+                let twice = [near.find(&read), near.find(&read)];
+                (twice, near.left)
+            });
+            looked.now_or_never().unwrap().unwrap()
+        };
+        let stopped = || Err(Abort::Exhausted);
+        let found = || Ok(finding.clone());
+        assert_eq!(looked(2 * size), ([found(), found()], Some(0)));
+        assert_eq!(looked(2 * size - 1), ([found(), stopped()], None));
+        assert_eq!(looked(size - 1), ([stopped(), stopped()], None), "for good");
     }
 
     #[test]

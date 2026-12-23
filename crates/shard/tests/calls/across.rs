@@ -1,0 +1,394 @@
+//! Calls of an app that reach the graph of two shards: run apart from them,
+//! and prepared by each from what the call read.
+
+use lara_graph::{Direction, NodeLabel};
+use oleaph_graph::{
+    Answer, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found, GlobalVertexId,
+    GraphRead, Neighbors, Vgp,
+};
+use oleaph_shard::{ShardId, Split};
+use oleaph_storage::group::{Slot, holds_partition};
+use oleaph_storage::{
+    Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
+    Digest, Interpreted, Kept, Memory, Missing, Outcome, Primary, Scout, Sure as _, TxnId, Unread,
+    run_apart,
+};
+
+use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
+
+const EXPIRES: Deadline = Deadline::new(1_000_000);
+
+/// Two shards with an app, and vertices: two on the first shard, then two on
+/// the second.
+struct Two {
+    sides: [Side; 2],
+    vertices: [GlobalVertexId; 4],
+}
+
+/// A call that ran apart from the shards.
+struct Apart {
+    /// What it replied and did in the graph, or why it was stopped.
+    ran: Result<(Interpreted, EdgeIntents), Abort>,
+    /// All it read.
+    read: Scout,
+}
+
+fn app() -> AppName {
+    "notes".parse().unwrap()
+}
+
+/// A call of the app that does `does`.
+fn calling(
+    does: impl Fn(&mut Calling<'_, '_>) -> Result<Interpreted, Unread> + Send + Sync + 'static,
+) -> Call {
+    Call::app(app(), procedure(does), Vec::new(), Vec::new())
+}
+
+/// A call that reads what each of `vertices` leads to.
+fn looking(vertices: [GlobalVertexId; 2]) -> Call {
+    calling(move |session| {
+        for vertex in vertices {
+            let _found = session.read_graph(&leaving(vertex))?;
+        }
+        Ok(done())
+    })
+}
+
+fn change(session: &mut Calling<'_, '_>, change: Change) -> Result<Answer, Unread> {
+    session.change_graph(change)
+}
+
+/// What leads to `vertex`.
+const fn entering(vertex: GlobalVertexId) -> GraphRead {
+    GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, Direction::Incoming))
+}
+
+impl Two {
+    /// With an edge from the second vertex to the third, the app granted
+    /// `grants`.
+    fn new(grants: &str) -> Self {
+        let mut left = Side::new();
+        let vertices = [1, 2, 9000, 9001].map(|vgp| left.vertex(vgp));
+        let [_, b, c, _] = vertices;
+        let linked = left.apply(Command::Graph(Change::AddEdge(Ends::new(b, FOLLOWS, c))));
+        assert!(matches!(linked, Outcome::Graphed { .. }), "{linked:?}");
+        let at = Slot::new(8192).unwrap().start().to_vec();
+        let split = Split::new(at, ShardId::new(2), left.state.shard().epoch());
+        let halves = left.state.split(&split, Memory::default());
+        let (_halves, state) = halves.sure().unwrap();
+        let right = Side {
+            state,
+            applied: left.applied,
+            clock: left.clock,
+        };
+        let mut sides = [left, right];
+        for side in &mut sides {
+            install(side, &app(), grants);
+        }
+        Self { sides, vertices }
+    }
+
+    /// Runs `call` apart from the shards, reading of them what it lacks:
+    /// what it replied, what it did in the graph and all it read.
+    fn run(&self, call: &Call) -> Apart {
+        let digest = Digest::component(b"doing");
+        let kv = self.sides[0].state.kv();
+        let kept = Kept::installed(kv.procedure(digest), kv.fuel(), digest);
+        let kept = kept.reaching(Some(Access::Write));
+        let mut scout = Scout::default();
+        for _ in 0..64 {
+            let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
+            let ran = match run_apart(call, Deadline::new(0), (&mut scout, nowhere), &kept) {
+                Ok(ran) => ran,
+                Err(Missing::Graph(read)) => {
+                    scout.looked(read, self.finds(&read));
+                    continue;
+                }
+                Err(missing) => panic!("{missing:?}: no call here reads a key"),
+            };
+            let ran = ran.and_then(|(ran, drawn)| {
+                let (reply, _writes, _asked, stopped) = ran.into_parts();
+                stopped.map_or(Ok((reply, drawn)), Err)
+            });
+            return Apart { ran, read: scout };
+        }
+        panic!("a run reads what the one before read");
+    }
+
+    fn holder(&self, vgp: Vgp) -> &Side {
+        let holds = |side: &&Side| holds_partition(side.state.shard().keys(), vgp);
+        self.sides.iter().find(holds).unwrap()
+    }
+
+    /// The claim that `call` read `read` on the two shards.
+    fn claim(&self, call: &Call, read: Scout) -> Claim {
+        let shards = self.sides.each_ref().map(|side| {
+            let keys = side.state.shard().keys().clone();
+            (keys, side.state.kv().version())
+        });
+        let ran = (Digest::component(b"doing"), Deadline::new(0));
+        Claim::new((SPACE, call.clone()), ran, read, shards.to_vec()).unwrap()
+    }
+
+    /// How the shards take their parts of `claim`, of transaction `txn`.
+    fn prepare(&mut self, txn: u128, claim: &Claim) -> [Outcome; 2] {
+        let primary = Primary::new(SPACE, Vec::new());
+        let mut place = 0_usize;
+        self.sides.each_mut().map(|side| {
+            let named = (TxnId::new(txn), primary.clone(), EXPIRES);
+            let ahead = Ahead::new(named, claim.clone(), place).unwrap();
+            place = place.checked_add(1).unwrap();
+            side.apply(Command::Ahead(Box::new(ahead)))
+        })
+    }
+
+    /// Commits transaction `txn` on both.
+    fn commit(&mut self, txn: u128) {
+        for side in &mut self.sides {
+            let primary = Primary::new(SPACE, Vec::new());
+            let commit = Decision::Commit(Deadline::new(side.clock));
+            let decide = Decide::new(TxnId::new(txn), primary, EXPIRES, commit);
+            let decided = side.apply(Command::Decide(decide));
+            assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+        }
+    }
+
+    /// What `read` finds on the shard that holds its vertex.
+    fn finds(&self, read: &GraphRead) -> Finding {
+        self.holder(read.vgp()).state.graph().read(read)
+    }
+}
+
+fn is_prepared(outcomes: &[Outcome; 2]) -> bool {
+    outcomes
+        .iter()
+        .all(|outcome| matches!(outcome, Outcome::Prepared(_)))
+}
+
+/// The call that moves the edge from `b` to `c` over to `a`, once it found
+/// it there, and sees the graph as it left it.
+fn moving([a, b, c]: [GlobalVertexId; 3]) -> Call {
+    calling(move |session| {
+        assert_eq!(
+            session.read_graph(&leaving(b))?,
+            Ok(found(vec![c])),
+            "there"
+        );
+        let unlinked = change(session, Change::RemoveEdge(Ends::new(b, FOLLOWS, c)))?;
+        assert!(
+            matches!(unlinked, Answer::Applied(GraphApplied::Unlinked(_))),
+            "{unlinked:?}"
+        );
+        let linked = change(session, Change::AddEdge(Ends::new(a, FOLLOWS, c)))?;
+        assert_eq!(linked, Answer::Applied(GraphApplied::Linked), "added");
+        assert_eq!(
+            session.read_graph(&leaving(b))?,
+            Ok(found(Vec::new())),
+            "gone"
+        );
+        assert_eq!(
+            session.read_graph(&entering(c))?,
+            Ok(found(vec![a])),
+            "moved"
+        );
+        Ok(done())
+    })
+}
+
+#[test]
+fn a_call_changes_edges_across_shards() {
+    let mut two = Two::new("write-graph");
+    let [a, b, c, _] = two.vertices;
+    let call = moving([a, b, c]);
+    let Apart { ran, read } = two.run(&call);
+    let (reply, drawn) = ran.unwrap();
+    assert_eq!(reply, done());
+    assert!(!drawn.is_read_only());
+    let claim = two.claim(&call, read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    assert_eq!(two.finds(&leaving(b)), Ok(found(vec![c])), "not yet");
+    two.commit(1);
+    assert_eq!(two.finds(&leaving(b)), Ok(found(Vec::new())));
+    assert_eq!(two.finds(&leaving(a)), Ok(found(vec![c])));
+    assert_eq!(two.finds(&entering(c)), Ok(found(vec![a])));
+}
+
+/// A vertex goes with its edges, whatever shards they lead to.
+#[test]
+fn a_call_removes_a_vertex_across_shards() {
+    let mut two = Two::new("write-graph");
+    let [_, b, c, _] = two.vertices;
+    let call = calling(move |session| {
+        let removed = change(session, Change::RemoveNode(c))?;
+        assert_eq!(removed, Answer::Applied(GraphApplied::Removed));
+        assert_eq!(session.read_graph(&leaving(b))?, Ok(found(Vec::new())));
+        Ok(done())
+    });
+    let read = two.run(&call).read;
+    let claim = two.claim(&call, read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    two.commit(1);
+    assert_eq!(two.finds(&leaving(b)), Ok(found(Vec::new())));
+    assert!(two.finds(&leaving(c)).is_err(), "gone");
+}
+
+/// The shard whose graph is not as the call read it any more refuses its
+/// part, and so does one that is told what was never there.
+#[test]
+fn a_shard_refuses_a_part_that_read_another_graph() {
+    let redrawn = Outcome::Aborted(Abort::Redrawn);
+    let mut two = Two::new("write-graph");
+    let [a, b, c, d] = two.vertices;
+    let call = looking([b, d]);
+    let read = two.run(&call).read;
+    let mut lying = read.clone();
+    lying.looked(leaving(d), Ok(found(vec![c])));
+    let lie = two.claim(&call, lying);
+    let [left, right] = two.prepare(1, &lie);
+    assert!(matches!(left, Outcome::Prepared(_)), "{left:?}");
+    assert_eq!(right, redrawn, "a lie");
+    let honest = two.claim(&call, read);
+    let added = || Command::Graph(Change::AddEdge(Ends::new(b, FOLLOWS, a)));
+    let linked = two.sides[0].apply(added());
+    assert!(
+        matches!(linked, Outcome::Aborted(Abort::Held { .. })),
+        "what a part read stays as it is: {linked:?}"
+    );
+    let primary = Primary::new(SPACE, Vec::new());
+    let undo = Decide::new(TxnId::new(1), primary, EXPIRES, Decision::Abort);
+    let _undone = two.sides[0].apply(Command::Decide(undo));
+    assert!(matches!(
+        two.sides[0].apply(added()),
+        Outcome::Graphed { .. }
+    ));
+    let [stale, fresh] = two.prepare(2, &honest);
+    assert_eq!(stale, redrawn);
+    assert!(matches!(fresh, Outcome::Prepared(_)), "{fresh:?}");
+}
+
+/// What a vertex has of its own stays while a part that read it is not
+/// decided, and nothing else does.
+#[test]
+fn labels_a_part_read_wait_for_it() {
+    let mut two = Two::new("read-graph");
+    let [a, b, _, d] = two.vertices;
+    let label = |vertex| Change::AddNodeLabel {
+        vertex,
+        label: NodeLabel::new(2),
+    };
+    let call = calling(move |session| {
+        assert_eq!(
+            session.read_graph(&GraphRead::Labels(a))?,
+            Ok(Found::Labels(Vec::new()))
+        );
+        let _found = session.read_graph(&leaving(d))?;
+        Ok(done())
+    });
+    let read = two.run(&call).read;
+    let claim = two.claim(&call, read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    let left = &mut two.sides[0];
+    let held = left.apply(Command::Graph(label(a)));
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { .. })),
+        "{held:?}"
+    );
+    let other = left.apply(Command::Graph(label(b)));
+    assert!(matches!(other, Outcome::Graphed { .. }), "{other:?}");
+    let reads = Command::Call(super::call(move |session| {
+        let _labels = session.read_graph(&GraphRead::Labels(a))?;
+        Ok(done())
+    }));
+    assert_eq!(left.apply(reads), left.replied(), "others may read them");
+    two.commit(1);
+    let after = two.sides[0].apply(Command::Graph(label(a)));
+    assert!(matches!(after, Outcome::Graphed { .. }), "{after:?}");
+}
+
+/// Each shard judges by the app's grants what the call did there.
+#[test]
+fn an_app_reaches_as_much_across_shards_as_it_is_granted() {
+    let ungranted = Outcome::Aborted(Abort::Ungranted);
+    for (grants, reads, changes) in [
+        ("read:users/", false, false),
+        ("read-graph", true, false),
+        ("write-graph", true, true),
+    ] {
+        let mut two = Two::new(grants);
+        let [a, b, c, _] = two.vertices;
+        let reading = looking([b, c]);
+        for (txn, call, may) in [(1, reading, reads), (2, moving([a, b, c]), changes)] {
+            let read = two.run(&call).read;
+            let claim = two.claim(&call, read);
+            let prepared = two.prepare(txn, &claim);
+            if may {
+                assert!(is_prepared(&prepared), "{grants}: {prepared:?}");
+                two.commit(txn);
+            } else {
+                assert_eq!(prepared, [&ungranted; 2].map(Clone::clone), "{grants}");
+            }
+        }
+    }
+}
+
+/// Across shards a call changes edges and removes vertices, no more.
+#[test]
+fn a_call_across_shards_adds_no_vertex_and_labels_none() {
+    let two = Two::new("write-graph");
+    let [a, ..] = two.vertices;
+    let labels = calling(move |session| {
+        let _labelled = change(
+            session,
+            Change::AddNodeLabel {
+                vertex: a,
+                label: NodeLabel::new(2),
+            },
+        )?;
+        Ok(done())
+    });
+    let places = calling(move |session| {
+        let place = session.place(&[a])?;
+        let bare = Change::PlaceNode {
+            place,
+            labels: Vec::new(),
+        };
+        let _added = change(session, bare)?;
+        Ok(done())
+    });
+    for call in [labels, places] {
+        assert_eq!(two.run(&call).ran.map(|_| ()), Err(Abort::Ungraphed));
+    }
+}
+
+/// A call that failed read what it did, and changes nothing.
+#[test]
+fn a_call_that_fails_across_shards_only_read() {
+    let two = Two::new("write-graph");
+    let [a, _, c, _] = two.vertices;
+    let call = calling(move |session| {
+        let _linked = change(session, Change::AddEdge(Ends::new(a, FOLLOWS, c)))?;
+        Ok(Interpreted::Failed(b"no".to_vec()))
+    });
+    let (reply, drawn) = two.run(&call).ran.unwrap();
+    assert_eq!(reply, Interpreted::Failed(b"no".to_vec()));
+    assert!(drawn.is_read_only() && !drawn.is_empty(), "{drawn:?}");
+}
+
+#[test]
+fn a_claim_of_a_graph_on_no_shard_it_names_is_refused() {
+    let mut two = Two::new("write-graph");
+    let [_, b, c, _] = two.vertices;
+    let call = looking([b, c]);
+    let read = two.run(&call).read;
+    let left = &two.sides[0];
+    let shards = vec![(left.state.shard().keys().clone(), left.state.kv().version())];
+    let ran = (Digest::component(b"doing"), Deadline::new(0));
+    let alone = Claim::new((SPACE, call), ran, read, shards).unwrap();
+    let named = (TxnId::new(1), Primary::new(SPACE, Vec::new()), EXPIRES);
+    let ahead = Ahead::new(named, alone, 0).unwrap();
+    let refused = two.sides[0].apply(Command::Ahead(Box::new(ahead)));
+    assert_eq!(refused, Outcome::Aborted(Abort::Unfounded(TxnId::new(1))));
+}

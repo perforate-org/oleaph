@@ -27,6 +27,9 @@ use oleaph_storage::{
 use proptest as _;
 use thiserror as _;
 
+#[path = "calls/across.rs"]
+mod across;
+
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 

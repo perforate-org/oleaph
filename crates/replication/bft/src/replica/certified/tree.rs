@@ -106,12 +106,21 @@ impl Touched {
     }
 }
 
-/// Sets `label`'s leaf to the digest of `content`, or takes it out.
-fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
-    let _old = match content {
-        Some(content) => batch.insert(label, Digest::of(content.as_ref())),
+/// Sets `label`'s leaf to `digest`, or takes it out.
+fn put(batch: &mut Batch<'_>, label: &[u8], digest: Option<Digest>) {
+    let _old = match digest {
+        Some(digest) => batch.insert(label, digest),
         None => batch.remove(label),
     };
+}
+
+/// Sets `label`'s leaf to the digest of `content`, or takes it out.
+fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
+    put(
+        batch,
+        label,
+        content.map(|content| Digest::of(content.as_ref())),
+    );
 }
 
 /// The digest of the leaf of a key that holds `versions`.
@@ -163,7 +172,7 @@ impl StateTree {
             let _new = batch.insert(&key_label(&key), versions_digest(&versions));
         }
         for page in receipts.pages() {
-            set(&mut batch, &page_label(page), receipts.content(page));
+            put(&mut batch, &page_label(page), receipts.digest(page));
         }
         for (id, standing) in kv.standings() {
             let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
@@ -351,14 +360,10 @@ impl StateTree {
                 Known::Gone => None,
                 Known::Unread => kv.versions(&key).sure().as_ref().map(versions_digest),
             };
-            let label = key_label(&key);
-            let _old = match digest {
-                Some(digest) => batch.insert(&label, digest),
-                None => batch.remove(&label),
-            };
+            put(&mut batch, &key_label(&key), digest);
         }
         for page in pages {
-            set(&mut batch, &page_label(page), receipts.content(page));
+            put(&mut batch, &page_label(page), receipts.digest(page));
         }
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
@@ -529,7 +534,11 @@ impl StateTree {
         (id, expiry): (IngressId, Time),
     ) -> Proof {
         let page = Page::of(id, expiry);
-        self.prove_one(summary, &page_label(page), receipts.content(page))
+        self.prove_one(
+            summary,
+            &page_label(page),
+            receipts.content(page).as_deref(),
+        )
     }
 }
 

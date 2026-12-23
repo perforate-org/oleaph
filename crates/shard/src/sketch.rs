@@ -1,8 +1,8 @@
 //! The graph of a shard as a call that runs there reads and changes it.
 
 use oleaph_graph::{
-    Answer, Change, Draft, Drafted, EdgeIntent, Finding, GlobalVertexId, GraphRead, Partitions,
-    Past, Place, Touched, Vgp,
+    Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
+    Partitions, Past, Place, Touched, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{Abort, Graphing, Spans, Unreadable, Version};
@@ -13,6 +13,7 @@ use oleaph_storage::{Abort, Graphing, Spans, Unreadable, Version};
 pub struct Sketch<'shard> {
     /// The keys the shard holds, which say what partitions are its own.
     keys: &'shard Spans,
+    graph: &'shard Partitions,
     draft: Draft<'shard>,
     /// What the call read and changed.
     touched: Touched,
@@ -34,6 +35,7 @@ impl<'shard> Sketch<'shard> {
     ) -> Self {
         Self {
             keys,
+            graph,
             draft: Draft::over(graph),
             touched: Touched::NONE,
             promised,
@@ -108,6 +110,15 @@ impl Graphing for Sketch<'_> {
 
     fn touched(&self) -> &Touched {
         &self.touched
+    }
+
+    fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
+        held(self.keys, part.reached())?;
+        if !self.graph.bears_out(part) {
+            return Err(Abort::Redrawn);
+        }
+        let checked = self.graph.check_part(part, &self.promised);
+        checked.map_err(|error| Abort::Graph(error.into()))
     }
 }
 

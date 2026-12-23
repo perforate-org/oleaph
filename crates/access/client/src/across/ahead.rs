@@ -5,8 +5,8 @@
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    Abort, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout, Spans,
-    Version,
+    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
+    Spans, Version,
 };
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
@@ -27,7 +27,9 @@ pub(crate) async fn run<S: Shards>(
 ) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
     let mut txn = coordinator.begin(namespace);
     if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
-        let ran = txn.run_in(namespace, call, &kept()?).await?;
+        // Each shard finds whether the app may do what it did in the graph.
+        let kept = kept()?.reaching(Some(Access::Write));
+        let ran = txn.run_in(namespace, call, &kept).await?;
         return Ok(match ran {
             Ok(reply) => Ok((reply, txn.settle().await)),
             Err(abort) => Err(abort),
@@ -141,7 +143,7 @@ async fn claim<S: Shards>(
     }
 }
 
-/// Why a call that reads more keys and spans than one may was not run.
+/// Why a call that makes more reads than one may was not run.
 pub(super) fn too_many() -> Error {
-    Error::Failed("the call read more keys and spans than one runs ahead".to_owned())
+    Error::Failed("the call made more reads than one runs ahead".to_owned())
 }

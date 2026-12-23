@@ -264,11 +264,12 @@ impl Locks {
         })
     }
 
-    /// The first part prepared that removes `vertex`.
-    pub(super) fn removes(&self, vertex: GlobalVertexId) -> Option<Abort> {
+    /// The first part prepared that is in the way of a change to what
+    /// `vertex` has of its own.
+    pub(super) fn holds_vertex(&self, vertex: GlobalVertexId) -> Option<Abort> {
         self.prepared
             .values()
-            .find(|held| held.prepare.part().edges().removes(vertex))
+            .find(|held| held.prepare.part().edges().holds(vertex))
             .map(Held::in_the_way)
     }
 

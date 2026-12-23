@@ -369,7 +369,7 @@ impl<M: Keys> KvStateOn<M> {
             },
             Command::Prepare(prepare) => {
                 noted(Noted::Txn(prepare.id()));
-                return self.prepare(version, prepare);
+                return self.prepare(version, prepare, graph);
             }
             Command::Decide(decide) => {
                 noted(Noted::Txn(decide.id()));
@@ -394,7 +394,7 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Ahead(ahead) => {
                 noted(Noted::Txn(ahead.id()));
-                return self.run_ahead(version, *ahead, noted);
+                return self.run_ahead(version, *ahead, graph, noted);
             }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
@@ -422,7 +422,12 @@ impl<M: Keys> KvStateOn<M> {
     /// Prepares `prepare` at `version`, unless its transaction was decided
     /// already: then this is how. A transaction behind the fence is not
     /// prepared, nor a part its outline does not name.
-    fn prepare(&mut self, version: Version, prepare: Prepare) -> Result<Outcome, M::Error> {
+    fn prepare(
+        &mut self,
+        version: Version,
+        prepare: Prepare,
+        graph: &mut (dyn Graphing + Send),
+    ) -> Result<Outcome, M::Error> {
         let id = prepare.id();
         if let Some(outcome) = self.settled(version, (id, prepare.deadline())) {
             return Ok(outcome);
@@ -435,15 +440,20 @@ impl<M: Keys> KvStateOn<M> {
         if !hands && let Err(abort) = self.check(version, prepare.transaction())? {
             return Ok(Outcome::Aborted(abort));
         }
-        // What an app may do is told by its keys: none are of a graph.
-        if prepare.part().writer().is_some() && !prepare.part().edges().is_empty() {
-            return Ok(Outcome::Aborted(Abort::Guarded));
-        }
+        let drawn = prepare.part().edges();
         if let Some(by) = prepare.part().writer()
-            && let Err(abort) =
-                self.procedures
-                    .written_by(by.app(), by.digest(), prepare.transaction().writes())
+            && let Err(abort) = self.procedures.written_by(
+                by.app(),
+                by.digest(),
+                (prepare.transaction().writes(), drawn),
+            )
         {
+            return Ok(Outcome::Aborted(abort));
+        }
+        // An edge is missing, or a read another, only once no part on its
+        // way is of it.
+        let taken = self.locks.holds_edges(drawn).map_or(Ok(()), Err);
+        if let Err(abort) = taken.and_then(|()| graph.takes(drawn)) {
             return Ok(Outcome::Aborted(abort));
         }
         if let Err(abort) = self.moving().passes(&prepare) {
@@ -795,10 +805,10 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// The abort of a change to what `vertex` has of its own, its labels or
-    /// its properties, while a part prepared here removes it.
+    /// its properties, while a part prepared here removes it or read them.
     #[must_use]
     pub fn blocks_vertex(&self, vertex: GlobalVertexId) -> Option<Abort> {
-        self.locks.removes(vertex)
+        self.locks.holds_vertex(vertex)
     }
 
     /// Whether `prepare` is one the state would look at anew: it neither

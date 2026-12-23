@@ -7,8 +7,8 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::change::place::Place;
-use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, Ends};
+use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::intent::EdgeIntent;
 use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
 const ADD_NODE: u8 = 1;
