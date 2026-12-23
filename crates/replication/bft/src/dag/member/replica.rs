@@ -18,7 +18,7 @@ use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
 use oleaph_storage::{
-    Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, MessageId, OutcallId,
+    Call, Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, MessageId, OutcallId,
     Outcalled, Outcome, Request, Span, Version,
 };
 use parking_lot::Mutex;
@@ -862,6 +862,16 @@ impl<H: Host> Replica<H> {
         let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
         let shard = self.inner.lock().member.shard();
         SignedIngress::sign(caller, &shard, ingress)
+    }
+
+    /// Checks, by the replica's clock, that whoever `call` names as its
+    /// caller signed the request it carries, which asks for this very call.
+    ///
+    /// # Errors
+    ///
+    /// Why the shard does not take it as theirs.
+    pub fn vouches(&self, call: &Call) -> std::result::Result<(), Disallowed> {
+        self.inner.lock().member.vouches(call, self.host.now())
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and

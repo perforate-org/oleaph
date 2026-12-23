@@ -10,6 +10,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_shard::Look;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Caller, Command, Deadline, Face, KvStateOn, Language, Medium,
     Outcome, Unreadable, Version,
@@ -34,15 +35,30 @@ pub struct Query {
 impl Query {
     /// `call` at version `at`, told that it is `now`; `None` when a member
     /// would not answer it. It has to be a call of an app that only reads,
-    /// made by no one: nothing here proves who asks.
+    /// made by no one, or by whoever signed the request it carries, which
+    /// the member checks.
     #[must_use]
     pub fn new(at: Version, now: Deadline, call: oleaph_storage::Call) -> Option<Self> {
         let answers = call.access() == Access::Read
-            && call.caller() == Caller::Anonymous
+            && is_told(&call)
             && call.app_name().is_some()
             && call.body().is_none()
             && call.delivery().is_none();
         answers.then_some(Self { at, now, call })
+    }
+
+    /// Checks with `vouch` that whoever its call names as its caller made
+    /// it, if it names one: whoever hands a member a query may name any.
+    ///
+    /// # Errors
+    ///
+    /// As `vouch` says.
+    #[cfg(feature = "bft")]
+    pub(crate) fn vouched<E>(
+        &self,
+        vouch: impl FnOnce(&oleaph_storage::Call) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.call.proof().map_or(Ok(()), |_| vouch(&self.call))
     }
 
     /// Appends the query, tagged.
@@ -84,7 +100,8 @@ impl Query {
             },
             |state| {
                 let kv = state.kv();
-                self.run(kv, &kv.opened(&self.call, state.shard().keys()))
+                let look = state.look(self.at);
+                self.run((kv, look), &kv.opened(&self.call, state.shard().keys()))
             },
         )
         .await
@@ -94,7 +111,7 @@ impl Query {
     /// for outcalls or publishes, which only a command does.
     fn run<M: Medium>(
         &self,
-        kv: &KvStateOn<M>,
+        (kv, mut look): (&KvStateOn<M>, Look<'_>),
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
         let mut view = match kv.view(self.at) {
@@ -106,17 +123,23 @@ impl Query {
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
-        let ran = match call.run(now, &mut view, &kept)? {
+        let ran = match call.run_beside(now, (&mut view, &mut look), &kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
-        let (reply, _nothing, asked, strayed) = ran.into_parts();
-        Ok(Ok(match strayed {
-            Some(key) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+        let (reply, _nothing, asked, stopped) = ran.into_parts();
+        Ok(Ok(match stopped {
+            Some(abort) => Some(Outcome::Aborted(abort)),
             None if asked.is_empty() => Some(Outcome::Called { at: self.at, reply }),
             None => None,
         }))
     }
+}
+
+/// Whether `call` tells who made it, or that no one says: a caller named
+/// without the request they signed is a claim no member takes.
+pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
+    call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
 /// The answer of `replica` to how `app`, as it installed it, meets the
@@ -167,7 +190,7 @@ pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Face, Deco
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Version};
+    use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Face, RequestHead, Version};
 
     use super::Query;
     use crate::fixture::call;
@@ -181,6 +204,18 @@ mod tests {
         let key = oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
         let caller = Caller::Principal(oleaph_crypto::Principal::of(&key.verifying_key()));
         assert!(query(reads.clone().by(caller)).is_none(), "unproved");
+        let session =
+            oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
+        let chain = oleaph_crypto::Chain::direct(session.verifying_key());
+        let line = ("GET", "node", "/games/shop/get");
+        let request = RequestHead::new(line, Vec::new(), Deadline::new(1))
+            .sign(b"", chain, &session)
+            .unwrap();
+        let shop = ("games", &"shop".parse().unwrap());
+        let signed = oleaph_web::proven(request, b"", shop, Face::Procedures).unwrap();
+        assert_eq!(signed.caller(), caller);
+        let asked = query(signed.clone()).expect("whoever signed its request");
+        assert_eq!(asked.call, signed);
         assert!(query(reads.with_body(b"x".to_vec())).is_none(), "a body");
         let digest = Digest::component(b"x");
         let of_none = Call::procedure(digest, b"get".to_vec(), Vec::new(), Vec::new());

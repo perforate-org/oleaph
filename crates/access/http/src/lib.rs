@@ -137,6 +137,7 @@
 //! | `oleaph-chain` | the caller's chain of delegations, as `oleaph_crypto::Chain::encode` writes it |
 //! | `oleaph-signature` | the signature of the chain's last key, as `oleaph_crypto::Signature::encode` writes it |
 //! | `oleaph-expiry` | the moment after which the request is not taken, in milliseconds since the Unix epoch |
+//! | `oleaph-headers` | the names of the other headers the signature covers, separated by commas; left out when it covers none |
 //!
 //! The first two are in unpadded base64url, the last in decimal. The
 //! chain's last key signs `oleaph 2026-12 http request`, then the method,
@@ -144,7 +145,11 @@
 //! it names one) and the path with its query, each length prefixed (`u32`
 //! little-endian), then the SHA-256 of the body, then the expiry (`u64`
 //! little-endian). The host binds the request to the app as much as the
-//! path does: at the apps' own origins, the path no longer names it. Headers that are partial, do not decode or do not
+//! path does: at the apps' own origins, the path no longer names it. When
+//! the signature covers other headers, the count of their values (`u32`
+//! little-endian) follows, then each name, in lowercase, and value, in the
+//! order `oleaph-headers` names them, length prefixed the same way
+//! ([`Signer::covering`]). Headers that are partial, do not decode or do not
 //! check out ([`Apps::trust`]), or a request that expired or expires
 //! more than [`MOST_AHEAD`] ahead, answer `401`.
 //!
@@ -152,9 +157,15 @@
 //! reply until the request expires and answers the same signed request
 //! again with it, so a request replayed, by the caller retrying it or by
 //! anyone who saw it, does not run twice. Such an update may only touch
-//! the keys of one shard. A Byzantine fault tolerant shard does not take
-//! a node's word for who called: its calls are made by whoever signed the
-//! ingress that carries them.
+//! the keys of one shard.
+//!
+//! A Byzantine fault tolerant shard does not take a node's word for who
+//! called ([`Witness::Caller`]). The call carries the request its caller
+//! signed, and each member checks the signature and makes the call of the
+//! request again, itself. So the app is shown only what the signature
+//! covers: of the headers, the host and those `oleaph-headers` names. A
+//! request to such an app at a host `<label>.<namespace>.<rest>` is taken
+//! as one to the app `<label>` at its own origin.
 //!
 //! The answer is the procedure's reply, `200 OK` when it ended well and
 //! `422 Unprocessable Content` when it failed and wrote nothing. A call
@@ -199,11 +210,12 @@ use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
 use oleaph_crypto::Trust;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{AppName, Call, Face, Interpreted};
+pub use oleaph_storage::MOST_AHEAD;
+use oleaph_storage::{AppName, Call, Deadline, Face, Interpreted};
+pub use oleaph_web::MOUNTED;
 use tokio::net::TcpListener;
 
 use crate::answer::Answer;
-pub use crate::asked::MOUNTED;
 use crate::asked::{Asked, Visit};
 use crate::fetched::Fetch;
 use crate::signed::Signing;
@@ -211,7 +223,7 @@ use crate::socket::Opening;
 
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
-pub use signed::{MOST_AHEAD, Signer};
+pub use signed::{Signer, Witness};
 pub use socket::{Channels, ID as CONNECTION_ID, Relay};
 
 /// The most bytes a request's body may hold.
@@ -263,6 +275,12 @@ pub trait Apps: Send + Sync + 'static {
     /// procedures unless the server learns it has an HTTP handler.
     fn face(&self, _namespace: NamespaceId, _app: &AppName) -> impl Future<Output = Face> + Send {
         async { Face::Procedures }
+    }
+
+    /// Who the shards of `namespace` believe about who made a call: unless
+    /// said otherwise, the server.
+    fn witness(&self, _namespace: NamespaceId) -> Witness {
+        Witness::Node
     }
 
     /// Runs `call` on `namespace`: whether it ended well, and what it
@@ -334,7 +352,7 @@ async fn answer<A: Apps>(
     let shared = Arc::clone(&apps);
     let apps = apps.as_ref();
     let asking = (&parts.method, &parts.uri);
-    let checking = (apps.now(), apps.trust());
+    let checking = (Deadline::of(apps.now()), apps.trust());
     let signing = match Signing::of(asking, &parts.headers, &body, checking) {
         Ok(signing) => signing,
         Err(forged) => return Ok(Answer::forged(forged).into_response()),
@@ -381,20 +399,16 @@ async fn answer<A: Apps>(
         if let Some(opening) = opening {
             return Ok(opening.open(shared, &channels).await);
         }
-        let answer = match visit.call(&parts.method, &parts.headers, body) {
-            Ok(call) => {
-                let call = match signing {
-                    Some(signing) => signing.sign(call, &parts.method),
-                    None => call,
-                };
-                Answer::visited(apps.call(namespace, call).await)
-            }
+        let head = (&parts.method, &parts.headers);
+        let told = (signing, apps.witness(namespace));
+        let answer = match visit.signed(head, body, told) {
+            Ok(call) => Answer::visited(apps.call(namespace, call).await),
             Err(unasked) => Answer::unasked(unasked),
         };
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
-        Ok(asked) => called(apps, asked.signed(signing, &parts.method)).await,
+        Ok(asked) => called(apps, asked, signing).await,
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
@@ -415,11 +429,22 @@ fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<Str
     Some(visit.moved(hosting))
 }
 
-/// The answer to `asked` that `apps` gives.
-async fn called(apps: &impl Apps, asked: Asked) -> Answer {
+/// The answer to `asked` that `apps` gives: a call is made by whoever
+/// `signing` says signed the request, if anyone.
+async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Answer {
     match asked {
         Asked::Call { namespace, call } => match apps.namespace(&namespace).await {
-            Some(id) => Answer::of(apps.call(id, call).await),
+            Some(id) => {
+                let on = (namespace.as_str(), Face::Procedures);
+                let call = match signing {
+                    Some(signing) => signing.sign(call, on, apps.witness(id)),
+                    None => Ok(call),
+                };
+                match call {
+                    Ok(call) => Answer::of(apps.call(id, call).await),
+                    Err(unasked) => Answer::unasked(unasked),
+                }
+            }
             None => Answer::unnamed(&namespace),
         },
         Asked::Search {

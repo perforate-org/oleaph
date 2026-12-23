@@ -7,15 +7,15 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding, GraphRead,
-    Keeping, Partitions, Past, Removal, StoredError, Vgp,
+    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding,
+    GraphRead, Keeping, Partitions, Past, Removal, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held, Keys,
-    KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError, Passage,
-    Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded,
-    Unsettled, Version, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Held,
+    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
+    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
+    Uncut, Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -39,6 +39,7 @@ pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
 use crate::manifest::Manifest;
 use crate::shard::{Halves, Shard, Split};
+use crate::sketch::{Look, Sketch};
 use crate::weight::Weight;
 
 /// What applying an entry to a shard did.
@@ -73,6 +74,8 @@ enum Work {
     Hands(Handing),
     /// Pages of a partition on its way in.
     Stage(Vec<u8>),
+    /// What a call made of the graph as it ran.
+    Drafted(Box<Drafted>),
 }
 
 /// The partitions that go with the keys of `span`.
@@ -252,6 +255,23 @@ impl<'s, M> Reading<'s, M> {
     #[must_use]
     pub const fn graph(self) -> &'s Partitions {
         self.graph
+    }
+
+    /// Its graph for a call that is tried on it as it is now, and whose
+    /// changes come to nothing.
+    #[must_use]
+    pub fn sketch(self) -> Sketch<'s>
+    where
+        M: Keys,
+    {
+        let graph = (self.shard.keys(), self.graph);
+        Sketch::new(graph, Vec::new(), self.kv.version())
+    }
+
+    /// Its graph as of version `at`, for a call that only reads.
+    #[must_use]
+    pub const fn look(self, at: Version) -> Look<'s> {
+        Look::new((self.shard.keys(), self.graph), self.past, at)
     }
 
     /// The bytes the shard takes, its keys and its graph.
@@ -440,7 +460,18 @@ impl<M: Keys> ShardStateOn<M> {
             Work::Nothing
         };
         // The keys move to the version, then the graph changes at it.
-        let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
+        let stamp = (version, moment);
+        let (work, outcome) = if matches!(command, Command::Call(_) | Command::Outcalled(_)) {
+            let promised = self.promised().copied().collect();
+            let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
+            let ran = self
+                .kv
+                .apply_beside(stamp, command, &mut sketch, &mut noted)?;
+            (Work::Drafted(Box::new(sketch.into_drafted())), ran)
+        } else {
+            let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
+            (work, outcome)
+        };
         if let (Work::Hands(handing), Outcome::Decided(at)) = (&work, &outcome) {
             self.change_hands(at.version(), handing);
         } else if self.expected() != expected {
@@ -470,6 +501,19 @@ impl<M: Keys> ShardStateOn<M> {
             (Work::Hands(handing), Outcome::Decided(at)) => {
                 partitions_in(handing.span()).for_each(touched);
                 Outcome::Decided(at)
+            }
+            (Work::Drafted(drafted), outcome) => {
+                // One that failed or aborted made nothing of it.
+                if let Outcome::Called {
+                    at,
+                    reply: Interpreted::Replied(_),
+                } = &outcome
+                    && !drafted.is_empty()
+                {
+                    drafted.vgps().for_each(touched);
+                    self.adopt(*at, *drafted);
+                }
+                outcome
             }
             (_, outcome) => outcome,
         }))
@@ -598,15 +642,8 @@ impl<M: Keys> ShardStateOn<M> {
     /// Makes `change` to the graph, unless it is of an edge that takes the
     /// room of one promised, or carries a value of another type.
     fn change_graph(&mut self, change: &Change) -> Result<Effect, GraphError> {
-        if let Some(edge) = change.intent()
-            && self.graph.check(&edge).is_ok()
-        {
-            let promised: Vec<&EdgeIntent> = self.promised().collect();
-            if !promised.is_empty() {
-                self.graph.check_room(&edge, &promised)?;
-            }
-        }
-        self.graph.make(change)
+        let promised: Vec<EdgeIntent> = self.promised().copied().collect();
+        self.graph.make_beside(change, &promised)
     }
 
     /// Applies `change` to the graph at `version`, telling `touched` each
@@ -620,6 +657,14 @@ impl<M: Keys> ShardStateOn<M> {
         let answer = Answer::from(changed.map(|effect| effect.applied()));
         self.past.forget(self.kv.horizon().get());
         answer
+    }
+
+    /// Takes in what a call made of the graph, at `version`.
+    fn adopt(&mut self, version: Version, drafted: Drafted) {
+        for (change, effect) in drafted.adopt_into(&mut self.graph) {
+            self.past.note(version.get(), &change, &effect);
+        }
+        self.past.forget(self.kv.horizon().get());
     }
 
     /// Carries out `edges`, of a part that committed, at `version`.

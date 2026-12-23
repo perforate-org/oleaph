@@ -39,7 +39,8 @@
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
 //!                          let the app reach keys outside its space: read:<prefix> to read those that begin
-//!                          with <prefix>, write:<prefix> to write them too. `none` for nothing (the default).
+//!                          with <prefix>, write:<prefix> to write them too; read-graph to read the namespace's
+//!                          graph, write-graph to change it too. `none` for nothing (the default).
 //!                          A procedure declares the keys it reaches; the app's HTTP handler reaches them all
 //! limit <name> <app> stores <bytes> burns <fuel>
 //!                          let the app's space store at most <bytes> on all the namespace's shards together, and its
@@ -1476,6 +1477,13 @@ mod tests {
             Some(Command::Install(
                 name(),
                 Installation::Grants(shop(), "write:orders/ read:users/".parse().unwrap())
+            ))
+        );
+        assert_eq!(
+            Command::parse("grant games shop write-graph"),
+            Some(Command::Install(
+                name(),
+                Installation::Grants(shop(), "write-graph".parse().unwrap())
             ))
         );
         assert_eq!(

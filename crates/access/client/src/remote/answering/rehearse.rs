@@ -139,9 +139,9 @@ impl Rehearse {
             }
             Err(Stopped::Medium(error)) => return Err(error),
         };
-        let (reply, writes, asked, strayed) = ran.into_parts();
-        Ok(match strayed {
-            Some(key) => aborted(Abort::Undeclared(key)),
+        let (reply, writes, asked, stopped) = ran.into_parts();
+        Ok(match stopped {
+            Some(abort) => aborted(abort),
             None if !asked.is_empty() => aborted(Abort::Unanswerable),
             None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
                 digest,

@@ -4,11 +4,11 @@
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Quality, Search};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Access, AppName, Call, Face, Incoming};
+use oleaph_storage::{AppName, Call, Face};
+use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+use crate::signed::{Signing, Witness, target_of};
 use crate::{Apps, Hosting};
-
-use crate::signed::Signing;
 
 /// What a request asks of the namespace it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,20 +59,6 @@ const ASK: &str = "_ask";
 /// How many hits a search asks for unless its query says.
 const MOST: u16 = 10;
 
-/// Why a request asks for no call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unasked {
-    /// Its path is not `/<namespace>/<app>/<procedure>` of a well-named
-    /// app.
-    Unnamed,
-    /// Its query holds a field other than `key` and `arg` (`q`, `most`
-    /// and `quality` for a search, `quality` for a question), or one that
-    /// does not decode; or a question's body is empty or not UTF-8.
-    Malformed,
-    /// Its method is neither a query's nor an update's.
-    Method,
-}
-
 impl Asked {
     /// What a request of `method` to `uri` with `body` asks for.
     ///
@@ -102,48 +88,9 @@ impl Asked {
                 Named::Search | Named::Ask => Err(Unasked::Method),
             };
         }
-        let access = access(method)?;
-        let mut path = uri.path().split('/');
-        let (Some(""), Some(namespace), Some(app), Some(procedure), None) = (
-            path.next(),
-            path.next(),
-            path.next(),
-            path.next(),
-            path.next(),
-        ) else {
-            return Err(Unasked::Unnamed);
-        };
-        let namespace = text(namespace).ok_or(Unasked::Unnamed)?;
-        let app: AppName = text(app)
-            .and_then(|app| app.parse().ok())
-            .ok_or(Unasked::Unnamed)?;
-        let procedure = unescaped(procedure).ok_or(Unasked::Unnamed)?;
-        let Fields {
-            prefixes,
-            shared,
-            mut args,
-        } = fields(uri.query().unwrap_or_default())?;
-        if !body.is_empty() {
-            args.push(body);
-        }
-        Ok(Self::Call {
-            namespace,
-            call: Call::app(app, procedure, prefixes, args)
-                .with_shared(shared)
-                .with_access(access),
-        })
-    }
-
-    /// What it asks, of a request of `method` that `signing` says who
-    /// made: a call by the signer, if it is one.
-    pub(crate) fn signed(self, signing: Option<Signing>, method: &Method) -> Self {
-        match (self, signing) {
-            (Self::Call { namespace, call }, Some(signing)) => Self::Call {
-                namespace,
-                call: signing.sign(call, method),
-            },
-            (asked, _) => asked,
-        }
+        let target = target_of(uri);
+        let (namespace, call) = asked(method.as_str(), target, body)?;
+        Ok(Self::Call { namespace, call })
     }
 }
 
@@ -153,11 +100,8 @@ impl Asked {
 pub(crate) struct Visit {
     namespace: String,
     app: AppName,
-    /// Where the app is mounted, `/<namespace>/<app>` as the path spells
-    /// it: the handler is told in [`MOUNTED`].
-    mount: String,
-    /// What the handler is asked for: `/<rest>`, and the query.
-    target: String,
+    /// What it asks for of the app, where it is mounted.
+    mounted: Mounted,
 }
 
 /// A channel of one app, as a namespace installed it: no other app's
@@ -214,34 +158,15 @@ impl Channel {
     }
 }
 
-/// The header that tells an app's handler where the node mounts it.
-///
-/// Its value is `/<namespace>/<app>`, as a reverse proxy tells an app
-/// below a path: what the handler sees of a request's path lies under it,
-/// and a page the handler serves links there. The node sets it, in place
-/// of any the client sent.
-pub const MOUNTED: &str = "x-forwarded-prefix";
-
 impl Visit {
     /// The visit `uri` would be of an app with a handler, if its path
     /// names a namespace and an app.
     pub(crate) fn of(uri: &Uri) -> Option<Self> {
-        let mut path = uri.path().splitn(4, '/');
-        let (Some(""), Some(namespace), Some(app)) = (path.next(), path.next(), path.next()) else {
-            return None;
-        };
-        let mount = format!("/{namespace}/{app}");
-        let namespace = text(namespace)?;
-        let app: AppName = text(app)?.parse().ok()?;
-        let rest = path.next().unwrap_or_default();
-        let target = uri
-            .query()
-            .map_or_else(|| format!("/{rest}"), |query| format!("/{rest}?{query}"));
+        let (namespace, app, mounted) = Mounted::below(target_of(uri))?;
         Some(Self {
             namespace,
             app,
-            mount,
-            target,
+            mounted,
         })
     }
 
@@ -249,12 +174,10 @@ impl Visit {
     /// `namespace` ([`Hosting`](crate::Hosting)): the app is mounted at
     /// `/`, and asked for the whole path.
     pub(crate) fn hosted(namespace: String, app: AppName, uri: &Uri) -> Self {
-        let target = uri.path_and_query().map_or("/", |target| target.as_str());
         Self {
             namespace,
             app,
-            mount: "/".to_owned(),
-            target: target.to_owned(),
+            mounted: Mounted::hosted(target_of(uri)),
         }
     }
 
@@ -267,11 +190,8 @@ impl Visit {
     /// Where the same request goes at the origin `hosting` gives its app:
     /// what the handler is asked for, below it.
     pub(crate) fn moved(&self, hosting: &Hosting) -> String {
-        format!(
-            "{}{}",
-            hosting.origin(&self.namespace, &self.app),
-            self.target
-        )
+        let origin = hosting.origin(&self.namespace, &self.app);
+        format!("{origin}{}", self.mounted.target())
     }
 
     /// The namespace it is to, as `apps` knows it, if its app answers
@@ -282,7 +202,8 @@ impl Visit {
     }
 
     /// The call of the app's handler with the request of `method`, with
-    /// `headers` and `body`, and [`MOUNTED`] in place of any it has.
+    /// `headers` and `body`, and [`MOUNTED`](oleaph_web::MOUNTED) in
+    /// place of any it has.
     ///
     /// # Errors
     ///
@@ -295,15 +216,30 @@ impl Visit {
         headers: &HeaderMap,
         body: Vec<u8>,
     ) -> Result<Call, Unasked> {
-        let method = method.as_str().parse().map_err(|_| Unasked::Method)?;
         let headers = headers
             .iter()
-            .filter(|(name, _)| name.as_str() != MOUNTED)
-            .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
-            .chain([(MOUNTED.into(), self.mount.into_bytes())])
-            .collect();
-        let incoming = Incoming::new(method, &self.target, headers, body);
-        Call::web(self.app, &incoming).map_err(|_| Unasked::Malformed)
+            .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));
+        self.mounted.visit(self.app, method.as_str(), headers, body)
+    }
+
+    /// As [`Visit::call`], by whoever `signing` says signed the request, if
+    /// anyone, for a namespace that believes `witness` about it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Visit::call`].
+    pub(crate) fn signed(
+        self,
+        (method, headers): (&Method, &HeaderMap),
+        body: Vec<u8>,
+        (signing, witness): (Option<Signing>, Witness),
+    ) -> Result<Call, Unasked> {
+        let namespace = self.namespace.clone();
+        let call = self.call(method, headers, body)?;
+        match signing {
+            Some(signing) => signing.sign(call, (&namespace, Face::Handler), witness),
+            None => Ok(call),
+        }
     }
 }
 
@@ -366,72 +302,6 @@ fn form(query: &str) -> impl Iterator<Item = (&str, Result<String, Unasked>)> {
         })
 }
 
-/// The prefixes a query declares, within the app's space and outside it,
-/// and the arguments it gives.
-struct Fields {
-    prefixes: Vec<Vec<u8>>,
-    shared: Vec<Vec<u8>>,
-    args: Vec<Vec<u8>>,
-}
-
-/// What a request of `method` may do: a query only reads.
-fn access(method: &Method) -> Result<Access, Unasked> {
-    if method == Method::GET {
-        Ok(Access::Read)
-    } else if [Method::POST, Method::PUT, Method::PATCH, Method::DELETE].contains(method) {
-        Ok(Access::Write)
-    } else {
-        Err(Unasked::Method)
-    }
-}
-
-/// The prefixes and the arguments `query` gives, each in its order.
-fn fields(query: &str) -> Result<Fields, Unasked> {
-    let mut prefixes = Vec::new();
-    let mut shared = Vec::new();
-    let mut args = Vec::new();
-    for field in query.split('&').filter(|field| !field.is_empty()) {
-        let (name, value) = field.split_once('=').unwrap_or((field, ""));
-        let value = unescaped(value).ok_or(Unasked::Malformed)?;
-        match name {
-            "key" => prefixes.push(value),
-            "shared" => shared.push(value),
-            "arg" => args.push(value),
-            _ => return Err(Unasked::Malformed),
-        }
-    }
-    Ok(Fields {
-        prefixes,
-        shared,
-        args,
-    })
-}
-
-/// `escaped` percent-decoded, as UTF-8.
-pub(crate) fn text(escaped: &str) -> Option<String> {
-    String::from_utf8(unescaped(escaped)?).ok()
-}
-
-/// `escaped` with each `%` and the two hex digits after it made the byte
-/// they spell: `None` when a `%` is not followed by two.
-fn unescaped(escaped: &str) -> Option<Vec<u8>> {
-    let mut bytes = escaped.bytes();
-    let mut out = Vec::with_capacity(escaped.len());
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let digits = [bytes.next()?, bytes.next()?];
-            let digits = std::str::from_utf8(&digits).ok()?;
-            if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-                return None;
-            }
-            out.push(u8::from_str_radix(digits, 16).ok()?);
-        } else {
-            out.push(byte);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use hyper::{Method, Uri};
@@ -439,7 +309,7 @@ mod tests {
 
     use oleaph_client::{Quality, Search};
 
-    use super::{Asked, MOST, Unasked, unescaped};
+    use super::{Asked, MOST, Unasked};
 
     fn asked(method: &Method, uri: &'static str, body: &[u8]) -> Result<Asked, Unasked> {
         Asked::new(method, &Uri::from_static(uri), body.to_vec())
@@ -625,12 +495,5 @@ mod tests {
         ] {
             assert_eq!(asked(&method, uri, b""), Err(unasked), "{why}");
         }
-    }
-
-    #[test]
-    fn escapes_spell_bytes() {
-        assert_eq!(unescaped("a%00b%fF+"), Some(b"a\0b\xff+".to_vec()));
-        assert_eq!(unescaped("%+1"), None);
-        assert_eq!(unescaped("%"), None);
     }
 }

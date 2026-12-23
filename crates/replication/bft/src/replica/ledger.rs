@@ -27,7 +27,7 @@ use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::{Asker, Commands, Disallowed, Rules, Unread};
+use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Height, Interval, Milestone};
@@ -189,6 +189,8 @@ pub struct Ledger {
     interval: Interval,
     writers: Writers,
     trust: Trust,
+    /// Its namespace's name, if its charter gives it one.
+    name: Option<Arc<str>>,
     terms: Terms,
     commands: Commands,
     directing: Directing,
@@ -251,6 +253,7 @@ impl Ledger {
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
+            name: None,
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
@@ -312,9 +315,25 @@ impl Ledger {
         Self { trust, ..self }
     }
 
+    /// The same ledger, of the namespace called `name`: a call that carries
+    /// a request its caller signed counts only if the request names it.
+    /// Every replica of the shard must take the same, before it replays.
+    #[must_use]
+    pub fn named(self, name: &str) -> Self {
+        Self {
+            name: Some(name.into()),
+            ..self
+        }
+    }
+
     /// What it checks callers' chains with.
     pub(crate) const fn trusted(&self) -> &Trust {
         &self.trust
+    }
+
+    /// Whom it believes about who made a call.
+    pub(crate) fn credence(&self) -> Credence<'_> {
+        Credence::new(&self.trust, self.name.as_deref())
     }
 
     /// The same ledger, which starts on `terms`, as the charter sets
@@ -1008,7 +1027,7 @@ impl Ledger {
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
-        let seen = (self.state.kv(), self.passing());
+        let seen = (self.state.kv(), self.passing(), self.credence());
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {

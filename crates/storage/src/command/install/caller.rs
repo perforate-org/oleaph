@@ -6,7 +6,8 @@
 //! was signed; or the shard itself, for the calls it makes on its own.
 //! A replica of a crash fault tolerant shard believes the node that
 //! proposed the call, as it believes the rest of the call; a Byzantine
-//! fault tolerant shard names the sender of the signed ingress instead.
+//! fault tolerant shard names the sender of the signed ingress instead, or
+//! the signer of the request the call carries, which its members check.
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;

@@ -1,0 +1,475 @@
+//! Calls that read and change the graph of the shard they run on, beside
+//! its keys.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use blake3 as _;
+use lara_graph::{Direction, EdgeLabel};
+use oleaph_codec as _;
+use oleaph_graph::{
+    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Finding, Found,
+    GlobalVertexId, GraphRead, Neighbors, Place, Vgp,
+};
+use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
+use oleaph_storage::group::Slot;
+use oleaph_storage::{
+    Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
+    Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
+    Outcome, Passage, Prepare, Primary, Span, Sure as _, TxnId, Unread, Unreadable, Version,
+    interpret_with,
+};
+use proptest as _;
+use thiserror as _;
+
+const SPACE: NamespaceId = NamespaceId::DEFAULT;
+const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
+
+/// What a call does on its session: its reply, or how it fails.
+type Does = Arc<dyn Fn(&mut Calling<'_, '_>) -> Result<Interpreted, Unread> + Send + Sync>;
+
+/// What the procedure of each name does.
+static DOES: LazyLock<Mutex<BTreeMap<Vec<u8>, Does>>> = LazyLock::new(Mutex::default);
+
+/// Runs a procedure as [`DOES`] says.
+struct Doing;
+
+impl Interpret for Doing {
+    fn interpret(
+        &self,
+        _body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Interpreted {
+        let name = call.procedure_name().unwrap();
+        let does = Arc::clone(DOES.lock().unwrap().get(name).unwrap());
+        does(session).unwrap_or_else(|unread| Interpreted::Failed(unread.to_string().into()))
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("no libraries".to_owned())
+    }
+}
+
+/// A new procedure that does `does`: its name.
+fn procedure(
+    does: impl Fn(&mut Calling<'_, '_>) -> Result<Interpreted, Unread> + Send + Sync + 'static,
+) -> Vec<u8> {
+    let _given = interpret_with(Language::Wasm, Arc::new(Doing));
+    let mut all = DOES.lock().unwrap();
+    let name = all.len().to_string().into_bytes();
+    let _none = all.insert(name.clone(), Arc::new(does));
+    name
+}
+
+/// A call that does `does`, by no app.
+fn call(
+    does: impl Fn(&mut Calling<'_, '_>) -> Result<Interpreted, Unread> + Send + Sync + 'static,
+) -> Call {
+    let body = b"doing".to_vec();
+    let digest = Digest::component(&body);
+    Call::procedure(digest, procedure(does), Vec::new(), Vec::new()).with_body(body)
+}
+
+const fn done() -> Interpreted {
+    Interpreted::Replied(Vec::new())
+}
+
+/// A shard and the clock its commands are stamped with.
+struct Side {
+    state: ShardState,
+    /// The place of its last command in its log.
+    applied: u64,
+    clock: u64,
+}
+
+impl Side {
+    fn new() -> Self {
+        let state = ShardState::new(Shard::whole(SPACE, ShardId::new(1)), KvState::default());
+        Self {
+            state,
+            applied: 0,
+            clock: 0,
+        }
+    }
+
+    /// Applies `command` a moment after the last.
+    fn apply(&mut self, command: Command) -> Outcome {
+        self.clock = self.clock.checked_add(1).unwrap();
+        self.apply_now(command)
+    }
+
+    /// Applies `command` at the moment of the last, so that the clock alone
+    /// makes no version.
+    fn apply_now(&mut self, command: Command) -> Outcome {
+        self.applied = self.applied.checked_add(1).unwrap();
+        let version = Version::new(self.applied);
+        let moment = Deadline::new(self.clock);
+        let applied = self.state.apply_noting(version, moment, command, |_| {});
+        let Applied::Data(outcome) = applied.sure() else {
+            panic!("the shard holds what it is told of");
+        };
+        outcome
+    }
+
+    /// Runs a call that replies nothing.
+    fn call(&mut self, call: Call) -> Outcome {
+        self.apply(Command::Call(call))
+    }
+
+    /// A new vertex of `vgp`.
+    fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
+        let change = Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: Vec::new(),
+        };
+        let outcome = self.apply(Command::Graph(change));
+        let Outcome::Graphed {
+            answer: Answer::Applied(GraphApplied::Added(vertex)),
+            ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        vertex
+    }
+
+    /// The outcome of a call that just replied nothing.
+    const fn replied(&self) -> Outcome {
+        Outcome::Called {
+            at: Version::new(self.applied),
+            reply: done(),
+        }
+    }
+
+    /// What `vertex` leads to.
+    fn followed(&self, vertex: GlobalVertexId) -> Finding {
+        self.state.graph().read(&leaving(vertex))
+    }
+}
+
+const fn leaving(vertex: GlobalVertexId) -> GraphRead {
+    GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, Direction::Outgoing))
+}
+
+const fn found(vertices: Vec<GlobalVertexId>) -> Found {
+    Found::Neighbors(vertices)
+}
+
+/// The call that adds an edge from `a` to `b`.
+fn linking(a: GlobalVertexId, b: GlobalVertexId) -> Call {
+    call(move |session| {
+        let answer = session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)))?;
+        assert_eq!(answer, Answer::Applied(GraphApplied::Linked), "linked");
+        assert_eq!(
+            session.read_graph(&leaving(a))?,
+            Ok(found(vec![b])),
+            "its own"
+        );
+        Ok(done())
+    })
+}
+
+/// A transaction not decided yet that adds an edge from `a` to `b`.
+fn prepared(side: &Side, a: GlobalVertexId, b: GlobalVertexId) -> Command {
+    let edges: EdgeIntents = EdgeIntent::link(Ends::new(a, FOLLOWS, b)).into();
+    let part = Draft::new(side.state.kv().version()).into_part(SPACE);
+    let primary = Primary::new(SPACE, Vec::new());
+    let expires = Deadline::new(1_000_000);
+    let prepare = Prepare::alone(TxnId::new(1), primary, expires, part.changing(edges));
+    Command::Prepare(prepare.unwrap())
+}
+
+#[test]
+fn a_call_changes_the_graph_at_its_version() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let linked = side.apply_now(Command::Call(linking(a, b)));
+    assert_eq!(linked, side.replied());
+    assert_eq!(side.followed(a), Ok(found(vec![b])));
+    assert_eq!(side.state.kv().version(), Version::new(3), "it moved on");
+    let _later = side.vertex(5);
+    let reading = Reading::from(&side.state);
+    let as_of = |moment| reading.graph_as_of(Deadline::new(moment), &leaving(a));
+    assert_eq!(as_of(1), Ok(Ok(found(Vec::new()))), "before the call");
+    assert_eq!(as_of(2), Ok(Ok(found(vec![b]))), "with it");
+}
+
+#[test]
+fn a_call_that_only_reads_the_graph_makes_no_version() {
+    let mut side = Side::new();
+    let a = side.vertex(1);
+    let read = side.apply_now(Command::Call(call(move |session| {
+        assert_eq!(session.read_graph(&leaving(a))?, Ok(found(Vec::new())));
+        Ok(done())
+    })));
+    assert_eq!(read, side.replied());
+    assert_eq!(side.state.kv().version(), Version::new(1));
+}
+
+#[test]
+fn a_call_that_failed_changes_nothing() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let linked = side.apply_now(Command::Call(call(move |session| {
+        let _linked = session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)))?;
+        Ok(Interpreted::Failed(b"no".to_vec()))
+    })));
+    assert!(matches!(
+        linked,
+        Outcome::Called {
+            reply: Interpreted::Failed(_),
+            ..
+        }
+    ));
+    assert_eq!(side.followed(a), Ok(found(Vec::new())));
+    assert_eq!(side.state.kv().version(), Version::new(2), "nor a version");
+}
+
+/// Installs `app` on `side`, granted `grants`.
+fn install(side: &mut Side, app: &AppName, grants: &str) {
+    let _installed = side.apply(Command::Install(Install::App {
+        app: app.clone(),
+        body: b"doing".to_vec(),
+    }));
+    let _granted = side.apply(Command::Install(Install::Grants {
+        app: app.clone(),
+        grants: grants.parse().unwrap(),
+    }));
+}
+
+/// An app that stores more than it may reads the graph and changes it no
+/// more.
+#[test]
+fn an_app_that_is_full_only_reads_the_graph() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let app: AppName = "notes".parse().unwrap();
+    install(&mut side, &app, "write-graph");
+    let _curbed = side.apply(Command::Install(Install::Curb {
+        app: app.clone(),
+        curb: Curb::Full,
+    }));
+    let run = |name| Call::app(app.clone(), name, Vec::new(), Vec::new());
+    let read = side.call(run(procedure(move |session| {
+        let _found = session.read_graph(&leaving(a))?;
+        Ok(done())
+    })));
+    assert_eq!(read, side.replied());
+    let changed = side.call(run(procedure(move |session| {
+        let _linked = session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)))?;
+        Ok(done())
+    })));
+    assert_eq!(changed, Outcome::Aborted(Abort::Full));
+    assert_eq!(side.followed(a), Ok(found(Vec::new())));
+}
+
+/// An app reaches the graph as its grants say.
+#[test]
+fn an_app_reaches_the_graph_it_is_granted() {
+    let ungranted = Outcome::Aborted(Abort::Ungranted);
+    // What it may be granted, and whether it then reads and changes it.
+    for (grants, reads, changes) in [
+        ("read:users/", false, false),
+        ("read-graph", true, false),
+        ("write-graph", true, true),
+    ] {
+        let mut side = Side::new();
+        let (a, b) = (side.vertex(1), side.vertex(2));
+        let app: AppName = "notes".parse().unwrap();
+        install(&mut side, &app, grants);
+        let reading = procedure(move |session| {
+            let _found = session.read_graph(&leaving(a))?;
+            Ok(done())
+        });
+        let changing = procedure(move |session| {
+            let _linked = session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)));
+            // What it does once it was stopped does not matter.
+            Ok(done())
+        });
+        let run = |name| Call::app(app.clone(), name, Vec::new(), Vec::new());
+        let read = side.call(run(reading));
+        let expected = if reads {
+            side.replied()
+        } else {
+            ungranted.clone()
+        };
+        assert_eq!(read, expected, "{grants}");
+        let changed = side.call(run(changing.clone()));
+        let then = if changes {
+            side.replied()
+        } else {
+            ungranted.clone()
+        };
+        assert_eq!(changed, then, "{grants}");
+        let edges = if changes { vec![b] } else { Vec::new() };
+        assert_eq!(side.followed(a), Ok(found(edges)), "{grants}");
+        let query = side.call(run(changing).with_access(Access::Read));
+        assert_eq!(query, ungranted, "one that may not write, {grants}");
+    }
+}
+
+/// A call waits for a transaction not decided yet that changes an edge of a
+/// vertex it read, or that a vertex it changed has.
+#[test]
+fn a_call_waits_for_an_edge_not_decided_yet() {
+    let mut side = Side::new();
+    let (a, b, c) = (side.vertex(1), side.vertex(2), side.vertex(3));
+    let prepare = prepared(&side, a, b);
+    assert!(matches!(side.apply(prepare), Outcome::Prepared(_)));
+    let read = side.call(call(move |session| {
+        let _found = session.read_graph(&leaving(a))?;
+        Ok(done())
+    }));
+    assert!(
+        matches!(read, Outcome::Aborted(Abort::Held { .. })),
+        "{read:?}"
+    );
+    let elsewhere = side.call(call(move |session| {
+        let _found = session.read_graph(&leaving(c))?;
+        Ok(done())
+    }));
+    assert_eq!(elsewhere, side.replied(), "no edge of its own");
+}
+
+/// While a span is held still to be handed over, no call touches its
+/// partitions.
+#[test]
+fn a_call_waits_for_a_partition_held_still() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let slot = |slot| Slot::new(slot).unwrap().start().to_vec();
+    let span = Span::new(slot(1), oleaph_storage::End::Before(slot(2))).unwrap();
+    let passage = Passage::new(
+        TxnId::new(7),
+        Primary::new(SPACE, slot(5000)),
+        Deadline::new(1_000_000),
+        span,
+    );
+    let still = side.apply(Command::Hand(Hand::Still(passage)));
+    assert!(!matches!(still, Outcome::Aborted(_)), "{still:?}");
+    let linked = side.call(linking(a, b));
+    assert!(matches!(linked, Outcome::Aborted(_)), "{linked:?}");
+    assert_eq!(side.followed(a), Ok(found(Vec::new())));
+    let looped = side.call(linking(b, b));
+    assert_eq!(looped, side.replied(), "the other partition");
+}
+
+/// A call reaches the partitions of its shard alone.
+#[test]
+fn a_call_that_reaches_past_its_shard_stops() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(9000));
+    let at = Slot::new(8192).unwrap().start().to_vec();
+    let split = Split::new(at, ShardId::new(2), side.state.shard().epoch());
+    let halves = side.state.split(&split, Memory::default());
+    let (_halves, _right) = halves.sure().unwrap();
+    let ungraphed = Outcome::Aborted(Abort::Ungraphed);
+    let read = side.call(call(move |session| {
+        let _found = session.read_graph(&leaving(b))?;
+        Ok(done())
+    }));
+    assert_eq!(read, ungraphed);
+    let linked = side.call(call(move |session| {
+        let _linked = session.change_graph(Change::AddEdge(Ends::new(a, FOLLOWS, b)));
+        Ok(done())
+    }));
+    assert_eq!(linked, ungraphed, "nor halfway");
+    assert_eq!(side.followed(a), Ok(found(Vec::new())));
+}
+
+/// Adds a vertex near `near`: where it went.
+fn add(session: &mut Calling<'_, '_>, near: &[GlobalVertexId]) -> Vgp {
+    let place = session.place(near).unwrap();
+    let labels = Vec::new();
+    let answer = session.change_graph(Change::PlaceNode { place, labels });
+    let Ok(Answer::Applied(GraphApplied::Added(vertex))) = answer else {
+        panic!("{answer:?}");
+    };
+    vertex.vgp()
+}
+
+#[test]
+fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
+    let mut side = Side::new();
+    let at = Slot::new(8192).unwrap().start().to_vec();
+    let split = Split::new(at, ShardId::new(2), side.state.shard().epoch());
+    let halves = side.state.split(&split, Memory::default());
+    let (_halves, right) = halves.sure().unwrap();
+    side.state = right;
+    let neighbor = side.vertex(9000);
+    let elsewhere = GlobalVertexId::new(Vgp::new(5), lara_graph::NodeId::new(0));
+    for _ in 0..32 {
+        let added = side.call(call(move |session| {
+            let first = add(session, &[]);
+            assert!((8192..16384).contains(&first.get()), "of its shard");
+            assert_eq!(add(session, &[]), first, "with the one before");
+            assert_eq!(add(session, &[neighbor]), neighbor.vgp());
+            assert_eq!(add(session, &[elsewhere, neighbor]), neighbor.vgp());
+            assert_eq!(
+                add(session, &[elsewhere]),
+                neighbor.vgp(),
+                "near none it may be"
+            );
+            Ok(Interpreted::Replied(first.get().to_be_bytes().to_vec()))
+        }));
+        assert!(
+            matches!(
+                added,
+                Outcome::Called {
+                    reply: Interpreted::Replied(_),
+                    ..
+                }
+            ),
+            "{added:?}"
+        );
+    }
+    let used = side.state.graph().held().count();
+    assert!(used > 16, "each call elsewhere: {used}");
+}
+
+/// A call that only reads as of a version sees the graph of it, if the
+/// replica remembers, and changes nothing.
+#[test]
+fn a_look_sees_the_graph_as_of_its_version() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let _linked = side.call(linking(a, b));
+    let reading = Reading::from(&side.state);
+    let read = |at, vertex| reading.look(Version::new(at)).read(&leaving(vertex));
+    assert_eq!(read(2, a), Ok(Ok(found(Vec::new()))));
+    assert_eq!(read(3, a), Ok(Ok(found(vec![b]))));
+    let mut look = reading.look(Version::new(3));
+    let change = Change::AddEdge(Ends::new(a, FOLLOWS, b));
+    assert_eq!(look.make(change), Err(Abort::Ungranted));
+    assert_eq!(look.place(&[a]), Err::<Place, _>(Abort::Ungranted));
+    assert!(look.touched().is_read_only());
+
+    let chunks: Result<Vec<_>, _> = side.state.chunks_after(None).collect();
+    let chunks = chunks.unwrap();
+    let restored = ShardState::assemble(chunks.iter().map(|(chunk, _)| chunk.as_slice()));
+    let mut restored = restored.unwrap();
+    let looked = Reading::from(&restored)
+        .look(Version::new(2))
+        .read(&leaving(a));
+    assert_eq!(
+        looked,
+        Err(Abort::Unreadable(Unreadable::Forgotten {
+            at: Version::new(2),
+            horizon: Version::new(3),
+        }))
+    );
+    let at = Slot::new(1).unwrap().start().to_vec();
+    let split = Split::new(at, ShardId::new(2), restored.shard().epoch());
+    let halves = restored.split(&split, Memory::default());
+    let (_halves, _right) = halves.sure().unwrap();
+    let away = Reading::from(&restored)
+        .look(Version::new(3))
+        .read(&leaving(a));
+    assert_eq!(away, Err(Abort::Ungraphed), "given away");
+}

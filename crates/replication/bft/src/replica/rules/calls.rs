@@ -58,12 +58,19 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
 /// `call`, if `sender` may ask it of the shard.
 ///
 /// It runs an app that is installed, whose body every member holds, never
-/// a body it brings. It is made by its sender, or by no one: the app is
-/// told of no other caller, whom the sender would only name. A message is
-/// not one writer's to deliver.
-pub(super) fn call(call: Call, sender: Principal) -> Result<Command, Disallowed> {
+/// a body it brings. It is made by its sender, or by no one, or by whoever
+/// signed the request it carries, as `vouched` checks: the app is told of
+/// no other caller, whom the sender would only name. A message is not one
+/// writer's to deliver; a signed request says itself how it is.
+pub(super) fn call(
+    call: Call,
+    sender: Principal,
+    vouched: impl FnOnce(&Call) -> Result<(), Disallowed>,
+) -> Result<Command, Disallowed> {
     let refused = if call.app_name().is_none() || call.body().is_some() {
         "a call runs an app the shard has installed"
+    } else if call.proof().is_some() {
+        return vouched(&call).map(|()| Command::Call(call));
     } else if call.delivery().is_some() {
         "a writer may not deliver a message"
     } else if !is_made_by(&call, sender) {
@@ -77,8 +84,14 @@ pub(super) fn call(call: Call, sender: Principal) -> Result<Command, Disallowed>
 /// The first phase of a call across shards, if `sender` may ask it of the
 /// shard: a call it may ask of one shard alone, as [`call`] says. What it
 /// writes the shard finds itself.
-pub(super) fn ahead(ahead: Box<Ahead>, sender: Principal) -> Result<Command, Disallowed> {
-    if is_made_by(ahead.call(), sender) {
+pub(super) fn ahead(
+    ahead: Box<Ahead>,
+    sender: Principal,
+    vouched: impl FnOnce(&Call) -> Result<(), Disallowed>,
+) -> Result<Command, Disallowed> {
+    if ahead.call().proof().is_some() {
+        vouched(ahead.call()).map(|()| Command::Ahead(ahead))
+    } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
     } else {
         Err(Disallowed::new(ANOTHER_S))

@@ -15,7 +15,9 @@ use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::install::AppName;
 use crate::command::kept::Procedures;
+use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
+use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::Scout;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
@@ -305,6 +307,27 @@ impl<M: Keys> KvStateOn<M> {
         version: Version,
         moment: Deadline,
         command: Command,
+        noted: impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_beside((version, moment), command, &mut Graphless, noted)
+    }
+
+    /// Applies `command` as [`KvState::apply_noting`] does, with `graph`
+    /// beside the keys, for a call that reaches it. What a call changed
+    /// there applies when the call [replied](crate::Interpreted::Replied), and else
+    /// comes to nothing: whoever holds the graph sees to it.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply_beside(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        command: Command,
+        graph: &mut (dyn Graphing + Send),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
     where
@@ -312,7 +335,7 @@ impl<M: Keys> KvStateOn<M> {
     {
         debug_assert!(version > self.version, "versions only grow");
         let stamped = self.clock.stamp(moment);
-        let outcome = self.apply_stamped((version, moment), command, &mut noted)?;
+        let outcome = self.apply_stamped((version, moment), command, graph, &mut noted)?;
         // The command made `version` already, or wrote nothing.
         if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
@@ -326,6 +349,7 @@ impl<M: Keys> KvStateOn<M> {
         &mut self,
         (version, moment): (Version, Deadline),
         command: Command,
+        graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
     where
@@ -374,8 +398,8 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
-            Command::Call(call) => return self.call(version, &call, noted),
-            Command::Outcalled(outcalled) => return self.answer(version, &outcalled, noted),
+            Command::Call(call) => return self.call(version, &call, graph, noted),
+            Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
             Command::Install(install) => {
                 self.procedures.install(install);
                 WriteBatch::new()

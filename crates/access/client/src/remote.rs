@@ -69,6 +69,7 @@ mod search;
 pub use self::answering::answer;
 use self::answering::query;
 pub use self::answering::query::Query;
+pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::as_of::AsOf;
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};

@@ -43,6 +43,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 oleaph-crypto.workspace = true
+oleaph-web.workspace = true
 proptest.workspace = true
 
 [lints]

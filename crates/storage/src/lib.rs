@@ -56,7 +56,7 @@ pub use command::ahead::{Ahead, Claim};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
-    Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
+    Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
@@ -71,6 +71,7 @@ pub use command::kept::modules::{
 pub use command::kept::usage::Spent;
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
+pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
     Sent, Unanswered, Unmethodical,
@@ -79,8 +80,8 @@ pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
 pub use command::script::scout::{Missing, Scout};
 pub use command::script::{
-    Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
-    Score, Scored, Scores, Script, Session, Side, Watch, When, integer,
+    Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, Mark, Member, Members, Op, Ran,
+    Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When, integer,
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,

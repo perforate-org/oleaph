@@ -5,13 +5,14 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{EdgeIntents, GlobalVertexId};
+use oleaph_graph::{EdgeIntents, GlobalVertexId, Touched};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
 use crate::command::two_phase::{Decided, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::command::txn::{KvOp, ReadSet, WriteBatch};
+use crate::group::Slot;
 use crate::outcome::{Abort, Outcome};
 use crate::span::{Span, Spans};
 
@@ -250,6 +251,17 @@ impl Locks {
             .values()
             .find(|held| held.prepare.part().edges().contends(edges))
             .map(Held::in_the_way)
+    }
+
+    /// The first part prepared that is in the way of what a call `touched`
+    /// in the graph, or what holds a partition of it still for a handover.
+    pub(super) fn holds_touched(&self, touched: &Touched) -> Option<Abort> {
+        let mut prepared = self.prepared.values();
+        let contends = |held: &&Held| touched.contends(held.prepare.part().edges());
+        prepared.find(contends).map(Held::in_the_way).or_else(|| {
+            let mut slots = touched.vgps().filter_map(|vgp| Slot::new(vgp.get()));
+            slots.find_map(|slot| self.shuts(&slot.start()))
+        })
     }
 
     /// The first part prepared that removes `vertex`.

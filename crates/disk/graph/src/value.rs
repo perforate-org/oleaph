@@ -84,14 +84,20 @@ impl ValueType {
     }
 
     /// The type of values of `kind` that are `width` bytes wide.
-    pub(crate) fn sized(kind: ValueKind, width: usize) -> Result<Self, Unkept> {
+    ///
+    /// # Errors
+    ///
+    /// [`Unkept`] when no graph keeps values as wide.
+    pub fn sized(kind: ValueKind, width: usize) -> Result<Self, Unkept> {
         match u8::try_from(width) {
             Ok(width) if (1..=WIDEST).contains(&usize::from(width)) => Ok(Self { kind, width }),
             _ => Err(Unkept),
         }
     }
 
-    pub(crate) const fn kind(self) -> ValueKind {
+    /// What its values are.
+    #[must_use]
+    pub const fn kind(self) -> ValueKind {
         self.kind
     }
 
@@ -205,6 +211,16 @@ impl PropertyValue {
         Typed::new(V::KIND, value.to_sortable_bytes().as_ref()).map(Self)
     }
 
+    /// The value of `kind` its graph keeps as `bytes`, which sort as the
+    /// values do.
+    ///
+    /// # Errors
+    ///
+    /// [`Unkept`] when no graph keeps values as wide.
+    pub fn kept(kind: ValueKind, bytes: &[u8]) -> Result<Self, Unkept> {
+        Typed::new(kind, bytes).map(Self)
+    }
+
     /// The value, if it is a `V`: of its width and kind, or `V` is raw
     /// bytes of its width.
     #[must_use]
@@ -225,7 +241,8 @@ impl PropertyValue {
     }
 
     /// The bytes its graph keeps.
-    pub(crate) fn bytes(&self) -> &[u8] {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
         self.0.bytes()
     }
 
@@ -263,17 +280,22 @@ impl EdgeValue {
         Some(V::from_bytes(&bytes))
     }
 
-    /// The value of `kind` an edge carries as `bytes`; none for no bytes.
-    pub(crate) fn carried(kind: ValueKind, bytes: &[u8]) -> Option<Self> {
+    /// The value of `kind` an edge carries as `bytes`; `None` for no bytes,
+    /// or more than a graph keeps.
+    #[must_use]
+    pub fn carried(kind: ValueKind, bytes: &[u8]) -> Option<Self> {
         Typed::new(kind, bytes).map(Self).ok()
     }
 
-    pub(crate) const fn value_type(&self) -> ValueType {
+    /// Its type.
+    #[must_use]
+    pub const fn value_type(&self) -> ValueType {
         self.0.of
     }
 
     /// The bytes its graph keeps.
-    pub(crate) fn bytes(&self) -> &[u8] {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
         self.0.bytes()
     }
 

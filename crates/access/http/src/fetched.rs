@@ -10,10 +10,10 @@ use oleaph_objects::{
     Access, BucketName, Catalog, ObjectKey, Refused, Secret, Store, Upload, Vouched, Vouchers, When,
 };
 use oleaph_storage::Header;
+use oleaph_web::unescaped_text as text;
 
 use crate::Apps;
 use crate::answer::Answer;
-use crate::asked::text;
 
 /// The path's part, after the namespace, under which a request fetches
 /// an object: no app is so named, as an app's name starts with a letter.

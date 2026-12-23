@@ -12,7 +12,8 @@
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
 //! grants/<id u32 BE><name> the keys outside its space the app may
-//!                         reach, as text, such as `read:users/ write:orders/`
+//!                         reach, and the graph, as text, such as
+//!                         `read:users/ write:orders/ read-graph`
 //! limits/<id u32 BE><name> what the app may spend, as text, such as
 //!                         `stores 1000000 burns none`
 //! ```

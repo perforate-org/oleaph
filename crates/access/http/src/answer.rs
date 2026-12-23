@@ -7,9 +7,9 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_storage::{Abort, Header, Interpreted};
+use oleaph_web::Unasked;
 
 use crate::MOST_BODY;
-use crate::asked::Unasked;
 use crate::signed::Forged;
 
 /// What a request is answered.
@@ -131,7 +131,7 @@ impl Answer {
                 "the query holds a field other than key and arg, or a bad escape; or the question is empty"
                     .to_owned(),
             ),
-            Unasked::Method => Self::why(
+            Unasked::Method | _ => Self::why(
                 StatusCode::METHOD_NOT_ALLOWED,
                 "GET queries; POST, PUT, PATCH and DELETE update".to_owned(),
             ),
@@ -294,7 +294,7 @@ const fn status(error: &Error) -> StatusCode {
 const fn refused(abort: &Abort) -> StatusCode {
     match abort {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
-        Abort::Undeclared(_) => StatusCode::BAD_REQUEST,
+        Abort::Undeclared(_) | Abort::Ungraphed => StatusCode::BAD_REQUEST,
         Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
         Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
         Abort::Exhausted | Abort::Crowded => StatusCode::TOO_MANY_REQUESTS,

@@ -21,6 +21,7 @@ oleaph-graph.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
+oleaph-web.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

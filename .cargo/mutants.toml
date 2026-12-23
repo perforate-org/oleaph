@@ -13,6 +13,8 @@ exclude_re = [
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
     # so a mutant of their source never reaches it.
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
+    # So too for its reads and changes of the graph.
+    "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
     # So too for a bucket's operations on objects.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
