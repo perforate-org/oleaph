@@ -74,6 +74,34 @@ jobs:
       - run: cargo clippy -p oleaph-wasm --all-targets --features js-guest --locked
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
 
+  signer:
+    name: JS signer, in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/access/http/js
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Types, and what it signs against the Rust signer's
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Build the node, and fetch the browser
+        run: |
+          cargo build -p oleaph-node --locked
+          npx playwright-core install --with-deps --only-shell chromium
+      - run: npm run test:browser
+
   deslop:
     name: deslop-please
     if: github.event_name != 'merge_group'
@@ -358,6 +386,7 @@ jobs:
     needs:
       - check
       - js
+      - signer
       - deslop
       - qlty
       - ael
