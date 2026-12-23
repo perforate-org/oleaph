@@ -76,6 +76,13 @@ pub enum NodeError {
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
     Unpeered,
+    /// A program's state would be in a namespace whose nodes do not trust
+    /// one another, while one of them alone runs it.
+    #[error("{0} is a byzantine fault tolerant namespace: a worker needs a CFT one")]
+    Untrusting(oleaph_meta::NamespaceName),
+    /// The worker cannot go on without its operator.
+    #[error("the worker stopped: {0}")]
+    Worker(#[from] lenticel_runner::Stopped),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),

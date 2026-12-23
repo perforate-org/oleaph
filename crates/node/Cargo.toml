@@ -17,6 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 getrandom = "0.4.3"
+lenticel-core.workspace = true
+lenticel-runner.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
 oleaph-bft.workspace = true
@@ -28,6 +30,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-join.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
 oleaph-raft.workspace = true
@@ -43,7 +46,8 @@ oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
+tracing-subscriber.workspace = true
 
 [features]
 default = ["lua", "wasm"]
