@@ -16,9 +16,9 @@
 //!   before it, so a proof of keys shows that one, and that no other
 //!   comes between;
 //! - each page of receipts the ledger keeps, under `r`, the slot, `u64`
-//!   big-endian, and the two bytes the page's ingress ids start with:
-//!   the count of receipts, `u32`, then for each, in order of id, the
-//!   ingress id, its expiry, `u64`, and the receipt as it encodes;
+//!   big-endian, and the twelve bits the page's ingress ids start with, in
+//!   two bytes: the count of receipts, `u32`, then for each, in order of
+//!   id, the ingress id, its expiry, `u64`, and the receipt as it encodes;
 //! - each transaction across shards the state knows of, under `t` and
 //!   the transaction's id, `u128` big-endian, with its [`Standing`] as it
 //!   encodes: so that another shard can tell how far it came here;
