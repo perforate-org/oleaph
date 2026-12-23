@@ -6,7 +6,7 @@ mod parted;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use oleaph_storage::{Digest, Readiness};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -16,7 +16,7 @@ use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
 use crate::host::{Host, Procedures, ProceduresPre};
 use crate::web::{self, Visitor};
-use cache::{Cache, Named};
+use cache::Named;
 use compiler::Compiler;
 use parted::Parted;
 
@@ -153,8 +153,6 @@ pub(crate) struct Components {
     apart: Mutex<Apart>,
     /// Woken as each of them is done.
     compiled: Condvar,
-    /// Where compiled components are kept on disk, once given.
-    cache: OnceLock<Cache>,
 }
 
 impl Components {
@@ -177,7 +175,6 @@ impl Components {
             codes: Mutex::new(Kept::default()),
             apart: Mutex::default(),
             compiled: Condvar::new(),
-            cache: OnceLock::new(),
         })
     }
 
@@ -206,7 +203,7 @@ impl Components {
     /// Keeps the components it compiles in `dir` from now on, and reads
     /// them back from there: unless it keeps them somewhere already.
     pub(crate) fn keep_in(&self, dir: std::path::PathBuf) {
-        let _kept = self.cache.set(Cache::new(dir, self.compiler.engine()));
+        self.compiler.keep_in(dir);
     }
 
     /// Starts to compile `body`, of `digest`, on a thread of its own,
@@ -253,7 +250,7 @@ impl Components {
         let linked = if let Some(linked) = parted {
             linked
         } else {
-            let component = self.component(Named::Whole(digest), body)?;
+            let component = self.compiler.component(Named::Whole(digest), body)?;
             link(&component, &self.linker, &self.visitors)?
         };
         self.kept()
@@ -264,7 +261,9 @@ impl Components {
     /// `parted`, of `digest`, compiled and linked to its code.
     fn compile_parted(&self, digest: Digest, parted: &Parted) -> Result<Linked, wasmtime::Error> {
         let code = self.code(parted)?;
-        let component = self.component(Named::Parted(digest), parted.component())?;
+        let component = self
+            .compiler
+            .component(Named::Parted(digest), parted.component())?;
         let mut linker = self.linker.clone();
         linker.root().module(parted.name(), &code)?;
         let mut visitors = self.visitors.clone();
@@ -281,36 +280,12 @@ impl Components {
         if let Some(code) = codes.get(&name) {
             return Ok(code);
         }
-        let cache = self.cache.get();
-        let named = Named::Code(parted.name());
-        let code =
-            if let Some(code) = cache.and_then(|cache| cache.code(self.compiler.engine(), named)) {
-                code
-            } else {
-                let code = self.compiler.module(parted.code())?;
-                if let Some(cache) = cache {
-                    cache.keep_code(named, &code);
-                }
-                code
-            };
+        let code = self
+            .compiler
+            .module(Named::Code(parted.name()), parted.code())?;
         codes.keep(&name, code.clone(), bytes(code.image_range()), self.most);
         drop(codes);
         Ok(code)
-    }
-
-    /// The component `named`, compiled from `body` unless kept on disk.
-    fn component(&self, named: Named<'_>, body: &[u8]) -> Result<Component, wasmtime::Error> {
-        let cache = self.cache.get();
-        if let Some(component) =
-            cache.and_then(|cache| cache.component(self.compiler.engine(), named))
-        {
-            return Ok(component);
-        }
-        let component = self.compiler.component(body)?;
-        if let Some(cache) = cache {
-            cache.keep_component(named, &component);
-        }
-        Ok(component)
     }
 
     /// Ends the compilation of `digest` apart as it `ended`, waking the calls that wait on it.

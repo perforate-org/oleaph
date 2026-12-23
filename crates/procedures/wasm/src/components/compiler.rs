@@ -1,8 +1,14 @@
-//! Compiles components, on some of the machine's cores.
+//! Compiles components, on some of the machine's cores, unless they are
+//! kept on disk.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use wasmtime::component::Component;
 use wasmtime::{Engine, Module};
+
+use super::cache::{Cache, Named};
 
 /// Compiles for an engine, on threads of its own.
 ///
@@ -14,6 +20,8 @@ use wasmtime::{Engine, Module};
 pub(super) struct Compiler {
     engine: Engine,
     threads: ThreadPool,
+    /// Where what it compiled is kept on disk, once given.
+    cache: OnceLock<Cache>,
 }
 
 impl Compiler {
@@ -32,22 +40,46 @@ impl Compiler {
         Ok(Self {
             engine: engine.clone(),
             threads,
+            cache: OnceLock::new(),
         })
     }
 
-    /// What it compiles for.
-    pub(super) const fn engine(&self) -> &Engine {
-        &self.engine
+    /// Keeps what it compiles in `dir` from now on, and reads it back
+    /// from there: unless it keeps it somewhere already.
+    pub(super) fn keep_in(&self, dir: PathBuf) {
+        let _kept = self.cache.set(Cache::new(dir, &self.engine));
     }
 
-    /// The core module `body`, compiled.
-    pub(super) fn module(&self, body: &[u8]) -> Result<Module, wasmtime::Error> {
-        self.threads.install(|| Module::new(&self.engine, body))
+    /// The core module `named`, compiled from `body` unless kept on disk.
+    pub(super) fn module(&self, named: Named<'_>, body: &[u8]) -> Result<Module, wasmtime::Error> {
+        let cache = self.cache.get();
+        if let Some(module) = cache.and_then(|cache| cache.code(&self.engine, named)) {
+            return Ok(module);
+        }
+        let module = self.threads.install(|| Module::new(&self.engine, body))?;
+        if let Some(cache) = cache {
+            cache.keep_code(named, &module);
+        }
+        Ok(module)
     }
 
-    /// The component `body`, compiled.
-    pub(super) fn component(&self, body: &[u8]) -> Result<Component, wasmtime::Error> {
-        self.threads.install(|| Component::new(&self.engine, body))
+    /// The component `named`, compiled from `body` unless kept on disk.
+    pub(super) fn component(
+        &self,
+        named: Named<'_>,
+        body: &[u8],
+    ) -> Result<Component, wasmtime::Error> {
+        let cache = self.cache.get();
+        if let Some(component) = cache.and_then(|cache| cache.component(&self.engine, named)) {
+            return Ok(component);
+        }
+        let component = self
+            .threads
+            .install(|| Component::new(&self.engine, body))?;
+        if let Some(cache) = cache {
+            cache.keep_component(named, &component);
+        }
+        Ok(component)
     }
 }
 
