@@ -129,6 +129,20 @@ fn a_hono_app_answers_its_routes() {
 }
 
 #[test]
+fn an_app_answers_head_as_get_without_the_body() {
+    for app in [js_guest(), js_node()] {
+        let mut state = installed_as(app);
+        let get = Incoming::new(Method::Get, "/", Vec::new(), Vec::new());
+        let (_, got, _) = answered(&mut state, (2, 1_000), &get);
+        let head = Incoming::new(Method::Head, "/", Vec::new(), Vec::new());
+        let (status, fields, body) = answered(&mut state, (3, 1_000), &head);
+        assert_eq!((status, body.as_str()), (200, ""));
+        assert!(field(&got, "content-type").is_some());
+        assert_eq!(field(&fields, "content-type"), field(&got, "content-type"));
+    }
+}
+
+#[test]
 fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
     let mut state = installed();
     let post =
