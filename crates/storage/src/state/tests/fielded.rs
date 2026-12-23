@@ -299,6 +299,26 @@ fn states_are_alike_wherever_they_keep_their_keys() {
     assert_eq!(pair.fielded.keys, in_memory(&pair));
 }
 
+/// How many keys there are is known without reading them; how many are in a
+/// range is not.
+#[test]
+fn counting_every_key_reads_no_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..50, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let field = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path());
+        field.unwrap().set_len(0).unwrap();
+    }
+    let (keys, newest) = (&pair.fielded.keys, Version::new(1));
+    assert_eq!(keys.holding(Unbounded, Unbounded, newest).unwrap(), 50);
+    assert!(keys.holding(Included(&[]), Unbounded, newest).is_err());
+}
+
 #[test]
 fn a_refilled_state_holds_the_new_keys_alone() {
     let dir = tempfile::tempdir().unwrap();
