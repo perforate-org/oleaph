@@ -186,6 +186,23 @@ fn a_reply_is_for_the_message_it_names_alone() {
 }
 
 #[test]
+fn a_reply_is_not_for_a_message_another_shard_sent_as_the_same_outcall() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    tells(&mut here, 2, "shop 5 x");
+    asks(&mut there, 2, &["x"], 2, "shop 5");
+    let (one, other) = (letter(&here), letter(&there));
+    assert_eq!(one.id(), other.id());
+    assert_ne!(one.message(), other.message());
+    assert_eq!(
+        carry(&mut there, &sent(&here, 1, one.id())),
+        Settled::Carried
+    );
+    let reply = taken(&there, 2, one.message());
+    assert_eq!(refused(&mut there, &reply), "no app awaits the reply");
+    assert_eq!(letters(&there), [other]);
+}
+
+#[test]
 fn a_message_for_more_than_the_shard_holds_is_refused_to_its_app() {
     let (mut here, mut there) = (ledger(1), ledger(2));
     asks(&mut there, 2, &["x"], 2, "shop 5");
