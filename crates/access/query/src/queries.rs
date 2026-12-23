@@ -8,7 +8,7 @@ use oleaph_gql::{Answer, Answered, Catalog, Parsed, Query, Unfit, Value};
 use oleaph_shard::NamespaceId;
 
 use crate::catalogs::{Catalogs, Error};
-use crate::moment::Moment;
+use oleaph_client::Moment;
 
 /// How often a query is begun again, at a new moment, when a shard no
 /// longer knows the one it was asked for.
@@ -93,10 +93,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let mut catalog = self.known.get(namespace);
-        let mut query = parsed.resolve(&catalog, parameters)?;
+        let mut query = Query::new(&parsed, &catalog, parameters)?;
         if !query.unknown().is_empty() {
             catalog = self.catalog(namespace).await?;
-            query = parsed.resolve(&catalog, parameters)?;
+            query = Query::new(&parsed, &catalog, parameters)?;
         }
         drop(parsed);
         for _ in 1..TRIES {
@@ -117,7 +117,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
         let graph = Moment::now(self.shards, namespace);
-        let mut found = query.run(&graph).await?;
+        let mut found = query.spread(&graph).await?;
         match found.answer(catalog).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {

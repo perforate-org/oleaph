@@ -4,7 +4,9 @@
 //! A plan holds only steps this crate carries out, so one that exists can
 //! be run. It borrows nothing and may cross threads.
 
+mod early;
 pub(crate) mod expr;
+pub(crate) mod lower;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
@@ -59,6 +61,16 @@ pub(crate) enum Landing {
     Fill(Slot),
     /// Keeps the rows that hold the value there already.
     Meet(Slot),
+}
+
+impl Landing {
+    /// The place, if it is new.
+    pub(crate) const fn filled(self) -> Option<Slot> {
+        match self {
+            Self::Fill(slot) => Some(slot),
+            Self::Meet(_) => None,
+        }
+    }
 }
 
 /// Which way a hop takes edges.
@@ -216,6 +228,8 @@ pub(crate) enum Step {
         by: Vec<Expr>,
         /// What is made of each group, and where it is put.
         folds: Vec<(Slot, Fold)>,
+        /// Where a row that stands for several alike has how many.
+        times: Slot,
     },
     /// Rows of these alone.
     Project(Vec<(Slot, Expr)>, Repeats),
@@ -241,7 +255,8 @@ pub(crate) enum Step {
 
 impl Step {
     /// Whether it treats each row apart from the others, so that rows of
-    /// several origins may go through it together.
+    /// several origins may go through it together. The rows of one stay in
+    /// their order, if they go through one after another.
     pub(crate) const fn is_by_row(&self) -> bool {
         match self {
             Self::Scan(..)
@@ -252,12 +267,103 @@ impl Step {
             | Self::DistinctEdges(_)
             | Self::Optional(_)
             | Self::Pair { .. }
-            | Self::Each { .. } => true,
+            | Self::Each { .. }
+            | Self::Project(_, Repeats::Kept) => true,
             Self::Fold { .. }
-            | Self::Project(..)
+            | Self::Project(_, Repeats::Dropped)
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Combine { .. } => false,
+        }
+    }
+
+    /// Whether what it makes of rows in order is in the same order, if it
+    /// goes through them one after another.
+    pub(crate) const fn keeps_order(&self) -> bool {
+        matches!(self, Self::Project(..) | Self::Slice { .. })
+    }
+
+    /// What it computes of a row, but for the steps within.
+    pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Self::Filter(all) => all.iter_mut().collect(),
+            Self::Let(_, value) => vec![value],
+            Self::Unnest { list, .. } => vec![list],
+            Self::Fold { by, folds, .. } => {
+                let folds = folds
+                    .iter_mut()
+                    .flat_map(|(_, fold)| [&mut fold.value, &mut fold.fraction, &mut fold.filter]);
+                by.iter_mut().chain(folds.flatten()).collect()
+            }
+            Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
+            Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),
+            Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
+            Self::Scan(..)
+            | Self::Hop(_)
+            | Self::DistinctEdges(_)
+            | Self::Optional(_)
+            | Self::Pair { .. }
+            | Self::Each { .. }
+            | Self::Combine { .. } => Vec::new(),
+        }
+    }
+
+    /// The steps within it.
+    pub(crate) fn within(&mut self) -> Vec<&mut Vec<Self>> {
+        match self {
+            Self::Optional(branch) => vec![&mut branch.steps],
+            Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
+            Self::Each { steps, .. } => vec![steps],
+            Self::Combine { with, .. } => vec![with],
+            Self::Scan(..)
+            | Self::Hop(_)
+            | Self::Filter(_)
+            | Self::Let(..)
+            | Self::Unnest { .. }
+            | Self::DistinctEdges(_)
+            | Self::Fold { .. }
+            | Self::Project(..)
+            | Self::Sort(_)
+            | Self::Slice { .. } => Vec::new(),
+        }
+    }
+
+    /// The places it reads or fills, but for its [`Self::exprs`] and the
+    /// steps [`Self::within`].
+    pub(crate) fn places(&self) -> Vec<Slot> {
+        let landed = |landing: Landing| match landing {
+            Landing::Fill(slot) | Landing::Meet(slot) => slot,
+        };
+        match self {
+            Self::Scan(slot, _) | Self::Let(slot, _) => vec![*slot],
+            Self::Hop(hop) => {
+                let mut places = vec![hop.from, landed(hop.to)];
+                places.extend(hop.edge.map(landed));
+                if let Reach::Many(walks) = &hop.reach {
+                    places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+                }
+                places
+            }
+            Self::Unnest { entry, number, .. } => {
+                let number = number.map(|(slot, _)| slot);
+                [Some(*entry), number].into_iter().flatten().collect()
+            }
+            Self::DistinctEdges(slots) => slots.clone(),
+            Self::Optional(Branch { mark, .. }) => vec![*mark],
+            Self::Pair { left, right, fills } => {
+                [&[left.mark, right.mark], fills.as_slice()].concat()
+            }
+            Self::Each { fills, .. } => fills.clone(),
+            Self::Fold { folds, times, .. } => {
+                let folds = folds.iter().map(|(slot, _)| *slot);
+                folds.chain([*times]).collect()
+            }
+            Self::Project(columns, _) => columns.iter().map(|(slot, _)| *slot).collect(),
+            Self::Combine { columns, .. } => columns
+                .iter()
+                .flat_map(|(here, there)| [*here, *there])
+                .collect(),
+            Self::Filter(_) | Self::Sort(_) | Self::Slice { .. } => Vec::new(),
         }
     }
 }
@@ -269,6 +375,7 @@ mod tests {
     #[test]
     fn a_step_that_looks_at_all_rows_at_once_is_not_by_row() {
         assert!(Step::Scan(Slot(0), Listed::Every).is_by_row());
+        assert!(Step::Project(Vec::new(), Repeats::Kept).is_by_row());
         assert!(!Step::Project(Vec::new(), Repeats::Dropped).is_by_row());
     }
 }

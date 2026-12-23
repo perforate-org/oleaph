@@ -1,6 +1,6 @@
 //! The names of one kind, and the number each goes by.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -57,6 +57,18 @@ impl Numbers {
     /// Every number with its name, ascending.
     pub(super) fn iter(&self) -> impl Iterator<Item = (u16, &Name)> {
         self.by_number.iter().map(|(number, name)| (*number, name))
+    }
+
+    /// Those of `names` alone.
+    pub(super) fn only(&self, names: &BTreeSet<Name>) -> Self {
+        let mut only = Self::new(self.case);
+        for (number, name) in self.iter().filter(|(_, name)| names.contains(name)) {
+            let (_free, _unnamed) = (
+                only.by_name.insert(self.key(name), number),
+                only.by_number.insert(number, name.clone()),
+            );
+        }
+        only
     }
 
     /// Gives `name` the next number unless it has one, and whether it had

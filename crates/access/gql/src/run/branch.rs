@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 
-use super::{Broken, Row, within_bounds};
-use crate::plan::Slot;
+use super::{Broken, within_bounds};
+use crate::plan::{Slot, Unmatched};
+use crate::row::Row;
 
 /// `rows`, each marked in `mark` with its place among them.
 pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
@@ -14,6 +15,17 @@ pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
     marked
         .map(|(at, row)| row.with(mark, Value::Uint64(at)))
         .collect()
+}
+
+/// `row` with each of `found`, whose `fills` it takes, or what becomes of
+/// it when there are none.
+pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatched) -> Vec<Row> {
+    if found.is_empty() && unmatched == Unmatched::Kept {
+        vec![row]
+    } else {
+        let found = found.iter();
+        found.map(|other| row.filled(fills, other)).collect()
+    }
 }
 
 /// What a branch found for rows, marked with the places of these.

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Named, Value};
+use oleaph_gql::{Answer, Carried, Fragment, Named, Value};
 use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
@@ -116,6 +116,16 @@ fn number(value: &Value) -> Option<i64> {
     Some(i64::try_from(number).unwrap())
 }
 
+/// The rows of `answer` to `asked`, in order if it wants none.
+fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
+    let rows = answer.rows().iter();
+    let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
+    if !asked.is_ordered() {
+        rows.sort();
+    }
+    rows
+}
+
 /// Asks `asked` of `drawing`, one after another.
 fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let nodes: Vec<_> = (0_i64..)
@@ -146,14 +156,15 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
         let text = asked.to_string();
         let answer = held.gql(&text, &BTreeMap::new());
         let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
-        let rows = answer.rows().iter();
-        let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
+        let rows = table(asked, &answer);
         let mut wanted = asked.answer(drawing);
         if !asked.is_ordered() {
-            rows.sort();
             wanted.sort();
         }
-        prop_assert_eq!(rows, wanted, "{}", text);
+        prop_assert_eq!(&rows, &wanted, "{}", &text);
+        let spread = held.spread(&text, &BTreeMap::new());
+        let spread = spread.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+        prop_assert_eq!(table(asked, &spread), wanted, "{} on two shards", text);
     }
     Ok(())
 }
@@ -167,5 +178,11 @@ proptest! {
         asked in vec(queries(), 24),
     ) {
         check(&drawing, &asked)?;
+    }
+
+    #[test]
+    fn any_bytes_are_a_fragment_or_none(bytes in vec(any::<u8>(), 0..64)) {
+        let _fragment = Fragment::decode(&bytes);
+        let _carried = Carried::decode(&bytes);
     }
 }

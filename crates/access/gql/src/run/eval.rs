@@ -11,9 +11,10 @@ use oleaph_graph::GlobalVertexId;
 
 use super::facts::{Facts, Want};
 use super::fault::Fault;
-use super::{Row, function};
-use crate::element::Element;
+use super::function;
 use crate::plan::expr::{Expr, Labels, Property};
+use crate::row::Row;
+use crate::row::element::Element;
 
 /// `AND` or `OR`, of three truth values.
 type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;

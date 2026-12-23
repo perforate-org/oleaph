@@ -10,8 +10,10 @@ pub(crate) mod eval;
 mod facts;
 pub(crate) mod fault;
 mod function;
+pub(crate) mod graph;
 mod group;
 mod walk;
+pub(crate) mod wanted;
 
 use std::collections::BTreeSet;
 
@@ -22,10 +24,11 @@ use self::branch::Marked;
 use self::eval::Sight;
 use self::facts::Facts;
 use self::fault::Fault;
-use crate::element::Element;
-use crate::graph::Graph;
 use crate::plan::expr::{Expr, Order};
-use crate::plan::{Branch, Listed, Repeats, Slot, Step, Unmatched};
+use crate::plan::{Branch, Listed, Repeats, Slot, Step};
+use crate::row::Row;
+use crate::row::element::Element;
+use crate::run::graph::Graph;
 use crate::run::group::Groups;
 
 /// The most rows a query may have at once.
@@ -55,61 +58,54 @@ pub enum Broken<E> {
     Lost,
 }
 
-/// What each variable is in one row, by its place; NULL where it is
-/// nothing yet.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Row(Vec<Value>);
+/// The most rows that one step folds, those alike one by one.
+const MOST_COUNTED: u64 = 1 << 26;
 
-impl Row {
-    /// A row of `values` and nothing else.
-    fn of(values: impl IntoIterator<Item = (Slot, Value)>) -> Self {
-        let mut row = Self::default();
-        for (slot, value) in values {
-            row.put(slot, value);
-        }
-        row
-    }
-
-    /// What `slot` holds.
-    pub(crate) fn get(&self, slot: Slot) -> &Value {
-        self.0.get(slot.get()).unwrap_or(&Value::Null)
-    }
-
-    /// Puts `value` in `slot`.
-    fn put(&mut self, slot: Slot, value: Value) {
-        let length = self.0.len().max(slot.next().get());
-        // There are many rows, and few of them grow again.
-        self.0.reserve_exact(length.saturating_sub(self.0.len()));
-        self.0.resize(length, Value::Null);
-        if let Some(held) = self.0.get_mut(slot.get()) {
-            *held = value;
-        }
-    }
-
-    /// The row and `value` in `slot`.
-    fn with(&self, slot: Slot, value: Value) -> Self {
-        let mut row = self.clone();
-        row.put(slot, value);
-        row
-    }
-
-    /// The row and what `other` holds in `slots`.
-    fn filled(&self, slots: &[Slot], other: &Self) -> Self {
-        let mut row = self.clone();
-        for slot in slots {
-            row.put(*slot, other.get(*slot).clone());
-        }
-        row
+/// `rows`, or what is to become them, unless they are too many.
+pub(crate) fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
+    if is_within_bounds(rows.len()) {
+        Ok(rows)
+    } else {
+        Err(Broken::TooMany)
     }
 }
 
-/// `rows`, or what is to become them, unless they are too many.
-fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
-    if rows.len() > MOST_ROWS {
-        Err(Broken::TooMany)
-    } else {
-        Ok(rows)
+/// Whether a query may have `rows` rows at once.
+pub(crate) const fn is_within_bounds(rows: usize) -> bool {
+    rows <= MOST_ROWS
+}
+
+/// How the lists of steps within a step are carried out.
+pub(crate) trait Within<G: Graph>: Sync {
+    /// What the rows `began` come to after `steps`, which are the list `nth`
+    /// within the step at hand.
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>>;
+}
+
+/// As those around them: all of the graph is read from here.
+struct Here;
+
+impl<G: Graph> Within<G> for Here {
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        _nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        run.steps(steps, began)
     }
+}
+
+/// Whether one step may fold rows that each stand for so many `times`.
+fn is_countable(times: impl Iterator<Item = u64>) -> bool {
+    times.fold(0, u64::saturating_add) <= MOST_COUNTED
 }
 
 /// One query as it runs: the graph as of its moment, and what it has read
@@ -138,19 +134,20 @@ impl<'run, G: Graph> Run<'run, G> {
         Box::pin(async move {
             let mut rows = began.clone();
             for step in steps {
-                rows = within_bounds(self.step(step, rows, &began).await?)?;
+                rows = within_bounds(self.step(step, rows, &began, &Here).await?)?;
             }
             Ok(rows)
         })
     }
 
     /// What `rows` come to after `step`, one of several that began with
-    /// the rows `began`.
-    async fn step(
+    /// the rows `began`, those inside it carried out by `within`.
+    pub(crate) async fn step(
         &mut self,
         step: &Step,
         rows: Vec<Row>,
         began: &[Row],
+        within: &impl Within<G>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
@@ -176,19 +173,28 @@ impl<'run, G: Graph> Run<'run, G> {
                 .into_iter()
                 .filter(|row| is_trail(row, slots))
                 .collect()),
-            Step::Optional(branch) => Ok(self.branch(branch, &rows).await?.or_unmatched(rows)),
+            Step::Optional(branch) => Ok(self
+                .branch(within, 0, branch, &rows)
+                .await?
+                .or_unmatched(rows)),
             Step::Pair { left, right, fills } => {
-                let left = self.branch(left, &rows).await?;
-                let right = self.branch(right, &rows).await?;
+                let left = self.branch(within, 0, left, &rows).await?;
+                let right = self.branch(within, 1, right, &rows).await?;
                 left.pair(&right, fills)
             }
             Step::Each {
                 steps,
                 fills,
                 unmatched,
-            } => self.each(steps, fills, *unmatched, rows).await,
-            Step::Fold { by, folds } => {
-                self.settle(|sight| group::fold(sight, by, folds, &rows))
+            } => {
+                let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
+                self.each(within, steps, rows, beside).await
+            }
+            Step::Fold { by, folds, times } => {
+                if !is_countable(rows.iter().map(|row| group::times(*times, row))) {
+                    return Err(Broken::TooMany);
+                }
+                self.settle(|sight| group::fold(sight, by, folds, *times, &rows))
                     .await
             }
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
@@ -199,7 +205,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 Ok(rows.into_iter().skip(skip).take(most).collect())
             }
             Step::Combine { how, with, columns } => {
-                let others = self.steps(with, began.to_vec()).await?;
+                let others = within.steps(self, 0, with, began.to_vec()).await?;
                 let others = others.iter().map(|other| {
                     let columns = columns.iter();
                     Row::of(columns.map(|(here, there)| (*here, other.get(*there).clone())))
@@ -210,29 +216,32 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
-    /// What `branch` finds for `rows`.
-    async fn branch(&mut self, branch: &Branch, rows: &[Row]) -> Result<Marked, Broken<G::Error>> {
+    /// What `branch`, the list `nth` within its step, finds for `rows`.
+    async fn branch(
+        &mut self,
+        within: &impl Within<G>,
+        nth: u32,
+        branch: &Branch,
+        rows: &[Row],
+    ) -> Result<Marked, Broken<G::Error>> {
         let marked = branch::mark(branch.mark, rows);
-        let found = self.steps(&branch.steps, marked).await?;
+        let found = within.steps(self, nth, &branch.steps, marked).await?;
         Ok(Marked::new(branch.mark, found))
     }
 
-    /// Each of `rows` and what `steps` finds for it alone, in `fills`.
+    /// What `beside` makes of each of `rows` and what `steps` finds for it
+    /// alone.
     async fn each(
         &mut self,
+        within: &impl Within<G>,
         steps: &[Step],
-        fills: &[Slot],
-        unmatched: Unmatched,
         rows: Vec<Row>,
+        beside: impl Fn(Row, &[Row]) -> Vec<Row> + Send + Sync,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let mut out = Vec::new();
         for row in rows {
-            let found = self.steps(steps, vec![row.clone()]).await?;
-            if found.is_empty() && unmatched == Unmatched::Kept {
-                out.push(row);
-            } else {
-                out.extend(found.iter().map(|other| row.filled(fills, other)));
-            }
+            let found = within.steps(self, 0, steps, vec![row.clone()]).await?;
+            out.extend(beside(row, &found));
             out = within_bounds(out)?;
         }
         Ok(out)
@@ -428,7 +437,7 @@ fn is_trail(row: &Row, slots: &[Slot]) -> bool {
 mod tests {
     use std::convert::Infallible;
 
-    use super::{Broken, MOST_ROWS, within_bounds};
+    use super::{Broken, MOST_COUNTED, MOST_ROWS, is_countable, within_bounds};
 
     #[test]
     fn a_query_holds_so_many_rows_and_no_more() {
@@ -436,5 +445,12 @@ mod tests {
         rows.push(());
         let bounded = within_bounds::<_, Infallible>(rows);
         assert!(matches!(bounded, Err(Broken::TooMany)));
+    }
+
+    #[test]
+    fn so_many_rows_are_folded_and_no_more() {
+        assert!(is_countable([MOST_COUNTED - 1, 1].into_iter()));
+        assert!(!is_countable([MOST_COUNTED, 1].into_iter()));
+        assert!(!is_countable([1, u64::MAX, 1].into_iter()));
     }
 }

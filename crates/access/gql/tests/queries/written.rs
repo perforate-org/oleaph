@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answered, Catalog, Named, Parsed, Refused, Unfit, Value};
+use oleaph_gql::{Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, Unfit, Value};
 use oleaph_graph::GlobalVertexId;
 
 use crate::graph::{Failed, Held, Link, Node, name};
@@ -524,8 +524,11 @@ fn shown(value: &Value, known: &BTreeMap<u64, &str>) -> String {
     }
 }
 
-#[test]
-fn queries_are_answered_as_written() {
+/// A way to ask a graph a query.
+type Ask = fn(&Held, &str, &BTreeMap<String, Value>) -> Result<Answer, Failed>;
+
+/// Checks that `ask` answers each query as it is written.
+fn check(ask: Ask) {
     let (held, known) = people();
     let parameters = BTreeMap::from([
         ("least".to_owned(), Value::Int64(31)),
@@ -534,7 +537,7 @@ fn queries_are_answered_as_written() {
     let mut wrong = Vec::new();
     let sorted = ANSWERS.iter().map(|asked| (asked, true));
     for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false))) {
-        let answer = match held.gql(text, &parameters) {
+        let answer = match ask(&held, text, &parameters) {
             Ok(answer) => answer,
             Err(error) => {
                 wrong.push(format!("{text}\n  failed: {error}"));
@@ -555,6 +558,117 @@ fn queries_are_answered_as_written() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn queries_are_answered_as_written() {
+    check(Held::gql);
+}
+
+#[test]
+fn two_shards_answer_queries_as_written() {
+    check(Held::spread);
+}
+
+#[test]
+fn a_row_goes_to_a_shard_only_for_what_the_last_one_lacks() {
+    let label = Named::NodeLabel(name("N"));
+    let names = [label, Named::EdgeLabel(name("R"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::new(),
+    };
+    // Every second node is on the same shard.
+    for (step, trips) in [(2, 1), (1, 3)] {
+        let links = [0, 1, 2].map(|at| Link {
+            from: at * step,
+            label: "R",
+            to: (at + 1) * step,
+        });
+        let held = Held::new(&names, &vec![node.clone(); 7], &links);
+        let text = "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(d) RETURN count(*) AS n";
+        let first = held.nodes()[0].to_bits();
+        let text = text.replace("RETURN", &format!("WHERE ELEMENT_ID(a) = {first} RETURN"));
+        let answer = held.spread(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(answer.rows(), [[Value::Int64(1)]]);
+        assert_eq!(held.trips(), trips, "{step} apart");
+    }
+}
+
+#[test]
+fn a_row_goes_to_the_shard_that_has_its_properties() {
+    let (held, _known) = people();
+    let text = "MATCH (p) WHERE p.age > 200 RETURN count(*) AS n";
+    let answer = held.spread(text, &BTreeMap::new()).unwrap();
+    assert_eq!(answer.rows(), [[Value::Int64(0)]]);
+    assert!(held.trips() >= 2, "both shards say");
+}
+
+#[test]
+fn what_many_rows_are_put_together_of_is_read_where_it_is() {
+    for text in [
+        "MATCH (a)-[:KNOWS]->(b) RETURN sum(a.age + b.age) AS sum",
+        "MATCH (a)-[:KNOWS]->(b) RETURN a.name, max(b.age) AS most GROUP BY a.name ORDER BY a.name",
+        "MATCH (a:Person) RETURN a.name",
+        "MATCH (a) RETURN a ORDER BY a.name NEXT MATCH (a)-[:KNOWS]->(b) RETURN b.name",
+        "MATCH (a)-[:KNOWS]->(b) RETURN DISTINCT b.name",
+        "MATCH (a)-[:KNOWS]->(b) RETURN a.name ORDER BY a.name DESC, b.age LIMIT 2",
+        "MATCH (a)-[:KNOWS]->(b) WHERE a.age > b.age AND b.name < a.name RETURN count(*) AS n",
+        "MATCH (a)-[:KNOWS]->(b) RETURN a, b NEXT RETURN sum(a.age + b.age) AS sum",
+        "MATCH (a:Person) MATCH (a)-[:KNOWS]->(b) RETURN a.name, b.name",
+        "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN a.name, c.name",
+        "MATCH (a:Person) RETURN a.name AS name UNION MATCH (a)-[:KNOWS]->(b) RETURN b.name AS name",
+        "MATCH (a)-[:KNOWS]->(b) RETURN a.name || b.name AS both NEXT RETURN count(DISTINCT both) AS n",
+    ] {
+        let (held, _known) = people();
+        let answer = held.spread(text, &BTreeMap::new()).unwrap();
+        let (whole, _) = people();
+        let whole = whole.gql(text, &BTreeMap::new()).unwrap();
+        let [answer, whole] = [&answer, &whole].map(|answer| {
+            let mut rows: Vec<_> = answer.rows().iter().map(|row| format!("{row:?}")).collect();
+            let last = text.rsplit("NEXT").next().unwrap();
+            if !last.contains("ORDER BY") {
+                rows.sort();
+            }
+            rows
+        });
+        assert_eq!(answer, whole, "{text}");
+        assert_eq!(held.fetched(), 0, "{text}");
+    }
+}
+
+#[test]
+fn no_more_rows_go_out_than_are_wanted() {
+    let names = [Named::NodeLabel(name("N")), Named::Property(name("x"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::from([("x", Value::Int64(1))]),
+    };
+    let trips = |rest: &str| {
+        let held = Held::new(&names, &vec![node.clone(); 5000], &[]);
+        let text = format!("MATCH (n) WHERE n.x > 0 RETURN n.x AS x {rest}");
+        let answer = held.spread(&text, &BTreeMap::new()).unwrap();
+        (answer.rows().len(), held.trips())
+    };
+    let (all, trips_of_all) = trips("");
+    let (few, trips_of_few) = trips("LIMIT 2");
+    assert_eq!([all, few], [5000, 2]);
+    assert!(
+        trips_of_few * 4 < trips_of_all,
+        "{trips_of_few} of {trips_of_all}"
+    );
+    assert_eq!(trips("LIMIT 0").0, 0);
+}
+
+#[test]
+fn rows_that_no_shard_takes_on_are_not_sent_for_good() {
+    let (held, _known) = people();
+    let text = "MATCH (p) WHERE p.age > 200 RETURN count(*) AS n";
+    let answer = held.idle().spread(text, &BTreeMap::new());
+    assert!(
+        matches!(answer, Err(Failed::Broken(Broken::Lost))),
+        "{answer:?}"
+    );
 }
 
 #[test]
@@ -587,9 +701,11 @@ fn a_query_that_cannot_go_on_says_why() {
     let (held, _known) = people();
     let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
     for (text, why) in FAILING {
-        let answer = held.gql(text, &parameters);
-        let said = answer.map_err(|error| error.to_string());
-        assert_eq!(said, Err((*why).to_owned()), "{text}");
+        let ways: [Ask; 2] = [Held::gql, Held::spread];
+        for ask in ways {
+            let said = ask(&held, text, &parameters).map_err(|error| error.to_string());
+            assert_eq!(said, Err((*why).to_owned()), "{text}");
+        }
     }
 }
 
@@ -619,7 +735,7 @@ fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
     let (held, _known) = people();
     let old = Catalog::default();
     let query = Parsed::of("MATCH (n)-[e {}]->() RETURN n, e LIMIT 1").unwrap();
-    let query = query.resolve(&old, &BTreeMap::new()).unwrap();
+    let query = Query::new(&query, &old, &BTreeMap::new()).unwrap();
     assert_eq!(query.unknown(), [""; 0]);
     let answered = held.shown_by(&old, &query).unwrap();
     let Answered::Numbered(answer) = answered else {
@@ -633,9 +749,7 @@ fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
 #[test]
 fn a_query_says_which_names_the_catalog_lacks() {
     let query = Parsed::of("MATCH (n:Ghost)-[:HAUNTS]->() RETURN n.since").unwrap();
-    let query = query
-        .resolve(&Catalog::default(), &BTreeMap::new())
-        .unwrap();
+    let query = Query::new(&query, &Catalog::default(), &BTreeMap::new()).unwrap();
     let mut unknown = query.unknown().to_vec();
     unknown.sort();
     unknown.dedup();

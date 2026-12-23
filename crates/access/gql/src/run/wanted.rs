@@ -1,0 +1,305 @@
+//! Which of some rows the steps after them have a use for.
+//!
+//! The first few rows by some order are the first few of the first few of
+//! each part, so whoever has part of the rows can leave the others out.
+
+use std::collections::BTreeSet;
+
+use leaph_gql_eval::sort_order::{compare_sort_keys, try_sort_by};
+
+use super::group::{Groups, counted};
+use super::{Broken, is_within_bounds, within_bounds};
+use crate::plan::expr::{Expr, Order};
+use crate::plan::{Repeats, Slot, Step};
+use crate::row::Row;
+
+/// So many rows are no more work than one.
+const FEW: usize = 1 << 10;
+
+/// The rows that the steps after them have a use for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Wanted<'s> {
+    /// All of them.
+    All,
+    /// So many, whichever they are.
+    Any(usize),
+    /// So many, the first by these.
+    First(usize, &'s [(Expr, Order)]),
+    /// One of those that hold the same in these places.
+    Unlike(&'s [(Slot, Expr)]),
+    /// One of those alike, with how many they are here.
+    Counted(Slot),
+}
+
+impl<'s> Wanted<'s> {
+    /// Those that `steps` have a use for.
+    pub(crate) fn by(steps: &'s [Step]) -> Self {
+        match steps {
+            [Step::Project(columns, Repeats::Dropped), ..] => Self::Unlike(columns),
+            [Step::Fold { times, .. }, ..] => Self::Counted(*times),
+            [Step::Sort(keys), after @ ..] => {
+                // These make one row of each, in the same order.
+                let is_even =
+                    |step: &&Step| matches!(step, Step::Let(..) | Step::Project(_, Repeats::Kept));
+                let next = after.iter().find(|step| !is_even(step));
+                next.and_then(sliced)
+                    .map_or(Self::All, |most| Self::First(most, keys))
+            }
+            [next, ..] => sliced(next).map_or(Self::All, Self::Any),
+            [] => Self::All,
+        }
+    }
+
+    /// Whether `rows` rows are all that is wanted, whichever they are.
+    pub(crate) const fn is_met_by(self, rows: usize) -> bool {
+        matches!(self, Self::Any(most) if rows >= most)
+    }
+
+    /// How many rows to go on with at first: some may be found in vain
+    /// once there are as many as are wanted.
+    pub(crate) fn at_once(self) -> usize {
+        if let Self::Any(most) = self {
+            most.max(FEW)
+        } else {
+            usize::MAX
+        }
+    }
+
+    /// Those of `rows` that are wanted.
+    pub(crate) fn of(self, rows: Vec<Row>) -> Vec<Row> {
+        match self {
+            Self::All => rows,
+            Self::Any(most) => rows.into_iter().take(most).collect(),
+            Self::First(most, keys) => first(most, keys, rows),
+            Self::Counted(times) => counted(times, rows),
+            Self::Unlike(columns) => {
+                let slots: Option<Vec<_>> = columns.iter().map(|(_, value)| held(value)).collect();
+                match slots {
+                    Some(slots) => Groups::of(&slots, rows).firsts(),
+                    None => rows,
+                }
+            }
+        }
+    }
+}
+
+/// Rows that come a few at a time, of which those that are wanted stay.
+#[derive(Debug)]
+pub(crate) struct Kept<'s> {
+    wanted: Wanted<'s>,
+    rows: Vec<Row>,
+    /// How many there may be before the others are left out again: twice as
+    /// many as stayed, so that each row is looked at a few times at most.
+    most: usize,
+}
+
+impl<'s> Kept<'s> {
+    /// None yet of those that are `wanted`.
+    pub(crate) const fn new(wanted: Wanted<'s>) -> Self {
+        Self {
+            wanted,
+            rows: Vec::new(),
+            most: FEW,
+        }
+    }
+
+    /// Whether there are all that are wanted.
+    pub(crate) const fn is_met(&self) -> bool {
+        self.wanted.is_met_by(self.rows.len())
+    }
+
+    /// Adds `rows`, unless those that are wanted come to too many.
+    pub(crate) fn add<E>(&mut self, rows: Vec<Row>) -> Result<(), Broken<E>> {
+        self.rows.extend(rows);
+        let held = self.rows.len();
+        if held > self.most || !is_within_bounds(held) {
+            let kept = self.wanted.of(std::mem::take(&mut self.rows));
+            self.rows = within_bounds(kept)?;
+            self.most = self.rows.len().saturating_mul(2).max(FEW);
+        }
+        Ok(())
+    }
+
+    /// The rows.
+    pub(crate) fn finish(self) -> Vec<Row> {
+        self.wanted.of(self.rows)
+    }
+}
+
+/// The place whose value `expr` is, if it is one.
+const fn held(expr: &Expr) -> Option<Slot> {
+    if let Expr::Bound(slot) = expr {
+        Some(*slot)
+    } else {
+        None
+    }
+}
+
+/// How many rows `step` looks at, if it is one that takes some by number.
+fn sliced(step: &Step) -> Option<usize> {
+    let number = |expr: &Expr| {
+        let Expr::Constant(value) = expr else {
+            return None;
+        };
+        usize::try_from(value.as_i128()?).ok()
+    };
+    if let Step::Slice { skip, most } = step {
+        let skip = skip.as_ref().map_or(Some(0), number)?;
+        skip.checked_add(number(most.as_ref()?)?)
+    } else {
+        None
+    }
+}
+
+/// The first `most` of `rows` by `keys`: all of them if these are not in
+/// the rows, or cannot be compared, for whoever has all rows to say.
+fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
+    let slots: Option<Vec<_>> = keys.iter().map(|(key, _)| held(key)).collect();
+    let Some(slots) = slots else {
+        return rows;
+    };
+    let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
+    let key = |row: &Row| -> Vec<_> { slots.iter().map(|slot| row.get(*slot).clone()).collect() };
+    let keyed: Vec<_> = rows.iter().map(key).zip(0_usize..).collect();
+    let sorted = try_sort_by(keyed, |(left, _), (right, _)| {
+        compare_sort_keys(left, right, &orders)
+    });
+    let Ok(sorted) = sorted else {
+        return rows;
+    };
+    let kept: BTreeSet<_> = sorted.into_iter().take(most).map(|(_, at)| at).collect();
+    let rows = rows.into_iter().zip(0_usize..);
+    rows.filter(|(_, at)| kept.contains(at))
+        .map(|(row, _)| row)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use leaph_gql::Value;
+
+    use super::{Kept, Wanted};
+    use crate::plan::expr::{Expr, Order};
+    use crate::plan::{Repeats, Slot, Step};
+    use crate::row::Row;
+    use crate::run::Broken;
+
+    /// The most rows that a query may have at once.
+    const MOST: usize = 1 << 20;
+    const HELD: Expr = Expr::Bound(Slot::FIRST);
+
+    fn sort() -> Step {
+        Step::Sort(vec![(HELD, Order::default())])
+    }
+
+    fn slice(skip: Option<i64>, most: Option<i64>) -> Step {
+        let [skip, most] = [skip, most].map(|n| n.map(|n| Expr::Constant(Value::Int64(n))));
+        Step::Slice { skip, most }
+    }
+
+    /// What is wanted of rows that hold 3, 1, 2, 1 before `steps`.
+    fn wanted(steps: &[Step]) -> Vec<i128> {
+        let rows = [3, 1, 2, 1].map(|held| Row::of([(Slot::FIRST, Value::Int64(held))]));
+        let rows = Wanted::by(steps).of(rows.to_vec());
+        let held = rows.iter().map(|row| row.get(Slot::FIRST).as_i128());
+        held.collect::<Option<_>>().unwrap()
+    }
+
+    #[test]
+    fn rows_that_no_step_looks_at_are_left_out() {
+        let all = [3, 1, 2, 1];
+        assert_eq!(wanted(&[]), all);
+        assert_eq!(wanted(&[sort()]), all);
+        assert_eq!(wanted(&[slice(None, Some(2))]), [3, 1]);
+        assert_eq!(wanted(&[slice(Some(1), Some(2))]), [3, 1, 2]);
+        assert_eq!(wanted(&[slice(Some(1), None)]), all);
+        assert_eq!(wanted(&[slice(None, Some(-1))]), all);
+        assert_eq!(wanted(&[sort(), slice(None, Some(3))]), [1, 2, 1]);
+        assert_eq!(wanted(&[sort(), slice(Some(1), Some(1))]), [1, 1]);
+        assert_eq!(wanted(&[sort(), sort(), slice(None, Some(1))]), all);
+    }
+
+    #[test]
+    fn rows_are_sorted_and_counted_past_steps_that_make_one_of_each() {
+        let as_is = || Step::Project(vec![(Slot::FIRST, HELD)], Repeats::Kept);
+        assert_eq!(wanted(&[sort(), as_is(), slice(None, Some(2))]), [1, 1]);
+        let without = Step::Filter(Vec::new());
+        assert_eq!(
+            wanted(&[sort(), without, slice(None, Some(2))]),
+            [3, 1, 2, 1]
+        );
+    }
+
+    #[test]
+    fn of_rows_alike_one_is_wanted() {
+        let distinct = |value| Step::Project(vec![(Slot::FIRST, value)], Repeats::Dropped);
+        assert_eq!(wanted(&[distinct(HELD)]), [3, 1, 2]);
+        let another = Expr::Constant(Value::Null);
+        assert_eq!(wanted(&[distinct(another)]), [3, 1, 2, 1]);
+    }
+
+    #[test]
+    fn rows_alike_are_folded_as_one_with_their_number() {
+        let [held, times] = [Slot::FIRST, Slot::FIRST.next()];
+        let fold = Step::Fold {
+            by: Vec::new(),
+            folds: Vec::new(),
+            times,
+        };
+        let row = |value| Row::of([(held, Value::Int64(value))]);
+        let counted = |rows: Vec<Row>| Wanted::by(std::slice::from_ref(&fold)).of(rows);
+        let many = |value, number| row(value).with(times, Value::Uint64(number));
+        let once = counted(vec![row(3), row(1), row(3)]);
+        assert_eq!(once, [many(3, 2), many(1, 1)]);
+        let twice = counted(once.into_iter().chain([row(1), many(3, 5)]).collect());
+        assert_eq!(twice, [many(3, 7), many(1, 2)]);
+    }
+
+    #[test]
+    fn rows_left_out_make_room_for_others() {
+        let row = |value| Row::of([(Slot::FIRST, Value::Int64(value))]);
+        let distinct = [Step::Project(vec![(Slot::FIRST, HELD)], Repeats::Dropped)];
+        let mut kept = Kept::new(Wanted::by(&distinct));
+        for value in [1, 2, 1] {
+            kept.add::<Infallible>(vec![row(value); MOST]).unwrap();
+        }
+        assert_eq!(kept.finish(), [row(1), row(2)]);
+        let mut all = Kept::new(Wanted::All);
+        all.add::<Infallible>(vec![row(1); MOST]).unwrap();
+        let more = all.add::<Infallible>(vec![row(1)]);
+        assert!(matches!(more, Err(Broken::TooMany)));
+    }
+
+    #[test]
+    fn a_row_is_looked_at_again_only_past_many_new_ones() {
+        let row = |value| Row::of([(Slot::FIRST, Value::Int64(value))]);
+        let distinct = [Step::Project(vec![(Slot::FIRST, HELD)], Repeats::Dropped)];
+        let mut kept = Kept::new(Wanted::by(&distinct));
+        let mut add = |rows: Vec<Row>| {
+            kept.add::<Infallible>(rows).unwrap();
+            kept.rows.len()
+        };
+        assert_eq!(add((0..1000).map(row).collect()), 1000);
+        assert_eq!(add(vec![row(1); 24]), 1024);
+        assert_eq!(add(vec![row(1)]), 1000);
+        assert_eq!(add(vec![row(1); 1000]), 2000);
+        assert_eq!(add(vec![row(1)]), 1000);
+    }
+
+    #[test]
+    fn rows_are_enough_only_when_any_will_do() {
+        let steps = [slice(None, Some(2))];
+        let any = Wanted::by(&steps);
+        assert_eq!(
+            [1, 2, 3].map(|rows| any.is_met_by(rows)),
+            [false, true, true]
+        );
+        assert_eq!(any.at_once(), 1024);
+        assert_eq!(Wanted::Any(5000).at_once(), 5000);
+        assert_eq!(Wanted::All.at_once(), usize::MAX);
+        let first = [sort(), slice(None, Some(2))];
+        assert!(!Wanted::by(&first).is_met_by(3));
+    }
+}

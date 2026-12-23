@@ -190,6 +190,23 @@ pub(crate) enum Expr {
     Let(Slot, Box<[Self; 2]>),
 }
 
+impl Expr {
+    /// The expressions it is made of.
+    pub(crate) fn children(&mut self) -> Vec<&mut Self> {
+        match self {
+            Self::Constant(_) | Self::Bound(_) => Vec::new(),
+            Self::Property(of, _) | Self::Labeled(of, _) | Self::Cast(of, _) => vec![of],
+            Self::And(both) | Self::Or(both) | Self::Let(_, both) => both.iter_mut().collect(),
+            Self::Apply(_, all) | Self::Coalesce(all) => all.iter_mut().collect(),
+            Self::Case(cases, last) => {
+                let cases = cases.iter_mut().flat_map(|(when, then)| [when, then]);
+                cases.chain([&mut **last]).collect()
+            }
+            Self::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
+        }
+    }
+}
+
 /// How the rows go that a key orders.
 pub(crate) type Order = leaph_gql_eval::sort_order::SortKey;
 

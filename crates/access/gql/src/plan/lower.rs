@@ -6,7 +6,7 @@
 mod expr;
 mod names;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
@@ -20,6 +20,8 @@ use leaph_gql_planner::plan::{
 use self::expr::Terms;
 use self::names::Scope;
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
+use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::{
     Along, Branch, Hop, Landing, Listed, Plan, Reach, Repeats, Step, Taken, Unmatched, Walks,
@@ -52,6 +54,8 @@ impl Refused {
 pub(crate) struct Lowered {
     /// The plan.
     pub plan: Plan,
+    /// The names of it that the catalog has a number for.
+    pub known: BTreeSet<Name>,
     /// Names the catalog has no number for. Nothing goes by them, unless
     /// the catalog is an old one.
     pub unknown: Vec<String>,
@@ -73,12 +77,15 @@ pub(crate) fn lower(
     };
     let mut scope = Scope::default();
     let steps = lower.steps(plan.ops(), &mut scope)?;
+    let columns = scope.visible();
+    let (known, unknown) = lower.terms.into_names();
     Ok(Lowered {
         plan: Plan {
-            steps,
-            columns: scope.visible(),
+            steps: early(steps, &columns),
+            columns,
         },
-        unknown: lower.terms.into_unknown(),
+        known,
+        unknown,
     })
 }
 
@@ -307,6 +314,7 @@ impl Lower<'_> {
         steps.push(Step::Fold {
             by,
             folds: Vec::new(),
+            times: scope.fresh(),
         });
         Ok(())
     }

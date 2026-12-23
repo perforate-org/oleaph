@@ -1,0 +1,75 @@
+//! What a shard holds of the graph and of the keys, as of a moment.
+
+use std::borrow::Cow;
+use std::ops::RangeInclusive;
+
+use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
+use oleaph_shard::Reading;
+use oleaph_storage::group::{holds_partition, holds_partitions};
+use oleaph_storage::{Deadline, Keys, Unsettled};
+
+/// Why a shard cannot tell what it held.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unread<E> {
+    /// Not as of the moment: not yet, or not any more.
+    #[error("the shard cannot tell: {0:?}")]
+    Unsettled(Unsettled),
+    /// It answered another read than it was asked.
+    #[error("the graph answered another read")]
+    Unlike,
+    /// The medium of its keys failed.
+    #[error(transparent)]
+    Medium(E),
+}
+
+impl<E> From<Unsettled> for Unread<E> {
+    fn from(unsettled: Unsettled) -> Self {
+        Self::Unsettled(unsettled)
+    }
+}
+
+/// A shard's part of a namespace, as of a moment.
+#[derive(Debug)]
+pub(super) struct Part<'s, M> {
+    state: Reading<'s, M>,
+    moment: Deadline,
+}
+
+impl<'s, M: Keys> Part<'s, M> {
+    /// What `state` was at `moment`.
+    pub(super) const fn new(state: Reading<'s, M>, moment: Deadline) -> Self {
+        Self { state, moment }
+    }
+
+    /// Whether the shard holds partition `vgp`.
+    pub(super) fn holds(&self, vgp: Vgp) -> bool {
+        holds_partition(self.state.shard().keys(), vgp)
+    }
+
+    /// Whether the shard holds each of `partitions`.
+    pub(super) fn holds_all(&self, partitions: &RangeInclusive<Vgp>) -> bool {
+        holds_partitions(self.state.shard().keys(), partitions)
+    }
+
+    /// Whether the shard holds `key`.
+    pub(super) fn holds_key(&self, key: &[u8]) -> bool {
+        self.state.shard().keys().contains(key)
+    }
+
+    /// What `read` finds of its vertex.
+    pub(super) fn vertex(&self, read: &GraphRead) -> Result<Finding, Unread<M::Error>> {
+        Ok(self.state.graph_as_of(self.moment, read)?)
+    }
+
+    /// The vertices that `roster` lists.
+    pub(super) fn list(&self, roster: &Roster) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
+        Ok(self.state.vertices_as_of(self.moment, roster)?)
+    }
+
+    /// What `key` held.
+    pub(super) fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Unread<M::Error>> {
+        let view = self.state.kv().as_of(self.moment)?;
+        let value = view.get(key).map_err(Unread::Medium)?;
+        Ok(value.map(Cow::into_owned))
+    }
+}

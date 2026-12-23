@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_data::{Beside, NodeId, Record, Value as _};
+use oleaph_data::{Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
 
 use super::Broken;
-use crate::element::Edge;
-use crate::graph::Graph;
 use crate::plan::{Along, Taken};
+use crate::row::element::Edge;
+use crate::run::graph::Graph;
 
 /// Something to know of a vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,12 +27,6 @@ pub(crate) enum Want {
 pub(crate) struct Facts {
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     records: BTreeMap<GlobalVertexId, Record>,
-}
-
-/// The node that keys name as `vertex`.
-const fn node(vertex: GlobalVertexId) -> NodeId {
-    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
-    NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number))
 }
 
 impl Facts {
@@ -60,12 +54,7 @@ impl Facts {
             }
         }
         let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
-        let beside = Beside::records();
-        let keys: Vec<_> = records
-            .iter()
-            .map(|vertex| beside.key(node(*vertex)))
-            .collect();
-        let (found, held) = try_join(graph.read(&asks), graph.values(keys))
+        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
             .await
             .map_err(Broken::Unread)?;
         for (vertex, carried) in labels.into_iter().zip(found) {
@@ -176,7 +165,7 @@ fn numbered(found: Vec<(GlobalVertexId, Ends)>) -> Edges {
     let mut edges = Edges::new();
     for (vertex, ends) in found {
         let first = Edge::new(ends, 0);
-        let nth = alike.entry((vertex, first)).or_insert(0_usize);
+        let nth = alike.entry((vertex, first)).or_insert(0_u64);
         edges.entry(vertex).or_default().push(Edge::new(ends, *nth));
         *nth = nth.saturating_add(1);
     }

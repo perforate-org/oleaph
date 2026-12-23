@@ -5,8 +5,8 @@ use leaph_gql::ast::{CmpOp, TrimSpec, TruthValue, ValueType};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 
 use super::fault::Fault;
-use crate::element::Element;
 use crate::plan::expr::Function;
+use crate::row::element::Element;
 
 /// An operand of a kind that the function does not take.
 const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);

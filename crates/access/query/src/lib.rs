@@ -6,7 +6,6 @@
 //! the namespace itself, and [`Queries`] answers GQL as of one moment.
 
 mod catalogs;
-mod moment;
 mod queries;
 
 pub use catalogs::{Catalogs, Error};

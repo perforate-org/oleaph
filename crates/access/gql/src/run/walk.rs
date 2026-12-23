@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use leaph_gql::Value;
 
-use super::{Broken, Row, facts, within_bounds};
-use crate::element::{Element, Walk};
-use crate::graph::Graph;
+use super::{Broken, facts, within_bounds};
 use crate::plan::{Hop, Landing, Reach, Repeats, Walks};
+use crate::row::Row;
+use crate::row::element::{Element, Walk};
+use crate::run::graph::Graph;
 
 /// A walk that a row takes.
 struct Taking {

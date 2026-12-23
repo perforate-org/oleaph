@@ -3,6 +3,8 @@
 pub(crate) mod name;
 mod numbers;
 
+use std::collections::BTreeSet;
+
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
@@ -186,6 +188,16 @@ impl Catalog {
             Named::NodeLabel(name) => (&mut self.node_labels, name),
             Named::EdgeLabel(name) => (&mut self.edge_labels, name),
             Named::Property(name) => (&mut self.properties, name),
+        }
+    }
+
+    /// What it says of `names`, and nothing of the others.
+    pub(crate) fn only(&self, names: &BTreeSet<Name>) -> Self {
+        Self {
+            version: self.version,
+            node_labels: self.node_labels.only(names),
+            edge_labels: self.edge_labels.only(names),
+            properties: self.properties.only(names),
         }
     }
 

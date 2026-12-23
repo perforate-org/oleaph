@@ -5,6 +5,7 @@ mod ahead;
 mod graph;
 mod installs;
 mod ranges;
+mod rows;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;

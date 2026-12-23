@@ -1,13 +1,16 @@
 //! Graphs held in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
-use oleaph_data::{Beside, NodeId, Record, Value as _};
+use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Broken, Catalog, Graph, Name, Named, Parsed, Query, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Catalog, Fragment, Graph, Name, Named, Parsed,
+    Parted, Query, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, Partitions, Refusal, SharedMemory, Vgp,
@@ -15,6 +18,17 @@ use oleaph_graph::{
 
 /// The partitions of the nodes, one after another.
 const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
+
+/// How many fragments no query of these tests comes near to sending.
+const MOST_TRIPS: usize = 100_000;
+
+/// How many steps a shard takes rows, and how many rows it makes of them,
+/// before it pauses.
+const MOST_STEPS: usize = 5;
+/// How often it goes on with a fragment.
+const TURNS: usize = 2;
+/// How many rows go to a shard together: fewer than there are.
+const MOST_TOGETHER: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]
@@ -45,9 +59,15 @@ pub(crate) enum Failed {
 /// A graph, what lies beside its nodes, and the names in it.
 pub(crate) struct Held {
     partitions: Partitions<SharedMemory>,
-    keys: BTreeMap<Vec<u8>, Vec<u8>>,
+    records: BTreeMap<GlobalVertexId, Vec<u8>>,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
+    /// How many fragments were sent to a shard.
+    trips: AtomicUsize,
+    /// How often a shard goes on with a fragment.
+    turns: usize,
+    /// How many vertices and records were read from outside of their shard.
+    fetched: AtomicUsize,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -60,9 +80,12 @@ impl Held {
     pub(crate) fn new(names: &[Named], nodes: &[Node], links: &[Link]) -> Self {
         let mut held = Self {
             partitions: Partitions::default(),
-            keys: BTreeMap::new(),
+            records: BTreeMap::new(),
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
+            trips: AtomicUsize::new(0),
+            turns: TURNS,
+            fetched: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -92,9 +115,37 @@ impl Held {
             (property, value.to_binary_bytes().unwrap())
         });
         let record = Record::of(fields).unwrap();
-        let number = u32::try_from(vertex.to_bits() & u64::from(u32::MAX)).unwrap();
-        let key = Beside::records().key(NodeId::new(vgp.get(), number));
-        let _none = self.keys.insert(key, record.to_bytes());
+        let _none = self.records.insert(vertex, record.to_bytes());
+    }
+
+    /// The graph on shards that take no row on.
+    pub(crate) fn idle(self) -> Self {
+        Self { turns: 0, ..self }
+    }
+
+    /// How many fragments were sent to a shard.
+    pub(crate) fn trips(&self) -> usize {
+        self.trips.load(Ordering::Relaxed)
+    }
+
+    /// How many vertices and records were read from outside of their shard.
+    pub(crate) fn fetched(&self) -> usize {
+        self.fetched.load(Ordering::Relaxed)
+    }
+
+    /// What there is of each of `asks`.
+    fn found<A: Ask>(&self, asks: &[A]) -> Vec<Result<A::Found, Refusal>> {
+        let found = asks.iter().map(|ask| {
+            let found = self.partitions.read(&ask.read())?;
+            Ok(A::found(found).unwrap())
+        });
+        found.collect()
+    }
+
+    /// What each of `vertices` keeps beside it.
+    fn kept(&self, vertices: &[GlobalVertexId]) -> Vec<Option<Vec<u8>>> {
+        let held = |vertex: &GlobalVertexId| self.records.get(vertex).cloned();
+        vertices.iter().map(held).collect()
     }
 
     /// The nodes, in the order they were given.
@@ -119,11 +170,99 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
-        let query = Parsed::of(text)?.resolve(&self.catalog, parameters)?;
-        match self.shown_by(&self.catalog, &query)? {
-            Answered::Named(answer) => Ok(answer),
-            Answered::Numbered(_) => Err(Failed::Nameless),
+        let query = Query::new(&Parsed::of(text)?, &self.catalog, parameters)?;
+        named(self.shown_by(&self.catalog, &query)?)
+    }
+
+    /// The answer to `text`, made by two shards.
+    pub(crate) fn spread(
+        &self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let query = Query::new(&Parsed::of(text)?, &self.catalog, parameters)?;
+        let answered = async { query.spread(self).await?.answer(&self.catalog).await };
+        named(answered.now_or_never().unwrap()?)
+    }
+}
+
+/// `answered`, which lacks no name.
+fn named(answered: Answered) -> Result<Answer, Failed> {
+    match answered {
+        Answered::Named(answer) => Ok(answer),
+        Answered::Numbered(_) => Err(Failed::Nameless),
+    }
+}
+
+/// The partitions of a [`Held`] on one of two shards.
+struct Half<'h> {
+    held: &'h Held,
+    shard: u16,
+}
+
+/// The shard that holds `vgp`: any two nodes in a row are on two.
+fn shard(vgp: Vgp) -> u16 {
+    u16::from(vgp.get() >= 8)
+}
+
+impl Half<'_> {
+    /// Whether it holds all of `wanted`, or the first that it does not.
+    fn holds(&self, wanted: impl Iterator<Item = Vgp>) -> Result<(), Apart<Infallible>> {
+        let mut others = wanted.filter(|vgp| shard(*vgp) != self.shard);
+        others
+            .next()
+            .map_or(Ok(()), |vgp| Err(Apart::Elsewhere(vgp)))
+    }
+}
+
+impl Graph for Half<'_> {
+    type Error = Apart<Infallible>;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Apart<Infallible>> {
+        self.holds(asks.iter().map(|ask| ask.read().vgp()))?;
+        Ok(self.held.found(asks))
+    }
+
+    async fn records(
+        &self,
+        vertices: &[GlobalVertexId],
+    ) -> Result<Vec<Option<Vec<u8>>>, Apart<Infallible>> {
+        self.holds(vertices.iter().map(|vertex| vertex.vgp()))?;
+        Ok(self.held.kept(vertices))
+    }
+
+    async fn vertices(
+        &self,
+        _label: Option<NodeLabel>,
+    ) -> Result<Vec<GlobalVertexId>, Apart<Infallible>> {
+        Err(Apart::Everywhere)
+    }
+}
+
+impl Parted for Held {
+    /// Has each half take its rows, a few steps at a time, all of it over
+    /// the wire.
+    async fn carry(&self, fragment: Fragment) -> Result<Carried, Infallible> {
+        let Ok(parts) = fragment.divided(MOST_TOGETHER, |vgp| Ok::<_, Infallible>(shard(vgp)));
+        let mut carried = Vec::new();
+        for (shard, part) in parts {
+            let wanted: BTreeSet<_> = part.partitions().map(self::shard).collect();
+            assert_eq!(wanted, BTreeSet::from([shard]), "only what it has");
+            let sent = part.encode().unwrap();
+            let trips = self.trips.fetch_add(1, Ordering::Relaxed);
+            assert!(trips < MOST_TRIPS, "rows are sent for good");
+            let half = Half { held: self, shard };
+            let mut going = Fragment::decode(&sent).unwrap().begin().unwrap();
+            for _ in 0..self.turns {
+                let Ok(_stage) = going.go(&half, MOST_STEPS).await;
+            }
+            let came = going.finish();
+            carried.push(Carried::decode(&came.encode().unwrap()).unwrap());
         }
+        Ok(carried.into_iter().collect())
     }
 }
 
@@ -134,15 +273,16 @@ impl Graph for Held {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
-        let found = asks.iter().map(|ask| {
-            let found = self.partitions.read(&ask.read())?;
-            Ok(A::found(found).unwrap())
-        });
-        Ok(found.collect())
+        let _before = self.fetched.fetch_add(asks.len(), Ordering::Relaxed);
+        Ok(self.found(asks))
     }
 
-    async fn values(&self, keys: Vec<Vec<u8>>) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
-        Ok(keys.iter().map(|key| self.keys.get(key).cloned()).collect())
+    async fn records(
+        &self,
+        vertices: &[GlobalVertexId],
+    ) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+        let _before = self.fetched.fetch_add(vertices.len(), Ordering::Relaxed);
+        Ok(self.kept(vertices))
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {

@@ -18,21 +18,24 @@
 
 mod answer;
 mod catalog;
-mod element;
-mod graph;
 #[cfg(feature = "json")]
 pub mod json;
-mod lower;
+mod parsed;
 mod plan;
 mod query;
+mod row;
 mod run;
+mod spread;
 
 pub use answer::{Answer, Answered};
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
-pub use graph::Graph;
 pub use leaph_gql::Value;
-pub use lower::Refused;
-pub use query::{Found, Parsed, Query, Unfit};
+pub use parsed::{Parsed, Unfit};
+pub use plan::lower::Refused;
+pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::fault::Fault;
+pub use run::graph::{Graph, record_key};
+pub use spread::Parted;
+pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};

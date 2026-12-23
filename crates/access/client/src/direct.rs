@@ -32,6 +32,7 @@ use oleaph_storage::{
 };
 
 use self::fast::Sent;
+pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
 pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
@@ -1807,6 +1808,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
 mod fast;
 mod held;
 pub(crate) mod installs;
+mod moment;
 mod placing;
 mod readying;
 mod removing;

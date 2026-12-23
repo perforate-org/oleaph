@@ -8,11 +8,11 @@ use leaph_gql::ast::SetOp;
 use leaph_gql::hash_value_for_join;
 use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
 
-use super::Row;
 use super::eval::Sight;
 use super::fault::Fault;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Slot};
+use crate::row::Row;
 
 /// Values that rows are told apart by: NULL is like NULL.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,12 +123,44 @@ pub(super) fn combine(how: SetOp, slots: &[Slot], rows: Vec<Row>, others: Vec<Ro
     }
 }
 
+/// How many rows `row` stands for, as it has in `slot`: itself, if it says
+/// nothing.
+pub(super) fn times(slot: Slot, row: &Row) -> u64 {
+    if let Value::Uint64(times) = row.get(slot) {
+        *times
+    } else {
+        1
+    }
+}
+
+/// One of those of `rows` that are alike, with how many they are in `slot`.
+pub(super) fn counted(slot: Slot, rows: Vec<Row>) -> Vec<Row> {
+    let mut places: HashMap<Key, usize> = HashMap::new();
+    let mut counted: Vec<(Row, u64)> = Vec::new();
+    for mut row in rows {
+        let more = times(slot, &row);
+        row.put(slot, Value::Null);
+        let next = counted.len();
+        let place = *places.entry(Key(row.clone().into_values())).or_insert(next);
+        match counted.get_mut(place) {
+            Some((_, held)) => *held = held.saturating_add(more),
+            None => counted.push((row, more)),
+        }
+    }
+    let counted = counted.into_iter();
+    counted
+        .map(|(row, held)| row.with(slot, Value::Uint64(held)))
+        .collect()
+}
+
 /// The first of each group of `rows`, which `by` tells apart, and what
-/// `folds` make of the group.
+/// `folds` make of the group. A row counts as many times as it has in
+/// `slot`.
 pub(super) fn fold(
     sight: &Sight<'_>,
     by: &[Expr],
     folds: &[(Slot, Fold)],
+    slot: Slot,
     rows: &[Row],
 ) -> Result<Vec<Row>, Fault> {
     let mut groups = Groups::default();
@@ -143,16 +175,18 @@ pub(super) fn fold(
     }
     let folded = groups.into_iter().map(|group| {
         let mut out = group.first().cloned().unwrap_or_default();
-        for (slot, fold) in folds {
-            out.put(*slot, fold_group(sight, fold, &group)?);
+        for (place, fold) in folds {
+            out.put(*place, fold_group(sight, fold, slot, &group)?);
         }
+        out.put(slot, Value::Null);
         Ok(out)
     });
     folded.collect()
 }
 
-/// What `fold` makes of `group`.
-fn fold_group(sight: &Sight<'_>, fold: &Fold, group: &[Row]) -> Result<Value, Fault> {
+/// What `fold` makes of `group`, whose rows have in `slot` how many they
+/// are.
+fn fold_group(sight: &Sight<'_>, fold: &Fold, slot: Slot, group: &[Row]) -> Result<Value, Fault> {
     let duplicates = match fold.repeats {
         Repeats::Kept => Duplicates::Keep,
         Repeats::Dropped => Duplicates::Drop,
@@ -160,7 +194,9 @@ fn fold_group(sight: &Sight<'_>, fold: &Fold, group: &[Row]) -> Result<Value, Fa
     let mut folded = Accumulator::new(fold.function, duplicates, Vec::new())?;
     for row in group {
         if sight.all(fold.filter.as_slice(), row)? {
-            folded.update(&Operand { sight, fold, row })?;
+            for _ in 0..times(slot, row) {
+                folded.update(&Operand { sight, fold, row })?;
+            }
         }
     }
     Ok(folded.finish()?)

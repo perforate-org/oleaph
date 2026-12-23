@@ -1,6 +1,6 @@
 //! From the expressions of a query to those a row is asked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
@@ -45,6 +45,7 @@ impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
 pub(super) struct Terms<'q> {
     catalog: &'q Catalog,
     parameters: &'q BTreeMap<String, Value>,
+    known: BTreeSet<Name>,
     unknown: Vec<String>,
 }
 
@@ -54,27 +55,38 @@ impl<'q> Terms<'q> {
         Self {
             catalog,
             parameters,
+            known: BTreeSet::new(),
             unknown: Vec::new(),
         }
     }
 
-    /// The names that the catalog has no number for.
-    pub(super) fn into_unknown(self) -> Vec<String> {
-        self.unknown
+    /// The names that the catalog has a number for, and those that it has
+    /// none for.
+    pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {
+        (self.known, self.unknown)
+    }
+
+    /// Notes that `name` was looked up, and what for if the catalog has a
+    /// number for it.
+    fn note<T>(&mut self, name: &str, number: impl Fn(&Name) -> Option<T>) -> Option<T> {
+        let known = Name::new(name).ok();
+        let found = known.as_ref().and_then(number);
+        if found.is_some() {
+            self.known.extend(known);
+        } else {
+            self.unknown.push(name.to_owned());
+        }
+        found
     }
 
     /// What wants the label `name`.
     pub(super) fn label(&mut self, name: &str) -> Labels {
-        let known = Name::new(name).ok();
-        let node = known
-            .as_ref()
-            .and_then(|known| self.catalog.node_label(known));
-        let edge = known
-            .as_ref()
-            .and_then(|known| self.catalog.edge_label(known));
-        if node.is_none() && edge.is_none() {
-            self.unknown.push(name.to_owned());
-        }
+        let catalog = self.catalog;
+        let labels = self.note(name, |known| {
+            let labels = (catalog.node_label(known), catalog.edge_label(known));
+            (labels != (None, None)).then_some(labels)
+        });
+        let (node, edge) = labels.unwrap_or_default();
         Labels::Is(node, edge)
     }
 
@@ -293,11 +305,8 @@ impl<'q> Terms<'q> {
         scope: &mut Scope,
     ) -> Result<Expr, Refused> {
         let of = self.expr(of, scope)?;
-        let known = Name::new(property).ok();
-        let number = known.and_then(|name| self.catalog.property(&name));
-        if number.is_none() {
-            self.unknown.push(property.to_owned());
-        }
+        let catalog = self.catalog;
+        let number = self.note(property, |name| catalog.property(name));
         let property = Property {
             name: property.into(),
             number,

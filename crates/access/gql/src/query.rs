@@ -2,100 +2,79 @@
 
 use std::collections::BTreeMap;
 
-use leaph_gql::ast::{Statement, StatementBlock};
-use leaph_gql::{GqlError, Value, parser, validate};
-use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
+use leaph_gql::Value;
 
 use crate::answer::{self, Answered};
 use crate::catalog::Catalog;
-use crate::graph::Graph;
-use crate::lower::{self, Lowered, Refused};
+use crate::parsed::{Parsed, Unfit};
 use crate::plan::Slot;
-use crate::run::{Broken, Row, Run};
+use crate::plan::lower::Lowered;
+use crate::row::Row;
+use crate::run::graph::Graph;
+use crate::run::{Broken, Run};
+use crate::spread::asked::Asked;
+use crate::spread::list::Place;
+use crate::spread::{Parted, Spread};
 
-/// Why a text cannot be asked. Nothing was read for it.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unfit {
-    /// It is no GQL.
-    #[error(transparent)]
-    Invalid(#[from] GqlError),
-    /// There is no plan for it.
-    #[error(transparent)]
-    Unplanned(#[from] PlannerError),
-    /// It is more than a query, or asks for what is not supported yet.
-    #[error(transparent)]
-    Refused(#[from] Refused),
+/// A query that can run.
+#[derive(Debug)]
+pub struct Query {
+    asked: Asked,
+    lowered: Lowered,
 }
 
-/// A query that has a plan, whose names may mean anything yet.
-#[derive(Debug)]
-pub struct Parsed(PhysicalPlan);
-
-impl Parsed {
-    /// The query that `text` is.
-    ///
-    /// # Errors
-    ///
-    /// [`Unfit`].
-    pub fn of(text: &str) -> Result<Self, Unfit> {
-        let program = parser::parse(text)?;
-        validate::validate(&program)?;
-        let refuse = |what: &str| Refused::Unsupported(what.to_owned());
-        if !program.session_activity.is_empty() {
-            return Err(refuse("a change of the session").into());
-        }
-        let body = match program.transaction_activity {
-            Some(activity) if activity.start.is_some() || activity.end.is_some() => {
-                return Err(refuse("a transaction of several queries").into());
-            }
-            Some(activity) => activity.body,
-            None => None,
-        };
-        let block = body.ok_or_else(|| refuse("an empty query"))?;
-        if is_set_after_next(&block) {
-            return Err(refuse("a set operation after NEXT").into());
-        }
-        Ok(Self(build_block_plan(&block, None)?))
-    }
-
-    /// The query by the names in `catalog`, its parameters `$name` the
-    /// values of `parameters`.
+impl Query {
+    /// The query `parsed` by the names in `catalog`, its parameters `$name`
+    /// the values of `parameters`.
     ///
     /// # Errors
     ///
     /// [`Unfit::Refused`].
-    pub fn resolve(
-        &self,
+    pub fn new(
+        parsed: &Parsed,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
-    ) -> Result<Query, Unfit> {
-        Ok(Query(lower::lower(&self.0, catalog, parameters)?))
+    ) -> Result<Self, Unfit> {
+        let lowered = parsed.lowered(catalog, parameters)?;
+        let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
+        Ok(Self { asked, lowered })
     }
-}
 
-/// Whether `block` puts results together after a `NEXT`: the planner does
-/// not say which rows the second of them begins with.
-fn is_set_after_next(block: &StatementBlock) -> bool {
-    block
-        .next
-        .iter()
-        .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
-}
-
-/// A query that can run.
-#[derive(Debug)]
-pub struct Query(Lowered);
-
-impl Query {
     /// The names in it that the catalog has no number for. Nothing goes by
     /// them, unless the catalog is an old one.
     #[must_use]
     pub fn unknown(&self) -> &[String] {
-        &self.0.unknown
+        &self.lowered.unknown
     }
 
-    /// What it finds in `graph`.
+    /// What it finds in `graph`, each of whose parts takes the rows as far
+    /// as it can.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn spread<'q, G: Parted>(
+        &'q self,
+        graph: &'q G,
+    ) -> Result<Found<'q, G>, Broken<G::Error>> {
+        let plan = &self.lowered.plan;
+        let mut run = Run::new(graph);
+        let rows = Spread::new(graph, &self.asked)
+            .steps(
+                &mut run,
+                Place::default(),
+                &plan.steps,
+                vec![Row::default()],
+            )
+            .await?;
+        Ok(Found {
+            run,
+            columns: &plan.columns,
+            rows,
+        })
+    }
+
+    /// What it finds in `graph`, all of which is read from here.
     ///
     /// # Errors
     ///
@@ -104,7 +83,7 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, G>, Broken<G::Error>> {
-        let plan = &self.0.plan;
+        let plan = &self.lowered.plan;
         let mut run = Run::new(graph);
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
         Ok(Found {

@@ -7,12 +7,13 @@ use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::element::{Edge, Element, Walk};
-use crate::graph::Graph;
 use crate::plan::Slot;
+use crate::row::Row;
+use crate::row::element::{Edge, Element, Walk};
 use crate::run::eval::Sight;
 use crate::run::fault::Fault;
-use crate::run::{Broken, Row, Run};
+use crate::run::graph::Graph;
+use crate::run::{Broken, Run};
 
 /// The rows that a query comes to.
 ///
