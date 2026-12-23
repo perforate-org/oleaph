@@ -1,19 +1,16 @@
 //! Graphs written to a simulated cluster, over two shards.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_client::Direct;
 use oleaph_data::{Beside, NodeId, Record, Value as _};
 use oleaph_graph::{Answer as Told, Applied, Change, Ends, GlobalVertexId, Vgp};
-use oleaph_query::{Answer, Catalog, Catalogs, Name, Named, Queries, Unanswered, Value};
-use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_query::{Catalog, Catalogs, Name, Named, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
-use openraft_rt_sim::SimRuntime;
 
 pub(crate) const HERE: NamespaceId = NamespaceId::DEFAULT;
 /// The partitions of the nodes, one after another: two on each shard.
@@ -103,16 +100,4 @@ pub(crate) async fn add(
         assert!(matches!(told, Told::Applied(_)), "{told:?}");
     }
     added
-}
-
-/// The answer to `text`, which must come in a time that is long for any
-/// query of these: one that waits for good would hold up its test alike.
-pub(crate) async fn ask(
-    queries: &Queries<'_, Cluster>,
-    text: &str,
-    parameters: &BTreeMap<String, Value>,
-) -> Result<Answer, Unanswered> {
-    let answer = queries.gql(HERE, text, parameters);
-    let answer = SimRuntime::timeout(Duration::from_secs(60), answer).await;
-    answer.unwrap_or_else(|_| panic!("{text}: no answer"))
 }

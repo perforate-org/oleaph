@@ -8,7 +8,7 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
 
-use crate::graph::{Link, Node, add, ask, cluster, learn, name};
+use crate::graph::{HERE, Link, Node, add, cluster, learn, name};
 
 /// Who is in the graph, with their ages.
 const PEOPLE: [(&str, Option<i64>); 4] = [
@@ -533,7 +533,7 @@ fn queries_are_answered_as_written() {
         let sorted = ANSWERS.iter().map(|asked| (asked, true));
         for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false)))
         {
-            let answer = match ask(&queries, text, &parameters).await {
+            let answer = match queries.gql(HERE, text, &parameters).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     wrong.push(format!("{text}\n  failed: {error}"));
@@ -565,7 +565,7 @@ fn expressions_are_computed_as_written() {
         let mut wrong = Vec::new();
         for (text, wanted) in VALUES {
             let query = format!("RETURN {text} AS value");
-            let found = match ask(&queries, &query, &BTreeMap::new()).await {
+            let found = match queries.gql(HERE, &query, &BTreeMap::new()).await {
                 Ok(answer) => answer.rows()[0][0].to_string(),
                 Err(error) => error.to_string(),
             };
@@ -583,7 +583,7 @@ fn columns_are_named_as_the_query_says() {
         let (cluster, _known) = people().await;
         let queries = Queries::new(&cluster);
         let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
-        let answer = ask(&queries, text, &BTreeMap::new()).await.unwrap();
+        let answer = queries.gql(HERE, text, &BTreeMap::new()).await.unwrap();
         assert_eq!(answer.columns(), ["n.name", "age"]);
     });
 }
@@ -595,7 +595,7 @@ fn a_query_that_cannot_go_on_says_why() {
         let queries = Queries::new(&cluster);
         let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
         for (text, why) in FAILING {
-            let answer = ask(&queries, text, &parameters).await;
+            let answer = queries.gql(HERE, text, &parameters).await;
             let said = answer.map_err(|error| error.to_string());
             assert_eq!(said, Err((*why).to_owned()), "{text}");
         }
@@ -608,14 +608,14 @@ fn what_is_not_supported_is_refused() {
         let (cluster, _known) = people().await;
         let queries = Queries::new(&cluster);
         for (text, what) in REFUSED {
-            let answer = ask(&queries, text, &BTreeMap::new()).await;
+            let answer = queries.gql(HERE, text, &BTreeMap::new()).await;
             let refused = match &answer {
                 Err(Unanswered::Refused(Refused::Unsupported(refused))) => refused,
                 other => panic!("{text}: {other:?}"),
             };
             assert_eq!(refused, what, "{text}");
         }
-        let answer = ask(&queries, "RETURN $x AS x", &BTreeMap::new()).await;
+        let answer = queries.gql(HERE, "RETURN $x AS x", &BTreeMap::new()).await;
         assert!(
             matches!(answer, Err(Unanswered::Refused(Refused::Parameter(_)))),
             "a parameter that has no value: {answer:?}"
@@ -630,7 +630,7 @@ fn a_node_is_shown_with_what_it_keeps_by_names_learned_since() {
         let queries = Queries::new(&cluster);
         let late = || async {
             let parameters = BTreeMap::new();
-            let answer = ask(&queries, "MATCH (n:Late) RETURN n", &parameters);
+            let answer = queries.gql(HERE, "MATCH (n:Late) RETURN n", &parameters);
             answer.await.unwrap().rows().to_vec()
         };
         assert!(late().await.is_empty(), "nobody has the label yet");

@@ -13,6 +13,8 @@ mod function;
 mod group;
 mod walk;
 
+use std::collections::BTreeSet;
+
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 use oleaph_client::{Shards, Snapshot};
@@ -48,6 +50,9 @@ pub enum Broken {
     /// It came to more rows than one query may hold.
     #[error("more than {MOST_ROWS} rows at once")]
     TooMany,
+    /// What it read is still not known, so it would read it for good.
+    #[error("what was read of the graph was lost")]
+    Lost,
 }
 
 /// What each variable is in one row, by its place; NULL where it is
@@ -238,6 +243,7 @@ impl<'run, S: Shards> Run<'run, S> {
         &mut self,
         work: impl Fn(&Sight<'_>) -> Result<T, Fault> + Send + Sync,
     ) -> Result<T, Broken> {
+        let mut asked = BTreeSet::new();
         loop {
             let (done, missing) = {
                 let sight = Sight::new(&self.facts);
@@ -249,6 +255,10 @@ impl<'run, S: Shards> Run<'run, S> {
             }
             // What it made without them is nothing to go by, a fault too.
             drop(done);
+            if asked.is_superset(&missing) {
+                return Err(Broken::Lost);
+            }
+            asked.extend(missing.iter().copied());
             self.facts.read(self.graph, missing).await?;
         }
     }
@@ -388,7 +398,7 @@ fn unnest(
 
 /// Whether no edge comes twice among those that `row` has in `slots`.
 fn is_trail(row: &Row, slots: &[Slot]) -> bool {
-    let mut taken = std::collections::BTreeSet::new();
+    let mut taken = BTreeSet::new();
     let edges = slots.iter().flat_map(|slot| {
         let held = row.get(*slot);
         entries(held).unwrap_or_else(|| std::slice::from_ref(held))
