@@ -40,6 +40,9 @@ pub(crate) struct Fake {
     shard: Shard,
     /// The moment its next command applies at.
     clock: Mutex<oleaph_storage::Deadline>,
+    /// How many commands apply before its clock moves on by one, if it
+    /// does.
+    moves: Mutex<Option<u64>>,
 }
 
 /// No transactions: a client builds its own.
@@ -89,12 +92,18 @@ impl Fake {
             route,
             shard,
             clock: Mutex::new(oleaph_storage::Deadline::new(0)),
+            moves: Mutex::new(None),
         }
     }
 
     /// Has the commands from now on apply at `millis`.
     pub(crate) fn tick(&self, millis: u64) {
         *self.clock.lock().unwrap() = oleaph_storage::Deadline::new(millis);
+    }
+
+    /// Has the clock move on by one once `commands` applied from now on.
+    fn move_on_after(&self, commands: u64) {
+        *self.moves.lock().unwrap() = Some(commands);
     }
 
     /// Applies `command` as the next version.
@@ -111,7 +120,14 @@ impl Fake {
     fn applied(&self, command: Command) -> Applied {
         let mut state = self.state.lock().unwrap();
         let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let now = *self.clock.lock().unwrap();
+        let mut moves = self.moves.lock().unwrap();
+        let mut clock = self.clock.lock().unwrap();
+        if *moves == Some(0) {
+            *clock = clock.next();
+        }
+        *moves = moves.and_then(|left| left.checked_sub(1));
+        let now = *clock;
+        drop((clock, moves));
         state.apply_noting(next, now, command, |_| {}).sure()
     }
 
@@ -478,6 +494,30 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
         ask(&follower, as_of(10, 7)),
         Reply::NotLeader(Some(NodeId::new(2)))
     );
+}
+
+#[test]
+fn a_leader_ticks_until_the_moment_the_clock_is_at_closes() {
+    let read = |moves: Option<u64>, millis| {
+        let replica = Fake::whole(Route::Here);
+        replica.tick(10);
+        add_vertex(&replica);
+        if let Some(commands) = moves {
+            replica.move_on_after(commands);
+        }
+        let before = applied(&replica);
+        let reply = ask(&replica, as_of(millis, 7));
+        (reply, applied(&replica).get() - before.get())
+    };
+    let found = Reply::GraphAsOf(vec![Ok(oleaph_graph::Found::Neighbors(Vec::new()))]);
+    let open = |millis| {
+        let closed = oleaph_storage::Deadline::new(millis);
+        Reply::Unsettled(Unsettled::Open { closed })
+    };
+    assert_eq!(read(Some(0), 10), (found.clone(), 1), "at once");
+    assert_eq!(read(Some(3), 10), (found, 4), "once the next one began");
+    assert_eq!(read(Some(3), 11), (open(9), 1), "too far ahead to wait for");
+    assert_eq!(read(None, 10), (open(9), 32), "a clock that stands still");
 }
 
 #[test]
