@@ -21,11 +21,18 @@ thiserror.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+oleaph-join.workspace = true
 oleaph-meta.workspace = true
+oleaph-net.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "graph"
+harness = false
 
 [lints]
 workspace = true
