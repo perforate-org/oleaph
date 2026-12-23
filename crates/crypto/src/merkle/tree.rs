@@ -849,6 +849,24 @@ mod tests {
     }
 
     #[test]
+    fn a_plot_is_not_planted_around_keys_the_tree_holds() {
+        let mut tree = Tree::new();
+        for key in (0x40..0x48).chain(0x60..0x68_u8) {
+            assert_eq!(tree.insert(&[key], digest(0)), None, "new");
+        }
+        let root = tree.root();
+        let plot = |first, last| {
+            let leaves = [[first], [last]];
+            let leaves = leaves.iter().map(|key| Stand::leaf(key, digest(1)));
+            Plot::new(&Stand::over(leaves).unwrap(), 7)
+        };
+        assert!(!tree.batch().plant(plot(0, 0x80)), "on both sides of them");
+        assert_eq!((tree.root(), tree.len()), (root, 16), "left as it was");
+        assert!(tree.batch().plant(plot(0, 1)), "beside them");
+        assert_eq!(tree.len(), 18, "with its leaves");
+    }
+
+    #[test]
     fn leaves_are_bunched() {
         let mut tree = Tree::new();
         for key in 0..64_u8 {
