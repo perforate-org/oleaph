@@ -501,9 +501,8 @@ impl<S: Shards> Across<'_, S> {
     /// deterministic, so the runs agree on what they read before. The
     /// commit fails if any read changed before it.
     ///
-    /// Of the graph the call changes edges, and removes vertices: one that
-    /// changes more stops with [`Abort::Ungraphed`]. It finds the graph as
-    /// it is, without what the transaction changes there already.
+    /// It finds the graph as it is, without what the transaction changes
+    /// there already.
     ///
     /// # Errors
     ///
@@ -515,8 +514,17 @@ impl<S: Shards> Across<'_, S> {
         call: &oleaph_storage::Call,
         kept: &oleaph_storage::Kept,
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
+        self.run_on(Scout::default(), (namespace, call), kept).await
+    }
+
+    /// Runs `call` as [`Across::run_in`] does, on what `scout` holds.
+    async fn run_on(
+        &mut self,
+        mut scout: Scout,
+        (namespace, call): (NamespaceId, &oleaph_storage::Call),
+        kept: &oleaph_storage::Kept,
+    ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
         let now = self.coordinator.shards.now();
-        let mut scout = Scout::default();
         let mut nowhere = |_read: &GraphRead| Err(Abort::Ungraphed);
         for _ in 0..MOST_RUNS {
             let (ran, drawn) = match run_apart(call, now, (&mut scout, &mut nowhere), kept) {

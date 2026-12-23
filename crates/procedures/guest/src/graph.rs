@@ -211,7 +211,9 @@ impl GraphMut<'_> {
     /// lead to or from: in the partition of most of them while there is
     /// room, where edges between them are the cheapest. It adds no edge.
     ///
-    /// The node is on the shard the call runs on.
+    /// Without neighbors the node goes beside the one the call added before,
+    /// or anywhere on the shard the call runs on; a call that runs across
+    /// shards may add it to any.
     ///
     /// # Errors
     ///

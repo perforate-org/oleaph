@@ -106,7 +106,7 @@ fn unreserved(label: NodeLabel) -> Result<NodeLabel, Error> {
 }
 
 /// What the graph keeps `property` of vertices as.
-fn kept_as(property: AnyProperty) -> Result<AnyProperty, Error> {
+pub(super) fn kept_as(property: AnyProperty) -> Result<AnyProperty, Error> {
     let past = property.id().checked_add(1);
     past.map(AnyProperty::new).ok_or(Error::ReservedProperty)
 }

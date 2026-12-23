@@ -114,11 +114,13 @@ impl Graphing for Sketch<'_> {
 
     fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
         held(self.keys, part.reached())?;
-        if !self.graph.bears_out(part) {
+        if !self.graph.bears_out(part) || !self.graph.numbers(part) {
             return Err(Abort::Redrawn);
         }
         let checked = self.graph.check_part(part, &self.promised);
-        checked.map_err(|error| Abort::Graph(error.into()))
+        checked
+            .and_then(|()| self.draft.reserve(part))
+            .map_err(|error| Abort::Graph(error.into()))
     }
 }
 

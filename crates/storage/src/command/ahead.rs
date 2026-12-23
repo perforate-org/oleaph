@@ -26,7 +26,7 @@
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Place,
-    Touched, Unmade,
+    Touched, Vgp,
 };
 
 use crate::across::{Deadline, Primary, TxnId};
@@ -34,11 +34,11 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::Graphing;
-use crate::command::script::scout::{Missing, Scout, put_len};
+use crate::command::script::scout::{Missing, Scout, Settling, put_len};
 use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
-use crate::group::holds_partition;
+use crate::group::{Slot, holds_partition};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
@@ -64,6 +64,9 @@ pub type Nearby<'near> = dyn FnMut(&GraphRead) -> Result<Finding, Abort> + Send 
 /// tells, with the call's own changes, and `near` for the rest, if the call
 /// runs where some of it is held.
 struct Afar<'near> {
+    call: &'near Call,
+    now: Deadline,
+    settling: Settling,
     gathered: Gathered,
     apart: Apart,
     near: &'near mut Nearby<'near>,
@@ -79,6 +82,17 @@ impl Afar<'_> {
             let _first = self.lacks.get_or_insert(read);
         }
         found
+    }
+
+    /// A partition drawn by the call and the moment it runs at: every member
+    /// of a committee that runs it again draws the same.
+    fn drawn(&self) -> Result<Vgp, Abort> {
+        let mut seed = Vec::new();
+        self.now.encode(&mut seed);
+        let encoded = self.call.encode(&mut seed);
+        // One too large to write down never came here.
+        encoded.map_err(|_too_large| Abort::Ungraphed)?;
+        Ok(Vgp::new(Slot::of(Digest::of(&seed).bytes()).get()))
     }
 }
 
@@ -99,18 +113,31 @@ impl Graphing for Afar<'_> {
         loop {
             match self.apart.make(&self.gathered, &change) {
                 Ok(answer) => return Ok(answer),
-                Err(Unmade::Lacks(lacks)) => {
+                Err(lacks) => {
                     let found = self.look(lacks)?;
                     self.gathered.note(lacks, found);
                 }
-                Err(Unmade::Beyond) => return Err(Abort::Ungraphed),
             }
         }
     }
 
-    /// No vertex is added away from the graph.
-    fn place(&mut self, _near: &[GlobalVertexId]) -> Result<Place, Abort> {
-        Err(Abort::Ungraphed)
+    /// Near `near`, or where the call's last vertex went, as those one call
+    /// adds are likely to be joined; the first goes anywhere.
+    ///
+    /// Only where a vertex goes near `near` do calls meet: the partition drawn
+    /// is another for each.
+    fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        let drawn = self.drawn()?;
+        let anywhere = |_vgp: Vgp| true;
+        let near = near.iter().map(|vertex| vertex.vgp());
+        let last = self.apart.last_added().map(GlobalVertexId::vgp);
+        let near = Place::among(near, drawn, anywhere).map(|place| match self.settling {
+            Settling::Beside => place,
+            Settling::Around => place.around(),
+        });
+        Ok(near
+            .or_else(|| Place::among(last, drawn, anywhere))
+            .unwrap_or_else(|| Place::from(drawn)))
     }
 
     /// Nothing: each shard finds what stands in the way of its part.
@@ -127,8 +154,8 @@ impl Graphing for Afar<'_> {
 /// finds of the graph where it runs, which the scout keeps: what it came to,
 /// and what it changes in the graph and read there.
 ///
-/// Of the graph it changes only edges, and removes vertices with
-/// theirs: anything else stops it, with [`Abort::Ungraphed`].
+/// A vertex it adds has the number its partition had for the next: its shard
+/// takes the part only if that is so still.
 ///
 /// # Errors
 ///
@@ -145,6 +172,9 @@ where
     H::Error: From<Missing> + Send,
 {
     let mut afar = Afar {
+        call,
+        now,
+        settling: holding.scout().settling(),
         gathered: holding.scout().take_gathered(),
         apart: Apart::default(),
         near,
@@ -463,10 +493,9 @@ impl Founded {
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+    use oleaph_graph::{EdgeIntent, Ends};
 
     use super::*;
-    use crate::group::Slot;
     use crate::span::{End, Span};
 
     #[test]

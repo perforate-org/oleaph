@@ -78,7 +78,7 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
-pub use command::script::scout::{Missing, Scout};
+pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, Mark, Member, Members, Op, Ran,
     Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When, integer,

@@ -44,14 +44,16 @@ pub trait Graphing {
 
     /// Whether the shard can prepare `part`, its part of a transaction
     /// across shards: it finds what the transaction read of its graph still,
-    /// and can carry out the changes. No part prepared before is in its way.
-    /// Where no graph is that parts are prepared on, it takes none that is
-    /// of any.
+    /// and can carry out the changes. The numbers of the vertices the part
+    /// adds are kept for it from then on. No part prepared before is in its
+    /// way. Where no graph is that parts are prepared on, it takes none that
+    /// is of any.
     ///
     /// # Errors
     ///
-    /// [`Abort::Redrawn`] when a read finds something else now, and
-    /// [`Abort::Graph`] when the graph refuses a change.
+    /// [`Abort::Redrawn`] when a read finds something else now, or a vertex
+    /// would get another number, and [`Abort::Graph`] when the graph refuses
+    /// a change.
     fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
         if part.is_empty() {
             Ok(())

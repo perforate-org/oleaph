@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use blake3 as _;
-use lara_graph::{Direction, EdgeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec::Reader;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
@@ -558,14 +558,14 @@ fn a_part_that_hands_keys_over_does_nothing_else() {
 fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let (mut giver, mut taker) = shards();
     let primary = Primary::new(SPACE, key(2, b"p"));
-    let txn = |id, at: Vec<u8>| {
+    let txn = |id, at: Vec<u8>, edges| {
         let mut draft = Draft::new(Version::new(1));
         draft.put(at, "t");
         Prepare::alone(
             TxnId::new(id),
             primary.clone(),
             NEVER,
-            draft.into_part(SPACE),
+            draft.into_part(SPACE).changing(edges),
         )
         .unwrap()
     };
@@ -577,9 +577,17 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
             decision,
         ))
     };
-    let _ready = prepared(&giver.apply(Command::Prepare(txn(7, key(2, b"p")))));
-    let _there = prepared(&taker.apply(Command::Prepare(txn(7, key(9000, b"q")))));
-    let _late = prepared(&taker.apply(Command::Prepare(txn(8, key(9000, b"r")))));
+    let of = Vgp::new(9000);
+    let adding = EdgeIntents::NONE.adding(GlobalVertexId::new(of, NodeId::new(0)));
+    let nodes = |side: &Side| {
+        let graph = side.state.graph().graph(of).unwrap();
+        (graph.node_count(), graph.live_node_count())
+    };
+    let none = EdgeIntents::NONE;
+    let _ready = prepared(&giver.apply(Command::Prepare(txn(7, key(2, b"p"), none.clone()))));
+    let _there = prepared(&taker.apply(Command::Prepare(txn(7, key(9000, b"q"), none))));
+    let _late = prepared(&taker.apply(Command::Prepare(txn(8, key(9000, b"r"), adding))));
+    assert_eq!(nodes(&taker), (1, 1), "kept");
     let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
     let before = giver.manifest().contents();
     let locked = giver.prepare(1, Way::Give, before);
@@ -611,6 +619,7 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert!(matches!(decided(7), Some(Decided::Committed(_))));
     assert_eq!(decided(8), Some(Decided::Aborted));
     assert!(!taker.state.kv().is_locked(), "the part of 8 is dropped");
+    assert_eq!(nodes(&taker), (1, 0), "and the number it kept given up");
     let told = taker.apply(decide(8, Decision::Commit(Deadline::new(3))));
     assert_eq!(told, Outcome::Aborted(Abort::RolledBack(TxnId::new(8))));
 }

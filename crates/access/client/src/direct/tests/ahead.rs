@@ -276,6 +276,69 @@ fn a_call_links_and_follows_edges_across_shards() {
     }
 }
 
+/// What two vertices have of their own is changed on the shard of each, and
+/// a call run again finds what the one before it left.
+#[test]
+fn a_call_changes_what_vertices_have_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        assert_eq!(pair.run("tag", &[&a]), Ok(replied("1")));
+        assert_eq!(pair.run("tag", &[&a, &c]), Ok(replied("2 1")));
+        assert_eq!(pair.run("tag", &[&c, &a]), Ok(replied("2 3")));
+    }
+}
+
+/// A vertex added is there once the call told of it, with its edges, and the
+/// next is another.
+#[test]
+fn a_call_adds_vertices_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, b, c, _]) = graphed(assurance, "write-graph");
+        let mut added = Vec::new();
+        for near in [[&a, &c], [&a, &c], [&c, &b]] {
+            let Ok(Interpreted::Replied(vertex)) = pair.run("join", &near.map(String::as_str))
+            else {
+                panic!("{assurance:?}");
+            };
+            let vertex = String::from_utf8(vertex).unwrap();
+            assert_eq!(pair.run("there", &[&vertex]), Ok(replied("true")));
+            assert!(!added.contains(&vertex), "{assurance:?}: {vertex} twice");
+            added.push(vertex);
+        }
+        assert_eq!(pair.run("tag", &[&added[0], &c]), Ok(replied("2 1")));
+        assert_eq!(
+            pair.run("link", &[&b, &a]),
+            Ok(replied(&format!("{} {a}", added[2])))
+        );
+    }
+}
+
+/// Another vertex took the number the call told of: it runs again, and its
+/// vertex goes to a partition close by, where the others do not.
+#[test]
+fn a_call_whose_vertex_would_get_another_number_runs_again() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let Ok(Interpreted::Replied(first)) = pair.run("join", &[&c, &c, &a]) else {
+            panic!("{assurance:?}");
+        };
+        // Beside `c`, and before the ghost of `a` its edge brought.
+        let first: u64 = String::from_utf8(first).unwrap().parse().unwrap();
+        *pair.late.lock() = Some(crate::fixture::call("join", &[&c, &c, &a]));
+        pair.told.lock().clone_from(&(first + 2).to_string());
+        let second = pair.run("join", &[&c, &c, &a]);
+        let Ok(Interpreted::Replied(second)) = second else {
+            panic!("{assurance:?}: {second:?}");
+        };
+        let second: u64 = String::from_utf8(second).unwrap().parse().unwrap();
+        let [first, second] = [first, second].map(|vertex| vertex >> 32);
+        assert!(
+            (1..64).contains(&(first ^ second)),
+            "{assurance:?}: {first} and {second}"
+        );
+    }
+}
+
 /// An edge added on one shard alone is one command there.
 #[test]
 fn a_call_within_a_shard_s_graph_runs_there() {

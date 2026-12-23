@@ -29,7 +29,9 @@
 //! transactions add edges at one vertex at once; the shard checks that,
 //! and the edge itself when one is removed, as it prepares the part, and
 //! changes its graph as it is told to commit
-//! (`specs/edges/edges.qnt`).
+//! (`specs/edges/edges.qnt`). It may change the labels and the properties of
+//! the shard's vertices as well: two parts that change the same, or that
+//! give one property values of two types, wait for each other.
 //!
 //! Every shard records each decision it applies, so a decision told twice
 //! is told once, a prepare that arrives after its transaction was decided
@@ -1285,8 +1287,9 @@ mod tests {
         let mut bad = Vec::new();
         part(1, "a").encode(&mut bad).unwrap();
         // Before the counts of the edges it changes, of the vertices it
-        // removes and of its reads, none, and what it hands over, nothing.
-        if let Some(tag) = bad.iter_mut().nth_back(13) {
+        // removes, of those it changes, of those it adds and of its reads,
+        // none, and what it hands over, nothing.
+        if let Some(tag) = bad.iter_mut().nth_back(21) {
             *tag = 2;
         }
         assert_eq!(

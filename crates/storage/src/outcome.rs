@@ -441,9 +441,7 @@ pub enum Abort {
     #[error("the app is not granted those keys outside its space, or the graph")]
     Ungranted,
     /// A call reached for a part of the graph not held where it runs, on
-    /// another shard: a call of an app may run again across them. One across
-    /// shards tried to change more of the graph than edges and whether a
-    /// vertex is there: to add a vertex, or to change what one has. It wrote
+    /// another shard: a call of an app may run again across them. It wrote
     /// nothing.
     #[error("the call reached for a part of the graph it may not from where it runs")]
     Ungraphed,

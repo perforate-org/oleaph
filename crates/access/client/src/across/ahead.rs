@@ -6,7 +6,7 @@ use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
     Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
-    Spans, Version,
+    Settling, Spans, Version,
 };
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
@@ -17,26 +17,37 @@ use crate::shards::{Error, Shards};
 /// across the shards its keys lie on: what it replied and how the
 /// transaction came out, or why the call could not run.
 ///
+/// The vertices it adds go where `settling` says.
+///
 /// On crash fault tolerant shards it runs here, with the version of the
 /// app `kept` finds; on others, at their members.
 pub(crate) async fn run<S: Shards>(
     coordinator: Coordinator<'_, S>,
     namespace: NamespaceId,
-    call: &oleaph_storage::Call,
+    (call, settling): (&oleaph_storage::Call, Settling),
     kept: impl FnOnce() -> Result<Kept, Error>,
 ) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
     let mut txn = coordinator.begin(namespace);
     if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept()?.reaching(Some(Access::Write));
-        let ran = txn.run_in(namespace, call, &kept).await?;
+        let ran = txn
+            .run_on(Scout::new(settling), (namespace, call), &kept)
+            .await?;
         return Ok(match ran {
             Ok(reply) => Ok((reply, txn.settle().await)),
             Err(abort) => Err(abort),
         });
     }
     let now = coordinator.shards.now();
-    let rehearsal = match rehearse(coordinator, &mut txn, (namespace, call), now).await? {
+    let rehearsal = match rehearse(
+        coordinator,
+        &mut txn,
+        (namespace, call),
+        (now, Scout::new(settling)),
+    )
+    .await?
+    {
         Ok(rehearsal) => rehearsal,
         Err(abort) => return Ok(Err(abort)),
     };
@@ -55,16 +66,16 @@ pub(crate) async fn run<S: Shards>(
 }
 
 /// Has the shard that holds the first key of `call`, of `namespace`,
-/// run it ahead at `now`, reading what it lacks of the others.
+/// run it ahead at `now` on what was `read`, reading what it lacks of the
+/// others.
 async fn rehearse<S: Shards>(
     coordinator: Coordinator<'_, S>,
     txn: &mut Across<'_, S>,
     (namespace, call): (NamespaceId, &oleaph_storage::Call),
-    now: Deadline,
+    (now, mut read): (Deadline, Scout),
 ) -> Result<Result<Rehearsal, Abort>, Error> {
     let home = txn.part(namespace, &call.home()).await?;
     let (id, at) = (home.shard.id(), home.draft.read_at());
-    let mut read = Scout::default();
     for _ in 0..MOST_RUNS {
         let asked = Rehearse::new((at, now), call.clone(), read.clone())
             .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;

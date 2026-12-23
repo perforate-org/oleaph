@@ -9,6 +9,7 @@
 //!         | 6 count u32 | label u16 * count
 //!         | 7 refusal
 //!         | 8 count u32 | (from u64 | label u16 | to u64) * count
+//!         | 9 next u32 | bytes u64
 //! maybe   = 0 | 1 value
 //! ```
 //!
@@ -31,6 +32,7 @@ const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
 const REFUSED: u8 = 7;
 const INCIDENT: u8 = 8;
+const ROOM: u8 = 9;
 
 const NOTHING: u8 = 0;
 const SOMETHING: u8 = 1;
@@ -60,6 +62,14 @@ pub enum Found {
     Labels(Vec<NodeLabel>),
     /// The edges, each once, in no order.
     Incident(Vec<Ends>),
+    /// What there is of the partition.
+    Room {
+        /// How many vertices and ghosts it numbered: what it numbers the next
+        /// with.
+        next: u32,
+        /// The bytes it takes.
+        bytes: u64,
+    },
 }
 
 impl Found {
@@ -73,6 +83,7 @@ impl Found {
             GraphRead::Property(..) => Self::Property(None),
             GraphRead::Labels(_) => Self::Labels(Vec::new()),
             GraphRead::Incident(..) => Self::Incident(Vec::new()),
+            GraphRead::Room(_) => Self::Room { next: 0, bytes: 0 },
         }
     }
 }
@@ -112,6 +123,11 @@ pub fn encode(finding: &Finding, out: &mut Vec<u8>) -> Result<(), TooMany> {
         Ok(Found::Incident(edges)) => put_each(out, INCIDENT, edges, |out, ends| {
             ends.encode(out);
         })?,
+        Ok(Found::Room { next, bytes }) => {
+            out.push(ROOM);
+            out.extend_from_slice(&next.to_le_bytes());
+            out.extend_from_slice(&bytes.to_le_bytes());
+        }
         Err(refusal) => {
             out.push(REFUSED);
             refusal.encode(out);
@@ -142,6 +158,10 @@ pub fn decode(reader: &mut Reader<'_>) -> Result<Finding, DecodeError> {
             Ok(NodeLabel::new(reader.read::<u16>()?))
         })?),
         INCIDENT => Found::Incident(each(reader, Ends::decode)?),
+        ROOM => Found::Room {
+            next: reader.read()?,
+            bytes: reader.read()?,
+        },
         REFUSED => return Ok(Err(Refusal::decode(reader)?)),
         other => return Err(DecodeError::Tag(other)),
     }))
@@ -222,6 +242,7 @@ mod tests {
             vec(vertices(), 0..8).prop_map(|found| Ok(Found::Neighbors(found))),
             edges.prop_map(|found| Ok(Found::Edges(found))),
             any::<u32>().prop_map(|found| Ok(Found::Degree(found))),
+            any::<(u32, u64)>().prop_map(|(next, bytes)| Ok(Found::Room { next, bytes })),
             vec((vertices(), any::<u16>(), vertices()), 0..8).prop_map(|found| {
                 let ends = |(from, label, to)| Ends::new(from, EdgeLabel::new(label), to);
                 Ok(Found::Incident(found.into_iter().map(ends).collect()))
@@ -256,7 +277,7 @@ mod tests {
 
     #[test]
     fn an_unknown_tag_is_refused() {
-        assert_eq!(decode(&mut Reader::new(&[9])), Err(DecodeError::Tag(9)));
+        assert_eq!(decode(&mut Reader::new(&[0])), Err(DecodeError::Tag(0)));
         let neither = [PROPERTY, 9];
         assert_eq!(decode(&mut Reader::new(&neither)), Err(DecodeError::Tag(9)));
     }

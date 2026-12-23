@@ -8,6 +8,7 @@
 //!      | 4 from u64 | label u16 | to u64   what each edge between carries
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
 //!      | 7 vertex u64 | most u32   its edges of every label
+//!      | 8 vgp u16                 what room a partition has
 //! ```
 
 use lara_graph::{Direction, EdgeLabel};
@@ -30,8 +31,10 @@ const BETWEEN: u8 = 4;
 const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
 const INCIDENT: u8 = 7;
+const ROOM: u8 = 8;
 
-/// A read of one vertex, which one partition answers, whatever it asks for.
+/// A read of one vertex, or of a partition, which one partition answers,
+/// whatever it asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GraphRead {
@@ -50,22 +53,35 @@ pub enum GraphRead {
     /// Its edges of every label, no more than so many:
     /// [`Incident`](crate::Incident).
     Incident(GlobalVertexId, u32),
+    /// The number the next vertex of a partition gets, and how large the
+    /// partition is: where a call that runs away from it may add one.
+    Room(Vgp),
 }
 
 impl GraphRead {
-    /// The vertex it reads.
-    pub(crate) const fn vertex(&self) -> GlobalVertexId {
+    /// The vertex it reads, if it reads one.
+    pub(crate) const fn vertex(&self) -> Option<GlobalVertexId> {
         match self {
-            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex,
-            Self::Between(ends) => ends.from(),
-            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => *vertex,
+            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => Some(of.vertex),
+            Self::Between(ends) => Some(ends.from()),
+            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => {
+                Some(*vertex)
+            }
+            Self::Room(_) => None,
         }
     }
 
-    /// The partition that holds the vertex: where the read goes.
+    /// The partition, or the one that holds the vertex: where the read goes.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
-        self.vertex().vgp()
+        match self {
+            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex.vgp(),
+            Self::Between(ends) => ends.from().vgp(),
+            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => {
+                vertex.vgp()
+            }
+            Self::Room(vgp) => *vgp,
+        }
     }
 
     /// The bytes it travels as, which name it among others.
@@ -99,6 +115,10 @@ impl GraphRead {
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
                 out.extend_from_slice(&most.to_le_bytes());
             }
+            Self::Room(vgp) => {
+                out.push(ROOM);
+                out.extend_from_slice(&vgp.get().to_le_bytes());
+            }
         }
     }
 
@@ -124,6 +144,7 @@ impl GraphRead {
                 let vertex = GlobalVertexId::decode(reader)?;
                 Self::Incident(vertex, reader.read::<u32>()?)
             }
+            ROOM => Self::Room(Vgp::new(reader.read::<u16>()?)),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -225,6 +246,7 @@ mod tests {
                 .prop_map(|(vertex, id)| GraphRead::Property(vertex, AnyProperty::new(id))),
             vertices().prop_map(GraphRead::Labels),
             (vertices(), any::<u32>()).prop_map(|(vertex, most)| GraphRead::Incident(vertex, most)),
+            any::<u16>().prop_map(|vgp| GraphRead::Room(Vgp::new(vgp))),
         ]
     }
 

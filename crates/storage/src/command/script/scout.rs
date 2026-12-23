@@ -18,6 +18,7 @@ use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::lifetime::Lifetime;
+use crate::outcome::Abort;
 use crate::span::{End, Span, Spans};
 
 /// What a call stopped at: what it reached before it was read.
@@ -41,6 +42,39 @@ type Entry = (Vec<u8>, Vec<u8>);
 /// The keys of a whole span that hold a value, in order, with it.
 type Entries = Vec<Entry>;
 
+/// Which partitions the vertices a call adds go to for the sake of their
+/// neighbors.
+///
+/// The numbers of a partition are given in turn, so of the calls that add to
+/// one at the same moment one goes on, and the others run again. Next to a
+/// vertex of many neighbors they would meet again and again; so one refused
+/// leaves the partition for one close to it, which stays on its shard nearly
+/// always.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a call ran before and was refused, or it was not"
+)]
+pub enum Settling {
+    /// The one that holds most of them, while there is room.
+    #[default]
+    Beside,
+    /// One drawn among those close to that.
+    Around,
+}
+
+impl Settling {
+    /// Where they go when the call runs again, as `abort` refused it.
+    #[must_use]
+    pub const fn after(self, abort: &Abort) -> Self {
+        if matches!(abort, Abort::Redrawn) {
+            Self::Around
+        } else {
+            self
+        }
+    }
+}
+
 /// What was read for a call: the values of keys, every key of whole spans,
 /// and what reads of the graph found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,9 +85,24 @@ pub struct Scout {
     spans: BTreeMap<Vec<u8>, (End, Entries)>,
     /// Of the graph, before the call changed anything.
     gathered: Gathered,
+    settling: Settling,
 }
 
 impl Scout {
+    /// Nothing read, for a call whose vertices go where `settling` says.
+    #[must_use]
+    pub fn new(settling: Settling) -> Self {
+        Self {
+            settling,
+            ..Self::default()
+        }
+    }
+
+    /// Where the vertices the call adds go.
+    pub(in crate::command) const fn settling(&self) -> Settling {
+        self.settling
+    }
+
     /// Notes that `key` holds `value`, or nothing.
     pub fn read(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) {
         if self.spanning(&key).is_none() {
@@ -160,6 +209,7 @@ impl Scout {
                 .collect(),
             spans,
             gathered: self.gathered.within(|vgp| holds_partition(held, vgp)),
+            settling: self.settling,
         }
     }
 
@@ -197,7 +247,7 @@ impl Scout {
         ReadSet::new(self.values.keys().cloned().collect(), ranges.collect())
     }
 
-    /// Appends `count u32 | (key | 0, or 1 | value)* | count u32 | (span |
+    /// Appends `settling u8 (0 beside | 1 around) | count u32 | (key | 0, or 1 | value)* | count u32 | (span |
     /// count u32 | (key | value)*)* | gathered`, the keys in order, each key
     /// and value length prefixed, each span as [`Span::encode`] writes it and
     /// what was read of the graph as [`Gathered::encode`] does.
@@ -206,6 +256,10 @@ impl Scout {
     ///
     /// When it is too large to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        out.push(match self.settling {
+            Settling::Beside => BESIDE,
+            Settling::Around => AROUND,
+        });
         put_len(out, self.values.len())?;
         for (key, value) in &self.values {
             put_bytes(out, key).map_err(Error::too_large)?;
@@ -237,7 +291,11 @@ impl Scout {
     ///
     /// When it is anything else.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut scout = Self::default();
+        let mut scout = Self::new(match reader.read::<u8>()? {
+            BESIDE => Settling::Beside,
+            AROUND => Settling::Around,
+            other => return Err(DecodeError::Tag(other)),
+        });
         for _ in 0..reader.read::<u32>()? {
             let key = reader.bytes()?.to_vec();
             let value = match reader.read::<u8>()? {
@@ -275,6 +333,10 @@ impl Scout {
     }
 }
 
+/// The tag of [`Settling::Beside`].
+const BESIDE: u8 = 0;
+/// The tag of [`Settling::Around`].
+const AROUND: u8 = 1;
 /// The tag of a key that held nothing.
 const NOTHING: u8 = 0;
 /// The tag of a key that held a value.
@@ -374,9 +436,10 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Missing, Scout};
+    use super::{BESIDE, Missing, Scout, Settling};
     use crate::command::script::Holding as _;
     use crate::lifetime::Lifetime;
+    use crate::outcome::Abort;
     use crate::span::{End, Span, Spans};
 
     fn span(start: &str, end: Option<&str>) -> Span {
@@ -559,7 +622,7 @@ mod tests {
             GraphRead::Labels(vertex)
         };
         let scouting = |vgps: &[u16]| {
-            let mut scout = Scout::default();
+            let mut scout = Scout::new(Settling::Around);
             for vgp in vgps {
                 scout.looked(looking(*vgp), Ok(Found::Labels(Vec::new())));
             }
@@ -576,6 +639,15 @@ mod tests {
         let mut out = Vec::new();
         both.encode(&mut out).unwrap();
         assert_eq!(decoded(&out), Ok(both));
+    }
+
+    #[test]
+    fn a_call_another_came_before_settles_around() {
+        let first = Settling::default();
+        assert_eq!(first.after(&Abort::Reinstalled), Settling::Beside);
+        let again = first.after(&Abort::Redrawn);
+        assert_eq!(again, Settling::Around);
+        assert_eq!(again.after(&Abort::Reinstalled), again, "from then on");
     }
 
     #[test]
@@ -596,6 +668,8 @@ mod tests {
             out
         };
         let none = || count(0);
+        assert_eq!(decoded(&[2]), Err(DecodeError::Tag(2)), "nowhere");
+        let decoded = |past: &[u8]| decoded(&[&[BESIDE], past].concat());
         let twice = [count(2), key("a"), vec![0], key("a"), vec![0], none()];
         assert_eq!(decoded(&twice.concat()), Err(DecodeError::Invalid));
         let tagged = [count(1), key("a"), vec![2], none()];

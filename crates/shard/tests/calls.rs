@@ -21,7 +21,7 @@ use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
-    Outcome, Passage, Prepare, Primary, Span, Sure as _, TxnId, Unread, Unreadable, Version,
+    Noted, Outcome, Passage, Prepare, Primary, Span, Sure as _, TxnId, Unread, Unreadable, Version,
     interpret_with,
 };
 use proptest as _;
@@ -110,14 +110,26 @@ impl Side {
     /// Applies `command` at the moment of the last, so that the clock alone
     /// makes no version.
     fn apply_now(&mut self, command: Command) -> Outcome {
+        self.apply_telling(command).0
+    }
+
+    /// Applies `command` as [`Side::apply_now`] does: its outcome, and the
+    /// partitions it is told to have changed.
+    fn apply_telling(&mut self, command: Command) -> (Outcome, Vec<Vgp>) {
         self.applied = self.applied.checked_add(1).unwrap();
         let version = Version::new(self.applied);
         let moment = Deadline::new(self.clock);
-        let applied = self.state.apply_noting(version, moment, command, |_| {});
+        let mut changed = Vec::new();
+        let noted = |noted: Noted<'_>| {
+            if let Noted::Partition(vgp) = noted {
+                changed.push(vgp);
+            }
+        };
+        let applied = self.state.apply_noting(version, moment, command, noted);
         let Applied::Data(outcome) = applied.sure() else {
             panic!("the shard holds what it is told of");
         };
-        outcome
+        (outcome, changed)
     }
 
     /// Runs a call that replies nothing.
