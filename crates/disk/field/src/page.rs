@@ -446,7 +446,7 @@ impl Page {
             let reach = stand.reach();
             // Changes before the group, those to it, and the rest. They are
             // few, and most groups have none.
-            let comes = |key: &[u8]| key < ends.0 && !reach.takes(key);
+            let comes = |key: &[u8]| key.cmp(ends.0).is_lt() && !reach.takes(key);
             let before = left.iter().take_while(|(key, _)| comes(key)).count();
             let (before, from) = left.split_at_checked(before)?;
             let within = from.iter().take_while(|(key, _)| reach.takes(key));
@@ -528,6 +528,7 @@ fn leaf<'p>((key, named): (&'p [u8], Named<'p>)) -> Stand<'p> {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
+    use oleaph_crypto::merkle::Digest;
 
     use super::{DIGEST, GROUP, Held, Leaf, Page, SHORT, encode, find, size};
 
@@ -597,6 +598,23 @@ mod tests {
                 assert_eq!(find(&page, 0, key), Ok(held), "{key:?} of {leaves:?}");
             }
         }
+    }
+
+    /// What a group became before is not hashed again: it is taken as known,
+    /// whatever it is.
+    #[test]
+    fn a_group_whose_changes_are_known_is_not_hashed_again() {
+        let (page, _) = encode(&[(b"a", b"1"), (b"b", b"2")]).unwrap();
+        let page = Page::decode(page, 0).unwrap();
+        let changes = [(&b"a"[..], Some(Digest::of(b"3")))];
+        let known = [(0, Digest::of(b"known"))];
+        let hash = |is_new: bool| {
+            let (stand, _) = page.goes_on(&changes, &known, |_| is_new).unwrap();
+            stand.hash()
+        };
+        assert_eq!(hash(false), known[0].1);
+        assert_eq!(hash(true), page.becomes(&changes).unwrap().hash());
+        assert_ne!(hash(true), hash(false));
     }
 
     #[test]

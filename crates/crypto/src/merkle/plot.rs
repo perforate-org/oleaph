@@ -121,7 +121,19 @@ impl Node for Bed {
 
 #[cfg(test)]
 mod tests {
-    use super::Bed;
+    use super::{Bed, Plot};
+    use crate::merkle::Digest;
+    use crate::merkle::stand::Stand;
+
+    #[test]
+    fn a_note_goes_with_its_plot() {
+        let plot = Plot::new(&Stand::leaf(b"a", Digest::of(b"1")), 7);
+        assert_eq!(plot.note(), b"");
+        let noted = plot.clone().noted(Box::from(*b"seen"));
+        assert_eq!(noted.note(), b"seen");
+        assert_eq!(noted.stand().hash(), plot.stand().hash());
+        assert_eq!(noted.place(), 7);
+    }
 
     #[test]
     fn a_plot_takes_no_room_in_a_bunch() {

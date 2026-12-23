@@ -1145,6 +1145,11 @@ mod tests {
                     prop_assert_eq!(witness, Some(plain.witness(range)));
                 }
             }
+            for range in ranges {
+                let kept = |plot: &Plot| garden.kept.get(&plot.place()).cloned();
+                let witness = garden.tree.witness_opening(range, kept);
+                prop_assert_eq!(witness, Some(rebuilt(&model).witness(range)));
+            }
         }
     }
 

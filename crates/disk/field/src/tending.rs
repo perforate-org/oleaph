@@ -100,17 +100,20 @@ pub fn tend(
     fields: &Fields,
     hands: NonZeroUsize,
 ) -> Result<(), FieldError> {
-    let mut beds = Bed::all(tree, written);
+    let beds = Bed::all(tree, written);
     let most = beds.len().div_ceil(hands.get()).max(FEW);
+    let mut beds = beds.into_iter();
+    let mut shares = std::iter::from_fn(|| {
+        let share: Vec<_> = beds.by_ref().take(most).collect();
+        (!share.is_empty()).then_some(share)
+    });
     let turned = thread::scope(|scope| {
-        let mut shares = Vec::new();
-        while beds.len() > most {
-            let share = beds.split_off(beds.len().saturating_sub(most));
-            shares.push(scope.spawn(|| turned(share, fields)));
-        }
-        let first = turned(beds, fields);
-        // The last share was taken first.
-        let others = shares.into_iter().rev().map(|hand| match hand.join() {
+        let first = shares.next().unwrap_or_default();
+        let others: Vec<_> = shares
+            .map(|share| scope.spawn(|| turned(share, fields)))
+            .collect();
+        let first = turned(first, fields);
+        let others = others.into_iter().map(|hand| match hand.join() {
             Ok(turned) => turned,
             Err(panic) => resume_unwind(panic),
         });
