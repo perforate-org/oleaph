@@ -37,11 +37,12 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature};
-use oleaph_shard::ShardId;
-use oleaph_storage::{NamespaceId, Span};
+use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::{Deadline, NamespaceId, Span};
 
 use super::feeds::{Feed, Feeds};
-use crate::committee::{Domain, Signatures, Vouchers};
+use super::rules::{Asker, Passing};
+use crate::committee::{Conveyance, Domain, Signatures, Vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
@@ -65,6 +66,9 @@ const RELINQUISH: u8 = 7;
 
 const UNFOLLOWED: u8 = 0;
 const FOLLOWING: u8 = 1;
+
+const SETTLED: u8 = 0;
+const CONVEYING: u8 = 1;
 
 /// The committees of the other shards whose proofs a shard believes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -142,6 +146,7 @@ pub struct Terms {
     following: Option<Following>,
     feeds: Feeds,
     controllers: BTreeSet<Principal>,
+    conveyance: Option<Conveyance>,
 }
 
 /// The registry a shard's terms follow, and the version of it they hold.
@@ -173,6 +178,7 @@ impl Terms {
             following: None,
             feeds: Feeds::none(),
             controllers: BTreeSet::new(),
+            conveyance: None,
         }
     }
 
@@ -181,6 +187,15 @@ impl Terms {
     #[must_use]
     pub fn controls(&self, sender: Principal) -> bool {
         self.controllers.contains(&sender)
+    }
+
+    /// `sender`, by what it may ask of the shard.
+    pub(crate) fn asker(&self, sender: Principal) -> Asker {
+        if self.controls(sender) {
+            Asker::Controller(sender)
+        } else {
+            Asker::Writer(sender)
+        }
     }
 
     /// How many amendments made them: the serial the next one names.
@@ -210,6 +225,25 @@ impl Terms {
         &self.feeds
     }
 
+    /// The conveyance the registry holds open by which `giver`, the shard
+    /// or another, is to give keys away, if it does.
+    #[must_use]
+    pub fn giving(&self, giver: ShardId) -> Option<&Conveyance> {
+        let open = self.conveyance.as_ref();
+        open.filter(|conveyance| conveyance.giver() == giver)
+    }
+
+    /// Whether the registry holds a conveyance of the shard open.
+    pub(crate) const fn is_conveying(&self) -> bool {
+        self.conveyance.is_some()
+    }
+
+    /// What `here`, the shard as it is at the moment `now`, may hand over
+    /// to another, or take.
+    pub(crate) fn passing(&self, here: &Shard, now: Deadline) -> Option<Passing<'_>> {
+        Passing::of(self.conveyance.as_ref()?, here, now)
+    }
+
     /// The namespace from which a feed lets `operator` import every key
     /// of `span`, if any.
     pub(crate) fn fed(&self, operator: Principal, span: &Span) -> Option<NamespaceId> {
@@ -234,6 +268,7 @@ impl Terms {
         self.peers = peers;
         self.mixed = granted.mixed;
         self.feeds = granted.feeds;
+        self.conveyance = granted.conveyance;
     }
 
     /// How it takes a decision on a transaction decided in `namespace`.
@@ -314,11 +349,13 @@ impl Terms {
     }
 
     /// Writes `serial u64 | proving u8 | peers | mixed u32 | namespace
-    /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 | controller*`: proving
+    /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 |
+    /// controller* | conveying u8 [conveyance]`: proving
     /// 0 on word, 1 proven; peers as [`Peers`] encodes them; the
     /// namespaces in order; following 0 none, 1 the registry and its
     /// version; the feeds as [`Feeds`] encodes them; each controller, in
-    /// order, as [`put_principal`] writes it.
+    /// order, as [`put_principal`] writes it; conveying 0 nothing, 1 the
+    /// [`Conveyance`].
     ///
     /// # Errors
     ///
@@ -346,7 +383,14 @@ impl Terms {
         put_count(out, self.controllers.len())?;
         self.controllers
             .iter()
-            .try_for_each(|controller| put_principal(out, *controller))
+            .try_for_each(|controller| put_principal(out, *controller))?;
+        match &self.conveyance {
+            None => out.write_all(&[SETTLED]),
+            Some(conveyance) => {
+                out.write_all(&[CONVEYING])?;
+                conveyance.encode(out)
+            }
+        }
     }
 
     /// Reads what [`Terms::encode`] wrote.
@@ -383,6 +427,11 @@ impl Terms {
             }
             let _new = controllers.insert(controller);
         }
+        let conveyance = match reader.read::<u8>()? {
+            SETTLED => None,
+            CONVEYING => Some(Conveyance::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(Self {
             serial,
             proving,
@@ -391,14 +440,16 @@ impl Terms {
             following,
             feeds,
             controllers,
+            conveyance,
         })
     }
 }
 
 /// Shows the serial, how the shard decides, whom it believes and takes
-/// the word of, the registry it follows, who feeds it, and who controls
-/// its apps: `2: proven, peer s41, mix ns0, follow s0 at 7, feed
-/// <operator> from ns3 into <span>, controller <principal>`.
+/// the word of, the registry it follows, who feeds it, who controls its
+/// apps, and what it hands over or takes: `2: proven, peer s41, mix ns0,
+/// follow s0 at 7, feed <operator> from ns3 into <span>, controller
+/// <principal>, convey <span> from s41 at e0 to s42 at e1 until <moment>`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let proving = match self.proving {
@@ -425,23 +476,40 @@ impl fmt::Display for Terms {
             .try_for_each(|feed| write!(f, ", feed {feed}"))?;
         self.controllers
             .iter()
-            .try_for_each(|controller| write!(f, ", controller {controller}"))
+            .try_for_each(|controller| write!(f, ", controller {controller}"))?;
+        self.conveyance
+            .iter()
+            .try_for_each(|conveyance| write!(f, ", convey {conveyance}"))
     }
 }
 
-/// What a registry grants a shard: the namespaces whose word it takes,
-/// and who feeds it.
+/// What a registry grants a shard: the namespaces whose word it takes, who
+/// feeds it, and what it may hand over to another shard, or take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Granted {
     mixed: BTreeSet<NamespaceId>,
     feeds: Feeds,
+    conveyance: Option<Conveyance>,
 }
 
 impl Granted {
     /// Taking the word of `mixed`, fed by `feeds`.
     #[must_use]
     pub const fn new(mixed: BTreeSet<NamespaceId>, feeds: Feeds) -> Self {
-        Self { mixed, feeds }
+        Self {
+            mixed,
+            feeds,
+            conveyance: None,
+        }
+    }
+
+    /// The same, and to hand over or take as `conveyance` says.
+    #[must_use]
+    pub fn conveying(self, conveyance: Conveyance) -> Self {
+        Self {
+            conveyance: Some(conveyance),
+            ..self
+        }
     }
 }
 
@@ -645,17 +713,17 @@ impl AmendmentCertificate {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{ShardId, ShardState};
+    use oleaph_shard::{Shard, ShardId, ShardState, Split};
     use std::collections::BTreeSet;
 
     use oleaph_crypto::Principal;
-    use oleaph_storage::{NamespaceId, Span, Version};
+    use oleaph_storage::{Deadline, End, NamespaceId, Span, Version};
     use proptest::prelude::*;
 
     use super::{
         Amendment, AmendmentCertificate, Following, Granted, Peers, Proving, Setting, Taking, Terms,
     };
-    use crate::committee::{Domain, Vouchers};
+    use crate::committee::{Conveyance, Domain, Vouchers};
     use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
     use crate::order::Order;
     use crate::rejection::Rejection;
@@ -848,10 +916,10 @@ mod tests {
             .with(peer(2));
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
-        // The namespaces, then one byte, following none, and four each, no
-        // feeds and no controllers.
-        let mixed_at = bytes.len().checked_sub(17).unwrap();
-        let mixed_end = bytes.len().checked_sub(9).unwrap();
+        // The namespaces, then one byte, following none, four each, no
+        // feeds and no controllers, and one, no conveyance.
+        let mixed_at = bytes.len().checked_sub(18).unwrap();
+        let mixed_end = bytes.len().checked_sub(10).unwrap();
         let mut swapped = bytes.clone();
         swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "namespaces");
@@ -870,23 +938,22 @@ mod tests {
         out_of_order[at] = 3;
         assert_eq!(decoded(&out_of_order), Err(DecodeError::Invalid), "peers");
         let mut following = encoded(&Terms::first());
-        let flag = following.len().checked_sub(9).unwrap();
+        let flag = following.len().checked_sub(10).unwrap();
         following[flag] = 2;
         assert_eq!(decoded(&following), Err(DecodeError::Tag(2)), "following");
         let one = encoded(&Terms::first().with(Setting::Control(operator())));
-        let start = encoded(&Terms::first()).len();
-        let doubled = [
-            &one[..start - 4],
-            &[2, 0, 0, 0],
-            &one[start..],
-            &one[start..],
-        ]
-        .concat();
+        // The count of controllers, then one byte, no conveyance.
+        let start = encoded(&Terms::first()).len().checked_sub(5).unwrap();
+        let (named, end) = (&one[start + 4..one.len() - 1], &one[one.len() - 1..]);
+        let doubled = [&one[..start], &[2, 0, 0, 0], named, named, end].concat();
         assert_eq!(
             decoded(&doubled),
             Err(DecodeError::Invalid),
             "a controller twice"
         );
+        let mut conveying = encoded(&Terms::first());
+        *conveying.last_mut().unwrap() = 2;
+        assert_eq!(decoded(&conveying), Err(DecodeError::Tag(2)), "conveying");
     }
 
     #[test]
@@ -906,6 +973,31 @@ mod tests {
         listed.follow(2, Peers::none(), Granted::default());
         assert!(listed.controls(operator()), "whatever a registry lists");
         assert_eq!(named.with(Setting::Relinquish(operator())), terms);
+    }
+
+    #[test]
+    fn terms_round_trip_with_the_conveyance_the_registry_holds_open() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(1));
+        let halves = whole.split(&Split::new("m", ShardId::new(2), whole.epoch()));
+        let halves = halves.unwrap();
+        let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
+        let until = Deadline::new(9);
+        let conveyance = Conveyance::new(span, halves.left(), halves.right(), until).unwrap();
+        let granted = Granted::new(BTreeSet::new(), Feeds::none());
+        let mut terms = Terms::first().with(Setting::Follow(ShardId::new(4)));
+        terms.follow(
+            1,
+            Peers::none(),
+            granted.clone().conveying(conveyance.clone()),
+        );
+        assert!(terms.is_conveying());
+        assert_eq!(terms.giving(conveyance.giver()), Some(&conveyance));
+        assert_eq!(terms.giving(conveyance.taker()), None, "it takes them");
+        assert_eq!(decoded(&encoded(&terms)), Ok(terms.clone()));
+        assert!(terms.to_string().contains("convey"), "{terms}");
+        terms.follow(2, Peers::none(), granted);
+        assert_eq!(terms.giving(conveyance.giver()), None, "settled");
+        assert!(!terms.is_conveying());
     }
 
     #[test]

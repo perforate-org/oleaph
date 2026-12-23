@@ -1,20 +1,26 @@
+use std::collections::BTreeSet;
+
 use oleaph_consensus::NodeId;
-use oleaph_shard::{Applied, ShardState};
+use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{
-    Call, Command, Deadline, Delivery, KvState, MessageId, NamespaceId, OutcallId, Outcome, Version,
+    Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, KvState,
+    MessageId, NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version,
+    Way,
 };
 
-use super::{Carried, Letter, Letters};
+use super::{Carried, Incoming, Letter, Letters};
+use crate::committee::Conveyance;
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
 use crate::replica::certified::{Certified, Claim};
+use crate::replica::feeds::Feeds;
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
-    apply, controlling, install, proving, shop, side, signed_for, vouched,
+    apply, controlling, install, peer, proving, shop, side, signed_for, vouched,
 };
 use crate::replica::rules::grounds;
-use crate::replica::terms::{Setting, Taking, Terms};
+use crate::replica::terms::{Granted, Peers, Setting, Taking, Terms};
 use crate::view::Time;
 
 /// Where shard 2 starts: past what the app notes.
@@ -203,6 +209,77 @@ fn a_message_for_more_than_the_shard_holds_is_refused_to_its_app() {
     assert_eq!(letters(&there), []);
 }
 
+/// The keys of the app before those shard 2 holds, which a message for all
+/// its keys is for first, and those after them.
+fn spans() -> [Span; 2] {
+    let of = |from: &[u8], to: &[u8]| Span::new(from, End::Before(to.to_vec())).unwrap();
+    [
+        of(b"app/shop/", b"app/shop/b"),
+        of(b"app/shop/b", b"app/shop/c"),
+    ]
+}
+
+/// Shard 1 as the registry it follows has it give `span` to shard 2, and
+/// what holds the span still there and has it prepare its part.
+fn giving(span: &Span) -> (Ledger, [Command; 2]) {
+    let until = Deadline::new(1_000);
+    let [here, there] = [1, 2].map(|id| side(HALF, id));
+    let conveyance = Conveyance::new(span.clone(), &here, &there, until).unwrap();
+    let id = conveyance.id();
+    let peers = [1, 2].into_iter().fold(Peers::none(), |peers, shard| {
+        peers.with(ShardId::new(shard), peer(shard))
+    });
+    let granted = Granted::new(BTreeSet::new(), Feeds::none()).conveying(conveyance);
+    let follows = Setting::Follow(ShardId::new(9));
+    let mut terms = Terms::first().with(Setting::Prove).with(follows);
+    terms.follow(1, peers, granted);
+    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let nothing = Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+    let handing = Handing::new(Way::Give, span.clone(), Contents::new([0; 32]));
+    let part = nothing.handing(handing);
+    let passage = Passage::new(id, primary.clone(), until, span.clone());
+    let prepare = Prepare::alone(id, primary, until, part).unwrap();
+    let steps = [
+        Command::Hand(Hand::Still(passage)),
+        Command::Prepare(prepare),
+    ];
+    (on(1, terms), steps)
+}
+
+#[test]
+fn keys_a_message_came_for_are_not_given_away() {
+    let mut there = ledger(2);
+    asks(&mut there, 2, &["x"], 2, "shop 5");
+    let message = sent(&there, 2, letter(&there).id());
+    let busy = Abort::Unhanded(Unhanded::Busy);
+    let [first, beside] = spans();
+    for (span, is_busy) in [(first, true), (beside, false)] {
+        let (mut here, [_, prepare]) = giving(&span);
+        assert_eq!(carry(&mut here, &message), Settled::Carried);
+        let settled = commands(&mut here, 1, &prepare, 2);
+        let Settled::Applied(Applied::Data(Outcome::Aborted(abort))) = settled else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(abort == busy, is_busy, "{abort:?}");
+    }
+}
+
+#[test]
+fn a_message_for_keys_that_change_hands_is_brought_again() {
+    let mut there = ledger(2);
+    asks(&mut there, 2, &["x"], 2, "shop 5");
+    let message = sent(&there, 2, letter(&there).id());
+    let [first, beside] = spans();
+    let (mut here, [still, _]) = giving(&first);
+    let held = commands(&mut here, 1, &still, 2);
+    let committed = Outcome::Committed(here.kv().version());
+    assert_eq!(held, Settled::Applied(Applied::Data(committed)));
+    assert_eq!(refused(&mut here, &message), "its keys are changing hands");
+    let (mut other, [aside, _]) = giving(&beside);
+    let _held = commands(&mut other, 1, &aside, 2);
+    assert_eq!(carry(&mut other, &message), Settled::Carried);
+}
+
 #[test]
 fn a_message_is_for_the_shard_of_its_keys_alone() {
     let mut here = ledger(1);
@@ -266,10 +343,15 @@ fn a_message_that_met_a_locked_key_is_brought_again() {
     let mut letters = Letters::new();
     let id = OutcallId::new(Version::new(1), 0);
     let delivery = Delivery::of(b"one", Deadline::new(5));
+    let incoming = || Incoming {
+        sent: id,
+        delivery,
+        home: b"k".to_vec(),
+    };
     let now = Deadline::new(1);
-    assert!(!letters.keep((id, delivery), Some(Applied::Locked), now));
+    assert!(!letters.keep(incoming(), Some(Applied::Locked), now));
     assert_eq!(letters.content(delivery.id()), None);
-    assert!(letters.keep((id, delivery), None, now));
+    assert!(letters.keep(incoming(), None, now));
     assert!(letters.content(delivery.id()).is_some());
 }
 

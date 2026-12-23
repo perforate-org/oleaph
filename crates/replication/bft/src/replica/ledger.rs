@@ -12,7 +12,7 @@ use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
+    Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
     PartDigest, Request, TxnId, Version,
 };
 
@@ -27,7 +27,7 @@ use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::{Commands, Disallowed, Rules, Unread};
+use super::rules::{Commands, Disallowed, Passing, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Height, Interval, Milestone};
@@ -881,7 +881,7 @@ impl Ledger {
             }
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
+            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Settled::Endorsed,
             Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
             Ok(Order::Amend(bytes)) => {
@@ -1006,12 +1006,9 @@ impl Ledger {
     /// What becomes of the command `ingress` carries, with `grounds`.
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
-        let signed = (sender, moment(self.receipts.now()));
-        let command = match self.commands.read(
-            (self.state.kv(), &self.terms),
-            signed,
-            ingress.into_command(),
-        ) {
+        let signed = (self.terms.asker(sender), moment(self.receipts.now()));
+        let seen = (self.state.kv(), self.passing());
+        let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, Receipt::Unapplied);
@@ -1033,8 +1030,8 @@ impl Ledger {
                 return Settled::Disallowed(disallowed);
             }
         };
-        let applied = if self.apps.holds_back(&whole) {
-            Applied::Data(Outcome::Aborted(Abort::Crowded))
+        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+            Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole) {
             applied
         } else {
@@ -1073,27 +1070,37 @@ impl Ledger {
             return Settled::Disallowed(Disallowed::new("the height has no fuel left for it"));
         }
         let now = moment(self.receipts.now());
-        let (id, delivery, applied) = match brought {
+        let (incoming, applied) = match brought {
             Brought::Known => return Settled::Carried,
             Brought::Reply(reply) => {
                 let told = self.write(Command::Outcalled(reply));
                 return told.map_or(Settled::Exhausted, |_| Settled::Carried);
             }
-            Brought::Stray(id, delivery) => (id, delivery, None),
-            Brought::Message(id, delivery, call) => {
+            Brought::Stray(incoming) => (incoming, None),
+            Brought::Message(incoming, call) => {
                 let Some(applied) = self.write(Command::Call(*call)) else {
                     return Settled::Exhausted;
                 };
-                (id, delivery, Some(applied))
+                (incoming, Some(applied))
             }
         };
-        if self.apps.came((id, delivery), applied, now) {
-            let message = delivery.id();
+        let message = incoming.message();
+        if self.apps.came(incoming, applied, now) {
             self.touched.taken(message, self.apps.came_to(message));
             Settled::Carried
         } else {
             Settled::Disallowed(Disallowed::new("a transaction holds its keys"))
         }
+    }
+
+    /// What it may hand over to another shard now, or take: nothing while an
+    /// import is open, whose span could go.
+    fn passing(&self) -> Option<Passing<'_>> {
+        if !self.imports.is_empty() {
+            return None;
+        }
+        let now = moment(self.receipts.now());
+        self.terms.passing(self.state.shard(), now)
     }
 
     /// Whether `command` stands on `grounds`: a decision on a transaction
@@ -1182,7 +1189,7 @@ impl Ledger {
                 Noted::Published(app, published) => {
                     self.apps.publish(self.height, app, published);
                 }
-                // No step of this shard hands keys over.
+                // Keys that change hands keep their versions here.
                 Noted::Handed(_) | _ => {}
             })
             .sure();

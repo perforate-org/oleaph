@@ -631,7 +631,11 @@ fn deliver() -> impl Strategy<Value = Call> {
 }
 
 fn txn() -> impl Strategy<Value = Call> {
-    let progress = prop_oneof![Just(Progress::Prepared), Just(Progress::Decided)];
+    let progress = prop_oneof![
+        Just(Progress::Prepared),
+        Just(Progress::Decided),
+        Just(Progress::Any)
+    ];
     (any::<u128>(), progress)
         .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
 }
@@ -764,7 +768,7 @@ fn call() -> impl Strategy<Value = Call> {
             }),
         (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         any::<u64>().prop_map(Call::Successions),
-        Just(Call::Divided),
+        Just(Call::Reshaped),
         query(),
         rehearse(),
         Just(Call::Face(crate::fixture::shop())),
@@ -872,7 +876,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         Just(Reply::Uncertified),
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
-        bytes().prop_map(Reply::Divided),
+        bytes().prop_map(Reply::Reshaped),
         prop_oneof![
             Just(oleaph_storage::Face::Procedures),
             Just(oleaph_storage::Face::Handler)
@@ -1215,6 +1219,13 @@ fn what_a_carrier_asks_and_hears_reads_back() {
     }
     let gone = Reply::Moved(Box::new(Moved::Piece(None)));
     assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
+}
+
+#[test]
+fn how_far_a_transaction_is_to_have_come_reads_back() {
+    for progress in [Progress::Prepared, Progress::Decided, Progress::Any] {
+        assert_eq!(Progress::of(progress.tag()), Ok(progress));
+    }
 }
 
 proptest! {

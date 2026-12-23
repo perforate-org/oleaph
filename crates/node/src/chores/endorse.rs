@@ -36,12 +36,13 @@
 
 use std::time::Duration;
 
-use oleaph_bft::{Change, Division, Entries, Listed};
+use oleaph_bft::{Change, Division, Entries, Listed, Reshaping};
 use oleaph_client::Client;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
+use oleaph_storage::Span;
 
 use crate::charter::Committees;
 use crate::client;
@@ -49,8 +50,8 @@ use crate::client;
 /// How often the node looks for members to replace and shards to split.
 pub const EVERY: Duration = Duration::from_secs(10);
 
-/// Why a member did not endorse the replacement of another, or a split of
-/// its shard.
+/// Why a member did not endorse the replacement of another, a split of its
+/// shard, or a handover of its keys.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unendorsed {
@@ -72,6 +73,15 @@ pub enum Unendorsed {
         shard: ShardId,
         /// The registry it follows.
         registry: ShardId,
+    },
+    /// The registry keeps no such two shards that can hand the span over
+    /// as they are.
+    #[error("{from} cannot hand that over to {to}")]
+    Unhanded {
+        /// The shard that holds the span.
+        from: ShardId,
+        /// The one to take it.
+        to: ShardId,
     },
     /// The registry's keys do not read.
     #[error(transparent)]
@@ -107,7 +117,7 @@ pub async fn replace(
         return Err(Unendorsed::Stranger(shard));
     }
     let standby = if let Some((registry, _version)) = replica.terms().following() {
-        read(committees, &client, replica, registry)
+        read(committees, &client, (replica, registry), &Standby::spans())
             .await
             .map(Standby::new)
             .ok_or(Unendorsed::Unread { shard, registry })?
@@ -156,37 +166,37 @@ pub async fn divide(
         .following()
         .ok_or(Unendorsed::Unfollowing(shard))?;
     let client = client(store, quic);
-    let standby = read(committees, &client, replica, registry)
+    let standby = read(committees, &client, (replica, registry), &Standby::spans())
         .await
         .map(Standby::new)
         .ok_or(Unendorsed::Unread { shard, registry })?;
     let Some(division) = replica.division(standby.ceiling()?) else {
         return Ok(None);
     };
-    if replica.divides(&division) {
+    let split = Reshaping::Split(division.clone());
+    if replica.reshapes(&split) {
         return Ok(None);
     }
-    replica.divide(division.clone()).await?;
+    replica.reshape(split).await?;
     Ok(Some(division))
 }
 
-/// The keys of `registry` that say whom to seat in a member's place, as
-/// proofs that its committee, as `replica`'s terms believe it, certified
-/// show them: from this node's own replica of the registry, if it keeps
-/// one whose proofs check, or else from a member of that committee.
-async fn read(
+/// The keys of `registry` in `spans`, as proofs that its committee, as
+/// `replica`'s terms believe it, certified show them: from this node's own
+/// replica of the registry, if it keeps one whose proofs check, or else
+/// from a member of that committee.
+pub(super) async fn read(
     committees: &Committees,
     client: &Client<Quic, Wall>,
-    replica: &BftReplica,
-    registry: ShardId,
+    (replica, registry): (&BftReplica, ShardId),
+    spans: &[Span],
 ) -> Option<Entries> {
-    let spans = Standby::spans();
     let terms = replica.terms();
     let vouchers = terms.believes(registry)?;
-    let open = |listed: &Listed| listed.entries(registry, vouchers, &spans).ok();
+    let open = |listed: &Listed| listed.entries(registry, vouchers, spans).ok();
     if let Some(entries) = committees
         .get(&registry)
-        .and_then(|source| source.listed(&spans))
+        .and_then(|source| source.listed(spans))
         .as_ref()
         .and_then(open)
     {
@@ -194,7 +204,7 @@ async fn read(
     }
     let members = vouchers.committee().members();
     let listed = client
-        .listed(registry, members, spans.clone(), |listed| {
+        .listed(registry, members, spans.to_vec(), |listed| {
             open(listed).is_some()
         })
         .await?;

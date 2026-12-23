@@ -490,7 +490,9 @@ impl<'a, M: Keys> Moving<'a, M> {
         };
         match handing.way() {
             Way::Give if span.contains(prepare.primary().key()) => Err(Unhanded::Unfit.into()),
-            Way::Give if self.procedures.is_at_work_in(span) => Err(Unhanded::Busy.into()),
+            Way::Give if self.procedures.is_at_work_in(span, self.now) => {
+                Err(Unhanded::Busy.into())
+            }
             Way::Take if !expected() => Err(Unhanded::Unexpected.into()),
             Way::Give | Way::Take => Ok(()),
         }
@@ -761,7 +763,7 @@ mod tests {
             Asked::nothing(),
         );
         assert_eq!(took, Ok(Vec::new()));
-        let gives = |given: Span| {
+        let gives_at = |given: Span, now: u64| {
             let nothing = Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
             let handing = Handing::new(Way::Give, given, Contents::new([0; 32]));
             let prepare = Prepare::alone(
@@ -772,13 +774,17 @@ mod tests {
             );
             let kept = Kept::new(&state.keys, Version::ZERO);
             let beside = (&state.transit, &state.locks);
-            let moving = Moving::new(kept, beside, &procedures, Deadline::new(1));
+            let moving = Moving::new(kept, beside, &procedures, Deadline::new(now));
             moving.passes(&prepare.unwrap())
         };
         let next = [home.as_slice(), &[0]].concat();
         let there = Span::new(home, End::Before(next.clone())).unwrap();
         let beside = Span::new(next.clone(), End::Before([next, vec![0]].concat())).unwrap();
-        assert_eq!(gives(there), Err(Unhanded::Busy.into()));
-        assert_eq!(gives(beside), Ok(()));
+        // An hour past the message's moment.
+        let last = 9 + 3_600_000;
+        assert_eq!(gives_at(there.clone(), 1), Err(Unhanded::Busy.into()));
+        assert_eq!(gives_at(there.clone(), last), Err(Unhanded::Busy.into()));
+        assert_eq!(gives_at(there, last + 1), Ok(()), "forgotten");
+        assert_eq!(gives_at(beside, 1), Ok(()));
     }
 }

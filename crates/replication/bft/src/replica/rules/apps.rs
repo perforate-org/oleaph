@@ -8,7 +8,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    AppName, Command, Deadline, Delivery, KvState, MessageId, OutcallId, Published, Request,
+    Abort, AppName, Command, Deadline, KvState, MessageId, OutcallId, Published, Request, Unhanded,
+    Way,
 };
 
 use super::Disallowed;
@@ -27,7 +28,7 @@ use self::errands::Errands;
 pub(crate) use self::errands::Spent;
 pub use self::letters::Letter;
 use self::letters::Letters;
-pub(crate) use self::letters::{Brought, Carried};
+pub(crate) use self::letters::{Brought, Carried, Incoming};
 pub use self::posts::Posted;
 use self::posts::Posts;
 
@@ -99,11 +100,11 @@ impl Apps {
     /// As [`Letters::keep`].
     pub(crate) fn came(
         &mut self,
-        letter: (OutcallId, Delivery),
+        incoming: Incoming,
         applied: Option<Applied>,
         now: Deadline,
     ) -> bool {
-        self.letters.keep(letter, applied, now)
+        self.letters.keep(incoming, applied, now)
     }
 
     /// What message `id` came to, as its leaf holds it.
@@ -133,10 +134,19 @@ impl Apps {
         self.burned.burn(fuel);
     }
 
-    /// Whether `command` has to wait for another height, as the calls
-    /// before it burned all this one may.
-    pub(crate) const fn holds_back(&self, command: &Command) -> bool {
-        self.burned.holds_back(command)
+    /// Why `command` is not for now, if it is not: the calls before it
+    /// burned all this height may, or it gives away keys the shard still
+    /// keeps what a message came to for ([`Letters::is_for`]).
+    pub(crate) fn holds_back(&self, command: &Command) -> Option<Abort> {
+        if self.burned.holds_back(command) {
+            return Some(Abort::Crowded);
+        }
+        let Command::Prepare(prepare) = command else {
+            return None;
+        };
+        let handing = prepare.part().hands()?;
+        let gives = handing.way() == Way::Give && self.letters.is_for(handing.span());
+        gives.then(|| Unhanded::Busy.into())
     }
 
     /// Whether what they asked for has to wait for another height, as the

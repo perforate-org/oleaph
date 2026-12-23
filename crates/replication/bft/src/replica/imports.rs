@@ -448,8 +448,9 @@ impl ImportStep {
 pub enum Unimported {
     /// An import of this id is open already.
     Taken,
-    /// The span is not all the shard's, the manifest lists no parcel, or
-    /// the deadline has passed.
+    /// The span is not all the shard's, or the shard is to hand keys over
+    /// to another, or take them; the manifest lists no parcel; or the
+    /// deadline has passed.
     Unfit,
     /// No import of this id is open, or it is another sender's.
     Unknown,
@@ -742,6 +743,9 @@ impl Imports {
                 // Only an operator a feed lets in opens an import; the
                 // later steps are the opener's alone.
                 let _source = terms.fed(owner, &opening.span).ok_or(Unimported::Unfed)?;
+                if terms.is_conveying() {
+                    return Err(Unimported::Unfit);
+                }
                 self.open(owner, opening, held, now)
                     .map(|()| Taken::Kept(id))
             }

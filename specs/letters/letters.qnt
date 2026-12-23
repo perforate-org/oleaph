@@ -18,11 +18,20 @@
 ///   to had it run, as forgotten after, and keeps that as long from then
 ///   on.
 ///
+/// The keys a message is for may go to another shard (`convey/convey.qnt`),
+/// which is the receiving one from then on. What messages came to stays
+/// behind, so the shard gives no keys away while it still keeps what any
+/// message for them came to (`Letters::is_for`), and takes no message for
+/// keys it holds still for a handover, which is one step here.
+///
 /// The model:
 ///
 /// - One sending shard and one receiving shard, each with a clock that
 ///   never goes back, and any skew between the two, as in
-///   `messages/messages.qnt`. That a shard applies each block once and
+///   `messages/messages.qnt`. The clock of a shard the keys go to is not
+///   behind that of the one they come from: were it, it could tell a
+///   message forgotten just then late, and were it `Memory` behind, run it
+///   again. That a shard applies each block once and
 ///   alike on every member is `dag/dag.qnt`'s.
 /// - Whoever carries is an adversary: it brings any message, sent or not,
 ///   and any reply, given or not, in any order and as often as it likes,
@@ -170,6 +179,21 @@ module letters {
     told' = told,
   }
 
+  /// The keys the messages are for go to a shard whose clock is at
+  /// `moment` (`Apps::holds_back`).
+  action give(moment: int): bool = all {
+    moment >= receiving,
+    came.keys().forall(id => receiving > came.get(id).until),
+    came' = Map(),
+    receiving' = moment,
+    sending' = sending,
+    outbox' = outbox,
+    attestedSent' = attestedSent,
+    attestedCame' = attestedCame,
+    runs' = runs,
+    told' = told,
+  }
+
   action init: bool = all {
     sending' = 0,
     receiving' = 0,
@@ -192,6 +216,7 @@ module letters {
       hand(id, fate),
       tickSending(moment),
       tick(moment),
+      give(moment),
     }
   }
 
@@ -270,6 +295,32 @@ module l2 {
       .then(tick(6))
       .then(bring({ id: 1, until: 2 }))
       .then(all { assert(runs.get(1) == 0), assert(safety), tick(7) })
+
+  /// Keys go to no other shard while a message that came for them is
+  /// remembered, and one brought to the shard they went to runs no more.
+  run keysAMessageCameForStayTest =
+    init
+      .then(send(1))
+      .then(bring({ id: 1, until: 2 }))
+      .then(tick(4))
+      .then(give(4))
+      .fail()
+  run aMessageRunsNoMoreWhereItsKeysWentTest =
+    init
+      .then(send(1))
+      .then(bring({ id: 1, until: 2 }))
+      .then(tick(5))
+      .then(give(5))
+      .then(bring({ id: 1, until: 2 }))
+      .then(all { assert(attestedCame == Set((1, Replied), (1, Unknown))), assert(safety), tick(6) })
+
+  /// A message that waited for a handover runs where its keys went.
+  run aMessageRunsWhereItsKeysWentTest =
+    init
+      .then(send(1))
+      .then(give(1))
+      .then(bring({ id: 1, until: 2 }))
+      .then(all { assert(runs.get(1) == 1), assert(safety), tick(2) })
 
   /// A message no app sent, and a reply no shard gave, are not taken.
   run nothingUnprovedIsTakenTest =

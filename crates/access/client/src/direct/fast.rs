@@ -193,7 +193,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Uncertified
         | Reply::Listed(_)
         | Reply::Successions(_)
-        | Reply::Divided(_)
+        | Reply::Reshaped(_)
         | Reply::Parcel(_)
         | Reply::Digests(_)
         | Reply::Appended { .. }

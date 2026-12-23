@@ -89,6 +89,15 @@
 //!                          from this node's replica of the registry
 //! vouch <registration>     sign the registration the file names, as a member or an operator; prints the lines to add to it
 //! register <registration>  submit the registration to the registry, with the signatures the file holds
+//! convey <id> <id> <start>..[<end>] until <ms>|within <ms>
+//!                          consent, as the member this node is of either BFT shard, to the first handing the span of
+//!                          keys over to the second by the moment, in milliseconds since 1970 or from now; prints the
+//!                          moment for the other members to name. What a quorum of both consent to, the registry they
+//!                          follow opens
+//! convey <id> <id> slots <n>..<n> until <ms>|within <ms>
+//!                          the same for the keys and partitions of the slots from the first to before the last
+//! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a namespace, as this
+//!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
@@ -134,6 +143,7 @@ use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::anchors::Anchors;
 use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
+use crate::chores::convey::Wanted;
 use crate::chores::index::{self, Indexes};
 use crate::chores::{follow, report};
 use crate::installation::Installation;
@@ -244,6 +254,12 @@ pub enum Command {
     /// it grew past the ceiling the registry sets, as the node does on
     /// its own now and then.
     Divide(ShardId),
+    /// Consents, through the blocks of the BFT shards this node is a
+    /// member of, to a handover of keys between two of them.
+    Convey(Wanted),
+    /// Carries the keys of the handover a registry holds open for a BFT
+    /// shard of the namespace of a name.
+    Carry(NamespaceName, ShardId),
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -306,7 +322,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
-                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
@@ -359,6 +375,8 @@ impl Command {
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),
             ["replace", id] => Self::Replace(ShardId::new(id.parse().ok()?)),
             ["divide", id] => Self::Divide(ShardId::new(id.parse().ok()?)),
+            ["convey", words @ ..] => Self::Convey(Wanted::read(words)?),
+            ["carry", name, id] => Self::Carry(name.parse().ok()?, ShardId::new(id.parse().ok()?)),
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -459,6 +477,10 @@ pub async fn execute(
         Command::Replacements(registry) => replacements(committees, registry).await,
         Command::Replace(shard) => replace(store, committees, ask, shard).await,
         Command::Divide(shard) => divide(store, committees, ask, shard).await,
+        Command::Convey(wanted) => convey(store, committees, ask, &wanted).await,
+        Command::Carry(name, shard) => {
+            carry((store, committees), (ask, anchors, caller), (&name, shard)).await
+        }
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => each_committee(committees, |shard, replica| {
@@ -865,6 +887,36 @@ async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: Shar
             "ok: endorsed splitting {shard} at {}",
             String::from_utf8_lossy(division.at())
         ),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has this node consent to the handover `wanted` through the blocks of
+/// each of its shards that this node is a member of.
+async fn convey(store: &Store, committees: &Committees, quic: &Quic, wanted: &Wanted) -> String {
+    match crate::chores::convey::consent(store, committees, quic, wanted).await {
+        Ok((shards, _)) if shards.is_empty() => "none to consent to".to_owned(),
+        Ok((shards, until)) => {
+            let shards: Vec<String> = shards.iter().map(ToString::to_string).collect();
+            let until = until.millis();
+            format!(
+                "ok: consented as a member of {} until {until}",
+                shards.join(" and ")
+            )
+        }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has this node carry the handover a registry holds open for a shard.
+async fn carry(
+    held: (&Store, &Committees),
+    (quic, anchors, caller): (&Quic, &Anchors, &SigningKey),
+    of: (&NamespaceName, ShardId),
+) -> String {
+    let carried = crate::chores::convey::carry(held, quic, (anchors, caller), of);
+    match Box::pin(carried).await {
+        Ok((conveyance, at)) => format!("ok: handed over {conveyance} at {at}"),
         Err(error) => format!("error: {error}"),
     }
 }
@@ -1585,6 +1637,19 @@ mod tests {
         assert_eq!(Command::parse("gateways 1"), None);
         assert_eq!(Command::parse("load"), Some(Command::Load));
         assert_eq!(Command::parse("load 1"), None);
+    }
+
+    #[test]
+    fn handovers_parse_into_commands() {
+        let shard = oleaph_shard::ShardId::new(40);
+        let carry = Command::Carry("payments".parse().unwrap(), shard);
+        assert_eq!(Command::parse("carry payments 40"), Some(carry));
+        assert_eq!(Command::parse("carry Payments 40"), None);
+        assert!(matches!(
+            Command::parse("convey 40 91 a.. until 7"),
+            Some(Command::Convey(_))
+        ));
+        assert_eq!(Command::parse("convey 40 91 a.. until"), None);
     }
 
     #[test]

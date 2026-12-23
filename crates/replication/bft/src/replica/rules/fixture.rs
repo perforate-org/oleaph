@@ -149,15 +149,17 @@ fn domain(id: u64) -> Domain {
     Domain::new([u8::try_from(id).unwrap(); 32])
 }
 
+/// The committee of shard `id`.
+pub(crate) fn peer(id: u64) -> Vouchers {
+    Vouchers::new(committee(), domain(id))
+}
+
 /// Terms that prove, believing the committees of shards 1 and 2.
 pub(crate) fn proving() -> Terms {
     [1, 2]
         .into_iter()
         .fold(Terms::first().with(Setting::Prove), |terms, id| {
-            terms.with(Setting::Peer(
-                ShardId::new(id),
-                Vouchers::new(committee(), domain(id)),
-            ))
+            terms.with(Setting::Peer(ShardId::new(id), peer(id)))
         })
 }
 

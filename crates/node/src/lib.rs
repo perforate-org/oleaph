@@ -45,7 +45,7 @@ use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::anchors::Anchors;
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{
-    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep, wake,
+    Chore, balance, endorse, follow, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
@@ -348,7 +348,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         anchors.give(client(&store, &quic)),
     );
-    let waking = wake::Waking::default();
+    let waking = outcall::wake::Waking::default();
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -761,7 +761,8 @@ async fn follow_all(
 }
 
 /// Has each BFT shard's committee endorse what it should: members to
-/// replace, splits, and the changes and splits its registry records.
+/// replace, splits, and the changes, splits and handovers its registry
+/// records.
 async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
     let committees = replicas.all();
     for shard in committees.keys() {
@@ -771,8 +772,9 @@ async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
         drop(endorse::divide(store, &committees, quic, *shard).await);
         // A registry records the changes it misses on the next round.
         drop(chores::record::record(store, &committees, quic, *shard).await);
-        // And the splits its shards' committees endorsed.
-        drop(chores::record::divide(store, &committees, quic, *shard).await);
+        // And the splits and handovers its shards' committees endorsed.
+        drop(chores::record::reshape(store, &committees, quic, *shard).await);
+        chores::convey::keep_up(&committees, *shard).await;
     }
 }
 

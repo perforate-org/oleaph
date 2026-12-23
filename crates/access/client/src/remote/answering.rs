@@ -104,7 +104,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         | Call::Deliver(..)
         | Call::Listed(_)
         | Call::Successions(_)
-        | Call::Divided => {
+        | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
     }

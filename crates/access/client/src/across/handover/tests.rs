@@ -33,6 +33,10 @@ enum Step {
     Still,
     Prepare(ShardId),
     Decide(ShardId),
+    /// How far the transaction came on this shard, proved.
+    Prove(ShardId),
+    /// To decide, on a proof of how far it came on the other shard.
+    Grounded(ShardId),
 }
 
 impl Step {
@@ -46,6 +50,8 @@ impl Step {
             Call::Propose(Command::Hand(Hand::Still(_))) => Self::Still,
             Call::Propose(Command::Prepare(_)) => Self::Prepare(shard),
             Call::Propose(Command::Decide(_)) => Self::Decide(shard),
+            Call::Txn(..) => Self::Prove(shard),
+            Call::Grounded(..) => Self::Grounded(shard),
             other @ (Call::Propose(_) | _) => panic!("no step of a carrier: {other:?}"),
         }
     }
@@ -71,6 +77,8 @@ struct Two {
     /// Calls of this step get no answer, and do nothing.
     lost: Option<Step>,
     steps: Mutex<Vec<Step>>,
+    /// The transaction and the deadline each step that says them names.
+    named: Mutex<Vec<(TxnId, Deadline)>>,
 }
 
 impl Two {
@@ -91,6 +99,7 @@ impl Two {
             met: Mutex::new(None),
             lost: None,
             steps: Mutex::new(Vec::new()),
+            named: Mutex::new(Vec::new()),
         };
         let batch = ["a", "b", "c"]
             .iter()
@@ -186,7 +195,17 @@ impl Shards for Two {
                 let moved = self.with(shard, |state| read(state, asked));
                 Some(Reply::Moved(Box::new(moved)))
             }
-            Call::Propose(command) => self.apply(shard, command).map(Reply::Applied),
+            Call::Propose(command) => {
+                self.named.lock().extend(named(&command));
+                self.apply(shard, command).map(Reply::Applied)
+            }
+            // The other shard's word: which one's, for want of a proof.
+            Call::Txn(..) => Some(Reply::Certified(shard.get().to_le_bytes().to_vec())),
+            Call::Grounded(command, proofs) => {
+                let other = if shard == GIVER { TAKER } else { GIVER };
+                assert_eq!(proofs, [other.get().to_le_bytes()], "the other's proof");
+                self.apply(shard, *command).map(Reply::Applied)
+            }
             other @ (Call::Get { .. } | _) => panic!("no step of a carrier: {other:?}"),
         }
     }
@@ -203,6 +222,17 @@ impl Shards for Two {
 
     fn next_txn(&self) -> TxnId {
         TxnId::new(1)
+    }
+}
+
+/// The transaction and the deadline `command`, a step, names, if any.
+fn named(command: &Command) -> Option<(TxnId, Deadline)> {
+    if let Command::Hand(Hand::Open(passage) | Hand::Still(passage)) = command {
+        Some((passage.id(), passage.deadline()))
+    } else if let Command::Prepare(prepare) = command {
+        Some((prepare.id(), prepare.deadline()))
+    } else {
+        None
     }
 }
 
@@ -405,4 +435,82 @@ fn only_a_shard_that_can_give_or_take_it_is_asked_to() {
         assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
     }
     assert_eq!(two.times(Step::Open), 0, "nothing was begun");
+}
+
+#[cfg(feature = "bft")]
+mod conveying {
+    use futures_util::FutureExt as _;
+    use oleaph_bft::Conveyance;
+    use oleaph_meta::Assurance;
+    use oleaph_shard::Shard;
+    use oleaph_storage::{Deadline, Version};
+
+    use super::{GIVER, SPACE, Step, TAKER, Two, assert_stays, span};
+    use crate::across::Coordinator;
+    use crate::shards::Error;
+
+    fn shard(two: &Two, id: oleaph_shard::ShardId) -> Shard {
+        two.with(id, |state| state.shard().clone())
+    }
+
+    /// The span, until `until`, between the shards as they are.
+    fn conveyance(two: &Two, until: u64) -> Conveyance {
+        let until = Deadline::new(until);
+        Conveyance::new(span(), &shard(two, GIVER), &shard(two, TAKER), until).unwrap()
+    }
+
+    fn convey(two: &Two, conveyance: &Conveyance) -> Result<Version, Error> {
+        Coordinator::new(two)
+            .convey(SPACE, conveyance)
+            .now_or_never()
+            .unwrap()
+    }
+
+    fn between_bft() -> Two {
+        Two {
+            assurance: Some(Assurance::Bft),
+            ..Two::new()
+        }
+    }
+
+    #[test]
+    fn a_conveyance_is_made_in_its_one_transaction_on_each_shard_s_proof() {
+        let two = between_bft();
+        // Sooner than any step would name.
+        let conveyance = conveyance(&two, 40_000);
+        let at = convey(&two, &conveyance).unwrap();
+        assert!(at > Version::ZERO, "the giver's version");
+        assert_eq!(two.value(GIVER, "b"), None, "gone");
+        assert_eq!(two.value(TAKER, "b"), Some(b"b at first".to_vec()), "came");
+        assert_eq!(two.times(Step::Grounded(GIVER)), 1, "on a proof");
+        assert_eq!(two.times(Step::Grounded(TAKER)), 1, "on a proof");
+        let named = two.named.lock().clone();
+        assert!(named.iter().all(|(id, _)| *id == conveyance.id()));
+        let until: Vec<u64> = named.iter().map(|(_, until)| until.millis()).collect();
+        assert_eq!(until, [40_000; 4], "none past it");
+        // Neither shard is as the conveyance says it any more.
+        assert!(matches!(convey(&two, &conveyance), Err(Error::Failed(_))));
+    }
+
+    #[test]
+    fn a_step_names_no_later_a_moment_than_it_needs() {
+        let two = between_bft();
+        let conveyance = conveyance(&two, 1_000_000);
+        let _at = convey(&two, &conveyance).unwrap();
+        let named = two.named.lock().clone();
+        assert!(named.iter().all(|(_, until)| until.millis() == 61_000));
+    }
+
+    #[test]
+    fn a_conveyance_given_up_on_needs_no_proof_to_abort_at_the_giver() {
+        let two = Two {
+            lost: Some(Step::Prepare(TAKER)),
+            ..between_bft()
+        };
+        let conveyance = conveyance(&two, 40_000);
+        assert_eq!(convey(&two, &conveyance), Err(Error::Unanswered));
+        assert_eq!(two.times(Step::Decide(GIVER)), 1);
+        assert_eq!(two.times(Step::Grounded(TAKER)), 1, "as the giver did");
+        assert_stays(&two);
+    }
 }

@@ -16,10 +16,10 @@ use oleaph_bft::{
 };
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline, Span, Standing};
+use oleaph_storage::{Command, Deadline, Span};
 
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, NONE, Reply, SOME, Status, answer, put_count};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -273,7 +273,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
-        Call::Divided => divided(replica),
+        Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         // A client moves the shard's clock on itself, with a write it signs.
         Call::NeighborsAsOf(asked) => asked.answer(replica).await,
@@ -338,24 +338,15 @@ fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
     }
 }
 
-/// The split a quorum of `replica`'s committee endorsed, with their
-/// signatures, if it knows of one.
-fn divided<H: Host>(replica: &Replica<H>) -> Reply {
+/// The split and the handover a quorum of `replica`'s committee endorsed,
+/// with their signatures, if it knows of any.
+fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     let mut bytes = Vec::new();
-    let written = match replica.divided() {
-        None => {
-            bytes.push(NONE);
-            Ok(())
-        }
-        Some((division, signatures)) => {
-            bytes.push(SOME);
-            division
-                .encode(&mut bytes)
-                .and_then(|()| signatures.encode(&mut bytes))
-        }
-    };
+    let known = replica.reshaped();
+    let written = put_count(&mut bytes, known.len())
+        .and_then(|()| known.iter().try_for_each(|each| each.encode(&mut bytes)));
     match written {
-        Ok(()) => Reply::Divided(bytes),
+        Ok(()) => Reply::Reshaped(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }
@@ -386,8 +377,10 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         return Reply::Uncertified;
     };
     let certified = if let Call::Txn(id, progress) = call {
-        let reached = |standing: Standing| progress.is_reached_at(standing.stage());
-        let shows = |shown: &Certified| shown.claimed_txn(*id).is_some_and(reached);
+        let shows = |shown: &Certified| {
+            let standing = shown.claimed_txn(*id);
+            progress.is_reached_at(standing.map(|standing| standing.stage()))
+        };
         once(replica, &claim, shows).await
     } else if let Call::Deliver(id, proof) = call {
         let shows = |shown: &Certified| shown.claims_taken(*id);

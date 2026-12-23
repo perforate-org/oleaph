@@ -26,6 +26,7 @@ if runs mutants; then
     "forgetting what a message came to at its moment|s/until: moment \+ Memory \}/until: moment }/"
     "running a message after its moment|s/else if \(receiving > letter.until\) Late/else if (false) Late/"
     "telling a forgotten message late|s/if \(receiving > letter.until \+ Memory\) Unknown/if (receiving > letter.until + Memory) Late/"
+    "giving away keys a message came for|s/came.keys\(\).forall\(id => receiving > came.get\(id\).until\),/true,/"
     "taking a message no shard attests|s/attestedSent.contains\(letter\),/true,/"
     "taking a reply no shard attests|s/attestedCame.contains\(\(id, fate\)\),/true,/"
   )

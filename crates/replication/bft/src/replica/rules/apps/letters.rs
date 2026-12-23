@@ -18,16 +18,21 @@
 //! messages it took still tells a message that comes too late from one it
 //! took ([`Unanswered::Unknown`]), so none runs twice
 //! (`specs/letters/letters.qnt`).
+//!
+//! What a message came to stays with the shard that took it. So a span of
+//! keys changes hands only once the shard forgot every message for a key
+//! there, and takes none for it while it does: the shard it goes to would
+//! run one again.
 
 use std::collections::BTreeMap;
 use std::io;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, Call, Deadline, Delivery, KvState, MessageId, OutcallId, Outcalled, Outcome, Replied,
-    Unanswered,
+    Span, Unanswered,
 };
 
 use super::{Turn, answers};
@@ -175,20 +180,39 @@ pub(super) fn letters(
 /// What a proof brought a shard.
 #[derive(Debug)]
 pub(crate) enum Brought {
-    /// A message, which makes this call, sent as this outcall.
-    Message(OutcallId, Delivery, Box<Call>),
+    /// A message, which makes this call.
+    Message(Incoming, Box<Call>),
     /// A message for more keys than the shard's own, which no shard runs.
-    Stray(OutcallId, Delivery),
+    Stray(Incoming),
     /// A message it had before.
     Known,
     /// The reply to a message, for the app that sent it.
     Reply(Outcalled),
 }
 
+/// A message from another shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Incoming {
+    /// The outcall it was sent as.
+    sent: OutcallId,
+    delivery: Delivery,
+    /// The first key it is for.
+    home: Vec<u8>,
+}
+
+impl Incoming {
+    /// Which message it is.
+    pub(crate) const fn message(&self) -> MessageId {
+        self.delivery.id()
+    }
+}
+
 /// What a message from another shard came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Came {
     until: Deadline,
+    /// The first key the message was for.
+    home: Vec<u8>,
     to: Outcalled,
     handed: Handed,
 }
@@ -248,14 +272,21 @@ impl Letters {
                 let sent = vouched.sent(*id).ok().flatten();
                 let sent = sent.and_then(|call| Some((call.delivery()?, call)));
                 let (delivery, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
-                if self.0.contains_key(&delivery.id()) {
+                let incoming = Incoming {
+                    sent: *id,
+                    delivery,
+                    home: call.home(),
+                };
+                if self.0.contains_key(&incoming.message()) {
                     Ok(Brought::Known)
-                } else if !here.keys().contains(&call.home()) {
+                } else if !here.keys().contains(&incoming.home) {
                     Err(Disallowed::new("it is for another shard"))
+                } else if kv.shuts(&incoming.home).is_some() {
+                    Err(Disallowed::new("its keys are changing hands"))
                 } else if call.fits(here.keys()) {
-                    Ok(Brought::Message(*id, delivery, Box::new(call)))
+                    Ok(Brought::Message(incoming, Box::new(call)))
                 } else {
-                    Ok(Brought::Stray(*id, delivery))
+                    Ok(Brought::Stray(incoming))
                 }
             }
             Carried::Taken(id, _) => {
@@ -275,26 +306,33 @@ impl Letters {
         }
     }
 
-    /// Keeps what the message of `delivery`, sent as `id`, came to at
-    /// `now`: `applied`, or refused without it. Whether it came to
+    /// Whether it keeps what a message for a key of `span` came to, which
+    /// nothing carries to another shard: that one would run it again.
+    pub(super) fn is_for(&self, span: &Span) -> bool {
+        self.0.values().any(|came| span.contains(&came.home))
+    }
+
+    /// Keeps what `incoming` came to at `now`: `applied`, or refused without it. Whether it came to
     /// anything: one that met a prepared transaction's keys is to be
     /// brought again.
     pub(super) fn keep(
         &mut self,
-        (id, delivery): (OutcallId, Delivery),
+        incoming: Incoming,
         applied: Option<Applied>,
         now: Deadline,
     ) -> bool {
         let Some(reply) = applied.map_or(Some(Err(Unanswered::Refused)), replied) else {
             return false;
         };
-        let from = delivery.until().max(now).millis();
+        let message = incoming.message();
+        let from = incoming.delivery.until().max(now).millis();
         let came = Came {
             until: Deadline::new(from.saturating_add(KEEPS)),
-            to: Outcalled::replied(id, reply),
+            home: incoming.home,
+            to: Outcalled::replied(incoming.sent, reply),
             handed: Handed::default(),
         };
-        let _none = self.0.insert(delivery.id(), came);
+        let _none = self.0.insert(message, came);
         true
     }
 
@@ -308,17 +346,18 @@ impl Letters {
         self.0.iter().map(|(id, came)| (*id, came.content()))
     }
 
-    /// Writes `count u32 | (id [20] | until u64)*`. What each came to goes
-    /// apart, a chunk each.
+    /// Writes `count u32 | (id [20] | until u64 | home)*`, each home length
+    /// prefixed. What each came to goes apart, a chunk each.
     ///
     /// # Errors
     ///
-    /// When there are more than a `u32` counts.
+    /// When there are more than a `u32` counts, or a home is that long.
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for (id, came) in &self.0 {
             out.extend_from_slice(id.bytes());
             out.extend_from_slice(&came.until.millis().to_le_bytes());
+            put_bytes(out, &came.home)?;
         }
         let pieces = self.0.values_mut().map(|came| {
             let mut handed = came.handed;
@@ -344,6 +383,7 @@ impl Letters {
         for _ in 0..read_count(reader)? {
             let id = MessageId::new(reader.read()?);
             let until = Deadline::new(reader.read()?);
+            let home = reader.bytes()?.to_vec();
             let last = letters.0.last_key_value();
             if last.is_some_and(|(last, _)| *last >= id) {
                 return Err(DecodeError::Invalid);
@@ -351,8 +391,13 @@ impl Letters {
             let mut chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
             let to = Outcalled::decode(&mut chunk)?;
             chunk.finish()?;
-            let handed = Handed::default();
-            let _none = letters.0.insert(id, Came { until, to, handed });
+            let came = Came {
+                until,
+                home,
+                to,
+                handed: Handed::default(),
+            };
+            let _none = letters.0.insert(id, came);
         }
         Ok(letters)
     }

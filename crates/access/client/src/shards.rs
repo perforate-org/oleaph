@@ -328,7 +328,7 @@ impl Error {
             | Reply::Uncertified
             | Reply::Listed(_)
             | Reply::Successions(_)
-            | Reply::Divided(_)
+            | Reply::Reshaped(_)
             | Reply::Appended { .. }
             | Reply::Witnessed(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }

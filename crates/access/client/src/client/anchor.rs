@@ -173,8 +173,8 @@ mod tests {
         Payload, Round,
     };
     use oleaph_bft::{
-        Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Epoch, Height,
-        Signatures, Succession, Vouchers,
+        Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, Epoch,
+        Height, Reshaping, Signatures, Succession, Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
@@ -253,8 +253,8 @@ mod tests {
     struct Members {
         registry: BTreeMap<Vec<u8>, Vec<u8>>,
         successions: BTreeMap<NodeId, Vec<Succession>>,
-        /// What each tells of the split its committee endorsed.
-        divided: BTreeMap<NodeId, Vec<u8>>,
+        /// What each tells of the splits its committee endorsed.
+        reshaped: BTreeMap<NodeId, Vec<u8>>,
         down: BTreeSet<NodeId>,
         /// What a region meta answers when asked where the shards are.
         map: Option<Registry>,
@@ -283,10 +283,10 @@ mod tests {
                 },
                 Call::Get { key, .. } => Reply::Value(self.registry.get(key).cloned()),
                 Call::Successions(epoch) => self.successions(node, *epoch)?,
-                Call::Divided => self
-                    .divided
+                Call::Reshaped => self
+                    .reshaped
                     .get(&node)
-                    .map_or(Reply::Uncertified, |told| Reply::Divided(told.clone())),
+                    .map_or(Reply::Uncertified, |told| Reply::Reshaped(told.clone())),
                 Call::Scan { .. }
                 | Call::Latest(_)
                 | Call::LatestRange(_)
@@ -482,6 +482,7 @@ mod tests {
             change(0, &committee).peers().clone(),
         );
         let division = Division::new(GLOBAL, oleaph_shard::Epoch::ZERO, "m");
+        let division = Reshaping::Split(division);
         let signed = |signers: &[u64]| {
             let statement = division.statement(first.domain());
             Signatures::new(
@@ -491,19 +492,19 @@ mod tests {
             )
         };
         let told = |signatures: &Signatures| {
-            let mut bytes = vec![1];
-            division.encode(&mut bytes).unwrap();
-            signatures.encode(&mut bytes).unwrap();
+            let mut bytes = 1_u32.to_le_bytes().to_vec();
+            let consented = Consented::new(division.clone(), signatures.clone());
+            consented.encode(&mut bytes).unwrap();
             bytes
         };
-        let ask = |divided: BTreeMap<NodeId, Vec<u8>>| {
+        let ask = |reshaped: BTreeMap<NodeId, Vec<u8>>| {
             let members = Members {
-                divided,
+                reshaped,
                 down: BTreeSet::from([NodeId::new(2)]),
                 ..Members::default()
             };
             client(members)
-                .divided(GLOBAL, &standing)
+                .reshaped(GLOBAL, &standing)
                 .now_or_never()
                 .unwrap()
         };
@@ -513,12 +514,12 @@ mod tests {
                 (NodeId::new(1), told(&signed(&[6, 7, 8]))),
                 (NodeId::new(3), told(&quorum)),
             ])),
-            Some((division.clone(), quorum)),
+            [(division.clone(), quorum)],
             "past a forger and one down"
         );
         assert_eq!(
             ask(BTreeMap::from([(NodeId::new(1), told(&signed(&[1, 2])))])),
-            None,
+            [],
             "none that checks"
         );
     }
@@ -705,7 +706,8 @@ mod tests {
         };
         let mut holder = vec![1];
         holder.extend_from_slice(&shard.get().to_le_bytes());
-        let mut split = Vec::new();
+        // A turn of the shard's span that split it.
+        let mut split = vec![0];
         oleaph_shard::Split::new("m", right, oleaph_shard::Epoch::ZERO)
             .encode(&mut split)
             .unwrap();

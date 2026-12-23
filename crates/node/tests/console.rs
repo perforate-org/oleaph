@@ -1531,6 +1531,12 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
             "{told}"
         );
     }
+    hand_ledger_over(&mut console, file);
+    for (key, value) in [("a", "found"), ("z", "too")] {
+        let (held, told) = in_ledger(&["get", key]);
+        assert!(held, "reads {key} once handed over: {told}");
+        assert!(told.starts_with(&format!("{key} = {value}\n")), "{told}");
+    }
     let found = console.ask(&format!("find {registry} ledger"), 1);
     assert!(
         found.starts_with("ledger is ns7, kept by s40 in epoch 0 with members ")
@@ -1578,12 +1584,7 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     });
     assert!(followed.contains("follow s90"), "{followed}");
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
-    let requirements = "registry 90\nrequirements 1 0 0 0 any any 50 8 3 1B\n";
-    std::fs::write(file, requirements).unwrap();
-    let vouch = console.ask(&format!("vouch {file}"), 1);
-    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
-    let set = console.ask(&format!("register {file}"), 1);
-    assert!(set.starts_with("ok: the registry is at version "), "{set}");
+    set_ceiling(console, file, (1, "1B"));
     assert_eq!(
         console.ask("divide 40", 1),
         format!("ok: endorsed splitting s40 at {half}"),
@@ -1602,6 +1603,68 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert_eq!(born, "none to split", "s91 runs here, with one key");
     let recorded = console.ask("registry 90", 3);
     assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
+}
+
+/// Has the registry s90 set `ceiling` for its shards, through the
+/// registration `file`, the `serial`th that says so.
+fn set_ceiling(console: &mut Console, file: &str, (serial, ceiling): (u64, &str)) {
+    let requirements =
+        format!("registry 90\nrequirements {serial} 0 0 0 any any 50 8 3 {ceiling}\n");
+    std::fs::write(file, &requirements).unwrap();
+    let vouch = console.ask(&format!("vouch {file}"), 1);
+    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
+    let set = console.ask(&format!("register {file}"), 1);
+    assert!(set.starts_with("ok: the registry is at version "), "{set}");
+}
+
+/// Has s40 hand its keys from `a` to `m` over to s91, both of which the
+/// node `console` runs alone, and then a handover back pass uncarried.
+fn hand_ledger_over(console: &mut Console, file: &str) {
+    // So that s91 does not split what it takes.
+    set_ceiling(console, file, (2, "64MiB"));
+    assert_eq!(
+        console.ask("carry ledger 40", 1),
+        "error: s40 is to hand over nothing",
+        "not yet"
+    );
+    let convey = |from, to, by: &str| format!("convey {from} {to} a..m {by}");
+    assert_eq!(
+        console.ask(&convey(91, 40, "within 300000"), 1),
+        "error: s91 cannot hand that over to s40",
+        "which it does not hold"
+    );
+    let consented = console.ask(&convey(40, 91, "within 300000"), 1);
+    let until = consented.strip_prefix("ok: consented as a member of s40 and s91 ");
+    let until = until.unwrap_or_else(|| panic!("{consented}"));
+    let again = console.ask(&convey(40, 91, until), 1);
+    assert_eq!(again, "none to consent to", "{consented}");
+    // The node, a member of the registry's committee, opens it on its own.
+    conveying(console, 2);
+    let carried = console.ask("carry ledger 40", 1);
+    assert!(
+        carried.starts_with("ok: handed over [a, m) from s40 at e1 to s91 at e1 "),
+        "{carried}"
+    );
+    conveying(console, 0);
+
+    let back = console.ask(&convey(91, 40, "within 30000"), 1);
+    assert!(
+        back.starts_with("ok: consented as a member of s91 and s40 until "),
+        "{back}"
+    );
+    conveying(console, 2);
+    // No one carries it.
+    conveying(console, 0);
+}
+
+/// Waits until the terms of `shards` of the three BFT shards the node
+/// `console` runs let a handover pass.
+fn conveying(console: &mut Console, shards: usize) {
+    let count = |terms: &str| terms.matches(", convey ").count();
+    let shown = awaited(console, "follow", ("terms", 3), |terms| {
+        count(terms) == shards
+    });
+    assert_eq!(count(&shown), shards, "{shown}");
 }
 
 #[test]

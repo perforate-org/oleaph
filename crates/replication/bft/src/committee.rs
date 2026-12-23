@@ -16,7 +16,8 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_crypto::{Algorithm, ResistantKey, Signature, SigningKey, VerifyingKey};
-use oleaph_shard::ShardId;
+use oleaph_shard::{Handover, Shard, ShardId};
+use oleaph_storage::{Deadline, Span, TxnId, Way};
 
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -514,7 +515,7 @@ const DIVISION: &[u8] = b"oleaph-registry split";
 ///
 /// It names the span by its epoch, so that a consent given before an
 /// earlier split never splits the shard again. Members endorse it through
-/// the shard's blocks, with an [`Order::Divide`](crate::Order::Divide),
+/// the shard's blocks, with an [`Order::Reshape`](crate::Order::Reshape),
 /// as they endorse a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Division {
@@ -549,7 +550,7 @@ impl Division {
     /// Whether it splits `shard` as it is: the same shard, in the epoch
     /// of its span, at a key strictly inside the span.
     #[must_use]
-    pub fn splits(&self, shard: &oleaph_shard::Shard) -> bool {
+    pub fn splits(&self, shard: &Shard) -> bool {
         self.shard == shard.id()
             && self.epoch == shard.epoch()
             && shard.keys().split_at(&self.at).is_some()
@@ -573,25 +574,6 @@ impl Division {
         bytes
     }
 
-    /// Checks that the signer of `endorsement`, a member of `committee`,
-    /// consents to it in `domain`.
-    ///
-    /// # Errors
-    ///
-    /// When the signer is not a member, or the signature is not its.
-    pub fn endorsed(
-        &self,
-        endorsement: &Endorsement,
-        committee: &Committee,
-        domain: Domain,
-    ) -> Result<(), Rejection> {
-        committee.check(
-            endorsement.signer(),
-            &self.statement(domain),
-            endorsement.signature(),
-        )
-    }
-
     /// Writes the shard, `u64`, the epoch, `u64`, then the key with its
     /// length.
     ///
@@ -613,6 +595,355 @@ impl Division {
         let shard = ShardId::new(reader.read()?);
         let epoch = oleaph_shard::Epoch::new(reader.read()?);
         Ok(Self::new(shard, epoch, reader.bytes()?))
+    }
+}
+
+/// What a signature on a conveyance is over, after the domain.
+const CONVEYANCE: &[u8] = b"oleaph-registry conveyance";
+
+/// The key derivation context of the id of the transaction that makes a
+/// conveyance. Fixed forever.
+const CONVEYANCE_CONTEXT: &str = "oleaph 2026-12 bft conveyance";
+
+/// A shard, in the epoch its span is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Party {
+    shard: ShardId,
+    epoch: oleaph_shard::Epoch,
+}
+
+impl Party {
+    const fn of(shard: &Shard) -> Self {
+        Self {
+            shard: shard.id(),
+            epoch: shard.epoch(),
+        }
+    }
+
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.shard.get().to_le_bytes())?;
+        out.write_all(&self.epoch.get().to_le_bytes())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            shard: ShardId::new(reader.read()?),
+            epoch: oleaph_shard::Epoch::new(reader.read()?),
+        })
+    }
+}
+
+/// A span of keys one shard, the giver, is to hand over to another, the
+/// taker, until a moment.
+///
+/// A quorum of each one's committee consents to it before the registry
+/// records it (`specs/convey/convey.qnt`). It names both shards' spans by their epochs, so that a consent given
+/// before either changed moves nothing after. The shards make it in one
+/// transaction across them, whose id it says, so it is tried once: another
+/// try needs a later moment, and new consents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conveyance {
+    span: Span,
+    giver: Party,
+    taker: Party,
+    until: Deadline,
+}
+
+impl Conveyance {
+    /// `span`, which `giver` is to hand over to `taker`, as both are,
+    /// preparing no part of it past `until`; or `None` when it cannot, as
+    /// [`Shard::hand_over`] says.
+    #[must_use]
+    pub fn new(span: Span, giver: &Shard, taker: &Shard, until: Deadline) -> Option<Self> {
+        let conveyance = Self {
+            span,
+            giver: Party::of(giver),
+            taker: Party::of(taker),
+            until,
+        };
+        conveyance.handover(giver, taker).map(|_| conveyance)
+    }
+
+    /// The span that changes hands.
+    #[must_use]
+    pub const fn span(&self) -> &Span {
+        &self.span
+    }
+
+    /// The shard that gives the span away.
+    #[must_use]
+    pub const fn giver(&self) -> ShardId {
+        self.giver.shard
+    }
+
+    /// The shard that takes it.
+    #[must_use]
+    pub const fn taker(&self) -> ShardId {
+        self.taker.shard
+    }
+
+    /// The last moment either shard prepares its part at.
+    #[must_use]
+    pub const fn until(&self) -> Deadline {
+        self.until
+    }
+
+    /// The transaction across the two shards that makes it.
+    #[must_use]
+    pub fn id(&self) -> TxnId {
+        let mut encoded = Vec::new();
+        // Writing to a vector does not fail, and a key is shorter than a
+        // `u32` counts.
+        let _written = self.encode(&mut encoded);
+        let mut id = [0; 16];
+        blake3::Hasher::new_derive_key(CONVEYANCE_CONTEXT)
+            .update(&encoded)
+            .finalize_xof()
+            .fill(&mut id);
+        TxnId::new(u128::from_le_bytes(id))
+    }
+
+    /// Whether the transaction `id`, over `span` until `deadline`, is the
+    /// one that makes it, given up on in time.
+    pub(crate) fn is_made_by(&self, id: TxnId, span: &Span, deadline: Deadline) -> bool {
+        id == self.id() && *span == self.span && deadline <= self.until
+    }
+
+    /// Which way the span goes for `shard` as it is: `None` when it is
+    /// neither the giver nor the taker, or its span changed since.
+    #[must_use]
+    pub fn way(&self, shard: &Shard) -> Option<Way> {
+        let party = Party::of(shard);
+        if party == self.giver {
+            Some(Way::Give)
+        } else {
+            (party == self.taker).then_some(Way::Take)
+        }
+    }
+
+    /// Both shards once the span changed hands; `None` when they are not
+    /// the two it names, in the epochs it names, or cannot hand it over.
+    #[must_use]
+    pub fn handover(&self, giver: &Shard, taker: &Shard) -> Option<Handover> {
+        let named = Party::of(giver) == self.giver && Party::of(taker) == self.taker;
+        if named {
+            giver.hand_over(&self.span, taker)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the giver gave the span away, as `giver` is: its span
+    /// changed since, which nothing else does while the registry holds the
+    /// conveyance open.
+    #[must_use]
+    pub fn is_given_by(&self, giver: &Shard) -> bool {
+        giver.id() == self.giver.shard && giver.epoch() > self.giver.epoch
+    }
+
+    /// What a member of either shard's committee, which signs in `domain`,
+    /// signs to consent to it.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), CONVEYANCE].concat();
+        // As for the id.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Writes the giver and the taker, each its id `u64` and its span's
+    /// epoch `u64`, the moment, `u64`, then the span.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a key is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.giver.encode(out)?;
+        self.taker.encode(out)?;
+        out.write_all(&self.until.millis().to_le_bytes())?;
+        self.span.encode(out)
+    }
+
+    /// Reads what [`Conveyance::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or the span is none.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let giver = Party::decode(reader)?;
+        let taker = Party::decode(reader)?;
+        let until = Deadline::new(reader.read()?);
+        Ok(Self {
+            span: Span::decode(reader)?,
+            giver,
+            taker,
+            until,
+        })
+    }
+}
+
+impl fmt::Display for Conveyance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} from {} at {} to {} at {} until {}",
+            self.span,
+            self.giver.shard,
+            self.giver.epoch,
+            self.taker.shard,
+            self.taker.epoch,
+            self.until
+        )
+    }
+}
+
+/// The tag of a split.
+const SPLIT: u8 = 0;
+/// The tag of a conveyance.
+const CONVEY: u8 = 1;
+
+/// A change of a shard's span, which a registry makes with the consent of
+/// the shard's committee.
+///
+/// Members endorse one through the shard's blocks, with an
+/// [`Order::Reshape`](crate::Order::Reshape), as they endorse a change of
+/// the committee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reshaping {
+    /// A split of the span.
+    Split(Division),
+    /// A handover of keys the shard is to give or take.
+    Convey(Conveyance),
+}
+
+impl Reshaping {
+    /// Whether it changes `shard`, as it is: one consented to before the
+    /// shard's span last changed does not.
+    #[must_use]
+    pub fn reshapes(&self, shard: &Shard) -> bool {
+        match self {
+            Self::Split(division) => division.splits(shard),
+            Self::Convey(conveyance) => conveyance.way(shard).is_some(),
+        }
+    }
+
+    /// Whether it is of `shard`, whatever its span.
+    #[must_use]
+    pub fn concerns(&self, shard: ShardId) -> bool {
+        match self {
+            Self::Split(division) => division.shard() == shard,
+            Self::Convey(conveyance) => [conveyance.giver(), conveyance.taker()].contains(&shard),
+        }
+    }
+
+    /// What a member of the shard's committee, which signs in `domain`,
+    /// signs to consent to it.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        match self {
+            Self::Split(division) => division.statement(domain),
+            Self::Convey(conveyance) => conveyance.statement(domain),
+        }
+    }
+
+    /// Checks that the signer of `endorsement`, a member of `committee`,
+    /// consents to it in `domain`.
+    ///
+    /// # Errors
+    ///
+    /// When the signer is not a member, or the signature is not its.
+    pub fn endorsed(
+        &self,
+        endorsement: &Endorsement,
+        committee: &Committee,
+        domain: Domain,
+    ) -> Result<(), Rejection> {
+        committee.check(
+            endorsement.signer(),
+            &self.statement(domain),
+            endorsement.signature(),
+        )
+    }
+
+    /// Writes a tag, 0 or 1, then the split or the conveyance.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a key is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Split(division) => {
+                out.write_all(&[SPLIT])?;
+                division.encode(out)
+            }
+            Self::Convey(conveyance) => {
+                out.write_all(&[CONVEY])?;
+                conveyance.encode(out)
+            }
+        }
+    }
+
+    /// Reads what [`Reshaping::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or the tag or the span is none.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            SPLIT => Ok(Self::Split(Division::decode(reader)?)),
+            CONVEY => Ok(Self::Convey(Conveyance::decode(reader)?)),
+            tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}
+
+/// A [`Reshaping`] with members' signatures on it: what the registry takes
+/// to make it, once they are a quorum of the shard's committee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Consented {
+    reshaping: Reshaping,
+    signatures: Signatures,
+}
+
+impl Consented {
+    /// `reshaping`, with `signatures` on its statement.
+    #[must_use]
+    pub const fn new(reshaping: Reshaping, signatures: Signatures) -> Self {
+        Self {
+            reshaping,
+            signatures,
+        }
+    }
+
+    /// What they consent to, and their signatures, if it is of `shard`
+    /// and they are a quorum of `vouchers`' committee, in its domain.
+    #[must_use]
+    pub fn open(self, shard: ShardId, vouchers: &Vouchers) -> Option<(Reshaping, Signatures)> {
+        let statement = self.reshaping.statement(vouchers.domain());
+        let signed = self.signatures.verify(vouchers.committee(), &statement);
+        let theirs = self.reshaping.concerns(shard) && signed.is_ok();
+        theirs.then_some((self.reshaping, self.signatures))
+    }
+
+    /// Writes the reshaping, then the signatures.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a key is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.reshaping.encode(out)?;
+        self.signatures.encode(out)
+    }
+
+    /// Reads what [`Consented::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let reshaping = Reshaping::decode(reader)?;
+        Ok(Self::new(reshaping, Signatures::decode(reader)?))
     }
 }
 

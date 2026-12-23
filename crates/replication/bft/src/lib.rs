@@ -50,8 +50,8 @@ mod wire;
 pub use attest::Attesting;
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Signatures,
-    Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
+    InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::Rejection;

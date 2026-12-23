@@ -64,7 +64,7 @@ use super::imports::{ImportId, moment};
 use super::terms::Terms;
 use crate::attest::Certificate;
 use crate::checkpoint::Milestone;
-use crate::committee::Vouchers;
+use crate::committee::{Conveyance, Vouchers};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt, Receipts};
@@ -292,6 +292,18 @@ impl Summary {
     #[must_use]
     pub const fn clock(&self) -> Time {
         self.clock
+    }
+
+    /// Whether the shard gave away the span of `conveyance`.
+    #[must_use]
+    pub fn gave(&self, conveyance: &Conveyance) -> bool {
+        conveyance.is_given_by(&self.shard)
+    }
+
+    /// The moment the shard judges deadlines at, by its clock.
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
+        moment(self.clock)
     }
 
     /// Writes the summary: the shard, then the version, the retention and
@@ -898,7 +910,8 @@ impl Certified {
 
     /// The shard it says it is from, before anything checked it: whose
     /// committee to check it against.
-    pub(crate) const fn claimed(&self) -> ShardId {
+    #[must_use]
+    pub const fn claimed(&self) -> ShardId {
         self.proof.summary.shard.id()
     }
 
