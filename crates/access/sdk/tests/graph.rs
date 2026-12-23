@@ -22,6 +22,7 @@ const PERSON: NodeLabel = NodeLabel::new(0);
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const BLOCKS: EdgeLabel = EdgeLabel::new(1);
 const RATED: EdgeLabel<i32> = EdgeLabel::new(2);
+const SIGNED: EdgeLabel<[u8; 32]> = EdgeLabel::new(12);
 const MET: EdgeLabel = EdgeLabel::new(3);
 const ADMIN: NodeLabel = NodeLabel::new(1);
 const AGE: Property<u32> = Property::new(0);
@@ -246,6 +247,18 @@ async fn values(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
     );
     let was = seen.edge_value(alice, carol, RATED).await.unwrap();
     assert_eq!(was, Some(4), "the least, then");
+
+    // The widest value, within a shard and between the two; and one of a
+    // width no edge carries.
+    for to in [bob, carol] {
+        let added = graph.add_edge_with_value(alice, to, SIGNED, [9; 32]).await;
+        assert!(added.is_ok(), "32 bytes: {added:?}");
+        let kept = graph.edge_value(alice, to, SIGNED).await.unwrap();
+        assert_eq!(kept, Some([9; 32]), "all of them");
+    }
+    let odd = EdgeLabel::new(13);
+    let refused_width = graph.add_edge_with_value(alice, bob, odd, [0_u8; 17]).await;
+    assert!(matches!(refused_width, Err(Error::Unkept(_))), "17 bytes");
 
     let another: EdgeLabel<u32> = EdgeLabel::new(RATED.id());
     let read = graph.edge_value(alice, carol, another).await;
