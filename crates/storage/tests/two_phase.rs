@@ -715,11 +715,10 @@ fn a_shard_shows_where_each_transaction_stands() {
             Deadline::new(0),
             decide(7, Decision::Commit(START)),
             |change| {
-                noted.push(match change {
-                    Noted::Key(key, holds) => {
-                        format!("Key({key:?}) of {:?}", holds.map(Versions::count))
-                    }
-                    other => format!("{other:?}"),
+                noted.push(if let Noted::Key(key, holds) = change {
+                    format!("Key({key:?}) of {:?}", holds.map(Versions::count))
+                } else {
+                    format!("{change:?}")
                 });
             },
         )
