@@ -640,6 +640,29 @@ fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
 }
 
 #[test]
+fn one_that_sends_a_block_is_shown_none_of_those_it_reaches() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    let core = &table.cores[0];
+    // One of the second's blocks that refers to one of the first's: the
+    // second holds that, and is not known to hold the next.
+    let of_first = |block: &Block| {
+        let mut cited = block.cited().iter();
+        cited.find(|cited| cited.author() == node(0)).copied()
+    };
+    let (sent, last) = (2..6)
+        .filter_map(|round| block_of(core, 1, Round::new(round)))
+        .find_map(|block| Some((block, of_first(block)?)))
+        .unwrap();
+    let next = block_of(core, 0, last.round().next().unwrap()).unwrap();
+    let mut reach = Reach::default();
+    reach.heard(core, node(1), sent.vertex());
+    assert!(reach.shows(core, node(1), last.id()).is_none());
+    let news = reach.shows(core, node(1), next.header().id()).unwrap();
+    assert_eq!(rounds(&news), [next.header().round().get()]);
+}
+
+#[test]
 fn a_member_hears_how_far_each_other_holds_its_own_blocks() {
     let mut table = Table::new();
     table.run(&[0, 1, 2], 6);
