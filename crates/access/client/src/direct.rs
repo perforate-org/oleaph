@@ -1761,6 +1761,7 @@ mod fast;
 mod held;
 pub(crate) mod installs;
 mod placing;
+mod readying;
 mod removing;
 mod snapshot;
 #[cfg(test)]

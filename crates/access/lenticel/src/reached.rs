@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 
-use oleaph_client::{Direct, Error, Shards};
+use oleaph_client::{Direct, Error, Page, Shards};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Answer, KeyValue, Script, Span};
+use oleaph_storage::{Answer, Deadline, KeyValue, Script, Span};
 use tokio::runtime::Handle;
 
 /// A namespace, reached through tasks of a runtime.
@@ -15,6 +15,16 @@ pub(crate) struct Reached<S> {
     shards: Arc<S>,
     namespace: NamespaceId,
     runtime: Handle,
+}
+
+impl<S> Clone for Reached<S> {
+    fn clone(&self) -> Self {
+        Self {
+            shards: Arc::clone(&self.shards),
+            namespace: self.namespace,
+            runtime: self.runtime.clone(),
+        }
+    }
 }
 
 impl<S: Shards + Send + 'static> Reached<S> {
@@ -39,6 +49,18 @@ impl<S: Shards + Send + 'static> Reached<S> {
     pub(crate) fn get(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
         let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
         self.wait(async move { Direct::new(&*shards).get(namespace, &key).await })
+    }
+
+    /// The entries from `start` on, a page of them, and where the next page
+    /// starts.
+    pub(crate) fn page(&self, start: Vec<u8>) -> Result<Page, Error> {
+        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
+        self.wait(async move { Direct::new(&*shards).page(namespace, &start).await })
+    }
+
+    /// The moment it is by the cluster's clock.
+    pub(crate) fn now(&self) -> Deadline {
+        self.shards.now()
     }
 
     /// Runs `call` as a task and waits for it, on whatever thread this is:

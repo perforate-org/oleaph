@@ -13,7 +13,10 @@
 //! command of its own ([`Install::Part`]), then the list that puts them
 //! together ([`Install::Assembly`]). The ledger reads the list as the
 //! install of the whole body, so the shard switches at one version, and
-//! only if it holds every part. A part no list named for [`LOOSE_FOR`] is
+//! only if it holds every part. Before the list, the controller has every
+//! member make the body ready ([`Install::Preparation`]), and asks each
+//! whether it has: how long a member takes is its own, so it may not
+//! change what the ledger holds. A part no list named for [`LOOSE_FOR`] is
 //! dropped, and a body no app is any more is too.
 
 use std::collections::BTreeMap;
@@ -89,7 +92,8 @@ impl Bodies {
     }
 
     /// What the shard applies for `command`, at `now`: a part is taken in
-    /// and changes nothing else, a list is the install of the body it puts
+    /// and changes nothing else, a body to make ready is begun on apart
+    /// from the ledger and changes nothing, a list is the install of the body it puts
     /// together, whose parts it takes off, and any other command is as it
     /// was. The body of an app it installs is kept.
     ///
@@ -109,6 +113,12 @@ impl Bodies {
                 app,
                 body: self.assemble(&parts)?,
             },
+            Install::Preparation(parts) => {
+                let body = self.whole(&parts)?;
+                // The controller asks later how far each member is.
+                let _begun = oleaph_storage::prepare(Digest::component(&body), body.into());
+                return Ok(Command::Tick);
+            }
             Install::App { .. } | _ => install,
         };
         if let Install::App { body, .. } = &whole {
@@ -151,6 +161,15 @@ impl Bodies {
 
     /// The body `parts` make, in their order, which it takes off.
     fn assemble(&mut self, parts: &[Digest]) -> Result<Vec<u8>, Disallowed> {
+        let body = self.whole(parts)?;
+        for digest in parts {
+            drop(self.loose.remove(digest));
+        }
+        Ok(body)
+    }
+
+    /// The body `parts` make, in their order, which it goes on holding.
+    fn whole(&self, parts: &[Digest]) -> Result<Vec<u8>, Disallowed> {
         // The parts are found before any is copied: a list may name one
         // many times over.
         let mut found = Vec::new();
@@ -166,9 +185,6 @@ impl Bodies {
                 .admit(Measure::Body(length))
                 .map_err(Disallowed::new)?;
             found.push(Arc::clone(&loose.part.bytes));
-        }
-        for digest in parts {
-            drop(self.loose.remove(digest));
         }
         Ok(found.concat())
     }

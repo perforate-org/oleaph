@@ -6,7 +6,7 @@ mod graph;
 mod installs;
 mod ranges;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -57,6 +57,9 @@ struct Scripted {
     judge: Option<Vec<crate::Placed>>,
     /// What judges were asked to order.
     judged: Mutex<Vec<crate::Judging>>,
+    /// How ready each member of a shard says it is at each look, the last
+    /// for good, when this client knows the members.
+    readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
     /// The version of each app installed, and the fuel of a call.
     installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
 }
@@ -112,7 +115,20 @@ impl Shards for Scripted {
         Some(Witnesses::new(FastId::new(9, 1), replicas).giving_up(self.given_up.clone()))
     }
 
-    async fn call_on(&self, _shard: ShardId, node: NodeId, _call: Call) -> Option<Reply> {
+    fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        Some(self.readiness.as_ref()?.keys().copied().collect())
+    }
+
+    async fn call_on(&self, _shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+        if matches!(call, Call::Readiness(_)) {
+            self.calls.lock().push(call);
+            let mut says = self.readiness.as_ref()?.get(&node)?.lock();
+            return if says.len() > 1 {
+                says.pop_front()
+            } else {
+                says.front().cloned()
+            };
+        }
         self.witnesses.as_ref()?.get(&node).cloned()
     }
 

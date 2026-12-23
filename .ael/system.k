@@ -185,6 +185,11 @@ ael.Component("napi") {
     statement = "Reads and writes a namespace from Node, over the Rust client: JavaScript lays out keys and values, so only bytes cross between the two, one buffer each way a call."
 }
 
+ael.Component("query") {
+    title = "Query layer"
+    statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
+}
+
 ael.Component("lenticel") {
     title = "Store of resident programs"
     statement = "Keeps a Lenticel worker's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
@@ -256,7 +261,7 @@ ael.Decision("cft_runs_without_bft") {
 ael.Decision("crypto_agility") {
     title = "Every signature names its algorithm"
     statement = "Keys and signatures carry the id of their algorithm, and a signed WAL record writes that id after its signature, so a node can move to another algorithm, a post-quantum one among them, and still read what it signed before."
-    rationale = "Signatures must be replaceable by post-quantum schemes (decided 2026-11-27); ML-DSA-65, the composite ML-DSA + Ed25519, SLH-DSA-128f, LMS, ML-DSA-87 and SLH-DSA-128s were added without changing any format."
+    rationale = "Signatures must be replaceable by post-quantum schemes (decided 2026-11-27); ML-DSA-65, the composite ML-DSA + Ed25519, SLH-DSA-128f, ML-DSA-87 and SLH-DSA-128s were added without changing any format."
     governs = [ref.component("crypto"), ref.component("wal")]
 }
 
@@ -301,6 +306,7 @@ impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
+impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
 impl.Bind(ref.component("join")) { owns = [impl.glob("crates/access/join/**")] }

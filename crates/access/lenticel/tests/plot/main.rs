@@ -6,6 +6,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,11 +24,13 @@ use oleaph_lenticel::{OleaphLease, OleaphPlot, WorkerName};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Command, Deadline, KvState, Outcome, Retention, Script, TxnId, Version, When,
+    Command, Cut, Deadline, Export, KvState, Op, Outcome, Retention, Script, TxnId, Version, When,
 };
 use parking_lot::Mutex;
 use proptest::prelude::*;
 use tokio::runtime::Runtime;
+
+mod redis;
 
 /// What becomes of the next writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,8 @@ enum Fate {
 struct OneShard {
     state: Mutex<(KvState, Fate)>,
     now: AtomicU64,
+    /// How many calls it answered.
+    asked: AtomicU64,
 }
 
 impl OneShard {
@@ -53,6 +58,7 @@ impl OneShard {
             state: Mutex::new((KvState::new(Retention::DEFAULT), Fate::Answered)),
             // Before any deadline of the random calls.
             now: AtomicU64::new(1),
+            asked: AtomicU64::new(0),
         }
     }
 
@@ -66,11 +72,15 @@ impl OneShard {
 
     fn apply(&self, command: Command) -> Option<Outcome> {
         let now = self.now();
+        // A leader answers those itself.
+        let reads = |op: &Op| matches!(op, Op::Get { .. } | Op::Lifetime { .. });
+        let only_reads =
+            matches!(&command, Command::Script(script) if script.ops().iter().all(reads));
         let (state, fate) = &mut *self.state.lock();
         let next = Version::new(state.version().get().checked_add(1)?);
         let outcome = state.apply_at(next, now, command).unwrap();
-        let answered = *fate == Fate::Answered;
-        if *fate == Fate::Unanswered {
+        let answered = only_reads || *fate == Fate::Answered;
+        if !only_reads && *fate == Fate::Unanswered {
             *fate = Fate::Answered;
         }
         answered.then_some(outcome)
@@ -103,6 +113,7 @@ impl Shards for OneShard {
     )]
     async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
         let now = self.now();
+        let _before = self.asked.fetch_add(1, Ordering::Relaxed);
         match call {
             Call::Propose(command) => self.apply(command).map(Reply::Applied),
             Call::Latest(keys) => {
@@ -121,6 +132,17 @@ impl Shards for OneShard {
                     (key.into_owned(), value.into_owned())
                 });
                 Some(Reply::Entries(entries.collect()))
+            }
+            Call::Begin => {
+                let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
+                let at = self.state.lock().0.version();
+                Some(Reply::Begun { shard, at })
+            }
+            Call::Parcel { at, span } => {
+                let few = NonZeroU64::new(200).unwrap();
+                let mut export = Export::new(span, at, Cut::new(few, few));
+                let parcel = export.next_parcel(&self.state.lock().0).unwrap();
+                Some(Reply::Parcel(parcel.unwrap()))
             }
             _ => None,
         }

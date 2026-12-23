@@ -281,6 +281,15 @@ exclude_re = [
     # A vouched object's store refuses to list or delete, and nothing a
     # voucher lets asks it to: the refusals guard code yet to come.
     "replace <impl Store for Acting<'_, S>>::(scan|delete) -> ",
+    # A worker's keys all lie in one shard, so a pipeline of its program runs
+    # as one script whether it is that shard's group or everything at once.
+    "replace <impl Keyspace for Space<S>>::shard -> ",
+    # A client that waits without waiting tries again forever, and starves
+    # the thread it shares with the others: a timeout, not a failure.
+    "replace <impl Keyspace for Space<S>>::blocked -> Result<\\(\\), Error> with Ok",
+    # The thread that answers a worker's program ends as the sender in its
+    # handle drops; joining it only waits for that.
+    "replace <impl Drop for Serving>::drop with ",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

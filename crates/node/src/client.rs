@@ -141,7 +141,16 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
     let joining = working.joining();
     let hooks = Hooks::unpack(&joining.entry().dir().join("lenticel"))?;
     let (command, args) = working.program();
-    let program = args.iter().fold(Program::new(command), Program::arg);
+    let mut program = args.iter().fold(Program::new(command), Program::arg);
+    let redis = working
+        .redis()
+        .map(std::net::TcpListener::bind)
+        .transpose()?;
+    if let Some(listener) = &redis {
+        // Its scripts run here, on what the open turn wrote.
+        crate::speak_lua();
+        program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
+    }
     let token = std::fs::read_to_string(working.token())?;
     let mut bot = DiscordWorker::new(program.hooked(&hooks)?, token.trim())
         // Discord knows a second message by its nonce, and its other
@@ -159,6 +168,9 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = working.worker();
     let mut plot = OleaphPlot::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    if let Some(listener) = redis {
+        plot = plot.with_redis(listener);
+    }
     let lease = OleaphLease::new(shards, namespace, name, runtime);
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {

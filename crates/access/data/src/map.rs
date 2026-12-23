@@ -14,10 +14,6 @@ use crate::value::Value;
 /// shard (`oleaph_storage::group::PLOT`).
 const PLOT: u8 = 0xFF;
 
-/// Where the keys of a named map end: one past the byte that ends an
-/// escaped part, which ends the map's prefix.
-const PAST_PREFIX: u8 = 0x02;
-
 /// The keys under one prefix, with the types of their keys and values:
 /// `Map<UserId, Profile>`.
 ///
@@ -123,7 +119,7 @@ impl<K: Key, V: Value> Map<K, V> {
         let end = match bounds.end_bound() {
             Bound::Included(key) => Some(self.after(key)),
             Bound::Excluded(key) => Some(self.key(key)),
-            Bound::Unbounded => self.past(),
+            Bound::Unbounded => past(&self.prefix),
         };
         let empty = end.as_ref().is_some_and(|end| *end <= start);
         (!empty).then_some(Range { start, end })
@@ -137,16 +133,16 @@ impl<K: Key, V: Value> Map<K, V> {
         bytes.push(0);
         bytes
     }
+}
 
-    /// Where the map's keys end: a named map's prefix ends with the byte
-    /// that ends an escaped part, so raising it passes every key under the
-    /// prefix; a whole map's run past every key.
-    fn past(&self) -> Option<Vec<u8>> {
-        let mut past = self.prefix.clone();
-        let _ended = past.pop()?;
-        past.push(PAST_PREFIX);
-        Some(past)
-    }
+/// Where the keys that begin with `prefix` end: it raises the last byte, as
+/// that of an escaped part's end is, which passes them all; `None` for no
+/// prefix, whose keys run past every key.
+fn past(prefix: &[u8]) -> Option<Vec<u8>> {
+    let (last, before) = prefix.split_last()?;
+    let mut past = before.to_vec();
+    past.push(last.checked_add(1)?);
+    Some(past)
 }
 
 /// Keys from a first one up to an end, which is not among them, or past
@@ -158,6 +154,15 @@ pub struct Range {
 }
 
 impl Range {
+    /// Every key that begins with `prefix`, which ends with a byte that
+    /// can be raised, or is empty.
+    pub(crate) fn under(prefix: Vec<u8>) -> Self {
+        Self {
+            end: past(&prefix),
+            start: prefix,
+        }
+    }
+
     /// The first key.
     #[must_use]
     pub fn start(&self) -> &[u8] {

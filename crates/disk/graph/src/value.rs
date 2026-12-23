@@ -4,12 +4,13 @@
 //!
 //! ```text
 //! type  = kind (1 raw | 2 bool | 3 unsigned | 4 signed | 5 float | 6 custom)
-//!       | width u8, 1 to 16
+//!       | width u8, 1 to 16, or for an edge's 20, 24, 28 or 32 too
 //! value = type | byte * width
 //! ```
 
 use std::cmp::Ordering;
 
+use lara_graph::low_level::Width;
 use lara_graph::{Property, Value, ValueKind};
 use oleaph_codec::{DecodeError, Reader};
 
@@ -20,17 +21,26 @@ const SIGNED: u8 = 4;
 const FLOAT: u8 = 5;
 const CUSTOM: u8 = 6;
 
-/// The widest value a graph keeps under a property or at an edge.
-const WIDEST: usize = 16;
+/// The widest value a graph keeps under a property, in bytes.
+const PROPERTY: usize = 16;
+
+/// The widest value a graph keeps at an edge, in bytes.
+const EDGE: usize = 32;
 
 /// A property whose values' type is known only as it runs: the
 /// [`Property`] of the same number, whatever its type.
 pub type AnyProperty = Property<PropertyValue>;
 
-/// The type of a property's values, or of those a label's edges carry: how
-/// wide they are, and what they are of that width.
+/// The type of a property's values.
+pub type PropertyType = ValueType<PROPERTY>;
+
+/// The type of the values a label's edges carry.
+pub type EdgeType = ValueType<EDGE>;
+
+/// The type of values of at most `WIDEST` bytes: how wide they are, and
+/// what they are of that width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ValueType {
+pub struct ValueType<const WIDEST: usize> {
     kind: ValueKind,
     width: u8,
 }
@@ -38,12 +48,12 @@ pub struct ValueType {
 /// A value of a property, as its graph keeps it: bytes that sort as the
 /// values do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PropertyValue(Typed);
+pub struct PropertyValue(Typed<PROPERTY>);
 
 /// What an edge carries, as its graph keeps it. Those of one type have an
 /// order, that of their bytes, by which every replica finds the least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EdgeValue(Typed);
+pub struct EdgeValue(Typed<EDGE>);
 
 impl Ord for EdgeValue {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -60,20 +70,20 @@ impl PartialOrd for EdgeValue {
 
 /// Bytes, and the type of the value they keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Typed {
-    of: ValueType,
+struct Typed<const WIDEST: usize> {
+    of: ValueType<WIDEST>,
     /// The value, then zeros.
     bytes: [u8; WIDEST],
 }
 
-/// A type whose values are no bytes wide, or more than 16, which no
-/// property and no edge keeps.
+/// A type whose values are of a width that no graph keeps: under a property
+/// they are 1 to 16 bytes, and at an edge those or 20, 24, 28 or 32.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a value is 1 to 16 bytes wide")]
+#[error("a property is 1 to 16 bytes wide, and what an edge carries 1 to 16, 20, 24, 28 or 32")]
 #[non_exhaustive]
 pub struct Unkept;
 
-impl ValueType {
+impl<const WIDEST: usize> ValueType<WIDEST> {
     /// The type `V`.
     ///
     /// # Errors
@@ -89,10 +99,12 @@ impl ValueType {
     ///
     /// [`Unkept`] when no graph keeps values as wide.
     pub fn sized(kind: ValueKind, width: usize) -> Result<Self, Unkept> {
-        match u8::try_from(width) {
-            Ok(width) if (1..=WIDEST).contains(&usize::from(width)) => Ok(Self { kind, width }),
-            _ => Err(Unkept),
+        if !(1..=WIDEST).contains(&width) {
+            return Err(Unkept);
         }
+        let width = u8::try_from(width).ok().and_then(Width::new);
+        let width = width.ok_or(Unkept)?.bytes();
+        Ok(Self { kind, width })
     }
 
     /// What its values are.
@@ -144,9 +156,9 @@ impl ValueType {
     }
 }
 
-impl Typed {
+impl<const WIDEST: usize> Typed<WIDEST> {
     /// The value of type `of` whose bytes are zeros, to be read into.
-    const fn zero(of: ValueType) -> Self {
+    const fn zero(of: ValueType<WIDEST>) -> Self {
         Self {
             of,
             bytes: [0; WIDEST],
@@ -164,7 +176,7 @@ impl Typed {
     /// The bytes that keep a `V`, if it is one: of its width and kind, or
     /// `V` is raw bytes of its width.
     fn read<V: Value>(&self) -> Option<V::Bytes> {
-        let of = ValueType::of::<V>().ok()?;
+        let of = ValueType::<WIDEST>::of::<V>().ok()?;
         self.of.reads_as(of).then(|| {
             let mut bytes = V::Bytes::default();
             copy(self.bytes(), bytes.as_mut());
@@ -231,12 +243,12 @@ impl PropertyValue {
 
     /// Its type.
     #[must_use]
-    pub const fn value_type(&self) -> ValueType {
+    pub const fn value_type(&self) -> PropertyType {
         self.0.of
     }
 
     /// The value of type `of` whose bytes are zeros, to be read into.
-    pub(crate) const fn zero(of: ValueType) -> Self {
+    pub(crate) const fn zero(of: PropertyType) -> Self {
         Self(Typed::zero(of))
     }
 
@@ -281,7 +293,7 @@ impl EdgeValue {
     }
 
     /// The value of `kind` an edge carries as `bytes`; `None` for no bytes,
-    /// or more than a graph keeps.
+    /// or as many as no graph keeps.
     #[must_use]
     pub fn carried(kind: ValueKind, bytes: &[u8]) -> Option<Self> {
         Typed::new(kind, bytes).map(Self).ok()
@@ -289,7 +301,7 @@ impl EdgeValue {
 
     /// Its type.
     #[must_use]
-    pub const fn value_type(&self) -> ValueType {
+    pub const fn value_type(&self) -> EdgeType {
         self.0.of
     }
 
@@ -350,6 +362,7 @@ pub(crate) mod tests {
         prop_oneof![
             (0_u32..3).prop_map(|value| EdgeValue::of(&value)),
             (-1_i64..2).prop_map(|value| EdgeValue::of(&value)),
+            (0_u8..3).prop_map(|value| EdgeValue::of(&[value; 32])),
         ]
         .prop_filter_map("kept", Result::ok)
     }
@@ -412,14 +425,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_edge_keeps_what_lara_graph_carries() {
+        for width in 0..=40 {
+            let kept = u8::try_from(width).ok().and_then(Width::new);
+            let bytes = vec![7; width];
+            let value = EdgeValue::carried(ValueKind::RawBytes, &bytes);
+            assert_eq!(value.is_some(), width > 0 && kept.is_some(), "{width}");
+            assert!(value.is_none_or(|value| value.bytes() == bytes), "{width}");
+        }
+        assert_eq!(usize::from(lara_graph::MAX_WIDTH), EDGE, "the widest");
+    }
+
+    #[test]
     fn what_no_property_keeps_is_refused() {
         assert_eq!(PropertyValue::of(&()), Err(Unkept), "no bytes");
         assert_eq!(PropertyValue::of(&[0_u8; 17]), Err(Unkept), "too many");
-        assert_eq!(ValueType::of::<()>(), Err(Unkept));
-        assert!(ValueType::of::<[u8; 16]>().is_ok(), "the widest");
-        let decode = |bytes: [u8; 2]| ValueType::decode(&mut Reader::new(&bytes));
+        assert_eq!(PropertyType::of::<()>(), Err(Unkept));
+        assert!(PropertyType::of::<[u8; 16]>().is_ok(), "the widest");
+        let decode = |bytes: [u8; 2]| PropertyType::decode(&mut Reader::new(&bytes));
         assert_eq!(decode([UNSIGNED, 0]), Err(DecodeError::Invalid));
         assert_eq!(decode([RAW, 17]), Err(DecodeError::Invalid));
+        assert_eq!(decode([RAW, 32]), Err(DecodeError::Invalid), "an edge's");
         assert_eq!(decode([9, 1]), Err(DecodeError::Tag(9)));
     }
 }

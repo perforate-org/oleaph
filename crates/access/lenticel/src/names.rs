@@ -58,10 +58,12 @@ pub(crate) enum Single {
     Cursor,
     Session,
     Lease,
+    /// When the open turn first ran.
+    Began,
 }
 
 impl Single {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Format,
         Self::Generation,
         Self::Position,
@@ -69,6 +71,7 @@ impl Single {
         Self::Cursor,
         Self::Session,
         Self::Lease,
+        Self::Began,
     ];
 
     const fn label(self) -> &'static str {
@@ -80,12 +83,14 @@ impl Single {
             Self::Cursor => "ucur",
             Self::Session => "sess",
             Self::Lease => "lease",
+            Self::Began => "began",
         }
     }
 }
 
 const INBOX: &str = "inbox";
 const EFFECTS: &str = "fx";
+const SEEN: &str = "seen";
 
 /// What a key of a Plot holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,11 +99,14 @@ pub(crate) enum Part {
     /// The event at this place of the inbox.
     Event(u64),
     Effect,
+    /// What the open turn read of a key that expires soon.
+    Seen,
 }
 
 /// Names the keys of one worker.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
+    worker: WorkerName,
     /// What the names of the Plot's own keys start with.
     plot: String,
     /// What the names of the program's keys start with.
@@ -108,6 +116,7 @@ pub(crate) struct Names {
 impl Names {
     pub(crate) fn of(worker: &WorkerName) -> Self {
         Self {
+            worker: worker.clone(),
             plot: format!("{{{worker}}}:__lenticel:"),
             data: format!("{{{worker}}}:kv:").into_bytes(),
         }
@@ -126,9 +135,23 @@ impl Names {
         self.key(EFFECTS, blake3::hash(slot).as_bytes())
     }
 
+    /// Where what the open turn read of `key` is kept, also by its hash.
+    pub(crate) fn seen(&self, key: &[u8]) -> Vec<u8> {
+        self.key(SEEN, blake3::hash(key).as_bytes())
+    }
+
     /// The key of what the program stored under `key`.
     pub(crate) fn data(&self, key: &[u8]) -> Vec<u8> {
         group::key(&[self.data.as_slice(), key].concat(), VALUE)
+    }
+
+    /// What the names of the program's Redis keys in database `number`
+    /// start with.
+    pub(crate) fn database(&self, number: u32) -> Vec<u8> {
+        match number {
+            0 => self.data.clone(),
+            _ => format!("{{{}}}:kv{number}:", self.worker).into_bytes(),
+        }
     }
 
     /// Every key of the Plot but the program's.
@@ -148,6 +171,9 @@ impl Names {
         }
         if label == EFFECTS.as_bytes() {
             return Some(Part::Effect);
+        }
+        if label == SEEN.as_bytes() {
+            return Some(Part::Seen);
         }
         Single::ALL
             .into_iter()
@@ -190,6 +216,7 @@ mod tests {
         for key in [
             names.event(1),
             names.effect(b"x"),
+            names.seen(b"x"),
             names.data(b"any\0{key}"),
         ] {
             assert_eq!(group::slot(&key), slot, "{key:?}");
@@ -209,6 +236,8 @@ mod tests {
         assert_eq!(names.part(&names.event(7)), Some(Part::Event(7)));
         assert!(span.contains(&names.effect(b"x")), "request");
         assert_eq!(names.part(&names.effect(b"x")), Some(Part::Effect));
+        assert!(span.contains(&names.seen(b"x")), "read");
+        assert_eq!(names.part(&names.seen(b"x")), Some(Part::Seen));
 
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);

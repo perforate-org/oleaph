@@ -4,6 +4,7 @@
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
 //! face  = 0 procedures | 1 handler
+//! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! ```
 
 use std::io;
@@ -12,16 +13,21 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_shard::Look;
 use oleaph_storage::{
-    Abort, Access, AppName, Body, Caller, Command, Deadline, Face, KvStateOn, Language, Medium,
-    Outcome, Unreadable, Version,
+    Abort, Access, AppName, Body, Caller, Command, Deadline, Digest, Face, KvStateOn, Language,
+    Medium, Outcome, Readiness, Unreadable, Version,
 };
 
 use super::held;
 use crate::remote::route::utf8;
-use crate::remote::{FACED, QUERY, Reply, failed};
+use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
+
+const UNTOLD: u8 = 0;
+const PREPARING: u8 = 1;
+const READY: u8 = 2;
+const UNFIT: u8 = 3;
 
 /// A call of an app that only reads, at a version and a moment its client
 /// names: so every member that has the version comes to the same reply.
@@ -177,6 +183,38 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, face: Face) {
             Face::Procedures | _ => PROCEDURES,
         },
     ]);
+}
+
+/// Appends the question how ready the body of `digest` is, tagged.
+pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
+    out.push(READINESS);
+    digest.encode(out);
+}
+
+/// Appends how ready an app's body is, tagged.
+pub(in crate::remote) fn put_readiness(out: &mut Vec<u8>, readiness: Option<Readiness>) {
+    out.extend_from_slice(&[
+        READIED,
+        match readiness {
+            None => UNTOLD,
+            Some(Readiness::Ready) => READY,
+            Some(Readiness::Unfit) => UNFIT,
+            Some(Readiness::Preparing | _) => PREPARING,
+        },
+    ]);
+}
+
+/// Reads what [`put_readiness`] wrote past its tag.
+pub(in crate::remote) fn read_readiness(
+    reader: &mut Reader<'_>,
+) -> Result<Option<Readiness>, DecodeError> {
+    match reader.read::<u8>()? {
+        UNTOLD => Ok(None),
+        READY => Ok(Some(Readiness::Ready)),
+        PREPARING => Ok(Some(Readiness::Preparing)),
+        UNFIT => Ok(Some(Readiness::Unfit)),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Reads what [`put_face`] wrote past its tag.

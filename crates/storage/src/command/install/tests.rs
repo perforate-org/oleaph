@@ -73,6 +73,8 @@ fn installs() -> impl Strategy<Value = Install> {
             let parts = parts.into_iter().map(Digest::new).collect();
             Install::Assembly { app, parts }
         }),
+        prop::collection::vec(any::<[u8; 20]>(), 0..4)
+            .prop_map(|parts| Install::Preparation(parts.into_iter().map(Digest::new).collect())),
     ]
 }
 
@@ -162,19 +164,23 @@ fn fuel_reads_and_shows() {
 }
 
 #[test]
-fn a_body_goes_in_parts_then_the_list_of_them() {
+fn a_body_goes_in_parts_then_is_made_ready_then_put_together() {
     let app: AppName = "shop".parse().unwrap();
     let (full, rest) = (vec![1; Install::PART], vec![2; 3]);
-    let list = |parts: &[&[u8]]| Install::Assembly {
-        app: app.clone(),
-        parts: parts.iter().map(|part| Digest::component(part)).collect(),
+    let list = |parts: &[&[u8]]| {
+        let parts: Vec<_> = parts.iter().map(|part| Digest::component(part)).collect();
+        let app = app.clone();
+        [
+            Install::Preparation(parts.clone()),
+            Install::Assembly { app, parts },
+        ]
     };
     let parted = Install::in_parts(app.clone(), &[full.clone(), rest.clone()].concat());
-    let listed = list(&[&full, &rest]);
+    let [ready, listed] = list(&[&full, &rest]);
     assert!(
-        parted == [Install::Part(full), Install::Part(rest), listed],
+        parted == [Install::Part(full), Install::Part(rest), ready, listed],
         "{} steps",
         parted.len()
     );
-    assert_eq!(Install::in_parts(app.clone(), b"").as_slice(), [list(&[])]);
+    assert_eq!(Install::in_parts(app.clone(), b"").as_slice(), list(&[]));
 }
