@@ -1388,24 +1388,55 @@ async fn a_remote_reaches_the_objects_under_its_prefix() {
     serving.abort();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_remote_asks_again_when_the_server_is_overloaded() {
+/// A server that gives each of `answers` to one connection, then none.
+async fn answering(answers: &'static [&'static str]) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).get("a"));
-    for answer in [
+    let _answering = tokio::spawn(async move {
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                asked.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_asks_again_when_the_server_is_overloaded() {
+    let address = answering(&[
         "",
         "HTTP/1.1 503 Slow Down\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nhi",
-    ] {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut asked = Vec::new();
-        while !asked.ends_with(b"\r\n\r\n") {
-            asked.push(stream.read_u8().await.unwrap());
-        }
-        stream.write_all(answer.as_bytes()).await.unwrap();
-    }
+    ])
+    .await;
+    let asking = tokio::task::spawn_blocking(move || remote(address, SECRET).get("a"));
     assert_eq!(asking.await.unwrap().unwrap().unwrap(), b"hi");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_there_is_removed_but_not_from_a_bucket_that_is_not() {
+    let address = answering(&[
+        "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 22\r\n\r\n<Code>NoSuchKey</Code>",
+        "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 25\r\n\r\n<Code>NoSuchBucket</Code>",
+    ])
+    .await;
+    let removing = tokio::task::spawn_blocking(move || {
+        let notes = remote(address, SECRET);
+        (notes.remove("a"), notes.remove("a"))
+    });
+    let (key, bucket) = removing.await.unwrap();
+    key.unwrap();
+    let refused = bucket.unwrap_err().to_string();
+    assert!(refused.contains("NoSuchBucket"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_task_may_drop_a_remote() {
+    drop(remote(SocketAddr::from(([127, 0, 0, 1], 1)), SECRET));
 }
 
 /// The example of signing a `GET` that AWS documents for S3.
