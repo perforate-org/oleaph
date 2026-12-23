@@ -1,22 +1,25 @@
 //! [`PlotStore`] over a shard.
 
+use std::net::TcpListener;
 use std::sync::Arc;
 
 use lenticel_core::{
-    Arrival, CursorAdvance, DraftArithError, EffectRecord, EffectSlot, FencedCommand, FencedReply,
-    Generation, InputPos, IntentOutcome, KeyExpiry, OpenedTurn, PlotError, PlotSnapshot, PlotStore,
-    Reception, RecordedOutcome, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger,
-    UpstreamCursor, WriteOp, WriteOpRef,
+    Arrival, CursorAdvance, EffectRecord, EffectSlot, FencedCommand, FencedReply, Generation,
+    InputPos, IntentOutcome, KeyExpiry, OpenedTurn, PlotError, PlotSnapshot, PlotStore, Reception,
+    RecordedOutcome, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger, UpstreamCursor,
+    WriteOp, WriteOpRef,
 };
 use oleaph_client::{Error, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
-use crate::guard::only_if;
+use crate::guard::{Fence, failed, unexpected};
 use crate::names::{Names, Single, WorkerName};
 use crate::owned::Owned;
 use crate::reached::Reached;
+use crate::redis::Redis;
+use crate::space::Space;
 
 /// Version of the keys and of the `postcard` encoding of their values.
 const FORMAT: &[u8] = b"1";
@@ -34,8 +37,11 @@ const CLAIMS: usize = 5;
 #[derive(Debug)]
 pub struct OleaphPlot<S> {
     reached: Reached<S>,
+    fence: Fence<S>,
     names: Names,
     owned: Option<Owned>,
+    /// Where the program finds a Redis server, if it is to have one.
+    redis: Option<Redis<S>>,
 }
 
 impl<S: Shards + Send + 'static> OleaphPlot<S> {
@@ -52,11 +58,34 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         worker: &WorkerName,
         runtime: Handle,
     ) -> Self {
+        let names = Names::of(worker);
+        let reached = Reached::new(shards, namespace, runtime);
         Self {
-            reached: Reached::new(shards, namespace, runtime),
-            names: Names::of(worker),
+            fence: Fence::new(reached.clone(), names.single(Single::Generation)),
+            reached,
+            names,
             owned: None,
+            redis: None,
         }
+    }
+
+    /// Serves the program at `listener` as a Redis server whose data the
+    /// Plot holds, while the Plot is owned.
+    ///
+    /// What the program writes during a turn it sees at once, and the shard
+    /// gets it as the turn ends, in the same change. So a turn that runs
+    /// again finds everything as it was before, and the time as it was then:
+    /// a key that expired since is still there if the turn had read it before
+    /// it sent a request. Between turns each command is
+    /// a change of its own. Other clients of the cluster may read the data,
+    /// as Redis keys named `{<worker>}:kv:<key>`, but if they write it, the
+    /// program may overwrite what they wrote.
+    ///
+    /// Whoever can connect to `listener` acts as the program.
+    #[must_use]
+    pub fn with_redis(mut self, listener: TcpListener) -> Self {
+        self.redis = Some(Redis::new(listener));
+        self
     }
 
     /// Raises the generation, and checks that this version can read the Plot.
@@ -117,9 +146,9 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             Err(refusal) => (Err(refusal), Vec::new()),
         };
         let done = if ops.is_empty() {
-            self.verify(generation)
+            self.fence.verify(generation)
         } else {
-            self.fenced(generation, ops).map(drop)
+            self.fence.run(generation, ops).map(drop)
         };
         // After a failure the state and the shard may differ.
         if !matches!(done, Err(PlotError::Backend(_))) {
@@ -128,53 +157,9 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         done.and(answer)
     }
 
-    /// Runs `ops` as one script, only if `generation` owns the Plot as the
-    /// shard applies it: what they answered.
-    fn fenced(&self, generation: Generation, ops: Vec<Op>) -> Result<Vec<Answer>, PlotError> {
-        let key = self.names.single(Single::Generation);
-        let fence = only_if(key, generation.get()).ok_or(PlotError::GenerationOverflow)?;
-        let script = ops
-            .into_iter()
-            .fold(Script::new().then(fence), Script::then);
-        let failure = match self.reached.run(script) {
-            Ok(answers) => return Ok(answers.into_iter().skip(1).collect()),
-            Err(Error::Refused(Abort::Failed(failure))) => failure,
-            Err(error) => return Err(failed(&error)),
-        };
-        Err(match failure {
-            // Only the fence has bounds.
-            Failure::OutOfBounds(_) => PlotError::StaleGeneration {
-                attempted: generation,
-                current: self.current()?,
-            },
-            Failure::NotInteger(_) => PlotError::Arithmetic(DraftArithError::NotAnInteger),
-            Failure::Overflow(_) => PlotError::Arithmetic(DraftArithError::Overflow),
-            Failure::Taken(_) | Failure::NotANumber(_) | _ => failed(&failure),
-        })
-    }
-
-    fn verify(&self, attempted: Generation) -> Result<(), PlotError> {
-        let current = self.current()?;
-        if current == Some(attempted) {
-            Ok(())
-        } else {
-            Err(PlotError::StaleGeneration { attempted, current })
-        }
-    }
-
-    /// The generation the shard's leader holds now.
-    fn current(&self) -> Result<Option<Generation>, PlotError> {
-        let held = self
-            .reached
-            .get(self.names.single(Single::Generation))
-            .map_err(|error| failed(&error))?;
-        held.map(|digits| {
-            oleaph_storage::integer(&digits)
-                .and_then(|number| u64::try_from(number).ok())
-                .and_then(Generation::from_raw)
-                .ok_or_else(|| unexpected(&digits))
-        })
-        .transpose()
+    /// The data the program reaches as a Redis client, if it does.
+    fn space(&self) -> Option<Space<S>> {
+        self.redis.as_ref()?.space().cloned()
     }
 
     /// Writes `op` to what the program stored.
@@ -197,18 +182,32 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
 impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     fn claim(&mut self) -> Result<PlotSnapshot, PlotError> {
         self.owned = None;
+        if let Some(redis) = &mut self.redis {
+            redis.stop();
+        }
         let generation = self.raise()?;
         let span = self.names.span().ok_or_else(|| unexpected(&self.names))?;
         // The shard applied the raise, so this reads all that earlier owners wrote.
         let entries = self.reached.range(span).map_err(|error| failed(&error))?;
         let (owned, snapshot) = Owned::read(self.names.clone(), generation, entries)?;
+        if let Some(redis) = &mut self.redis {
+            redis.start(Space::new(
+                self.reached.clone(),
+                self.fence.clone(),
+                generation,
+                &self.names,
+            ))?;
+        }
         self.owned = Some(owned);
         Ok(snapshot)
     }
 
     fn verify_generation(&self, generation: Generation) -> Result<(), PlotError> {
         let _owned = self.owned.as_ref().ok_or_else(not_owned)?;
-        self.verify(generation)
+        if let Some(space) = self.space() {
+            space.sound()?;
+        }
+        self.fence.verify(generation)
     }
 
     fn open_turn(
@@ -217,14 +216,28 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         expected_pos: InputPos,
         trigger: TurnTrigger,
     ) -> Result<OpenedTurn, PlotError> {
-        self.change(generation, |owned| {
+        let space = self.space();
+        let now = self.reached.now();
+        let (opened, first) = self.change(generation, |owned| {
             let opened = owned.state().open_turn(generation, expected_pos, trigger)?;
-            let ops = match opened.abandoned() {
+            let mut ops = match opened.abandoned() {
                 Some(_) => owned.ended()?,
                 None => owned.moved()?,
             };
-            Ok((opened, ops))
-        })
+            let first = match &space {
+                Some(_) => {
+                    let (first, began) = owned.first_run(now)?;
+                    ops.extend(began);
+                    Some(first)
+                }
+                None => None,
+            };
+            Ok(((opened, first), ops))
+        })?;
+        if let Some((space, first)) = space.zip(first) {
+            space.open(now, first);
+        }
+        Ok(opened)
     }
 
     fn save_session_bootstrap(
@@ -275,13 +288,16 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         generation: Generation,
         slot: EffectSlot,
     ) -> Result<IntentOutcome, PlotError> {
+        let space = self.space();
         self.change(generation, |owned| {
             let outcome = owned.state().record_intent(generation, slot.clone())?;
-            let ops = if outcome == IntentOutcome::RecordedNew {
-                owned.effect(&slot, &EffectRecord::InFlight)?
-            } else {
-                Vec::new()
-            };
+            if outcome != IntentOutcome::RecordedNew {
+                return Ok((outcome, Vec::new()));
+            }
+            let mut ops = owned.effect(&slot, &EffectRecord::InFlight)?;
+            // The request may depend on them, and is sent when they are kept.
+            let seen = space.map(|space| space.newly_seen());
+            ops.extend(owned.saw(seen.unwrap_or_default())?);
             Ok((outcome, ops))
         })
     }
@@ -315,12 +331,20 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     fn commit_turn(&mut self, commit: &TurnCommit<'_>) -> Result<(), PlotError> {
         let stored = commit.draft().ops().map(|op| self.stored(op));
         let stored = stored.collect::<Result<Vec<_>, _>>()?;
-        self.change(commit.generation(), |owned| {
-            owned.state().commit_turn(commit)?;
-            let mut ops = owned.ended()?;
-            ops.extend(stored);
-            Ok(((), ops))
-        })
+        let space = self.space();
+        let end = |drafted: Vec<Op>| {
+            self.change(commit.generation(), |owned| {
+                owned.state().commit_turn(commit)?;
+                let mut ops = owned.ended()?;
+                ops.extend(stored);
+                ops.extend(drafted);
+                Ok(((), ops))
+            })
+        };
+        match space {
+            Some(space) => space.end(end),
+            None => end(Vec::new()),
+        }
     }
 
     fn skip_poison_turn(
@@ -335,7 +359,11 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
                 .state()
                 .skip_poison_turn(generation, turn, advance, origin)?;
             Ok(((), owned.ended()?))
-        })
+        })?;
+        if let Some(space) = self.space() {
+            space.forget();
+        }
+        Ok(())
     }
 
     fn execute_fenced(
@@ -360,14 +388,14 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
                 within: Bounds::ANY,
             },
             FencedCommand::Native { protocol, .. } => {
-                self.verify(generation)?;
+                self.fence.verify(generation)?;
                 return Err(PlotError::UnsupportedNativeCommand {
                     protocol: protocol.clone(),
                 });
             }
             FencedCommand::Write(_) | _ => return Err(unexpected(command)),
         };
-        let answers = self.fenced(generation, vec![op])?;
+        let answers = self.fence.run(generation, vec![op])?;
         match (command, answers.as_slice()) {
             (FencedCommand::AddI64 { .. }, [Answer::Integer(sum)]) => {
                 Ok(FencedReply::Integer(*sum))
@@ -390,12 +418,4 @@ fn lives(expiry: KeyExpiry) -> Result<Lives, PlotError> {
 
 fn not_owned() -> PlotError {
     PlotError::Backend("not claimed, or it is unknown what the last write did".to_owned())
-}
-
-fn failed(error: &impl std::error::Error) -> PlotError {
-    PlotError::Backend(error.to_string())
-}
-
-fn unexpected(what: &impl std::fmt::Debug) -> PlotError {
-    PlotError::Backend(format!("unexpected: {what:?}"))
 }
