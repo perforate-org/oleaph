@@ -140,8 +140,10 @@ impl Trail {
     }
 
     /// The heights after `after`, up to about `bytes` of them and one at
-    /// least, with the certificates of heights after `shown` they reach.
-    pub(in crate::dag) fn past(&self, after: Height, shown: Height, bytes: u64) -> Trailed {
+    /// least, with the certificates of heights after `shown` they reach. It
+    /// lets go of those up to `after` and `shown`, which the record has.
+    pub(in crate::dag) fn past(&mut self, after: Height, shown: Height, bytes: u64) -> Trailed {
+        self.release(after, shown);
         if after < self.after {
             return Trailed::Gone(self.after);
         }
@@ -165,7 +167,7 @@ impl Trail {
 
     /// Lets go of the heights up to `height`, and of the certificates of
     /// those up to `shown`, which the record has.
-    pub(in crate::dag) fn release(&mut self, height: Height, shown: Height) {
+    fn release(&mut self, height: Height, shown: Height) {
         while self
             .passed
             .front()

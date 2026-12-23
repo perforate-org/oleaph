@@ -1,13 +1,13 @@
 //! The shard state the decided blocks make.
 
-use oleaph_storage::Sure;
+use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Trust};
 
@@ -35,7 +35,7 @@ use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
-use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading};
+use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
@@ -780,6 +780,13 @@ impl Ledger {
         self.tree.outline(self.summary())
     }
 
+    /// What another shard starts from when it goes on from here, on terms of
+    /// its own. `None` when it holds only some keys of its namespace.
+    #[must_use]
+    pub fn again(&self) -> Option<Parted> {
+        Parted::again(&self.state, &self.apps)
+    }
+
     /// What it keeps for its apps.
     #[cfg(test)]
     pub(super) const fn apps(&self) -> &Apps {
@@ -1436,10 +1443,6 @@ fn part(
         Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
         Err(Unsplit::Misfit(_) | _) => Ok(None),
     }
-}
-
-fn undecodable(error: DecodeError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]

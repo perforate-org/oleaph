@@ -44,8 +44,8 @@ use super::{
     Journal, Message, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
-use crate::committee::{ChangeCertificate, Vouchers};
+use crate::checkpoint::{Height, Milestone, Part, Succession};
+use crate::committee::{ChangeCertificate, Domain, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -225,6 +225,8 @@ impl Done {
 /// A member of a committee: its consensus, its journal and its ledger.
 #[derive(Debug)]
 pub struct Member {
+    /// The domain of the shard's first epoch.
+    founded: Domain,
     /// Who it is, in the committee of the epoch it sits in.
     config: Config,
     core: Core,
@@ -297,6 +299,7 @@ impl Member {
         beat: Duration,
     ) -> oleaph_wal::Result<Self> {
         let dir = dir.into();
+        let founded = config.vouchers().domain();
         let mut depot = Depot::open(dir.join(STATES))?;
         let (ledger, consents) = match depot.newest()? {
             Some(stored) => {
@@ -335,6 +338,7 @@ impl Member {
             reach.heard(&core, block.header().author(), block);
         }
         Ok(Self {
+            founded,
             others,
             core,
             journal,
@@ -364,7 +368,7 @@ impl Member {
 
     /// The same member, which holds the heights it applies, up to `bytes`
     /// of them, until its node has a record of them
-    /// ([`Replica::release`]).
+    /// ([`Replica::trailed`]).
     #[must_use]
     pub fn trailing(self, bytes: u64) -> Self {
         let (height, time) = (self.ledger.height(), self.ledger.now());
@@ -375,21 +379,8 @@ impl Member {
     }
 
     /// What its trail holds past `after` ([`Replica::trailed`]).
-    pub(super) fn trailed(&self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
-        Some(self.trail.as_ref()?.past(after, shown, bytes))
-    }
-
-    /// Has its trail let go of what the node has a record of
-    /// ([`Replica::release`]).
-    pub(super) fn release(&mut self, height: Height, shown: Height) {
-        if let Some(trail) = &mut self.trail {
-            trail.release(height, shown);
-        }
-    }
-
-    /// The chunk `hash` of a state it keeps.
-    pub(super) fn chunk(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
-        self.depot.held(hash)
+    pub(super) fn trailed(&mut self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
+        Some(self.trail.as_mut()?.past(after, shown, bytes))
     }
 
     /// The state the member kept last: when the shard kept it, and the name
@@ -397,13 +388,21 @@ impl Member {
     pub(super) fn picture(&self) -> Option<Picture> {
         let height = self.depot.written()?;
         let time = self.trail.as_ref()?.kept(height)?;
-        Some(Picture::new((height, time), self.depot.manifest(height)?))
+        let manifest = self.depot.manifest(height)?;
+        let states = self.depot.states().clone();
+        Some(Picture::new((height, time), manifest, states))
     }
 
     /// The member.
     #[must_use]
     pub const fn node(&self) -> NodeId {
         self.core.node()
+    }
+
+    /// The domain of the shard's first epoch, which no other shard has.
+    #[must_use]
+    pub const fn founded(&self) -> Domain {
+        self.founded
     }
 
     /// The ledger, as far as the member applied it.

@@ -358,8 +358,13 @@ pub(crate) fn start(encoded: &[u8]) -> Result<&[u8], DecodeError> {
     own.bytes()
 }
 
+/// `error`, as that of reading a state that does not decode.
+pub(super) fn undecodable(error: DecodeError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
 /// The directory of a replica's states.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct States {
     dir: PathBuf,
 }
@@ -949,6 +954,11 @@ impl Depot {
     /// The chunk of the name `hash`, if a state it keeps holds it.
     pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
         self.states.held(hash).ok().flatten()
+    }
+
+    /// Where its states are, to read their chunks while the member goes on.
+    pub(crate) const fn states(&self) -> &States {
+        &self.states
     }
 
     /// Keeps `snapshot` as the last state it holds whole, and returns it

@@ -27,7 +27,7 @@ use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use super::Track;
 use super::{Done, Member, Settling, Told};
-use crate::checkpoint::{ChunkHash, Height, Succession};
+use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
@@ -665,29 +665,24 @@ impl<H: Host> Replica<H> {
     /// The heights the replica applied after `after`, up to about `bytes`
     /// of them and one at least, with the certificates of heights after
     /// `shown` they reach, for its node to keep a record of: none when the
-    /// member holds no trail ([`Member::trailing`]).
+    /// member holds no trail ([`Member::trailing`]). It lets go of those up
+    /// to `after` and `shown`, which the record has.
     #[must_use]
     pub fn trailed(&self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
         self.inner.lock().member.trailed(after, shown, bytes)
     }
 
-    /// Lets go of the heights up to `height` and the certificates of those
-    /// up to `shown`, which its node has a record of.
-    pub fn release(&self, height: Height, shown: Height) {
-        self.inner.lock().member.release(height, shown);
+    /// The domain of the shard's first epoch, which no other shard has: what
+    /// a record of the shard goes by.
+    #[must_use]
+    pub fn founded(&self) -> Domain {
+        self.inner.lock().member.founded()
     }
 
     /// The state the replica kept last, if its trail goes on from there.
     #[must_use]
     pub fn picture(&self) -> Option<Picture> {
         self.inner.lock().member.picture()
-    }
-
-    /// The chunk `hash` of a state the replica kept, unless it let go of
-    /// that state since.
-    #[must_use]
-    pub fn chunk(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
-        self.inner.lock().member.chunk(hash)
     }
 
     /// Has the committee make a height, whatever else there is to decide,

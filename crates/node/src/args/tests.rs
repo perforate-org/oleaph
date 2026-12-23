@@ -584,6 +584,52 @@ fn a_redis_line_parses() {
 }
 
 #[test]
+fn a_bft_shard_is_rewound_against_its_charter() {
+    let line = "rewind a --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(rewinding)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    assert_eq!(rewinding.from(), &Place::Directory("a".into()));
+    assert_eq!(
+        (rewinding.charter(), rewinding.to()),
+        (Path::new("c"), Path::new("d"))
+    );
+    assert_eq!(rewinding.at(), "1970-01-01T00:00Z".parse().unwrap());
+    let bucket = "rewind https://h/b/c --archive-keys k --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(keyed)) = parse(args(bucket)) else {
+        panic!("parses");
+    };
+    let place = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    assert_eq!(keyed.from(), &place);
+    let at = "--at 1970-01-01T00:00Z";
+    for (bad, error) in [
+        ("rewind".to_owned(), UsageError::Missing("archive")),
+        (
+            format!("rewind a {at} --to d"),
+            UsageError::Missing("--charter"),
+        ),
+        (
+            "rewind a --charter c --to d".to_owned(),
+            UsageError::Missing("--at"),
+        ),
+        (
+            format!("rewind a --charter c {at}"),
+            UsageError::Missing("--to"),
+        ),
+        (
+            format!("rewind a --charter c {at} --to"),
+            UsageError::Missing("--to"),
+        ),
+        (
+            "rewind a --found".to_owned(),
+            UsageError::Option("--found".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(
         parse(args("archive a")),

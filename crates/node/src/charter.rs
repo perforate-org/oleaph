@@ -6,25 +6,28 @@
 //! [proposals](proposal), and its terms by [amendments](amendment).
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::dag::{Cadence, Config, Member};
-use oleaph_bft::{Domain, Epoch, KeysIn, Ledger, Pace, Vouchers, Writers};
-use oleaph_charter::{Charter, CharterError, Keeps, Problem};
+use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
+use oleaph_charter::{Charter, CharterError, Problem};
 use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, Trust};
 use oleaph_meta::NamespaceName;
-use oleaph_meta::global::{Listings, Registry};
+use oleaph_meta::global::Listings;
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::KvState;
+use oleaph_shard::ShardId;
 
 use crate::NodeError;
 
 pub mod amendment;
+pub mod chronicle;
+pub mod founding;
 pub mod lineage;
 pub mod proposal;
+pub mod rewind;
 
 /// This node's replicas of BFT shards, by shard.
 pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
@@ -35,6 +38,8 @@ pub struct Seat<'secret> {
     charter: Charter,
     node: NodeId,
     secret: &'secret NodeSecret,
+    founding: Option<Parted>,
+    trail: Option<NonZeroU64>,
 }
 
 impl<'secret> Seat<'secret> {
@@ -56,7 +61,27 @@ impl<'secret> Seat<'secret> {
             charter,
             node,
             secret,
+            founding: None,
+            trail: None,
         })
+    }
+
+    /// The same, whose replica starts from `founding`
+    /// ([`founding::state`]).
+    #[must_use]
+    pub fn from(self, founding: Option<Parted>) -> Self {
+        Self { founding, ..self }
+    }
+
+    /// The same, whose replica, and those of the shards its splits make,
+    /// hold what they applied until the node has a record of it, up to
+    /// `bytes`, if it keeps one.
+    #[must_use]
+    pub fn trailing(self, bytes: Option<NonZeroU64>) -> Self {
+        Self {
+            trail: bytes,
+            ..self
+        }
     }
 
     /// Starts the node's replica of the shard, with its journal in `dir`,
@@ -76,42 +101,28 @@ impl<'secret> Seat<'secret> {
         tidings: Tidings,
     ) -> Result<(Arc<BftReplica>, Kin), NodeError> {
         let charter = self.charter;
-        let (shard, terms, pace) = (charter.shard(), charter.terms(), charter.pace());
-        let (writers, trust) = (charter.writers().clone(), charter.trust().clone());
+        let (shard, pace) = (charter.shard(), charter.pace());
+        let peers = charter.first().peers().clone();
         let keys_in = charter.keys_in();
-        let first = charter.first();
-        let (committee, peers) = (first.committee().clone(), first.peers().clone());
-        let (namespace, name) = charter
-            .namespace()
-            .map_or((NamespaceId::DEFAULT, None), |(id, name)| {
-                (*id, Some(name.clone()))
-            });
-        let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
-        let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
         let kin = Kin {
             node: self.node,
             consensus: key.clone(),
             caller: self.secret.signing_key(KeyPurpose::Caller),
-            writers: writers.clone(),
-            trust: trust.clone(),
-            name: name.clone(),
+            writers: charter.writers().clone(),
+            trust: charter.trust().clone(),
+            name: charter.namespace().map(|(_, name)| name.clone()),
             quic: quic.clone(),
             tidings: tidings.clone(),
             pace,
             keys_in,
+            trail: self.trail,
         };
-        let vouchers = Vouchers::new(committee, domain);
-        let config = Config::new(self.node, key, vouchers, Epoch::FIRST)
+        let config = Config::new(self.node, key, founding::vouchers(&charter), Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
-        let ledger = Ledger::new(state).on(terms).writers(writers).trust(trust);
-        let ledger = named(ledger.keeping_in(keys_in), name.as_ref());
-        let ledger = match charter.keeps() {
-            Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, first))),
-            Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
-        };
-        let member = open_member(dir, config, ledger, pace)?;
+        let ledger = founding::ledger(&charter, self.founding).keeping_in(keys_in);
+        let member = trailing(open_member(dir, config, ledger, pace)?, self.trail);
         let wiring = Wiring::new(quic, shard, kin.caller.clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
@@ -161,6 +172,7 @@ pub struct Kin {
     tidings: Tidings,
     pace: Pace,
     keys_in: KeysIn,
+    trail: Option<NonZeroU64>,
 }
 
 impl Kin {
@@ -230,20 +242,11 @@ impl Kin {
             .trust(self.trust.clone())
             .keeping_in(self.keys_in)
             .listed(Arc::new(Listings::new()));
-        let ledger = named(ledger, self.name.as_ref());
-        let member = open_member(dir, config, ledger, self.pace)?;
+        let ledger = founding::named(ledger, self.name.as_ref());
+        let member = trailing(open_member(dir, config, ledger, self.pace)?, self.trail);
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
         let wiring = Wiring::new(quic, shard, self.caller.clone(), tidings)?;
         Ok(wiring.start(member, peers, self.pace))
-    }
-}
-
-/// `ledger`, of the namespace called `name` if the charter names one, which
-/// the requests its apps' callers sign have to be to.
-fn named(ledger: Ledger, name: Option<&NamespaceName>) -> Ledger {
-    match name {
-        Some(name) => ledger.named(name.as_str()),
-        None => ledger,
     }
 }
 
@@ -267,4 +270,13 @@ fn open_member(
         ledger,
         pace.rank(),
     )
+}
+
+/// `member`, which holds up to `trail` bytes of what it applied for the
+/// node to record, if it is to.
+fn trailing(member: Member, trail: Option<NonZeroU64>) -> Member {
+    match trail {
+        Some(bytes) => member.trailing(bytes.get()),
+        None => member,
+    }
 }

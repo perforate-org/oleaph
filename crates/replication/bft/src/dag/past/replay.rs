@@ -158,7 +158,8 @@ impl Replay {
     }
 
     /// The height it reached.
-    pub(super) const fn height(&self) -> Height {
+    #[must_use]
+    pub const fn height(&self) -> Height {
         self.ledger.height()
     }
 

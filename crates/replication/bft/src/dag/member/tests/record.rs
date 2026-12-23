@@ -213,7 +213,7 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
 
 /// What the trail of the member at seat 0 holds past `after`, and past the
 /// certificate of `shown`.
-fn past(table: &Table, after: u64, shown: u64, bytes: u64) -> Stretch {
+fn past(table: &mut Table, after: u64, shown: u64, bytes: u64) -> Stretch {
     let trailed = table.members[0].trailed(Height::new(after), Height::new(shown), bytes);
     match trailed.unwrap() {
         Trailed::Heights(stretch) => stretch,
@@ -233,28 +233,27 @@ fn heights(stretch: &Stretch) -> (Vec<u64>, Vec<u64>) {
 fn a_trail_holds_the_heights_until_they_are_recorded() {
     let mut table = Table::of(unwritten);
     write(&mut table, 4);
-    let all = past(&table, 0, 0, u64::MAX);
+    let all = past(&mut table, 0, 0, u64::MAX);
     assert_eq!(heights(&all), (vec![1, 2, 3, 4], vec![1, 4]), "few words");
     assert_eq!(all.passed(), record(&table, 0));
-    let one = past(&table, 1, 1, 1);
+    let mut bytes = Vec::new();
+    all.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(Stretch::decode(&mut reader).as_ref(), Ok(&all));
+    reader.finish().unwrap();
+    let one = past(&mut table, 1, 1, 1);
     assert_eq!(heights(&one), (vec![2], vec![]), "one at least");
-    assert_eq!(
-        heights(&past(&table, 4, 1, 1)),
-        (vec![], vec![4]),
-        "a word alone"
-    );
-    assert!(past(&table, 4, 4, 1).is_empty());
-
-    table.members[0].release(Height::new(2), Height::new(1));
+    assert_eq!(heights(&past(&mut table, 2, 1, 1)).0, [3], "the next");
     let gone = table.members[0].trailed(Height::new(1), Height::ZERO, 1);
     assert_eq!(gone, Some(Trailed::Gone(Height::new(2))));
     assert_eq!(
-        heights(&past(&table, 2, 1, u64::MAX)),
+        heights(&past(&mut table, 2, 1, u64::MAX)),
         (vec![3, 4], vec![4])
     );
-    table.members[0].release(Height::new(4), Height::new(4));
+    let word = heights(&past(&mut table, 4, 1, 1));
+    assert_eq!(word, (vec![], vec![4]), "a word alone");
     assert!(
-        past(&table, 4, 4, u64::MAX).is_empty(),
+        past(&mut table, 4, 4, u64::MAX).is_empty(),
         "nothing said twice"
     );
 
@@ -275,19 +274,19 @@ fn a_member_shows_the_state_its_trail_goes_on_from() {
     let mut table = Table::of(keeping);
     assert_eq!(table.members[0].picture(), None, "none kept yet");
     write(&mut table, 7);
-    let all = past(&table, 0, 0, u64::MAX);
+    let all = past(&mut table, 0, 0, u64::MAX);
     assert_eq!(heights(&all).1, [1, 2, 3, 4, 5, 6, 7], "one for each state");
     let member = &table.members[0];
     let picture = member.picture().unwrap();
     // The one at six is written, but the member does not know yet.
     assert_eq!(picture.state().height(), Height::new(4));
     let chunks = picture.chunks().iter();
-    let chunks: Vec<Vec<u8>> = chunks.map(|hash| member.chunk(hash).unwrap()).collect();
+    let chunks: Vec<Vec<u8>> = chunks.map(|hash| picture.chunk(hash).unwrap()).collect();
     let mut replay = replay(keeping());
     replay.leap(picture.state(), &chunks).unwrap();
     assert_eq!(replay.ledger().now(), picture.time());
     let mut rewind = Rewind::new(replay, picture.time());
-    rewind.play(&past(&table, 0, 0, u64::MAX)).unwrap();
+    rewind.play(&past(&mut table, 0, 0, u64::MAX)).unwrap();
     assert_eq!(rewind.finish().unwrap().height(), Height::new(4));
 }
 
@@ -295,7 +294,7 @@ fn a_member_shows_the_state_its_trail_goes_on_from() {
 fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
     let mut table = Table::of(unwritten);
     write(&mut table, 5);
-    let stretch = past(&table, 0, 0, u64::MAX);
+    let stretch = past(&mut table, 0, 0, u64::MAX);
     let at = |height: usize| stretch.passed()[height - 1].time();
     let rewind = |to| Rewind::new(replay(unwritten()), to);
 
@@ -320,7 +319,7 @@ fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
     table.submit(0, Order::Tick.encode());
     table.carry();
     idle.play(&stretch).unwrap();
-    idle.play(&past(&table, 3, 5, u64::MAX)).unwrap();
+    idle.play(&past(&mut table, 3, 5, u64::MAX)).unwrap();
     assert_eq!(idle.finish().unwrap().height(), Height::new(5));
     assert_eq!(table.ran(0).last(), Some(&Settled::Ticked));
 }

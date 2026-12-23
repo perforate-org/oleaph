@@ -34,6 +34,7 @@ use crate::attest::Certificate;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
+use crate::replica::States;
 use crate::view::{Epoch, Time};
 use crate::wire::{put_count, read_count};
 
@@ -176,6 +177,34 @@ impl Stretch {
     pub const fn is_empty(&self) -> bool {
         self.passed.is_empty() && self.words.is_empty()
     }
+
+    /// Writes the heights, then the certificates, each after their count,
+    /// `u32`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Passed::encode`].
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.passed.len())?;
+        self.passed
+            .iter()
+            .try_for_each(|passed| passed.encode(out))?;
+        put_count(out, self.words.len())?;
+        self.words.iter().try_for_each(|word| word.encode(out))
+    }
+
+    /// Reads what [`Stretch::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or do not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let passed = (0..read_count(reader)?).map(|_| Passed::decode(reader));
+        let passed = passed.collect::<Result<_, _>>()?;
+        let words = (0..read_count(reader)?).map(|_| Certificate::decode(reader));
+        let words = words.collect::<Result<_, _>>()?;
+        Ok(Self::new(passed, words))
+    }
 }
 
 /// A state a shard kept, by the names of its chunks.
@@ -184,16 +213,22 @@ pub struct Picture {
     height: Height,
     time: Time,
     manifest: Manifest,
+    states: States,
 }
 
 impl Picture {
     /// The state kept at the height `height` of time `time`, whose chunks
-    /// `manifest` names.
-    pub(in crate::dag) const fn new((height, time): (Height, Time), manifest: Manifest) -> Self {
+    /// `manifest` names and `states` holds.
+    pub(in crate::dag) const fn new(
+        (height, time): (Height, Time),
+        manifest: Manifest,
+        states: States,
+    ) -> Self {
         Self {
             height,
             time,
             manifest,
+            states,
         }
     }
 
@@ -213,6 +248,12 @@ impl Picture {
     #[must_use]
     pub fn chunks(&self) -> &[ChunkHash] {
         self.manifest.chunks()
+    }
+
+    /// The chunk `hash` of it, unless the member let go of the state since.
+    #[must_use]
+    pub fn chunk(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.states.held(hash).ok().flatten()
     }
 }
 

@@ -26,7 +26,7 @@ pub use self::rules::grounds::{Grounds, Ungrounded};
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Rules};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, Haul, Written, annals, start};
+pub(crate) use self::states::{Depot, Haul, States, Written, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
