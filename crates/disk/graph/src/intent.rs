@@ -1,22 +1,26 @@
 //! What a shard does of a change to an edge, whose ends may lie on two
-//! shards: its part of a transaction across them.
+//! shards: its part of a transaction across them, with what the
+//! transaction read of the graph there.
 //!
 //! ```text
-//! intents = u32(count) intent* u32(count) removal*
+//! intents = u32(count) intent* u32(count) removal* sightings
 //! intent = act | share (1 both | 2 leaving | 3 entering)
 //!        | from u64 | label u16 | to u64
 //! act = 1 link | 2 unlink | 3 link carrying value
 //! ```
 //!
-//! `value` is as [`EdgeValue`]'s module writes it, and `removal` as
-//! [`Removal`]'s.
+//! `value` is as [`EdgeValue`]'s module writes it, `removal` as
+//! [`Removal`]'s, and `sightings` as [`Sightings`]'.
 
 use std::num::TryFromIntError;
 
-use lara_graph::EdgeLabel;
+use lara_graph::Direction;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::id::{GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::read::GraphRead;
+use crate::read::found::Finding;
+use crate::read::gathered::Sightings;
 use crate::removal::{Removal, Removals};
 use crate::value::EdgeValue;
 
@@ -27,57 +31,6 @@ const LINK_CARRYING: u8 = 3;
 const BOTH: u8 = 1;
 const LEAVING: u8 = 2;
 const ENTERING: u8 = 3;
-
-/// The ends and label of a directed edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Ends {
-    from: GlobalVertexId,
-    label: u16,
-    to: GlobalVertexId,
-}
-
-impl Ends {
-    /// The edge from `from` to `to` by `label`.
-    #[must_use]
-    pub const fn new(from: GlobalVertexId, label: EdgeLabel, to: GlobalVertexId) -> Self {
-        Self {
-            from,
-            label: label.id(),
-            to,
-        }
-    }
-
-    /// The vertex the edge leaves.
-    #[must_use]
-    pub const fn from(self) -> GlobalVertexId {
-        self.from
-    }
-
-    /// The edge's label.
-    #[must_use]
-    pub const fn label(self) -> EdgeLabel {
-        EdgeLabel::new(self.label)
-    }
-
-    /// The vertex the edge enters.
-    #[must_use]
-    pub const fn to(self) -> GlobalVertexId {
-        self.to
-    }
-
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.from.to_bits().to_le_bytes());
-        out.extend_from_slice(&self.label.to_le_bytes());
-        out.extend_from_slice(&self.to.to_bits().to_le_bytes());
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let from = GlobalVertexId::decode(reader)?;
-        let label = reader.read::<u16>()?;
-        let to = GlobalVertexId::decode(reader)?;
-        Ok(Self { from, label, to })
-    }
-}
 
 /// A change to an edge that a shard means to make, of the ends it holds.
 ///
@@ -204,6 +157,39 @@ impl EdgeIntent {
         self.ends == other.ends && (self.act == Act::Unlink || other.act == Act::Unlink)
     }
 
+    /// Whether `read` may find something else once it is carried out.
+    fn changes(&self, read: &GraphRead) -> bool {
+        let [leaves, enters] = self.holds();
+        let (ends, vertex) = (self.ends, read.vertex());
+        let leaves = leaves && ends.from() == vertex;
+        let enters = enters && ends.to() == vertex;
+        match read {
+            GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
+                of.label() == ends.label()
+                    && match of.direction() {
+                        Direction::Outgoing => leaves,
+                        Direction::Incoming => enters,
+                        Direction::Undirected => false,
+                    }
+            }
+            GraphRead::Between(between) => leaves && *between == ends,
+            GraphRead::Incident(..) => leaves || enters,
+            GraphRead::Property(..) | GraphRead::Labels(_) => false,
+        }
+    }
+
+    /// The part of it for a shard that holds the partitions `holds` says, if
+    /// it holds an end.
+    fn share(self, holds: impl Fn(Vgp) -> bool) -> Option<Self> {
+        let share = match (holds(self.ends.from().vgp()), holds(self.ends.to().vgp())) {
+            (true, true) => Share::Both,
+            (true, false) => Share::Leaving,
+            (false, true) => Share::Entering,
+            (false, false) => return None,
+        };
+        Some(Self { share, ..self })
+    }
+
     /// Whether `removal` is in its way until it is decided, or it in the
     /// removal's: the edge is one of those that go with the vertex.
     fn goes_with(&self, removal: &Removal) -> bool {
@@ -255,21 +241,26 @@ impl EdgeIntent {
 }
 
 /// The changes to edges one shard means to make in one transaction, those
-/// of the vertices it removes with them among these.
+/// of the vertices it removes with them among these, and what the
+/// transaction read of the graph there.
 ///
-/// None is in the way of another ([`Self::contends`]): what each does is
-/// then what the shard sees before it makes any.
+/// What each does is told by what the shard sees before it makes any: an
+/// edge removed is one there was, whatever is added beside it, and no edge
+/// changed is one of a vertex removed. What was read is what the shard
+/// finds before it makes any, too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EdgeIntents {
+    /// By their ends, of those alike the removals first.
     edges: Vec<EdgeIntent>,
     removals: Removals,
+    seen: Sightings,
 }
 
 impl From<EdgeIntent> for EdgeIntents {
     fn from(intent: EdgeIntent) -> Self {
         Self {
             edges: vec![intent],
-            removals: Removals::NONE,
+            ..Self::NONE
         }
     }
 }
@@ -277,9 +268,21 @@ impl From<EdgeIntent> for EdgeIntents {
 impl From<Removal> for EdgeIntents {
     fn from(removal: Removal) -> Self {
         Self {
-            edges: Vec::new(),
             removals: removal.into(),
+            ..Self::NONE
         }
+    }
+}
+
+/// Each to be carried out.
+impl FromIterator<EdgeIntent> for EdgeIntents {
+    fn from_iter<I: IntoIterator<Item = EdgeIntent>>(iter: I) -> Self {
+        let mut intents = Self {
+            edges: iter.into_iter().collect(),
+            ..Self::NONE
+        };
+        intents.sort();
+        intents
     }
 }
 
@@ -288,40 +291,73 @@ impl EdgeIntents {
     pub const NONE: Self = Self {
         edges: Vec::new(),
         removals: Removals::NONE,
+        seen: Sightings::NONE,
     };
 
-    /// `intents`, each to be carried out, unless two are in each other's
-    /// way.
-    #[must_use]
-    pub fn of(intents: impl IntoIterator<Item = EdgeIntent>) -> Option<Self> {
-        let mut edges: Vec<EdgeIntent> = intents.into_iter().collect();
-        // Those alike in both keep the order given, whatever they carry.
-        edges.sort_by_key(|intent| (intent.ends, intent.share));
-        let clear = |pair: &[EdgeIntent]| match pair {
-            [one, next] => !one.contends(next),
-            _ => true,
-        };
-        edges.windows(2).all(clear).then_some(Self {
-            edges,
-            removals: Removals::NONE,
-        })
+    /// Puts the changes to edges in the order they are kept in. Those alike
+    /// in all it goes by keep the order given, whatever they carry.
+    fn sort(&mut self) {
+        self.edges.sort_by_key(|intent| {
+            let adds = intent.act != Act::Unlink;
+            (intent.ends, intent.share, adds)
+        });
     }
 
-    /// These and `removal`, unless it is in the way of one of them.
+    /// These and `removal`, unless one of them changes an edge of its vertex
+    /// or removes it already.
     #[must_use]
     pub fn removing(mut self, removal: Removal) -> Option<Self> {
-        let clear = !self.hinders(&removal);
+        let apart = !self.removes(removal.vertex())
+            && !self.edges.iter().any(|edge| edge.goes_with(&removal));
         self.removals = self.removals.and(removal);
-        clear.then_some(self)
+        apart.then_some(self)
+    }
+
+    /// These, of a transaction that read `seen` there.
+    #[must_use]
+    pub fn having_seen(self, seen: Sightings) -> Self {
+        Self { seen, ..self }
+    }
+
+    /// These and those of `other`, unless one changes an edge of a vertex
+    /// the other removes.
+    #[must_use]
+    pub fn and(mut self, other: Self) -> Option<Self> {
+        self.edges.extend(other.edges);
+        self.sort();
+        self.seen = self.seen.and(other.seen);
+        let removals = std::mem::replace(&mut self.removals, Removals::NONE);
+        let mut removals = removals.iter().chain(other.removals.iter()).cloned();
+        removals.try_fold(self, Self::removing)
+    }
+
+    /// The part of them for a shard that holds the partitions `holds` says.
+    #[must_use]
+    pub fn share(&self, holds: impl Fn(Vgp) -> bool) -> Self {
+        let edges = self.edges.iter().filter_map(|edge| edge.share(&holds));
+        let removals = self.removals.iter().map(|of| of.share(&holds));
+        Self {
+            edges: edges.collect(),
+            removals: removals
+                .filter(|of| of.vgps().next().is_some())
+                .fold(Removals::NONE, Removals::and),
+            seen: self.seen.within(&holds),
+        }
+    }
+
+    /// Whether it changes nothing, and nothing was read.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.is_read_only() && self.seen.is_empty()
     }
 
     /// Whether it changes nothing.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub const fn is_read_only(&self) -> bool {
         self.edges.is_empty() && self.removals.is_empty()
     }
 
-    /// Each change to an edge named.
+    /// Each change to an edge named, of those alike the removals first.
     pub fn iter(&self) -> impl Iterator<Item = &EdgeIntent> {
         self.edges.iter()
     }
@@ -331,44 +367,66 @@ impl EdgeIntents {
         self.removals.iter()
     }
 
+    /// Whether each read finds the same still, as `find` finds it now.
+    pub(crate) fn is_borne_out(&self, find: impl Fn(&GraphRead) -> Finding) -> bool {
+        self.seen.bear_out(find)
+    }
+
     /// The partitions they change, in no order, some more than once.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
         let edges = self.edges.iter().flat_map(EdgeIntent::vgps);
         edges.chain(self.removals.iter().flat_map(Removal::vgps))
     }
 
+    /// The partitions they change or were read, as [`Self::vgps`] tells
+    /// them.
+    pub fn reached(&self) -> impl Iterator<Item = Vgp> + '_ {
+        self.vgps().chain(self.seen.reads().map(GraphRead::vgp))
+    }
+
     /// Whether one of these removes `vertex`: nothing else may change what
     /// it has until that is decided.
-    #[must_use]
-    pub fn removes(&self, vertex: GlobalVertexId) -> bool {
+    fn removes(&self, vertex: GlobalVertexId) -> bool {
         self.removals.iter().any(|of| of.vertex() == vertex)
     }
 
-    /// Whether one of these changes an edge of `vertex`, or may: a vertex
-    /// removed may have edges in every partition its removal reaches.
-    pub(crate) fn touches(&self, vertex: GlobalVertexId) -> bool {
-        self.edges
-            .iter()
-            .any(|edge| edge.vertices().any(|end| end == vertex))
-            || self
-                .removals
-                .iter()
-                .any(|of| of.vertex() == vertex || of.reaches(vertex.vgp()))
+    /// Whether they are in the way of a change to what `vertex` has of its
+    /// own, its labels and properties: one removes it, or that was read.
+    #[must_use]
+    pub fn holds(&self, vertex: GlobalVertexId) -> bool {
+        let own = |read: &GraphRead| matches!(read, GraphRead::Property(..) | GraphRead::Labels(_));
+        let mut seen = self.seen.reads();
+        self.removes(vertex) || seen.any(|read| own(read) && read.vertex() == vertex)
     }
 
-    /// Whether any change of `other` is in the way of one of these.
+    /// Whether `read` may find something else once these are carried out.
+    pub(crate) fn changes(&self, read: &GraphRead) -> bool {
+        let vertex = read.vertex();
+        let own = matches!(read, GraphRead::Property(..) | GraphRead::Labels(_));
+        // A vertex removed may have edges in every partition its removal
+        // reaches.
+        let mut removals = self.removals.iter();
+        self.edges.iter().any(|edge| edge.changes(read))
+            || removals.any(|of| of.vertex() == vertex || (!own && of.reaches(vertex.vgp())))
+    }
+
+    /// Whether any change of `other` is in the way of one of these, or of
+    /// what was read, or one of these of what `other` read.
     #[must_use]
     pub fn contends(&self, other: &Self) -> bool {
-        let edges = self.iter().any(|intent| {
-            // Those of one edge all add it, or it is alone.
-            let found = other.edges.binary_search_by_key(&intent.ends, |at| at.ends);
-            let at = found.ok().and_then(|index| other.edges.get(index));
-            at.is_some_and(|at| at.contends(intent))
-        });
-        let of_edges = |of: &Removal| self.iter().any(|edge| edge.goes_with(of));
-        edges
+        self.edges.iter().any(|intent| other.has_contending(intent))
             || self.removals.iter().any(|removal| other.hinders(removal))
-            || other.removals.iter().any(of_edges)
+            || other.removals.iter().any(|removal| self.hinders(removal))
+            || self.seen.reads().any(|read| other.changes(read))
+            || other.seen.reads().any(|read| self.changes(read))
+    }
+
+    /// Whether one of these changes the edge of `intent` in its way.
+    fn has_contending(&self, intent: &EdgeIntent) -> bool {
+        let first = self.edges.partition_point(|at| at.ends < intent.ends);
+        let alike = self.edges.iter().skip(first);
+        let mut alike = alike.take_while(|at| at.ends == intent.ends);
+        alike.any(|at| at.contends(intent))
     }
 
     /// Whether one of these is in the way of `removal`.
@@ -385,7 +443,9 @@ impl EdgeIntents {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), TryFromIntError> {
         out.extend_from_slice(&u32::try_from(self.edges.len())?.to_le_bytes());
         self.edges.iter().for_each(|intent| intent.encode(out));
-        self.removals.encode(out)
+        self.removals.encode(out)?;
+        self.seen.encode(out)?;
+        Ok(())
     }
 
     /// Takes the changes off the front of `reader`.
@@ -393,26 +453,26 @@ impl EdgeIntents {
     /// # Errors
     ///
     /// As [`EdgeIntent::decode`], and [`DecodeError::Invalid`] when a
-    /// removal names its partitions out of order or two changes are in each
-    /// other's way.
+    /// removal names its partitions out of order or a vertex removed before,
+    /// or whose edge is changed.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
         let edges = (0..count).map(|_| EdgeIntent::decode(reader));
-        let mut intents =
-            Self::of(edges.collect::<Result<Vec<_>, _>>()?).ok_or(DecodeError::Invalid)?;
+        let mut intents = edges.collect::<Result<Self, _>>()?;
         for removal in Removals::decode(reader)? {
             intents = intents.removing(removal).ok_or(DecodeError::Invalid)?;
         }
-        Ok(intents)
+        Ok(intents.having_seen(Sightings::decode(reader)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::NodeId;
+    use lara_graph::{EdgeLabel, NodeId};
     use proptest::prelude::*;
 
     use super::*;
+    use crate::read::Neighbors;
     use crate::value::tests::carried;
 
     fn ends(from: u16, to: u16) -> Ends {
@@ -487,6 +547,32 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_changes_what_is_read_at_the_ends_held() {
+        let whole = EdgeIntent::link(ends(1, 2));
+        let [leaving, entering] = whole.halves();
+        let (from, to) = (whole.ends().from(), whole.ends().to());
+        let along = |vertex, direction| {
+            GraphRead::Neighbors(Neighbors::new(vertex, EdgeLabel::new(2), direction))
+        };
+        let reads = [
+            along(from, Direction::Outgoing),
+            along(to, Direction::Outgoing),
+            along(from, Direction::Incoming),
+            along(to, Direction::Incoming),
+            GraphRead::Incident(from, 9),
+            GraphRead::Incident(to, 9),
+            GraphRead::Between(whole.ends()),
+        ];
+        let changed = |intent: EdgeIntent| reads.map(|read| intent.changes(&read));
+        let leaves = [true, false, false, false, true, false, true];
+        let enters = [false, false, false, true, false, true, false];
+        assert_eq!(changed(leaving), leaves);
+        assert_eq!(changed(entering), enters);
+        let either = [true, false, false, true, true, true, true];
+        assert_eq!(changed(whole), either);
+    }
+
+    #[test]
     fn only_removals_of_an_edge_contend_for_it() {
         let (link, unlink) = (EdgeIntent::link(ends(1, 2)), EdgeIntent::unlink(ends(1, 2)));
         assert!(!link.contends(&link), "edges added side by side");
@@ -499,23 +585,20 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_shards_changes_are_clear_of_each_other(
+        fn a_shards_changes_contend_with_another_s_where_one_does(
             some in proptest::collection::vec(few(), 0..4),
             others in proptest::collection::vec(few(), 0..4),
         ) {
-            let clear = |intents: &[EdgeIntent]| {
-                let mut rest = intents.iter();
-                std::iter::from_fn(|| rest.next().map(|one| (one, rest.clone())))
-                    .all(|(one, mut after)| after.all(|other| !one.contends(other)))
-            };
-            let set = EdgeIntents::of(some.clone());
-            prop_assert_eq!(set.is_some(), clear(&some));
-            let Some(set) = set else { return Ok(()) };
+            let set: EdgeIntents = some.iter().copied().collect();
+            let alike = set.iter().zip(set.iter().skip(1)).filter(|(one, next)| one.ends() == next.ends());
+            for (one, next) in alike {
+                prop_assert!(one.act() == Act::Unlink || next.act() != Act::Unlink, "those removed first");
+            }
             prop_assert_eq!(set.iter().count(), some.len(), "each kept");
             let mut out = Vec::new();
             set.encode(&mut out).unwrap();
             prop_assert_eq!(EdgeIntents::decode(&mut Reader::new(&out)), Ok(set.clone()));
-            let Some(rest) = EdgeIntents::of(others.clone()) else { return Ok(()) };
+            let rest: EdgeIntents = others.iter().copied().collect();
             let contends = some.iter().any(|one| others.iter().any(|other| one.contends(other)));
             prop_assert_eq!(set.contends(&rest), contends);
         }
@@ -564,11 +647,13 @@ mod tests {
     }
 
     #[test]
-    fn changes_in_each_others_way_are_refused() {
-        let unlink = EdgeIntent::unlink(ends(1, 2));
-        let mut out = 2_u32.to_le_bytes().to_vec();
-        unlink.encode(&mut out);
-        unlink.encode(&mut out);
+    fn an_edge_of_a_vertex_removed_beside_it_is_refused() {
+        let mut out = 1_u32.to_le_bytes().to_vec();
+        EdgeIntent::unlink(ends(1, 2)).encode(&mut out);
+        let of = GlobalVertexId::new(Vgp::new(2), NodeId::new(4));
+        let removals = Removals::from(Removal::new(of, []));
+        removals.encode(&mut out).unwrap();
+        out.extend_from_slice(&0_u32.to_le_bytes());
         let decoded = EdgeIntents::decode(&mut Reader::new(&out));
         assert_eq!(decoded, Err(DecodeError::Invalid));
     }

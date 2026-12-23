@@ -372,7 +372,7 @@ fn a_vertex_of_too_many_edges_is_thinned_before_it_goes() {
                 let halves = EdgeIntent::unlink(*each).halves();
                 halves.get(end).copied()
             });
-            EdgeIntents::of(unlinks).expect("no two of one edge")
+            unlinks.collect::<EdgeIntents>()
         })
     };
     let expected = [halves(&many), halves(&[ends]), shares(ends)];

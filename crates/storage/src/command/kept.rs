@@ -24,7 +24,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::Touched;
+use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
 use self::received::Received;
@@ -214,26 +214,39 @@ impl Procedures {
         })
     }
 
+    /// Whether the grants of `app` do not let it do `drawn` in the graph.
+    fn draws_past(&self, app: &AppName, drawn: &EdgeIntents) -> bool {
+        match self.granted(app).graph() {
+            Some(Access::Write) => false,
+            Some(Access::Read) => !drawn.is_read_only(),
+            None => !drawn.is_empty(),
+        }
+    }
+
     /// Whether a part of a transaction across shards that a call of `app`
-    /// at the version of `digest` wrote may write `writes` here.
+    /// at the version of `digest` wrote may write `writes` and do `drawn` in
+    /// the graph here.
     ///
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
     /// [`Abort::Reinstalled`] when it is at another version,
     /// [`Abort::Ungranted`] when `writes` holds a key outside its space
-    /// that its grants do not open, and [`Abort::Full`] or
+    /// that its grants do not open, or they do not let it do `drawn` in the
+    /// graph, and [`Abort::Full`] or
     /// [`Abort::Exhausted`] when it spent more than its namespace lets it.
     pub(crate) fn written_by(
         &self,
         app: &AppName,
         digest: Digest,
-        writes: &WriteBatch,
+        (writes, drawn): (&WriteBatch, &EdgeIntents),
     ) -> Result<(), Abort> {
         match self.apps.get(app) {
             None => Err(Abort::Uninstalled),
             Some(installed) if *installed != digest => Err(Abort::Reinstalled),
-            Some(_) if self.steps_out(app, writes) => Err(Abort::Ungranted),
+            Some(_) if self.steps_out(app, writes) || self.draws_past(app, drawn) => {
+                Err(Abort::Ungranted)
+            }
             Some(_) => self.admits(app, writes),
         }
     }

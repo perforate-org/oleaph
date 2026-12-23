@@ -69,8 +69,12 @@
 //! }
 //! ```
 //!
-//! A call reaches the nodes of the shard it runs on, which is the one that
-//! holds its keys: it writes nothing once it reaches for another's.
+//! A call runs on the shard that holds its keys. One that reaches for a
+//! node of another runs again, across both: there it reads all, adds and
+//! removes edges and removes nodes, but it writes nothing once it adds a
+//! node or sets a property or a label. A timer, a message and an outcall's
+//! answer start calls that stay on their shard, and write nothing once they
+//! reach for a node of another.
 //!
 //! # An HTTP handler
 //!

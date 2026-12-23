@@ -103,9 +103,11 @@ impl Roll {
     /// How many bytes fill a chunk.
     pub(crate) const FULL: usize = 1_048_576;
 
-    /// Adds `entry`.
-    pub(crate) fn push(&mut self, entry: &[u8]) {
-        self.open.extend_from_slice(entry);
+    /// Adds the entry made of `parts`, one after another.
+    pub(crate) fn push(&mut self, parts: &[&[u8]]) {
+        for part in parts {
+            self.open.extend_from_slice(part);
+        }
         if self.open.len() >= Self::FULL {
             self.full.push(Piece::fresh(std::mem::take(&mut self.open)));
         }
@@ -390,7 +392,7 @@ mod tests {
     fn a_checkpoint_hands_a_full_chunk_over_once_and_the_open_one_each_time() {
         let mut roll = Roll::default();
         assert_eq!(roll.cut(), [], "none of nothing");
-        roll.push(&vec![1; Roll::FULL - 1]);
+        roll.push(&[&vec![1; Roll::FULL - 1]]);
         for _ in 0..2 {
             let pieces = roll.cut();
             assert_eq!(
@@ -399,8 +401,8 @@ mod tests {
                 "it may grow"
             );
         }
-        roll.push(&[1]);
-        roll.push(&[2; 3]);
+        roll.push(&[&[1]]);
+        roll.push(&[&[2; 2], &[2]]);
         let full = Piece::fresh(vec![1; Roll::FULL]);
         let open = Piece::fresh(vec![2; 3]);
         assert_eq!(roll.cut(), [full.clone(), open.clone()]);

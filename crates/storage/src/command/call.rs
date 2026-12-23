@@ -860,6 +860,11 @@ impl Ran {
         self.burned
     }
 
+    /// What it replied.
+    pub(crate) const fn reply(&self) -> &Interpreted {
+        &self.reply
+    }
+
     /// What it replied, what it writes, what else it asked for, nothing
     /// when it failed, and why it comes to nothing, if it reached for what
     /// it may not: a key of no name it declares ([`Abort::Undeclared`]), or
@@ -1376,8 +1381,12 @@ impl Kept {
     }
 
     /// The same, for a call that may reach the graph as `access` says.
+    ///
+    /// Whoever runs a call of an app away from its shards does not hold the
+    /// app's grants, and lets it do all: each shard judges what it did
+    /// before it prepares its part.
     #[must_use]
-    pub(crate) fn reaching(self, access: Option<Access>) -> Self {
+    pub fn reaching(self, access: Option<Access>) -> Self {
         Self {
             graph: access,
             ..self
