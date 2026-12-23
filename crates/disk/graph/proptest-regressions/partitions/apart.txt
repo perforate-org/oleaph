@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1bd12c2cbfe5c7fd465115c013a7852b4615701b6183acc5be4efdc667405caa # shrinks to before = [], nodes = [], changes = [AddEdgeWithValue { ends: Ends { from: GlobalVertexId { vgp: Vgp(2), node: 0 }, label: 3, to: GlobalVertexId { vgp: Vgp(1), node: 0 } }, value: EdgeValue(Typed { of: ValueType { kind: Unsigned, width: 4 }, bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }) }]

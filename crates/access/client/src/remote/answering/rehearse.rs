@@ -13,7 +13,7 @@
 //! rehearse  = u64(at) u64(now) bytes(command) scout
 //! rehearsed = 0 bytes(key) | 1 span
 //!           | 2 digest outcome scout u32(count) bytes(key)*
-//!           | 3 graph read
+//!           | 3 u32(count) (graph read)*    at least one
 //! ```
 
 use std::collections::BTreeSet;
@@ -262,9 +262,12 @@ impl Rehearsed {
                 out.push(LACKS_SPAN);
                 span.encode(out)
             }
-            Self::Lacks(Missing::Graph(read)) => {
+            Self::Lacks(Missing::Graph(reads)) => {
                 out.push(LACKS_GRAPH);
-                read.encode(out);
+                put_count(out, reads.len())?;
+                for read in reads {
+                    read.encode(out);
+                }
                 Ok(())
             }
             Self::Ran(rehearsal) => {
@@ -290,7 +293,16 @@ impl Rehearsed {
         Ok(match reader.read::<u8>()? {
             LACKS_KEY => Self::Lacks(Missing::Key(reader.bytes()?.to_vec())),
             LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),
-            LACKS_GRAPH => Self::Lacks(Missing::Graph(GraphRead::decode(reader)?)),
+            LACKS_GRAPH => {
+                let mut reads = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    reads.push(GraphRead::decode(reader)?);
+                }
+                if reads.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Graph(reads))
+            }
             RAN => {
                 let digest = Digest::decode(reader)?;
                 let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {

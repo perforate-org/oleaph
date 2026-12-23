@@ -28,7 +28,7 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Draft, End, Face, Finished, Interpreted, KeyValue,
-    KvOp, Outcome, Parcel, Script, Searchable, Span, Version, WriteBatch,
+    KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
@@ -1283,7 +1283,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
     /// transaction across them, and commits what it wrote: what it
     /// replied. A transaction that a write to a key it read came before
-    /// runs again, on the new value.
+    /// runs again, on the new value; and one that another took the number of a
+    /// vertex from, with its vertices elsewhere.
     async fn run_across(
         self,
         namespace: NamespaceId,
@@ -1302,9 +1303,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(digest);
             Ok(oleaph_storage::Kept::installed(body, fuel, digest))
         };
+        let mut settling = Settling::default();
         let mut pauses = pauses();
         loop {
-            let ran = ahead::run(Coordinator::new(self.shards), namespace, call, kept).await;
+            let coordinator = Coordinator::new(self.shards);
+            let ran = ahead::run(coordinator, namespace, (call, settling), kept).await;
             let error = match ran {
                 Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
@@ -1312,7 +1315,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     return Err(Error::Failed("the transaction is too large".to_owned()));
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
-                Ok(Ok((_, Ending::Refused(abort)))) => outrun(abort)?,
+                Ok(Ok((_, Ending::Refused(abort)))) => {
+                    settling = settling.after(&abort);
+                    outrun(abort)?
+                }
                 Ok(Err(abort)) => return Err(Error::Refused(abort)),
                 Err(error) => misrouted(error)?,
             };
