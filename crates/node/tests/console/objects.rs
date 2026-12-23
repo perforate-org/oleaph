@@ -2,11 +2,13 @@
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
+use std::path::Path;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
-use super::{ANSWER_TIMEOUT, Console};
+use super::archive::{archived, archived_until};
+use super::{ANSWER_TIMEOUT, Console, ask_for};
 
 /// The access key the node takes, and its secret.
 const KEY: &str = "NODETESTKEY";
@@ -91,10 +93,10 @@ fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &str) -> Str
     response
 }
 
-#[test]
-fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
-    let dir = tempfile::tempdir().unwrap();
-    let keys = dir.path().join("s3.keys");
+/// A node in `dir` that keeps a bucket, `notes`, and where it answers S3
+/// requests.
+fn keeping(dir: &Path) -> (Console, String) {
+    let keys = dir.join("s3.keys");
     std::fs::write(&keys, format!("# the tests\n{KEY} default {SECRET}\n")).unwrap();
     let mut console = Console::start(
         &[
@@ -108,23 +110,30 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
             keys.to_str().unwrap(),
             "--found",
         ],
-        &dir.path().join("node"),
+        &dir.join("node"),
     );
     let answering = console.read(1);
     let addr = answering
         .strip_prefix("answering S3 requests at http://")
         .unwrap_or_else(|| panic!("answering: {answering:?}"))
         .to_owned();
-    let addr = addr.as_str();
     // The cluster takes writes once its shard has a leader.
     let mut made = String::new();
     assert!(
         console.rounds_until("keep", |_| {
-            made = s3(addr, ("PUT", "/notes"), SECRET, "");
+            made = s3(&addr, ("PUT", "/notes"), SECRET, "");
             made.starts_with("HTTP/1.1 200 ")
         }),
         "{made}"
     );
+    (console, addr)
+}
+
+#[test]
+fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = keeping(dir.path());
+    let addr = addr.as_str();
     let put = s3(addr, ("PUT", "/notes/plan.typ"), SECRET, "= Plan");
     assert!(put.starts_with("HTTP/1.1 200 "), "{put}");
     let got = s3(addr, ("GET", "/notes/plan.typ"), SECRET, "");
@@ -171,4 +180,42 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
         "kept in the node's directory"
     );
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_bucket_holds_the_archive_of_another_cluster() {
+    let (buckets, old, new) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (kept, addr) = keeping(buckets.path());
+    let archive = format!("http://{addr}/notes/db");
+    let key = buckets.path().join("archive.key");
+    std::fs::write(&key, format!("{KEY} {SECRET}\n")).unwrap();
+    let opened_by = ["--archive-keys", key.to_str().unwrap()];
+    let id = ["--id", "1", "--listen", "127.0.0.1:0"];
+    let sending = [&id[..], &["--archive", &archive, "--found"], &opened_by].concat();
+    let mut first = Console::start(&sending, old.path());
+    drop(ask_for(&mut first, "put apple red", 1, "ok at"));
+    for _ in 0..2 {
+        assert_eq!(first.ask("after archive", 1), "ok: archive ran");
+    }
+    let mut shown = String::new();
+    assert!(
+        first.rounds_until("archive", |_| {
+            shown = archived(&[&[archive.as_str()], &opened_by[..]].concat());
+            shown.contains(" to ")
+        }),
+        "a span of time: {shown}"
+    );
+    let then = archived_until(&shown);
+    drop(ask_for(&mut first, "put apple brown", 1, "ok at"));
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let rewinding = [&id[..], &["--restore", &archive, "--at", then], &opened_by].concat();
+    let mut second = Console::start(&rewinding, new.path());
+    assert_eq!(ask_for(&mut second, "get apple", 1, "red"), "red", "then");
+    assert!(second.quit().is_empty(), "nothing more");
+    assert!(kept.quit().is_empty(), "nothing more");
 }

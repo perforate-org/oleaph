@@ -71,7 +71,7 @@ pub fn backup(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), U
 /// When the archive does not give the moment back whole, or it cannot be
 /// planted.
 pub fn rewound(
-    from: &Path,
+    from: &Archive,
     at: Moment,
     dir: &Path,
     node: NodeId,
@@ -80,18 +80,17 @@ pub fn rewound(
     if Backup::is_planted(dir)? {
         return Ok(());
     }
-    let backup = Archive::new(from.to_owned()).rewind(at.0)?;
+    let backup = from.rewind(at.0)?;
     Ok(reconciled(backup, node)?.plant(dir, node, peer)?)
 }
 
-/// The moments the archive in `dir` gives back, in words, and those its
+/// The moments `archive` gives back, in words, and those its
 /// checks found it does not, a line each.
 ///
 /// # Errors
 ///
 /// When it cannot be read.
-pub fn covered(dir: &Path) -> Result<String, Unrestored> {
-    let archive = Archive::new(dir.to_owned());
+pub fn covered(archive: Archive) -> Result<String, Unrestored> {
     let founding = [ShardId::META, ShardId::FIRST].map(|shard| archive.since(shard));
     let [Some(meta), Some(first)] = founding.map(Result::ok).map(Option::flatten) else {
         return Ok("nothing yet".to_owned());
@@ -322,10 +321,9 @@ impl fmt::Display for Moment {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     use oleaph_consensus::NodeId;
-    use oleaph_raft::{Backup, Check, Deadline, Verdict};
+    use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
@@ -455,6 +453,9 @@ mod tests {
             reconciled(Backup::new([right]), NodeId::new(4)),
             Err(Unrestored::Partial(None))
         ));
-        assert_eq!(super::covered(Path::new("nowhere")).unwrap(), "nothing yet");
+        assert_eq!(
+            super::covered(Archive::new("nowhere".into())).unwrap(),
+            "nothing yet"
+        );
     }
 }

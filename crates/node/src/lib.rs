@@ -34,7 +34,7 @@ use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
-use oleaph_raft::{Archive, Backup, Member, NodeId, Peer};
+use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
@@ -372,7 +372,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut archives = tokio::time::interval(archive::EVERY);
     let mut archiving = settings
         .archive()
-        .map(|kept| archive::Archiving::new(Archive::new(kept.dir().to_owned()), kept.kept()));
+        .map(|kept| {
+            let archive = kept.place().open()?;
+            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept()))
+        })
+        .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -1002,13 +1006,13 @@ fn restored(settings: &Settings, me: &Peer) -> Result<(), NodeError> {
     if matches!(settings.start(), Start::Restore(_) | Start::Rewind(..))
         && let Some(archive) = settings.archive()
         && !Backup::is_planted(dir)?
-        && !Archive::new(archive.dir().to_owned()).is_empty()?
+        && !archive.place().open()?.is_empty()?
     {
         return Err(NodeError::Archived);
     }
     match settings.start() {
         Start::Restore(from) => restore::backup(from, dir, node, me)?,
-        Start::Rewind(from, at) => restore::rewound(from, *at, dir, node, me)?,
+        Start::Rewind(from, at) => restore::rewound(&from.open()?, *at, dir, node, me)?,
         Start::Wait | Start::Found => {}
     }
     Ok(())
