@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn a_component_being_compiled_is_not_ready_yet() {
         let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
-        let components = Components::new(&engine);
+        let components = Components::new(&engine).unwrap();
         let digest = Digest::new([42; 20]);
         let _new = components.apart().running.insert(digest);
         assert_eq!(components.readiness(digest), Some(Readiness::Preparing));
