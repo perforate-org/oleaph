@@ -547,7 +547,7 @@ fn an_opened_state_goes_on_from_its_layers() {
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
     let opened = Fielded::open(dir.path(), &shelf, Version::new(1));
-    pair.fielded.keys = opened.unwrap().0;
+    pair.fielded.keys = opened.unwrap();
     pair.apply(2, put(0..3, 2));
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
