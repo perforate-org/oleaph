@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
 use oleaph_objects::{Failed, Found, Put, Store, When};
+use oleaph_query::json::Request as Query;
+use oleaph_query::{Answer, Broken, Fault, Refused, Unanswered, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -98,6 +100,9 @@ fn site() -> AppName {
 /// into the Unix epoch.
 const NOW: u64 = 1_800_000_000_000;
 
+/// The namespace of `open`, the one that anyone may query.
+const OPEN: NamespaceId = NamespaceId::new(8);
+
 impl Apps for Echo {
     type Objects<'apps> = Kept;
 
@@ -120,7 +125,11 @@ impl Apps for Echo {
     }
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
-        (name == "games").then_some(NamespaceId::new(7))
+        match name {
+            "games" => Some(NamespaceId::new(7)),
+            "open" => Some(OPEN),
+            _ => None,
+        }
     }
 
     async fn face(&self, _namespace: NamespaceId, app: &AppName) -> Face {
@@ -195,6 +204,27 @@ impl Apps for Echo {
             .search(namespace, Search::new(question, 1), quality)
             .await?;
         Ok(Answered::Passages(hits))
+    }
+
+    fn is_open(&self, namespace: NamespaceId) -> bool {
+        namespace == OPEN
+    }
+
+    /// The query and its parameters, or why there is no answer.
+    async fn gql(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
+        match query.query() {
+            "down" => Err(Broken::Client(Error::Unanswered).into()),
+            "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
+            "fault" => Err(Broken::Fault(Fault::NotAList).into()),
+            "large" => Err(Broken::TooMany.into()),
+            "refused" => Err(Refused::Unsupported("a change".to_owned()).into()),
+            text => {
+                let (names, mut values): (Vec<_>, Vec<_>) = query.parameters().into_iter().unzip();
+                values.push(Value::Text(text.to_owned()));
+                let columns = names.into_iter().chain(["query".to_owned()]).collect();
+                Ok(Answer::new(columns, vec![values]))
+            }
+        }
     }
 }
 
@@ -313,6 +343,43 @@ async fn a_post_to_ask_answers_the_question() {
             "{status}: {failed}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
+    let apps = Arc::new(Echo::default());
+    let body = r#"{"query": "RETURN $a", "parameters": {"a": 1}}"#;
+    let response = exchange(&apps, &request("POST", "/open/_gql", body)).await;
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(
+        response.ends_with(r#"{"columns":["a","query"],"rows":[[1,"RETURN $a"]]}"#),
+        "{response}"
+    );
+    let closed = exchange(&apps, &request("POST", "/games/_gql", body)).await;
+    assert!(closed.starts_with("HTTP/1.1 403 "), "{closed}");
+    assert!(
+        closed.ends_with("games is not open to queries here"),
+        "{closed}"
+    );
+    for (method, target, query, status) in [
+        ("POST", "/open/_gql", "down", "503"),
+        ("POST", "/open/_gql", "lost", "503"),
+        ("POST", "/open/_gql", "fault", "422"),
+        ("POST", "/open/_gql", "large", "422"),
+        ("POST", "/open/_gql", "refused", "400"),
+        ("POST", "/open/_gql?most=3", "RETURN 1", "400"),
+        ("POST", "/other/_gql", "RETURN 1", "404"),
+        ("GET", "/open/_gql", "RETURN 1", "405"),
+    ] {
+        let asking = format!(r#"{{"query": "{query}"}}"#);
+        let failed = exchange(&apps, &request(method, target, &asking)).await;
+        assert!(
+            failed.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{query} at {target}: {failed}"
+        );
+    }
+    let bare = exchange(&apps, &request("POST", "/open/_gql", "RETURN 1")).await;
+    assert!(bare.starts_with("HTTP/1.1 400 "), "{bare}");
 }
 
 #[tokio::test]

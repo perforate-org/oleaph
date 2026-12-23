@@ -22,7 +22,13 @@ oleaph-data.workspace = true
 oleaph-graph.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[features]
+# Queries and their answers as JSON, as an HTTP client writes and reads them.
+json = ["dep:serde", "dep:serde_json"]
 
 [dev-dependencies]
 oleaph-raft.workspace = true

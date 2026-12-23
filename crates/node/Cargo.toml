@@ -32,6 +32,7 @@ oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
+oleaph-query = { workspace = true, features = ["json"] }
 oleaph-raft.workspace = true
 oleaph-resp.workspace = true
 oleaph-http.workspace = true

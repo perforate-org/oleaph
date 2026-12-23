@@ -360,6 +360,20 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 
 接頭辞が複数のシャードにまたがる呼び出しはまだ断る(400)。
 
+### グラフに GQL で問い合わせる
+
+ノードは `--http <addr> --http-gql <名前空間>` で、その名前空間のグラフへの GQL の問い合わせに HTTP で答える。
+`--http-gql` は名前空間ごとに 1 回ずつ書く。問い合わせはグラフの全部を読めて、だれが聞いたかは確かめないので、
+書かなければ 403 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
+
+```sh
+curl -X POST 'http://127.0.0.1:8080/default/_gql' \
+  --data '{"query": "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.age > $age RETURN b.name", "parameters": {"age": 30}}'
+# {"columns":["b.name"],"rows":[["Ada"]]}
+```
+
+正しくない問い合わせとまだ支えていない構文は 400、見つけた値で計算できなかったときは 422 になる。
+
 ### アプリから外へ HTTP で呼ぶ(outcall)
 
 書く呼び出しの手続きは HTTP の依頼(メソッド・URL・ヘッダ・本文・応答の上限・応答を受ける

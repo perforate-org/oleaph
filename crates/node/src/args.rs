@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>]] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
@@ -95,7 +95,9 @@
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
-//! for one at `/<namespace>/<app>/` there.
+//! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
+//! for each, answers queries over a namespace's graph at
+//! `/<namespace>/_gql` too, whoever asks: a query can read all of it.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -130,8 +132,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
-use oleaph_http::Hosting;
+use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_judge::Launch;
 use oleaph_lenticel::WorkerName;
@@ -141,7 +142,12 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
-use crate::installation::Installation;
+use crate::args::installation::Installation;
+
+mod http;
+pub mod installation;
+
+pub use http::Http;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,9 +446,7 @@ pub struct Settings {
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
-    http: Option<SocketAddr>,
-    http_callers: Callers,
-    http_apps: Option<Hosting>,
+    http: Option<Http>,
     s3: Option<S3>,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
@@ -604,23 +608,10 @@ impl Settings {
         self.redis.as_ref()
     }
 
-    /// Where it answers HTTP requests that call apps, if it does.
+    /// How it answers HTTP requests, if it does.
     #[must_use]
-    pub const fn http(&self) -> Option<SocketAddr> {
-        self.http
-    }
-
-    /// Which algorithms the keys of the callers that sign HTTP requests
-    /// may be of.
-    #[must_use]
-    pub const fn http_callers(&self) -> Callers {
-        self.http_callers
-    }
-
-    /// Where it serves each app at an origin of its own, if it does.
-    #[must_use]
-    pub const fn http_apps(&self) -> Option<&Hosting> {
-        self.http_apps.as_ref()
+    pub const fn http(&self) -> Option<&Http> {
+        self.http.as_ref()
     }
 
     /// Where it answers S3 requests, and with which keys, if it does.
@@ -743,9 +734,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut heat = Heat::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
-    let mut http = None;
-    let mut http_callers = None;
-    let mut http_apps = None;
+    let mut http = http::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
@@ -783,12 +772,10 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let text = value("--redis-db")?;
                 read("--redis-db", &text, |text| numbered.take(text))?;
             }
-            "--http" => http = Some(read("--http", &value("--http")?, addr)?),
-            "--http-callers" => {
-                let option = "--http-callers";
-                http_callers = Some(read(option, &value(option)?, callers)?);
-            }
-            "--http-apps" => http_apps = Some(read("--http-apps", &value("--http-apps")?, origin)?),
+            "--http" => http.at(&value("--http")?)?,
+            "--http-callers" => http.callers(&value("--http-callers")?)?,
+            "--http-apps" => http.apps(&value("--http-apps")?)?,
+            "--http-gql" => http.gql(&value("--http-gql")?)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
@@ -805,7 +792,6 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         other if numbered == Numbered::default() => other,
         Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
     };
-    let (http_callers, http_apps) = beside_http(http, http_callers, http_apps)?;
     Ok(Settings {
         id: id.ok_or(UsageError::Missing("--id"))?,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
@@ -817,9 +803,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         ceilings: Ceilings::new(memory, pages).heated(heat),
         metrics,
         redis,
-        http,
-        http_callers,
-        http_apps,
+        http: http.settled()?,
         s3: S3::of(s3, s3_keys)?,
         embedder,
         judge: judged(judge, judge_server)?,
@@ -839,34 +823,6 @@ fn judged(model: Option<ModelFile>, server: Option<PathBuf>) -> Result<Option<La
         (None, None) => Ok(None),
         (None, Some(_)) => Err(UsageError::Without("--judge-server", "--judge")),
     }
-}
-
-/// What `--http-callers` (`callers`) and `--http-apps` (`apps`) ask,
-/// neither of which means anything without `--http` (`http`).
-fn beside_http(
-    http: Option<SocketAddr>,
-    callers: Option<Callers>,
-    apps: Option<Hosting>,
-) -> Result<(Callers, Option<Hosting>), UsageError> {
-    if http.is_none() {
-        if callers.is_some() {
-            return Err(UsageError::Without("--http-callers", "--http"));
-        }
-        if apps.is_some() {
-            return Err(UsageError::Without("--http-apps", "--http"));
-        }
-    }
-    Ok((callers.unwrap_or_default(), apps))
-}
-
-/// The origin under which each app has one of its own, as `text` names it.
-fn origin(text: &str) -> Option<Hosting> {
-    text.parse().ok()
-}
-
-/// The algorithms `text` lets callers' keys be of: `classical` lets any.
-fn callers(text: &str) -> Option<Callers> {
-    (text == "classical").then_some(Callers::AnyAlgorithm)
 }
 
 /// The program that serves a judge unless `--judge-server` names
@@ -1182,7 +1138,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use crate::installation::Installation;
+    use crate::args::installation::Installation;
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::NamespaceName;
     use oleaph_raft::{NodeId, Waiting};
@@ -1297,78 +1253,6 @@ mod tests {
             parse(args("run --id 4 --dir d --listen [::1]:1 --s3-keys keys")),
             Err(UsageError::Without("--s3-keys", "--s3"))
         );
-    }
-
-    #[test]
-    fn a_node_answers_http_requests_that_call_apps() {
-        let Ok(Invocation::Run(settings)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080",
-        )) else {
-            panic!("parses");
-        };
-        assert_eq!(settings.http(), Some("127.0.0.1:8080".parse().unwrap()));
-        let Ok(Invocation::Run(without)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
-        else {
-            panic!("parses");
-        };
-        assert_eq!(without.http(), None, "none unless asked");
-        assert_eq!(settings.http_callers(), oleaph_crypto::Callers::PostQuantum);
-        let Ok(Invocation::Run(classical)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-callers classical",
-        )) else {
-            panic!("parses");
-        };
-        assert_eq!(
-            classical.http_callers(),
-            oleaph_crypto::Callers::AnyAlgorithm
-        );
-        assert_eq!(
-            parse(args(
-                "run --id 4 --dir d --listen [::1]:1 --http-callers classical"
-            )),
-            Err(UsageError::Without("--http-callers", "--http"))
-        );
-        assert!(matches!(
-            parse(args(
-                "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-callers any"
-            )),
-            Err(UsageError::Value { .. })
-        ));
-        assert!(matches!(
-            parse(args("run --id 4 --dir d --listen [::1]:1 --http here")),
-            Err(UsageError::Value { .. })
-        ));
-    }
-
-    #[test]
-    fn a_node_gives_each_app_an_origin_under_the_one_it_is_told() {
-        let Ok(Invocation::Run(settings)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-apps https://apps.example",
-        )) else {
-            panic!("parses");
-        };
-        assert_eq!(
-            settings.http_apps().map(ToString::to_string).as_deref(),
-            Some("https://apps.example")
-        );
-        let Ok(Invocation::Run(without)) = parse(args(
-            "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080",
-        )) else {
-            panic!("parses");
-        };
-        assert!(without.http_apps().is_none(), "none unless asked");
-        assert_eq!(
-            parse(args(
-                "run --id 4 --dir d --listen [::1]:1 --http-apps https://apps.example"
-            )),
-            Err(UsageError::Without("--http-apps", "--http"))
-        );
-        assert!(matches!(
-            parse(args(
-                "run --id 4 --dir d --listen [::1]:1 --http 127.0.0.1:8080 --http-apps apps.example"
-            )),
-            Err(UsageError::Value { .. })
-        ));
     }
 
     #[test]

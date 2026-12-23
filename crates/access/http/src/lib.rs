@@ -102,6 +102,20 @@
 //! hits of a search for the question as above; `answer` says how it was
 //! answered.
 //!
+//! A `POST` to a namespace's `_gql` asks its graph the query in GQL that
+//! its body holds, in JSON (`oleaph_query::json`):
+//!
+//! ```text
+//! POST /<namespace>/_gql
+//! {"query": "MATCH (n:Person) WHERE n.age > $age RETURN n.name", "parameters": {"age": 30}}
+//! ```
+//!
+//! It answers `200 OK` with `{"columns": ["n.name"], "rows": [["Ada"], …]}`.
+//! A query only reads. It can read all of the graph, so the server answers
+//! those of a namespace only if it is told to ([`Apps::is_open`]), and
+//! `403` otherwise; `400` says that a query is not valid or not supported,
+//! `422` that it failed over the values it found.
+//!
 //! A request under a namespace's `_objects` fetches an object of one of
 //! its buckets (Oleaph Storage) by a voucher the bucket's app issued
 //! (`oleaph_objects::Vouchers`):
@@ -209,6 +223,8 @@ use hyper_util::rt::TokioIo;
 use oleaph_client::Error;
 use oleaph_client::{Answered, Hit, Quality, Search};
 use oleaph_crypto::Trust;
+use oleaph_query::Unanswered;
+use oleaph_query::json::Request as Query;
 use oleaph_shard::NamespaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{AppName, Call, Deadline, Face, Interpreted};
@@ -308,6 +324,19 @@ pub trait Apps: Send + Sync + 'static {
         question: String,
         quality: Quality,
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
+
+    /// Whether anyone who reaches the server may query `namespace`, which
+    /// shows them all of its graph: not unless said otherwise.
+    fn is_open(&self, _namespace: NamespaceId) -> bool {
+        false
+    }
+
+    /// The answer of `namespace` to `query`, one in GQL.
+    fn gql(
+        &self,
+        namespace: NamespaceId,
+        query: Query,
+    ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
 
 /// Answers the HTTP/1.1 requests of every connection to `listener` with
@@ -461,6 +490,11 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
             quality,
         } => match apps.namespace(&namespace).await {
             Some(id) => Answer::answered(apps.ask(id, question, quality).await),
+            None => Answer::unnamed(&namespace),
+        },
+        Asked::Gql { namespace, request } => match apps.namespace(&namespace).await {
+            Some(id) if apps.is_open(id) => Answer::queried(apps.gql(id, request).await),
+            Some(_) => Answer::closed(&namespace),
             None => Answer::unnamed(&namespace),
         },
     }

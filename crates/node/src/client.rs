@@ -29,6 +29,7 @@ use oleaph_net::{
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
+use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -317,8 +318,7 @@ pub struct Web {
 
 impl Web {
     /// Starts answering the HTTP requests of the connections to
-    /// `listener` through `client`, checking the chains of the callers
-    /// that sign them as `trust` says.
+    /// `listener` through `client`, as `serving` says.
     ///
     /// # Errors
     ///
@@ -326,11 +326,11 @@ impl Web {
     pub fn start(
         listener: TcpListener,
         client: Client<Near, Wall>,
-        (trust, hosting): (oleaph_crypto::Trust, Option<oleaph_http::Hosting>),
+        serving: Serving,
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
-        let apps = Arc::new(Apps::new(client, trust, hosting));
+        let apps = Arc::new(Apps::new(client, serving));
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -507,30 +507,54 @@ impl Gate for Keyholder {
     }
 }
 
-/// The apps a node's client reaches, by the names of their namespaces,
-/// and what it checks the chains of their callers with.
-struct Apps {
-    client: Client<Near, Wall>,
+/// How a node serves those who ask it over HTTP.
+#[derive(Debug)]
+pub struct Serving {
+    /// What it checks the chains of callers with.
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
+    /// The namespaces that anyone who reaches it may query.
+    open: BTreeSet<NamespaceName>,
+}
+
+impl Serving {
+    /// It checks the chains of callers with `trust`, serves apps at their
+    /// own origins under `hosting` if given, and answers the queries of
+    /// anyone over the namespaces `open`.
+    #[must_use]
+    pub const fn new(
+        trust: oleaph_crypto::Trust,
+        hosting: Option<oleaph_http::Hosting>,
+        open: BTreeSet<NamespaceName>,
+    ) -> Self {
+        Self {
+            trust,
+            hosting,
+            open,
+        }
+    }
+}
+
+/// The apps a node's client reaches, by the names of their namespaces.
+struct Apps {
+    client: Client<Near, Wall>,
+    /// How it serves those who ask.
+    serving: Serving,
+    /// The catalogs its queries have read.
+    known: Arc<Known>,
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
 }
 
 impl Apps {
-    /// The apps `client` reaches, whose callers' chains `trust` checks,
-    /// at their own origins under `hosting` if given.
-    const fn new(
-        client: Client<Near, Wall>,
-        trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
-    ) -> Self {
+    /// The apps `client` reaches, served as `serving` says.
+    fn new(client: Client<Near, Wall>, serving: Serving) -> Self {
         Self {
             client,
-            trust,
-            hosting,
+            serving,
+            known: Arc::default(),
             faces: Mutex::new(BTreeMap::new()),
         }
     }
@@ -568,11 +592,11 @@ impl oleaph_http::Apps for Apps {
     type Objects<'apps> = Keys<'apps, Client<Near, Wall>>;
 
     fn trust(&self) -> &oleaph_crypto::Trust {
-        &self.trust
+        &self.serving.trust
     }
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {
-        self.hosting.as_ref()
+        self.serving.hosting.as_ref()
     }
 
     fn objects(&self, namespace: NamespaceId) -> Self::Objects<'_> {
@@ -657,6 +681,21 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<oleaph_client::Answered, oleaph_client::Error> {
         Direct::new(&self.client)
             .ask(namespace, &question, quality)
+            .await
+    }
+
+    fn is_open(&self, namespace: NamespaceId) -> bool {
+        let mut open = self.serving.open.iter();
+        open.any(|name| self.client.namespace(name) == Some(namespace))
+    }
+
+    async fn gql(
+        &self,
+        namespace: NamespaceId,
+        query: oleaph_query::json::Request,
+    ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
+        Queries::knowing(&self.client, Arc::clone(&self.known))
+            .gql(namespace, query.query(), &query.parameters())
             .await
     }
 }

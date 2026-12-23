@@ -6,6 +6,7 @@ use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
+use oleaph_query::{Broken, Unanswered};
 use oleaph_storage::{Abort, Header, Interpreted};
 use oleaph_web::Unasked;
 
@@ -108,6 +109,23 @@ impl Answer {
         Self::json(answered.map(|answered| oleaph_client::json::answered(&answered)))
     }
 
+    /// The answer to a query that came to `answered`.
+    pub(crate) fn queried(answered: Result<oleaph_query::Answer, Unanswered>) -> Self {
+        match answered {
+            Ok(answer) => Self::json(Ok(oleaph_query::json::answer(&answer))),
+            Err(unanswered) => Self::why(unqueried(&unanswered), unanswered.to_string()),
+        }
+    }
+
+    /// The answer to a query of the namespace `name`, which is not open to
+    /// them.
+    pub(crate) fn closed(name: &str) -> Self {
+        Self::why(
+            StatusCode::FORBIDDEN,
+            format!("{name} is not open to queries here"),
+        )
+    }
+
     fn json(value: Result<serde_json::Value, Error>) -> Self {
         match value {
             Ok(value) => Self {
@@ -123,12 +141,12 @@ impl Answer {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search or /<namespace>/_ask"
+                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask or /<namespace>/_gql"
                     .to_owned(),
             ),
             Unasked::Malformed => Self::why(
                 StatusCode::BAD_REQUEST,
-                "the query holds a field other than key and arg, or a bad escape; or the question is empty"
+                "the query holds a field other than key and arg, or a bad escape; or the question is empty, or the query no JSON of one"
                     .to_owned(),
             ),
             Unasked::Method | _ => Self::why(
@@ -287,6 +305,19 @@ const fn status(error: &Error) -> StatusCode {
         Error::Unmixed(_) | Error::Misrouted(_) | Error::Failed(_) | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
+    }
+}
+
+/// The status of a query that has no answer, as `unanswered` says why.
+const fn unqueried(unanswered: &Unanswered) -> StatusCode {
+    match unanswered {
+        Unanswered::Catalog(oleaph_query::Error::Client(error))
+        | Unanswered::Broken(Broken::Client(error)) => status(error),
+        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => StatusCode::UNPROCESSABLE_ENTITY,
+        Unanswered::Invalid(_) | Unanswered::Unplanned(_) | Unanswered::Refused(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

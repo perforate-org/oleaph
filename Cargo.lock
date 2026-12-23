@@ -2620,6 +2620,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-objects",
+ "oleaph-query",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",
@@ -2812,6 +2813,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-net",
  "oleaph-objects",
+ "oleaph-query",
  "oleaph-raft",
  "oleaph-resp",
  "oleaph-route",
@@ -2895,6 +2897,8 @@ dependencies = [
  "oleaph-storage",
  "openraft-rt-sim",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

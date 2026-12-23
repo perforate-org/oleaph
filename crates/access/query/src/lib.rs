@@ -17,6 +17,8 @@ mod answer;
 mod catalog;
 mod catalogs;
 mod element;
+#[cfg(feature = "json")]
+pub mod json;
 mod lower;
 mod plan;
 mod queries;

@@ -620,6 +620,39 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
+    let asked = |flags: &[&str], wanted: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
+        args.extend(["--http", "127.0.0.1:0", "--found"]);
+        args.extend(flags);
+        let mut console = Console::start(&args, dir.path());
+        let calling = console.read(1);
+        let addr = calling
+            .strip_prefix("calling apps over HTTP at http://")
+            .unwrap_or_else(|| panic!("calling: {calling:?}"))
+            .to_owned();
+        let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
+        let mut answer = String::new();
+        assert!(
+            console.rounds_until("keep", |_| {
+                answer = http(&addr, "POST", "/default/_gql", query);
+                answer.starts_with(wanted)
+            }),
+            "{answer}"
+        );
+        drop(console.quit());
+        answer
+    };
+    let answer = asked(&["--http-gql", "default"], "HTTP/1.1 200 ");
+    assert!(
+        answer.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
+        "{answer}"
+    );
+    let _closed = asked(&[], "HTTP/1.1 403 ");
+}
+
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
 /// node said that it opened.
 fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
