@@ -20,9 +20,17 @@ use oleaph_codec::put_bytes;
 use oleaph_codec::{DecodeError, Reader};
 
 use sha2::{Digest as _, Sha256};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
+#[cfg(all(verus_keep_ghost, feature = "ic"))]
+use crate::ic::certified;
 #[cfg(feature = "ic")]
 use crate::ic::{CanisterKey, Rejection, RootKey};
+#[cfg(verus_keep_ghost)]
+use crate::key::{attests, is_classical};
 use crate::{Algorithm, Principal, Resistance, Signature, SigningKey, VerifyingKey};
 
 pub use passkey::{Assertion, PasskeyRoot};
@@ -30,8 +38,11 @@ pub use passkey::{Assertion, PasskeyRoot};
 /// What a delegation's signature covers before its hash.
 const DOMAIN: &[u8] = b"\x1Aic-request-auth-delegation";
 
+verus! {
+
 /// One key letting another speak for it until a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 pub struct Delegation {
     key: VerifyingKey,
     expiration: u64,
@@ -41,25 +52,36 @@ impl Delegation {
     /// `key` may speak for the delegating key until `expiration`, in
     /// nanoseconds since the Unix epoch, that instant included.
     #[must_use]
+    #[verifier::external]
     pub const fn new(key: VerifyingKey, expiration: u64) -> Self {
         Self { key, expiration }
     }
 
     /// The key it lets speak.
     #[must_use]
+    #[verifier::external]
     pub const fn key(&self) -> &VerifyingKey {
         &self.key
     }
 
     /// When it ends, in nanoseconds since the Unix epoch.
     #[must_use]
+    #[verifier::external]
     pub const fn expiration(&self) -> u64 {
         self.expiration
     }
 
+    /// What the delegating key signs, in proofs: the bytes
+    /// [`signed`](Self::signed) writes, of which nothing is known.
+    uninterp spec fn message(self) -> Seq<u8>;
+
     /// What the delegating key signs: [`DOMAIN`], then the hash of the
     /// map `{pubkey: <the key's DER>, expiration: <nanoseconds>}`.
-    fn signed(&self) -> Vec<u8> {
+    #[verifier::external_body]
+    fn signed(&self) -> (message: Vec<u8>)
+        ensures
+            message@ == self.message(),
+    {
         let spki = self.key.to_spki();
         let hash = map_hash(&[
             ("pubkey", Value::Blob(&spki)),
@@ -67,10 +89,33 @@ impl Delegation {
         ]);
         [DOMAIN, hash.as_slice()].concat()
     }
+
+    /// Whether it lets its key speak at `now` under `trust`, in proofs:
+    /// the key is one `trust` admits, and the time is not past.
+    spec fn lets_speak(self, now: u64, trust: Trust) -> bool {
+        trust.takes(self.key) && now <= self.expiration
+    }
+
+    /// The key it lets speak, if it has not ended by `now`; it is the
+    /// delegation at `place` in its chain.
+    const fn live(&self, now: u64, place: usize) -> (key: Result<&VerifyingKey, Broken>)
+        ensures
+            match key {
+                Ok(key) => now <= self.expiration && *key == self.key,
+                Err(_) => now > self.expiration,
+            },
+    {
+        if self.expiration < now {
+            Err(Broken::Expired(place))
+        } else {
+            Ok(&self.key)
+        }
+    }
 }
 
 /// A [`Delegation`] and the delegating key's signature over it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 pub struct SignedDelegation {
     delegation: Delegation,
     signature: Signature,
@@ -79,6 +124,7 @@ pub struct SignedDelegation {
 impl SignedDelegation {
     /// `delegation`, signed by `delegating`.
     #[must_use]
+    #[verifier::external]
     pub fn sign(delegating: &SigningKey, delegation: Delegation) -> Self {
         let signature = delegating.sign(&delegation.signed());
         Self {
@@ -90,6 +136,7 @@ impl SignedDelegation {
     /// `delegation` with `signature`, as a caller sends them; [`Chain`]
     /// checks the signature.
     #[must_use]
+    #[verifier::external]
     pub const fn new(delegation: Delegation, signature: Signature) -> Self {
         Self {
             delegation,
@@ -99,12 +146,14 @@ impl SignedDelegation {
 
     /// The delegation.
     #[must_use]
+    #[verifier::external]
     pub const fn delegation(&self) -> &Delegation {
         &self.delegation
     }
 
     /// The delegating key's signature over it.
     #[must_use]
+    #[verifier::external]
     pub const fn signature(&self) -> &Signature {
         &self.signature
     }
@@ -113,6 +162,7 @@ impl SignedDelegation {
 /// The keys that speak for a caller: the caller's own, then each that a
 /// delegation lets speak.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 pub struct Chain {
     root: Root,
     delegations: Vec<SignedDelegation>,
@@ -121,6 +171,7 @@ pub struct Chain {
 /// Whose key a [`Chain`] starts at: the caller's principal is the one
 /// this key authenticates.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 #[non_exhaustive]
 pub enum Root {
     /// A key that signs as an [`Algorithm`](crate::Algorithm) does.
@@ -138,6 +189,7 @@ pub enum Root {
 /// signs with a canister signature.
 #[cfg(feature = "ic")]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 pub struct CanisterRoot {
     key: CanisterKey,
     delegation: Delegation,
@@ -150,6 +202,7 @@ impl CanisterRoot {
     /// as Internet Identity's `get_delegation` gives them; [`Chain`]
     /// checks the signature.
     #[must_use]
+    #[verifier::external]
     pub const fn new(key: CanisterKey, delegation: Delegation, signature: Vec<u8>) -> Self {
         Self {
             key,
@@ -160,20 +213,51 @@ impl CanisterRoot {
 
     /// The canister's key.
     #[must_use]
+    #[verifier::external]
     pub const fn key(&self) -> &CanisterKey {
         &self.key
     }
 
     /// The first delegation.
     #[must_use]
+    #[verifier::external]
     pub const fn delegation(&self) -> &Delegation {
         &self.delegation
     }
 
     /// The canister's signature over it.
     #[must_use]
+    #[verifier::external]
     pub fn signature(&self) -> &[u8] {
         &self.signature
+    }
+
+    /// Whether the canister lets a key speak at `now` under `trust`, in
+    /// proofs: `trust` takes the word of an Internet Computer whose root
+    /// key vouches for the canister's signature, and the time is not past.
+    spec fn vouches(self, now: u64, trust: Trust) -> bool {
+        &&& trust.callers is AnyAlgorithm
+        &&& trust.internet_computer matches Some(ic)
+            && certified(self.key, self.delegation.message(), self.signature@, ic)
+        &&& self.delegation.lets_speak(now, trust)
+    }
+
+    /// The key the first delegation lets speak at `now`, when the canister
+    /// signed it and `trust` takes the Internet Computer's word.
+    fn speaking(&self, now: u64, trust: &Trust) -> (speaking: Result<&VerifyingKey, Broken>)
+        ensures
+            match speaking {
+                Ok(key) => self.vouches(now, *trust) && *key == self.delegation.key,
+                Err(_) => !self.vouches(now, *trust),
+            },
+    {
+        let (Callers::AnyAlgorithm, Some(ic)) = (trust.callers, &trust.internet_computer) else {
+            return Err(Broken::Untrusted);
+        };
+        match self.key.verify(self.delegation.signed().as_slice(), self.signature.as_slice(), ic) {
+            Ok(()) => self.delegation.live(now, 0),
+            Err(rejection) => Err(Broken::Canister(rejection)),
+        }
     }
 }
 
@@ -181,6 +265,7 @@ impl CanisterRoot {
 /// keys may be of, and the Internet Computer's root key, for chains that
 /// start at a canister's key.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
 #[non_exhaustive]
 pub struct Trust {
     callers: Callers,
@@ -190,6 +275,7 @@ pub struct Trust {
 
 /// Which algorithms the keys of a caller's chain may be of.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[verifier::external_derive]
 #[non_exhaustive]
 pub enum Callers {
     /// Only algorithms that stand against a quantum computer
@@ -206,6 +292,7 @@ impl Trust {
     /// against a quantum computer: a chain that starts at a canister's
     /// key does not check out.
     #[must_use]
+    #[verifier::external]
     pub const fn keys_only() -> Self {
         Self {
             callers: Callers::PostQuantum,
@@ -217,6 +304,7 @@ impl Trust {
     /// The same trust, with callers' keys of the algorithms `callers`
     /// allows.
     #[must_use]
+    #[verifier::external]
     pub const fn with(self, callers: Callers) -> Self {
         Self { callers, ..self }
     }
@@ -225,6 +313,7 @@ impl Trust {
     /// `root`.
     #[cfg(feature = "ic")]
     #[must_use]
+    #[verifier::external]
     pub const fn internet_computer(root: RootKey) -> Self {
         Self {
             callers: Callers::AnyAlgorithm,
@@ -234,6 +323,7 @@ impl Trust {
 
     /// Which algorithms callers' keys may be of.
     #[must_use]
+    #[verifier::external]
     pub const fn callers(&self) -> Callers {
         self.callers
     }
@@ -241,12 +331,21 @@ impl Trust {
     /// The Internet Computer's root key, if it is trusted.
     #[cfg(feature = "ic")]
     #[must_use]
+    #[verifier::external]
     pub const fn root_key(&self) -> Option<&RootKey> {
         self.internet_computer.as_ref()
     }
 
+    /// Whether a caller's chain may hold `key`, in proofs.
+    spec fn takes(self, key: VerifyingKey) -> bool {
+        self.callers is AnyAlgorithm || !is_classical(key)
+    }
+
     /// Whether a caller's chain may hold `key`.
-    const fn admits(&self, key: &VerifyingKey) -> Result<(), Broken> {
+    const fn admits(&self, key: &VerifyingKey) -> (admitted: Result<(), Broken>)
+        ensures
+            admitted is Ok <==> self.takes(*key),
+    {
         match (self.callers, key.algorithm().resistance()) {
             (Callers::PostQuantum, Resistance::Classical) => {
                 Err(Broken::Classical(key.algorithm()))
@@ -258,6 +357,7 @@ impl Trust {
 
 /// Why a [`Chain`] lets no key speak for its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[verifier::external_derive]
 #[non_exhaustive]
 pub enum Broken {
     /// More than [`Chain::MAX_DELEGATIONS`] delegations.
@@ -295,12 +395,14 @@ impl Chain {
 
     /// The caller `root`, speaking itself.
     #[must_use]
+    #[verifier::external]
     pub const fn direct(root: VerifyingKey) -> Self {
         Self::new(root, Vec::new())
     }
 
     /// The caller `root`, speaking through `delegations` in turn.
     #[must_use]
+    #[verifier::external]
     pub const fn new(root: VerifyingKey, delegations: Vec<SignedDelegation>) -> Self {
         Self::from_root(Root::Key(root), delegations)
     }
@@ -309,30 +411,35 @@ impl Chain {
     /// `root` delegates to, then through `delegations` in turn.
     #[cfg(feature = "ic")]
     #[must_use]
+    #[verifier::external]
     pub const fn from_canister(root: CanisterRoot, delegations: Vec<SignedDelegation>) -> Self {
         Self::from_root(Root::Canister(root), delegations)
     }
 
     /// The caller at `root`, speaking through `delegations` after it.
     #[must_use]
+    #[verifier::external]
     pub const fn from_root(root: Root, delegations: Vec<SignedDelegation>) -> Self {
         Self { root, delegations }
     }
 
     /// Where it starts.
     #[must_use]
+    #[verifier::external]
     pub const fn root(&self) -> &Root {
         &self.root
     }
 
     /// The delegations after the root, from the root's key on.
     #[must_use]
+    #[verifier::external]
     pub fn delegations(&self) -> &[SignedDelegation] {
         &self.delegations
     }
 
     /// The caller: the principal its key authenticates.
     #[must_use]
+    #[verifier::external]
     pub fn sender(&self) -> Principal {
         match &self.root {
             Root::Key(key) => Principal::of(key),
@@ -340,6 +447,56 @@ impl Chain {
             Root::Canister(root) => Principal::self_authenticating(&root.key.to_der()),
             Root::Passkey(root) => root.principal(),
         }
+    }
+
+    /// Whether the chain may start at its root at `now` under `trust`, in
+    /// proofs: a key that `trust` admits, or a first delegation that lets
+    /// its key speak, which the root signed in its own way.
+    spec fn starts(self, now: u64, trust: Trust) -> bool {
+        match self.root {
+            Root::Key(key) => trust.takes(key),
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => root.vouches(now, trust),
+            Root::Passkey(root) => root.signed_in(now, trust),
+        }
+    }
+
+    /// The key that speaks after the first `after` of the delegations, in
+    /// proofs.
+    spec fn key_after(self, after: int) -> VerifyingKey {
+        if after > 0 {
+            self.delegations@[after - 1].delegation.key
+        } else {
+            match self.root {
+                Root::Key(key) => key,
+                #[cfg(feature = "ic")]
+                Root::Canister(root) => root.delegation.key,
+                Root::Passkey(root) => root.first().key,
+            }
+        }
+    }
+
+    /// Whether the delegation at `place` holds at `now` under `trust`, in
+    /// proofs: the key before it signed it, and it lets its own speak.
+    spec fn links(self, place: int, now: u64, trust: Trust) -> bool {
+        let link = self.delegations@[place];
+        &&& attests(self.key_after(place), link.delegation.message(), link.signature)
+        &&& link.delegation.lets_speak(now, trust)
+    }
+
+    /// How many delegations it holds, the root's own counted, in proofs.
+    spec fn length(self) -> int {
+        self.delegations@.len() + if self.root is Key { 0int } else { 1 }
+    }
+
+    /// Whether `key` speaks for the caller at `now` under `trust`, in
+    /// proofs: it is the last key of a chain with no gap, nothing ended
+    /// and nothing distrusted.
+    pub closed spec fn speaks(self, key: VerifyingKey, now: u64, trust: Trust) -> bool {
+        &&& self.starts(now, trust)
+        &&& self.length() <= Self::MAX_DELEGATIONS
+        &&& forall|place: int| 0 <= place < self.delegations@.len() ==> #[trigger] self.links(place, now, trust)
+        &&& key == self.key_after(self.delegations@.len() as int)
     }
 
     /// The key that speaks for the caller at `now`, in nanoseconds since
@@ -350,38 +507,55 @@ impl Chain {
     /// # Errors
     ///
     /// How the chain is [`Broken`].
-    pub fn session(&self, now: u64, trust: &Trust) -> Result<&VerifyingKey, Broken> {
-        let (first, places) = match &self.root {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "Verus proves the index in range, and the places at most MAX_DELEGATIONS"
+    )]
+    pub fn session(&self, now: u64, trust: &Trust) -> (speaking: Result<&VerifyingKey, Broken>)
+        ensures
+            match speaking {
+                Ok(key) => self.speaks(*key, now, *trust),
+                Err(_) => forall|key: VerifyingKey| !self.speaks(key, now, *trust),
+            },
+    {
+        let (first, before): (&VerifyingKey, usize) = match &self.root {
             Root::Key(key) => {
                 trust.admits(key)?;
-                (key, 0_usize..)
-            }
+                (key, 0)
+            },
             #[cfg(feature = "ic")]
-            Root::Canister(root) => {
-                let ic = trust
-                    .root_key()
-                    .filter(|_| trust.callers == Callers::AnyAlgorithm)
-                    .ok_or(Broken::Untrusted)?;
-                root.key
-                    .verify(&root.delegation.signed(), &root.signature, ic)
-                    .map_err(Broken::Canister)?;
-                (live(&root.delegation, now, 0)?, 1..)
-            }
-            Root::Passkey(root) => (root.speaking(now, trust)?, 1..),
+            Root::Canister(root) => (root.speaking(now, trust)?, 1),
+            Root::Passkey(root) => (root.speaking(now, trust)?, 1),
         };
-        if places.start.saturating_add(self.delegations.len()) > Self::MAX_DELEGATIONS {
+        if self.delegations.len() > Self::MAX_DELEGATIONS - before {
             return Err(Broken::TooLong);
         }
-        places
-            .zip(&self.delegations)
-            .try_fold(first, |delegating, (place, signed)| {
-                let delegation = &signed.delegation;
-                if !checked(delegating, &delegation.signed(), &signed.signature) {
-                    return Err(Broken::Signature(place));
-                }
-                trust.admits(&delegation.key)?;
-                live(delegation, now, place)
-            })
+        let mut speaking = first;
+        let mut next: usize = 0;
+        while next < self.delegations.len()
+            invariant
+                next <= self.delegations@.len(),
+                self.length() <= Self::MAX_DELEGATIONS,
+                before <= 1,
+                self.length() == self.delegations@.len() + before,
+                self.starts(now, *trust),
+                *speaking == self.key_after(next as int),
+                forall|place: int| 0 <= place < next ==> #[trigger] self.links(place, now, *trust),
+            decreases self.delegations.len() - next,
+        {
+            let link = &self.delegations[next];
+            let place = before + next;
+            assert(link == self.delegations@[next as int]);
+            assert(!self.links(next as int, now, *trust) ==> forall|key: VerifyingKey| !self.speaks(key, now, *trust));
+            if !checked(speaking, link.delegation.signed().as_slice(), &link.signature) {
+                return Err(Broken::Signature(place));
+            }
+            trust.admits(&link.delegation.key)?;
+            speaking = link.delegation.live(now, place)?;
+            next += 1;
+        }
+        Ok(speaking)
     }
 
     /// Appends it: a tag, then the root (`0 | key`, `1 |` a canister's
@@ -395,6 +569,7 @@ impl Chain {
     ///
     /// When `out` fails, a list is too long for its count, or the root is
     /// of a kind this build does not encode.
+    #[verifier::external]
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match &self.root {
             Root::Key(key) => {
@@ -428,6 +603,7 @@ impl Chain {
     /// # Errors
     ///
     /// When the bytes do not spell one.
+    #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let tag = reader.read::<u8>()?;
         let root = match tag {
@@ -458,6 +634,8 @@ impl Chain {
     }
 }
 
+} // verus!
+
 /// The tag of a chain that starts at a key.
 const ROOT_KEY: u8 = 0;
 
@@ -486,11 +664,20 @@ const REMEMBERED: usize = 256;
 /// The delegations whose signatures checked out lately.
 static CHECKED: Mutex<Recent> = Mutex::new(Recent::new());
 
+verus! {
+
 /// Whether `signature` over `message` is `key`'s: remembered for the
 /// delegations checked lately. A client's chain comes with each of its
 /// ingresses, and each replica checks it for each, though it changes
 /// once a session; the Internet Computer remembers so too.
-fn checked(key: &VerifyingKey, message: &[u8], signature: &Signature) -> bool {
+///
+/// Trusted: that it answers as [`VerifyingKey::verify`] does, which takes
+/// two checks with one SHA-256 for the same check.
+#[verifier::external_body]
+fn checked(key: &VerifyingKey, message: &[u8], signature: &Signature) -> (valid: bool)
+    ensures
+        valid == attests(*key, message@, *signature),
+{
     let mut hasher = Sha256::new();
     for part in [key.as_bytes(), message, signature.as_bytes()] {
         hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
@@ -514,6 +701,8 @@ fn checked(key: &VerifyingKey, message: &[u8], signature: &Signature) -> bool {
         .keep(digest);
     true
 }
+
+} // verus!
 
 /// The digests of what checked out lately, the latest first.
 #[derive(Debug)]
@@ -544,16 +733,6 @@ impl Recent {
     fn keep(&mut self, digest: [u8; 32]) {
         self.digests.push_front(digest);
         self.digests.truncate(REMEMBERED);
-    }
-}
-
-/// The key `delegation` lets speak, if it has not ended by `now`; it is
-/// the delegation at `place` in its chain.
-const fn live(delegation: &Delegation, now: u64, place: usize) -> Result<&VerifyingKey, Broken> {
-    if delegation.expiration < now {
-        Err(Broken::Expired(place))
-    } else {
-        Ok(&delegation.key)
     }
 }
 
@@ -641,12 +820,25 @@ mod passkey {
     use oleaph_codec::{DecodeError, Reader, put_bytes};
     use sha2::{Digest as _, Sha256};
 
-    use super::{Broken, Delegation, Trust, live, put_delegation, read_delegation};
+    #[cfg(not(feature = "verify"))]
+    use verus_builtin_macros::verus;
+    #[cfg(feature = "verify")]
+    use vstd::prelude::*;
+
+    use super::{Broken, Delegation, Trust, put_delegation, read_delegation};
+    #[cfg(verus_keep_ghost)]
+    use crate::key::attests;
     use crate::{Principal, Signature, VerifyingKey};
+
+    /// The type of client data a sign-in makes.
+    const GET: &str = "webauthn.get";
+
+    verus! {
 
     /// A passkey's key and the first delegation from it, with the assertion
     /// the passkey's authenticator made over it.
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[verifier::external_derive]
     pub struct PasskeyRoot {
         passkey: VerifyingKey,
         first: Delegation,
@@ -660,6 +852,7 @@ mod passkey {
     /// Authentication's DER; either of the two `s` that verify checks out, as
     /// authenticators give either.
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[verifier::external_derive]
     pub struct Assertion {
         authenticator_data: Vec<u8>,
         client_data: Vec<u8>,
@@ -671,6 +864,7 @@ mod passkey {
         /// `assertion` its authenticator made over it; [`Chain`](super::Chain)
         /// checks it.
         #[must_use]
+        #[verifier::external]
         pub const fn new(key: VerifyingKey, delegation: Delegation, assertion: Assertion) -> Self {
             Self {
                 passkey: key,
@@ -680,24 +874,46 @@ mod passkey {
         }
 
         /// The caller: the principal of the passkey's key.
+        #[verifier::external]
         pub(super) fn principal(&self) -> Principal {
             Principal::of(&self.passkey)
+        }
+
+        /// The delegation from the passkey, in proofs.
+        pub(super) closed spec fn first(self) -> Delegation {
+            self.first
+        }
+
+        /// Whether the passkey lets a key speak at `now` under `trust`, in
+        /// proofs: the passkey signed in to the delegation, `trust` admits
+        /// both keys, and the time is not past.
+        pub(super) closed spec fn signed_in(self, now: u64, trust: Trust) -> bool {
+            &&& trust.takes(self.passkey)
+            &&& self.assertion.shows(self.passkey, self.first)
+            &&& self.first.lets_speak(now, trust)
         }
 
         /// The key the first delegation lets speak at `now`, in nanoseconds
         /// since the Unix epoch, when the passkey signed in to it and `trust`
         /// admits both keys.
-        pub(super) fn speaking(&self, now: u64, trust: &Trust) -> Result<&VerifyingKey, Broken> {
+        pub(super) fn speaking(&self, now: u64, trust: &Trust) -> (speaking: Result<&VerifyingKey, Broken>)
+            ensures
+                match speaking {
+                    Ok(key) => self.signed_in(now, *trust) && *key == self.first().key,
+                    Err(_) => !self.signed_in(now, *trust),
+                },
+        {
             trust.admits(&self.passkey)?;
             if !self.assertion.is_of(&self.passkey, &self.first) {
                 return Err(Broken::Passkey);
             }
             trust.admits(&self.first.key)?;
-            live(&self.first, now, 0)
+            self.first.live(now, 0)
         }
 
         /// Appends the key, the delegation, the authenticator data and the
         /// client data, each length prefixed, and the signature.
+        #[verifier::external]
         pub(super) fn put(&self, out: &mut dyn Write) -> io::Result<()> {
             self.passkey.encode(out)?;
             put_delegation(out, &self.first)?;
@@ -707,6 +923,7 @@ mod passkey {
         }
 
         /// Reads what [`PasskeyRoot::put`] wrote.
+        #[verifier::external]
         pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
             let key = VerifyingKey::decode(reader)?;
             let delegation = read_delegation(reader)?;
@@ -721,9 +938,6 @@ mod passkey {
         }
     }
 
-    /// The type of client data a sign-in makes.
-    const GET: &str = "webauthn.get";
-
     /// The flag of authenticator data that says the user was present.
     const USER_PRESENT: u8 = 0x01;
 
@@ -731,10 +945,18 @@ mod passkey {
     /// relying party's hash.
     const FLAGS: usize = 32;
 
+    /// The SHA-256 of `bytes`, in proofs, of which nothing is known.
+    uninterp spec fn sha256(bytes: Seq<u8>) -> Seq<u8>;
+
+    /// Whether `client_data` is of a sign-in that was asked to sign
+    /// `delegation`, in proofs, as [`Assertion::asks_for`] reads it.
+    uninterp spec fn asking(client_data: Seq<u8>, delegation: Delegation) -> bool;
+
     impl Assertion {
         /// What the authenticator gave back: `authenticator_data`, the
         /// `client_data` JSON it signed, and its `signature`.
         #[must_use]
+        #[verifier::external]
         pub const fn new(
             authenticator_data: Vec<u8>,
             client_data: Vec<u8>,
@@ -751,30 +973,67 @@ mod passkey {
         /// assertion lets `delegation` speak: the SHA-256 of what a
         /// delegating key signs.
         #[must_use]
+        #[verifier::external]
         pub fn challenge(delegation: &Delegation) -> [u8; 32] {
             Sha256::digest(delegation.signed()).into()
         }
 
         /// Whether it is `key`'s assertion of a sign-in that let `delegation`
+        /// speak, made while the user was present, in proofs.
+        spec fn shows(self, key: VerifyingKey, delegation: Delegation) -> bool {
+            &&& self.authenticator_data@.len() > FLAGS
+            &&& self.authenticator_data@[FLAGS as int] & USER_PRESENT != 0
+            &&& asking(self.client_data@, delegation)
+            &&& attests(key, self.authenticator_data@ + sha256(self.client_data@), self.signature)
+        }
+
+        /// Whether it is `key`'s assertion of a sign-in that let `delegation`
         /// speak, made while the user was present.
-        fn is_of(&self, key: &VerifyingKey, delegation: &Delegation) -> bool {
-            let present = self
-                .authenticator_data
-                .get(FLAGS)
-                .is_some_and(|flags| flags & USER_PRESENT != 0);
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves the flags in range"
+        )]
+        fn is_of(&self, key: &VerifyingKey, delegation: &Delegation) -> (shown: bool)
+            ensures
+                shown == self.shows(*key, *delegation),
+        {
+            self.authenticator_data.len() > FLAGS
+                && self.authenticator_data[FLAGS] & USER_PRESENT != 0
+                && self.asks_for(delegation)
+                && key.verify(self.signed().as_slice(), &self.signature)
+        }
+
+        /// Whether the client data is of a sign-in with the challenge of
+        /// `delegation`. Trusted: it reads JSON.
+        #[verifier::external_body]
+        fn asks_for(&self, delegation: &Delegation) -> (asked: bool)
+            ensures
+                asked == asking(self.client_data@, *delegation),
+        {
             let challenge = URL_SAFE_NO_PAD.encode(Self::challenge(delegation));
-            let asked = serde_json::from_slice::<serde_json::Value>(&self.client_data)
+            serde_json::from_slice::<serde_json::Value>(&self.client_data)
                 .ok()
                 .is_some_and(|client| {
                     client.get("type").and_then(serde_json::Value::as_str) == Some(GET)
                         && client.get("challenge").and_then(serde_json::Value::as_str)
                             == Some(challenge.as_str())
-                });
+                })
+        }
+
+        /// What the authenticator signed: its data, then the SHA-256 of the
+        /// client data. Trusted: it hashes.
+        #[verifier::external_body]
+        fn signed(&self) -> (message: Vec<u8>)
+            ensures
+                message@ == self.authenticator_data@ + sha256(self.client_data@),
+        {
             let mut signed = self.authenticator_data.clone();
             signed.extend_from_slice(&Sha256::digest(&self.client_data));
-            present && asked && key.verify(&signed, &self.signature)
+            signed
         }
     }
+
+    } // verus!
 }
 
 #[cfg(test)]

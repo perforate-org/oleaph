@@ -18,6 +18,9 @@ for crate in "${crates[@]}"; do
   features+=("$crate/verify")
 done
 
+# The parts of a crate only a feature of its own builds.
+features+=(oleaph-crypto/ic)
+
 # The workspace lints judge the ordinary build, which erases the proofs;
 # under Verus they would also judge what the proofs add (spec functions,
 # the methods Verus gives an enum), so they only warn here.
@@ -75,6 +78,21 @@ variants=(
   "crates/crypto/src/merkle/witness.rs|an excluded start shown|s{Bound::Excluded\(start\) => !before\(start, key\)}{Bound::Excluded(start) => before(key, start)}"
   "crates/crypto/src/merkle/witness.rs|one key taken for no range|s{\(Bound::Included\(start\), Bound::Included\(end\)\) => before\(end, start\)}{(Bound::Included(start), Bound::Included(end)) => !before(start, end)}"
   "crates/crypto/src/merkle/bits.rs|a common prefix of different bytes|s{ && a\[same\] == b\[same\]}{}"
+  "crates/crypto/src/delegation.rs|an ended delegation|s#if self\.expiration < now \{#if false {#"
+  "crates/crypto/src/delegation.rs|a delegation that ends now refused|s{if self\.expiration < now}{if self.expiration <= now}"
+  "crates/crypto/src/delegation.rs|a delegation signed by the key it names|s#if !checked\(speaking, #if !checked(\&link.delegation.key, #"
+  "crates/crypto/src/delegation.rs|every delegation signed by the root|s{checked\(speaking, }{checked(first, }"
+  "crates/crypto/src/delegation.rs|the last delegation unchecked|s{while next < self\.delegations\.len\(\)}{while next + 1 < self.delegations.len()}"
+  "crates/crypto/src/delegation.rs|a delegation to a distrusted key|s{trust\.admits\(&link\.delegation\.key\)\?;}{}"
+  "crates/crypto/src/delegation.rs|a distrusted root|s{trust\.admits\(key\)\?;}{}"
+  "crates/crypto/src/delegation.rs|classical keys always trusted|s{\(Callers::PostQuantum, Resistance::Classical\)}{(Callers::PostQuantum, Resistance::PostQuantum)}"
+  "crates/crypto/src/delegation.rs|the root's own delegation not counted|s{Self::MAX_DELEGATIONS - before}{Self::MAX_DELEGATIONS}"
+  "crates/crypto/src/delegation.rs|a canister among post-quantum callers|s{let \(Callers::AnyAlgorithm, Some\(ic\)\)}{let (_, Some(ic))}"
+  "crates/crypto/src/delegation.rs|a canister's signature unchecked|s{Err\(rejection\) => Err\(Broken::Canister\(rejection\)\)}{Err(_) => self.delegation.live(now, 0)}"
+  "crates/crypto/src/delegation.rs|a passkey's signature unchecked|s{&& key\.verify\(self\.signed\(\)\.as_slice\(\), &self\.signature\)}{}"
+  "crates/crypto/src/delegation.rs|a passkey asked for something else|s{&& self\.asks_for\(delegation\)\n}{\n}"
+  "crates/crypto/src/delegation.rs|a passkey used with nobody there|s{USER_PRESENT != 0\n}{USER_PRESENT == 0\n}"
+  "crates/crypto/src/delegation.rs|a distrusted passkey|s{trust\.admits\(&self\.passkey\)\?;}{}"
 )
 
 backup="$(mktemp)"

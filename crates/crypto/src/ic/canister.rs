@@ -4,6 +4,10 @@
 
 use crate::Principal;
 use sha2::{Digest as _, Sha256};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 use crate::ic::Rejection;
 use crate::ic::cbor::{Described, Item};
@@ -129,6 +133,43 @@ impl CanisterKey {
         }
     }
 }
+
+verus! {
+
+/// What proofs take of canister signatures.
+#[cfg(verus_keep_ghost)]
+mod trusted {
+    use crate::ic::{CanisterKey, Rejection, RootKey};
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExCanisterKey(CanisterKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExRootKey(RootKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExRejection(Rejection);
+}
+
+/// Whether `signature` is the canister key `key`'s over `payload` under
+/// the root key `root`, in proofs: what [`CanisterKey::verify`] answers,
+/// of which nothing is known.
+pub uninterp spec fn certified(key: CanisterKey, payload: Seq<u8>, signature: Seq<u8>, root: RootKey) -> bool;
+
+pub assume_specification[ CanisterKey::verify ](
+    key: &CanisterKey,
+    payload: &[u8],
+    signature: &[u8],
+    root: &RootKey,
+) -> (valid: Result<(), Rejection>)
+    ensures
+        valid is Ok <==> certified(*key, payload@, signature@, *root),
+;
+
+} // verus!
 
 /// A DER element's tag and length, for contents of `len` bytes, which
 /// [`MAX_SEED_LEN`] keeps under 65,536.
