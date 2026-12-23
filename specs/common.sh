@@ -186,12 +186,13 @@ record_traces() {
   side_by_side record_one "$@"
 }
 
-# A hundred runs to a `quint run` at most: it holds the runs it writes in
-# memory, and a thousand of txn's 80 steps exhaust node's heap.
+# Twenty-five runs to a `quint run` at most: it holds the runs it writes in
+# memory, and a hundred of registry's 80 steps exhaust node's heap (4 GiB;
+# twenty-five take 1.3).
 record_one() {
   local left="$traces" batch=0 n
   while [ "$left" -gt 0 ]; do
-    n=$((left < 100 ? left : 100))
+    n=$((left < 25 ? left : 25))
     quint run "${backend[@]}" --main "$1" --init "${record_init:-init}" --step "${record_step:-step}" \
       --invariant safety --mbt \
       --max-samples "$n" --n-traces "$n" --max-steps "$trace_steps" \
