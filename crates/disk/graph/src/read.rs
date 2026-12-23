@@ -9,17 +9,14 @@
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
 //! ```
 
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 pub mod found;
-pub(crate) mod shown;
 
-use self::found::Found;
-
+use crate::change::intent::Ends;
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::Ends;
-use crate::value::{AnyProperty, EdgeValue, PropertyValue};
+use crate::value::AnyProperty;
 
 const OUTGOING: u8 = 1;
 const INCOMING: u8 = 2;
@@ -38,15 +35,15 @@ const LABELS: u8 = 6;
 pub enum GraphRead {
     /// The vertices at the other end of its edges: [`Neighbors`].
     Neighbors(Neighbors),
-    /// Those, each with what its edge carries: [`EdgesDirected`].
+    /// Those, each with what its edge carries: [`EdgesDirected`](crate::EdgesDirected).
     Edges(Neighbors),
-    /// How many edges it has: [`Degree`].
+    /// How many edges it has: [`Degree`](crate::Degree).
     Degree(Neighbors),
-    /// What each edge from it to another vertex carries: [`EdgesBetween`].
+    /// What each edge from it to another vertex carries: [`EdgesBetween`](crate::EdgesBetween).
     Between(Ends),
-    /// What it has under a property: [`PropertyOf`].
+    /// What it has under a property: [`PropertyOf`](crate::PropertyOf).
     Property(GlobalVertexId, AnyProperty),
-    /// Its labels: [`NodeLabels`].
+    /// Its labels: [`NodeLabels`](crate::NodeLabels).
     Labels(GlobalVertexId),
 }
 
@@ -108,127 +105,6 @@ impl GraphRead {
             LABELS => Self::Labels(GlobalVertexId::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
-    }
-}
-
-/// A read whose caller knows what it finds.
-pub trait Ask: Copy {
-    /// What it finds.
-    type Found;
-
-    /// The read, as it travels.
-    fn read(self) -> GraphRead;
-
-    /// What it finds, of `found`; `None` when that is no answer to it.
-    fn found(found: Found) -> Option<Self::Found>;
-}
-
-/// Declares that `$ask` is the read `$read`, which finds a `$found`.
-macro_rules! asks {
-    ($ask:ty, |$self:ident| $read:expr, $variant:ident($found:ty)) => {
-        impl Ask for $ask {
-            type Found = $found;
-
-            fn read($self) -> GraphRead {
-                $read
-            }
-
-            fn found(found: Found) -> Option<$found> {
-                if let Found::$variant(found) = found {
-                    Some(found)
-                } else {
-                    None
-                }
-            }
-        }
-    };
-}
-
-asks!(
-    Neighbors,
-    |self| GraphRead::Neighbors(self),
-    Neighbors(Vec<GlobalVertexId>)
-);
-asks!(
-    EdgesDirected,
-    |self| GraphRead::Edges(self.0),
-    Edges(Vec<(GlobalVertexId, Option<EdgeValue>)>)
-);
-asks!(Degree, |self| GraphRead::Degree(self.0), Degree(u32));
-asks!(
-    EdgesBetween,
-    |self| GraphRead::Between(self.0),
-    Between(Vec<Option<EdgeValue>>)
-);
-asks!(
-    PropertyOf,
-    |self| GraphRead::Property(self.0, self.1),
-    Property(Option<PropertyValue>)
-);
-asks!(
-    NodeLabels,
-    |self| GraphRead::Labels(self.0),
-    Labels(Vec<NodeLabel>)
-);
-
-/// The vertices [`Neighbors`] finds, each with what its edge carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EdgesDirected(Neighbors);
-
-impl EdgesDirected {
-    /// The edges to `neighbors`.
-    #[must_use]
-    pub const fn new(neighbors: Neighbors) -> Self {
-        Self(neighbors)
-    }
-}
-
-/// How many vertices [`Neighbors`] finds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Degree(Neighbors);
-
-impl Degree {
-    /// The count of `neighbors`.
-    #[must_use]
-    pub const fn new(neighbors: Neighbors) -> Self {
-        Self(neighbors)
-    }
-}
-
-/// What each edge between two vertices carries, the least first; none when
-/// there is no such edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EdgesBetween(Ends);
-
-impl EdgesBetween {
-    /// The edges `ends`.
-    #[must_use]
-    pub const fn new(ends: Ends) -> Self {
-        Self(ends)
-    }
-}
-
-/// What a vertex has under a property, if anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PropertyOf(GlobalVertexId, AnyProperty);
-
-impl PropertyOf {
-    /// What `vertex` has under `property`.
-    #[must_use]
-    pub const fn new(vertex: GlobalVertexId, property: AnyProperty) -> Self {
-        Self(vertex, property)
-    }
-}
-
-/// A vertex's labels, ascending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeLabels(GlobalVertexId);
-
-impl NodeLabels {
-    /// The labels of `vertex`.
-    #[must_use]
-    pub const fn new(vertex: GlobalVertexId) -> Self {
-        Self(vertex)
     }
 }
 

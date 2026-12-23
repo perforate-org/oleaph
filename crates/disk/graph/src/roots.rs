@@ -4,6 +4,8 @@
 //! partition's root follows from its pages alone, wherever it is held,
 //! and a read of it is proved by the pages it reads.
 
+mod shown;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -13,13 +15,13 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Invalid;
 use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 
-use crate::answer::Refusal;
 use crate::id::{Vgp, number};
 use crate::memory::PAGE;
 use crate::partitions::Partitions;
 use crate::partitions::seen::Seen;
+use crate::read::GraphRead;
 use crate::read::found::Finding;
-use crate::read::{GraphRead, shown};
+use crate::refusal::Refusal;
 
 /// The label of partition `vgp` in the tree of roots: its number,
 /// big-endian.
@@ -304,8 +306,8 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use crate::change::Change;
+    use crate::change::intent::Ends;
     use crate::id::GlobalVertexId;
-    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::read::Neighbors;
     use crate::read::found::Found;

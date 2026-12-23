@@ -7,17 +7,18 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
+pub(crate) mod answer;
 pub(crate) mod chunks;
 mod contents;
 mod edges;
 pub(crate) mod reads;
 mod room;
 pub(crate) mod seen;
+pub(crate) mod stored;
 
-use crate::answer::Refusal;
 use crate::change::Change;
+use crate::change::intent::{Act, EdgeIntent, Ends};
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
@@ -25,6 +26,7 @@ use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::room::Adding;
 use crate::read::found::Finding;
 use crate::read::{GraphRead, Neighbors};
+use crate::refusal::Refusal;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
@@ -169,6 +171,23 @@ pub enum Error {
         /// What its graph said.
         source: lara_graph::Error,
     },
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Unheld(vgp) => Self::Unheld(vgp),
+            Error::Held(vgp) => Self::Held(vgp),
+            Error::ReservedLabel => Self::ReservedLabel,
+            Error::ReservedProperty => Self::ReservedProperty,
+            Error::Ghost(vertex) => Self::Ghost(vertex),
+            Error::Absent => Self::Absent,
+            Error::Graph { vgp, source } => Self::Failed {
+                vgp,
+                failure: source.into(),
+            },
+        }
+    }
 }
 
 impl<M: Memory + PartialEq> PartialEq for Partitions<M> {

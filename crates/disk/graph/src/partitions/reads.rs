@@ -6,8 +6,8 @@ use lara_graph::{Direction, Graph, NodeId};
 
 use super::edges::Joined;
 use super::{Error, contents, edges, is_vertex, neighbors_in, resolve};
+use crate::change::intent::Ends;
 use crate::id::GlobalVertexId;
-use crate::intent::Ends;
 use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::EdgeValue;

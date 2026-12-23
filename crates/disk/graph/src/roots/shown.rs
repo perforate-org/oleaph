@@ -20,12 +20,12 @@ use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{GrowFailed, Memory};
 use lara_graph::{Graph, NodeId};
 
-use super::GraphRead;
-use super::found::Finding;
-use crate::answer::{Failure, Refusal};
 use crate::memory::{PAGE, SharedMemory};
 use crate::partitions::Partitions;
 use crate::partitions::reads::{Ghost, Unread, read_in};
+use crate::read::GraphRead;
+use crate::read::found::Finding;
+use crate::refusal::{Failure, Refusal};
 
 /// A read as a replica ran it: what it found, how many pages its
 /// partition holds, and the pages it read to find it.
@@ -298,8 +298,8 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
+    use crate::change::intent::Ends;
     use crate::id::{GlobalVertexId, Vgp};
-    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::partitions::seen::Seen;
     use crate::read::Neighbors;

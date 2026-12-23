@@ -1,0 +1,162 @@
+//! Why the partitions refuse a change or a read, and how it travels.
+//!
+//! ```text
+//! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
+//!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
+//!         | 7 reserved-property
+//! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
+//! ```
+
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::id::{GlobalVertexId, Vgp};
+
+const UNHELD: u8 = 1;
+const HELD: u8 = 2;
+const RESERVED_LABEL: u8 = 3;
+const GHOST: u8 = 4;
+const FAILED: u8 = 5;
+const NO_EDGE: u8 = 6;
+const RESERVED_PROPERTY: u8 = 7;
+
+const FULL: u8 = 1;
+const MISSING: u8 = 2;
+const DAMAGED: u8 = 3;
+const DECLINED: u8 = 4;
+const MISTYPED: u8 = 5;
+
+/// Why a change did not apply: an [`Error`](crate::Error) as it travels, its graph's
+/// reason told by kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// See [`Error::Unheld`](crate::Error::Unheld).
+    #[error("{0} is not held here")]
+    Unheld(Vgp),
+    /// See [`Error::Held`](crate::Error::Held).
+    #[error("{0} is already held here")]
+    Held(Vgp),
+    /// See [`Error::ReservedLabel`](crate::Error::ReservedLabel).
+    #[error("the ghost label is reserved")]
+    ReservedLabel,
+    /// See [`Error::ReservedProperty`](crate::Error::ReservedProperty).
+    #[error("the ghosts' property is reserved")]
+    ReservedProperty,
+    /// See [`Error::Ghost`](crate::Error::Ghost).
+    #[error("{0} is a ghost, not a vertex")]
+    Ghost(GlobalVertexId),
+    /// See [`Error::Graph`](crate::Error::Graph).
+    #[error("{vgp}: {failure}")]
+    Failed {
+        /// The partition.
+        vgp: Vgp,
+        /// What kind of refusal its graph gave.
+        failure: Failure,
+    },
+    /// See [`Error::Absent`](crate::Error::Absent).
+    #[error("there is no such edge")]
+    Absent,
+}
+
+/// What kind of refusal a partition's graph gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Failure {
+    /// It is full: of memory, node ids, or edges or labels at a node.
+    #[error("it is full")]
+    Full,
+    /// A vertex named is not there.
+    #[error("a vertex named is not there")]
+    Missing,
+    /// Its bytes are not what it wrote.
+    #[error("it is damaged")]
+    Damaged,
+    /// The property's values, or those the label's edges carry, are of
+    /// another type there, or the edges carry none.
+    #[error("its values there are of another type")]
+    Mistyped,
+    /// It refused for another reason.
+    #[error("it refused")]
+    Declined,
+}
+
+impl From<lara_graph::Error> for Failure {
+    fn from(error: lara_graph::Error) -> Self {
+        use lara_graph::Error as E;
+        match error {
+            E::OutOfMemory(_)
+            | E::AddressSpaceExhausted
+            | E::NodeIdsExhausted
+            | E::TooManyKeys
+            | E::BucketFull
+            | E::TooManyLabels
+            | E::TooManyEdges => Self::Full,
+            E::UnknownNode | E::Deleting | E::Deleted => Self::Missing,
+            E::Corrupt => Self::Damaged,
+            E::WrongWidth | E::WrongKind | E::LabelInUse => Self::Mistyped,
+            E::NotDeleting | E::NotEmpty | E::UndeclaredColumn | E::ColumnWidthConflict | _ => {
+                Self::Declined
+            }
+        }
+    }
+}
+
+impl Refusal {
+    /// Appends the refusal as the module docs write it.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Unheld(vgp) => put_vgp(out, UNHELD, vgp),
+            Self::Held(vgp) => put_vgp(out, HELD, vgp),
+            Self::ReservedLabel => out.push(RESERVED_LABEL),
+            Self::ReservedProperty => out.push(RESERVED_PROPERTY),
+            Self::Absent => out.push(NO_EDGE),
+            Self::Ghost(vertex) => {
+                out.push(GHOST);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+            }
+            Self::Failed { vgp, failure } => {
+                put_vgp(out, FAILED, vgp);
+                out.push(match failure {
+                    Failure::Full => FULL,
+                    Failure::Missing => MISSING,
+                    Failure::Damaged => DAMAGED,
+                    Failure::Declined => DECLINED,
+                    Failure::Mistyped => MISTYPED,
+                });
+            }
+        }
+    }
+
+    /// Takes one refusal off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Answer::decode`](crate::Answer::decode).
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            UNHELD => Self::Unheld(Vgp::new(reader.read::<u16>()?)),
+            HELD => Self::Held(Vgp::new(reader.read::<u16>()?)),
+            RESERVED_LABEL => Self::ReservedLabel,
+            RESERVED_PROPERTY => Self::ReservedProperty,
+            NO_EDGE => Self::Absent,
+            GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
+            FAILED => Self::Failed {
+                vgp: Vgp::new(reader.read::<u16>()?),
+                failure: match reader.read::<u8>()? {
+                    FULL => Failure::Full,
+                    MISSING => Failure::Missing,
+                    DAMAGED => Failure::Damaged,
+                    DECLINED => Failure::Declined,
+                    MISTYPED => Failure::Mistyped,
+                    other => return Err(DecodeError::Tag(other)),
+                },
+            },
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
+
+fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {
+    out.push(tag);
+    out.extend_from_slice(&vgp.get().to_le_bytes());
+}

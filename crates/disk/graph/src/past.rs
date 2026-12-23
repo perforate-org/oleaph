@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lara_graph::{Direction, NodeLabel};
 
-use crate::answer::{Failure, Refusal};
 use crate::change::Change;
+use crate::change::intent::{Act, EdgeIntent};
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::found::{Finding, Found};
 use crate::read::{GraphRead, Neighbors};
+use crate::refusal::{Failure, Refusal};
 use crate::value::{EdgeValue, PropertyValue};
 
 /// The changes a graph went through since a version, to read it as it

@@ -17,8 +17,8 @@
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::answer::Refusal;
 use crate::id::GlobalVertexId;
+use crate::refusal::Refusal;
 use crate::value::{EdgeValue, PropertyValue};
 
 const NEIGHBORS: u8 = 1;
@@ -184,8 +184,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::answer::Failure;
     use crate::id::Vgp;
+    use crate::refusal::Failure;
     use crate::value::tests::{carried, values};
 
     fn findings() -> impl Strategy<Value = Finding> {

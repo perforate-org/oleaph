@@ -70,6 +70,8 @@ fn an_edges_value_is_read_at_both_its_ends() {
         assert_eq!(to, Ok(vec![(a, Some(value))]));
         let found = partitions.neighbors(a, WEIGHT, Direction::Outgoing);
         assert_eq!(found, Ok(vec![b]));
+        assert_eq!(partitions.degree(a, WEIGHT, Direction::Outgoing), Ok(1));
+        assert_eq!(partitions.degree(a, WEIGHT, Direction::Incoming), Ok(0));
         let back = Ends::new(b, WEIGHT, a);
         assert_eq!(partitions.edges_between(back), Ok(vec![]), "the other way");
         assert_eq!(value.read::<f32>(), Some(0.5));

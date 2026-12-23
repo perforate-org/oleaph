@@ -1,12 +1,15 @@
 //! The changes a replica applies to the partitions it holds, and how they
 //! are written in a log.
 
+pub(crate) mod intent;
+pub(crate) mod place;
+
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
+use crate::change::intent::{EdgeIntent, Ends};
+use crate::change::place::Place;
 use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, Ends};
-use crate::place::Place;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue, ValueType};
 
 const ADD_NODE: u8 = 1;
