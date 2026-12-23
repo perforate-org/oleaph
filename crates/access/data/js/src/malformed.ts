@@ -6,6 +6,7 @@ export type Why =
   | "utf8"
   | "truth"
   | "integer"
+  | "node"
   | "outside";
 
 /** Bytes that did not read as the key or value a map holds. */

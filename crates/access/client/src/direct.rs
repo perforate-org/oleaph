@@ -33,7 +33,7 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 use self::removing::{Heard, Removing};
-pub use self::snapshot::{Snapshot, Step};
+pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
 use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};

@@ -1,0 +1,21 @@
+{
+ "values": [
+  { "type": "u8", "value": "200", "edge": "c8", "node": "c8" },
+  { "type": "u16", "value": "513", "edge": "0102", "node": "0201" },
+  { "type": "u32", "value": "7", "edge": "07000000", "node": "00000007" },
+  { "type": "u64", "value": "18446744073709551614", "edge": "feffffffffffffff", "node": "fffffffffffffffe" },
+  { "type": "u128", "value": "258", "edge": "02010000000000000000000000000000", "node": "00000000000000000000000000000102" },
+  { "type": "i8", "value": "-1", "edge": "ff", "node": "7f" },
+  { "type": "i16", "value": "-300", "edge": "d4fe", "node": "7ed4" },
+  { "type": "i32", "value": "5", "edge": "05000000", "node": "80000005" },
+  { "type": "i64", "value": "-5", "edge": "fbffffffffffffff", "node": "7ffffffffffffffb" },
+  { "type": "i128", "value": "-2", "edge": "feffffffffffffffffffffffffffffff", "node": "7ffffffffffffffffffffffffffffffe" },
+  { "type": "f32", "value": "4.5", "edge": "00009040", "node": "c0900000" },
+  { "type": "f32", "value": "-4.5", "edge": "000090c0", "node": "3f6fffff" },
+  { "type": "f64", "value": "0", "edge": "0000000000000000", "node": "8000000000000000" },
+  { "type": "f64", "value": "-0.5", "edge": "000000000000e0bf", "node": "401fffffffffffff" },
+  { "type": "bool", "value": "true", "edge": "01", "node": "01" },
+  { "type": "bool", "value": "false", "edge": "00", "node": "00" },
+  { "type": "raw3", "value": "00ff07", "edge": "00ff07", "node": "00ff07" }
+ ]
+}

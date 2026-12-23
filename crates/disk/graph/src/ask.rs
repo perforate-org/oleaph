@@ -74,6 +74,31 @@ asks!(
     Incident(Vec<Ends>)
 );
 
+/// A read whose caller learns what it asks for only as it runs, and tells
+/// what was found by its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnyRead(GraphRead);
+
+impl AnyRead {
+    /// The read `read`, whatever it is of.
+    #[must_use]
+    pub const fn new(read: GraphRead) -> Self {
+        Self(read)
+    }
+}
+
+impl Ask for AnyRead {
+    type Found = Found;
+
+    fn read(self) -> GraphRead {
+        self.0
+    }
+
+    fn found(found: Found) -> Option<Found> {
+        Some(found)
+    }
+}
+
 /// The vertices [`Neighbors`] finds, each with what its edge carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgesDirected(Neighbors);

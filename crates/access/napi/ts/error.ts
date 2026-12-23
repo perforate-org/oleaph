@@ -21,6 +21,10 @@ export type Code =
   | "outdated"
   | "contended"
   | "scattered"
+  | "no-node"
+  | "mistyped"
+  | "full"
+  | "unsettled"
   | "uncertain"
   | "refused"
   | "failed";
@@ -36,13 +40,29 @@ export class OleaphError extends Error {
   }
 }
 
+/**
+ * `error` as an {@link OleaphError}: the native side fails with a plain
+ * `Error` whose `code` is ours.
+ */
+function ours(error: unknown): OleaphError {
+  const { code, message } = error as { code: Code; message: string };
+  return new OleaphError(code, message, { cause: error });
+}
+
 /** What `call` answers, its failure thrown as an {@link OleaphError}. */
 export async function answered<T>(call: Promise<T>): Promise<T> {
   try {
     return await call;
   } catch (error) {
-    // The native side rejects with a plain `Error` whose `code` is ours.
-    const { code, message } = error as { code: Code; message: string };
-    throw new OleaphError(code, message, { cause: error });
+    throw ours(error);
+  }
+}
+
+/** What `call` returns at once, its failure thrown as {@link answered} does. */
+export function returned<T>(call: () => T): T {
+  try {
+    return call();
+  } catch (error) {
+    throw ours(error);
   }
 }

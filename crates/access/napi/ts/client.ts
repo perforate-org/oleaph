@@ -7,8 +7,9 @@ import * as native from "../native/binding.cjs";
 import { Guarded, type Batch } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import type { Change } from "./change.ts";
-import { answered, OleaphError } from "./error.ts";
-import { Reader, Writer } from "./frame.ts";
+import { answered, OleaphError, returned } from "./error.ts";
+import { type Reader, Writer } from "./frame.ts";
+import { Graph } from "./graph.ts";
 
 /** How a client enters a cluster. */
 export type Entry = {
@@ -31,7 +32,7 @@ export type Entry = {
  * is none, for a node's `--client`.
  */
 export function clientKey(dir: string): string {
-  return native.clientKey(dir);
+  return returned(() => native.clientKey(dir));
 }
 
 /** Joins the cluster `entry` leads to. */
@@ -83,7 +84,7 @@ const TRIES = 96;
 const FIRST_PAUSE = 1;
 const MOST_PAUSE = 100;
 
-/** Typed reads and writes of the maps in one namespace. */
+/** Typed reads and writes of the maps in one namespace, and its graph. */
 export class Namespace {
   readonly #native: native.Namespace;
   readonly #calls: Calls;
@@ -95,8 +96,13 @@ export class Namespace {
   }
 
   /** The frame that answers the call `begin` makes. */
-  async #read(begin: (id: number) => void): Promise<Reader> {
-    return new Reader((await this.#calls.answer(begin)) ?? new Uint8Array());
+  #read(begin: (id: number) => void): Promise<Reader> {
+    return this.#calls.read(begin);
+  }
+
+  /** The namespace's graph. */
+  graph(): Graph {
+    return new Graph(this.#native, this.#calls);
   }
 
   /** The value `key` of `map` holds: one round trip. */
