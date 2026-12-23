@@ -85,13 +85,14 @@ impl Packed {
         }
     }
 
-    /// Them all, in order.
-    pub(super) fn iter(&self) -> Iter<'_> {
-        Iter {
-            bytes: &self.bytes,
-            ends: self.ends.iter(),
-            start: 0,
-        }
+    /// Them all, in order: each starts where the one before it ended.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        self.ends.iter().scan(0, |start, end| {
+            let end = usize::try_from(*end).ok()?;
+            let item = self.bytes.get(*start..end)?;
+            *start = end;
+            Some(item)
+        })
     }
 
     /// Puts one made of `parts` at `at`, before those from `at` on, or
@@ -150,10 +151,7 @@ impl Packed {
 
     /// How many of the first in a row `before` holds for.
     pub(super) fn count_while(&self, before: impl Fn(&[u8]) -> bool) -> usize {
-        self.iter()
-            .take(self.len())
-            .take_while(|item| before(item))
-            .count()
+        self.iter().take_while(|item| before(item)).count()
     }
 }
 
@@ -166,33 +164,6 @@ impl<'a> FromIterator<&'a [u8]> for Packed {
         packed
     }
 }
-
-/// The byte strings of a [`Packed`], in order: each starts where the one
-/// before it ended.
-#[derive(Debug, Clone)]
-pub(super) struct Iter<'a> {
-    bytes: &'a [u8],
-    ends: std::slice::Iter<'a, u32>,
-    /// Where the next one starts.
-    start: usize,
-}
-
-impl<'a> Iterator for Iter<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<&'a [u8]> {
-        let end = usize::try_from(*self.ends.next()?).ok()?;
-        let item = self.bytes.get(self.start..end)?;
-        self.start = end;
-        Some(item)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.ends.size_hint()
-    }
-}
-
-impl ExactSizeIterator for Iter<'_> {}
 
 #[cfg(test)]
 mod tests {
@@ -271,7 +242,6 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(packed.len(), model.len());
-                prop_assert_eq!(packed.iter().len(), model.len());
                 prop_assert_eq!(packed.iter().collect::<Vec<_>>(), model.iter().map(Vec::as_slice).collect::<Vec<_>>());
                 prop_assert_eq!(packed.get(model.len()), None);
             }
