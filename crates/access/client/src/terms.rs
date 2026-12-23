@@ -18,7 +18,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
         Call::Txn(id, _) => Claim::Txn(*id),
-        Call::LatestNeighbors(neighbors) => Claim::Neighbors(*neighbors),
+        Call::LatestGraph(read) => Claim::Graph(*read),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
                 return None;
@@ -28,7 +28,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::NeighborsAsOf(_)
+        | Call::GraphAsOf(_)
         | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)

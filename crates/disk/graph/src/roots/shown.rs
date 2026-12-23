@@ -16,28 +16,31 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use lara_graph::Graph;
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{GrowFailed, Memory};
+use lara_graph::{Graph, NodeId};
 
-use super::{Neighboring, Neighbors};
-use crate::answer::{Failure, Refusal};
 use crate::memory::{PAGE, SharedMemory};
-use crate::partitions::{Partitions, neighbors_in};
+use crate::partitions::Partitions;
+use crate::partitions::reads::{Ghost, Unread, read_in};
+use crate::read::GraphRead;
+use crate::read::found::Finding;
+use crate::refusal::{Failure, Refusal};
 
 /// A read as a replica ran it: what it found, how many pages its
 /// partition holds, and the pages it read to find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Traced {
-    found: Neighboring,
+    found: Finding,
     count: u32,
     pages: BTreeMap<u32, [u8; PAGE]>,
+    ghost: Option<NodeId>,
 }
 
 impl Traced {
     /// What the read found.
     #[cfg(test)]
-    pub(crate) const fn found(&self) -> &Neighboring {
+    pub(crate) const fn found(&self) -> &Finding {
         &self.found
     }
 
@@ -51,26 +54,43 @@ impl Traced {
     pub(crate) fn pages(&self) -> impl Iterator<Item = (u32, &[u8; PAGE])> + '_ {
         self.pages.iter().map(|(&page, bytes)| (page, bytes))
     }
+
+    /// The ghost it read the edges to, which the pages show for the one it
+    /// is but do not name.
+    pub(crate) const fn ghost(&self) -> Option<NodeId> {
+        self.ghost
+    }
 }
 
-/// A read reached for a page it was not shown.
+/// Why the pages shown do not show a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the read reached for page {0}, which it was not shown")]
 #[non_exhaustive]
-pub(crate) struct Unshown(u32);
+pub(crate) enum Unshown {
+    /// The read reached for a page it was not shown.
+    #[error("the read reached for page {0}, which it was not shown")]
+    Page(u32),
+    /// The node said to be the ghost of the vertex read is not.
+    #[error("node {0:?} is not the ghost it was said to be")]
+    Ghost(NodeId),
+}
 
-/// Reads `neighbors` in `partitions` as [`Neighbors::read`] does, noting
-/// the pages of the vertex's partition it reads; `None` when the
-/// partition is not held, which no page shows.
-pub(crate) fn trace(neighbors: &Neighbors, partitions: &Partitions) -> Option<Traced> {
-    let memory = LowLevel::new(partitions.graph(neighbors.vgp())?).memory();
-    let read = RefCell::default();
+/// Runs `read` in `partitions` as [`Partitions::read`] does, noting the pages
+/// of the vertex's partition it reads; `None` when the partition is not held,
+/// which no page shows.
+pub(crate) fn trace(read: &GraphRead, partitions: &Partitions) -> Option<Traced> {
+    let memory = LowLevel::new(partitions.graph(read.vgp())?).memory();
+    let noted = RefCell::default();
     let tracer = Tracer {
         memory: memory.clone(),
-        read: &read,
+        read: &noted,
     };
-    let found = run(neighbors, tracer);
-    let pages = read
+    let ghost = match partitions.ghost(read) {
+        Ghost::Node(node) => Some(node),
+        Ghost::Absent | Ghost::Unknown => None,
+    };
+    // Its own ghost is the one it is: no read of its own is unshown.
+    let found = run(read, tracer, ghost).ok()?;
+    let pages = noted
         .into_inner()
         .into_iter()
         .filter_map(|page| {
@@ -82,41 +102,50 @@ pub(crate) fn trace(neighbors: &Neighbors, partitions: &Partitions) -> Option<Tr
         found,
         count: u32::try_from(memory.pages()).unwrap_or(u32::MAX),
         pages,
+        ghost,
     })
 }
 
-/// Runs `neighbors` on `pages` alone, the pages a replica showed of the
-/// vertex's partition, which holds `count` pages.
+/// Runs `read` on `pages` alone, the pages a replica showed of the vertex's
+/// partition, which holds `count` pages, and says `ghost` is the node that
+/// stands there for the vertex read of another: what the replica found, if
+/// `pages` are what it read.
+///
+/// # Errors
+///
+/// [`Unshown`] when the read reaches for a page it was not shown, or `ghost`
+/// is not the one.
 pub(crate) fn read_shown(
-    neighbors: &Neighbors,
+    read: &GraphRead,
     count: u32,
     pages: impl IntoIterator<Item = (u32, [u8; PAGE])>,
-) -> Result<Neighboring, Unshown> {
+    ghost: Option<NodeId>,
+) -> Result<Finding, Unshown> {
     let missed = Cell::new(None);
     let shown = Shown {
         count,
         pages: pages.into_iter().collect(),
         missed: &missed,
     };
-    let found = run(neighbors, shown);
-    missed.get().map_or(Ok(found), |page| Err(Unshown(page)))
+    let found = run(read, shown, ghost);
+    missed.get().map_or(found, |page| Err(Unshown::Page(page)))
 }
 
-/// Opens the partition's graph on `memory` and reads `neighbors` in it.
-fn run<M: Memory>(neighbors: &Neighbors, memory: M) -> Neighboring {
+/// Opens the partition's graph on `memory` and runs `read` in it. With no
+/// `ghost` it reads every edge the vertex has, as nothing else shows that
+/// none goes to the vertex of another partition it asks for.
+fn run<M: Memory>(read: &GraphRead, memory: M, ghost: Option<NodeId>) -> Result<Finding, Unshown> {
     let Ok(graph) = Graph::open(memory) else {
-        return Err(Refusal::Failed {
-            vgp: neighbors.vgp(),
+        return Ok(Err(Refusal::Failed {
+            vgp: read.vgp(),
             failure: Failure::Damaged,
-        });
+        }));
     };
-    neighbors_in(
-        &graph,
-        neighbors.vertex(),
-        neighbors.label(),
-        neighbors.direction(),
-    )
-    .map_err(Refusal::from)
+    match read_in(&graph, read, ghost.map_or(Ghost::Unknown, Ghost::Node)) {
+        Ok(found) => Ok(Ok(found)),
+        Err(Unread::Refused(error)) => Ok(Err(error.into())),
+        Err(Unread::NotGhost(node)) => Err(Unshown::Ghost(node)),
+    }
 }
 
 /// A partition's memory that notes each page read from it.
@@ -269,10 +298,13 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
+    use crate::change::intent::Ends;
     use crate::id::{GlobalVertexId, Vgp};
-    use crate::intent::Ends;
     use crate::partitions::Applied;
     use crate::partitions::seen::Seen;
+    use crate::read::Neighbors;
+    use crate::read::found::Found;
+    use crate::value::AnyProperty;
 
     #[test]
     fn the_tracer_is_a_copy_that_notes_the_pages_it_lends() {
@@ -367,71 +399,129 @@ mod tests {
         (count.unwrap_or(0), pages)
     }
 
+    /// Every read of `hub`, with the edges between it and each of `others`.
+    fn reads(hub: GlobalVertexId, others: &[GlobalVertexId]) -> Vec<GraphRead> {
+        let out = Neighbors::new(hub, EdgeLabel::new(2), Direction::Outgoing);
+        let between = |&to| GraphRead::Between(Ends::new(hub, EdgeLabel::new(2), to));
+        let alone = [
+            GraphRead::Neighbors(out),
+            GraphRead::Edges(out),
+            GraphRead::Degree(out),
+            GraphRead::Property(hub, AnyProperty::new(0)),
+            GraphRead::Labels(hub),
+        ];
+        alone
+            .into_iter()
+            .chain(others.iter().map(between))
+            .collect()
+    }
+
+    /// `traced`'s pages, to be shown.
+    fn shown(traced: &Traced) -> impl Iterator<Item = (u32, [u8; PAGE])> + '_ {
+        traced.pages().map(|(page, bytes)| (page, *bytes))
+    }
+
     #[test]
-    fn the_pages_a_read_traced_are_enough_to_read_it_again() {
+    fn the_pages_a_read_traced_are_enough_to_run_it_again() {
         for edges in [0, 3, 200] {
-            let (partitions, hub) = hub(edges);
-            let read = Neighbors::new(hub, EdgeLabel::new(2), Direction::Outgoing);
-            let traced = read.trace(&partitions).unwrap_or_else(|| panic!("held"));
-            assert_eq!(traced.found(), &read.read(&partitions), "as read");
-            assert_eq!(
-                traced.found().as_ref().map(Vec::len),
-                Ok(edges),
-                "every edge"
-            );
+            let (mut partitions, hub) = hub(edges);
+            let [near, far] = [1, 4].map(|vgp| add(&mut partitions, vgp));
+            let out = Neighbors::new(hub, EdgeLabel::new(2), Direction::Outgoing);
+            let Ok(Found::Neighbors(mut ends)) = partitions.read(&GraphRead::Neighbors(out)) else {
+                panic!("held");
+            };
+            assert_eq!(ends.len(), edges, "every edge");
+            ends.truncate(2);
+            ends.extend([near, far]);
             let (count, pages) = pages_of(&partitions, Vgp::new(1));
-            assert_eq!(traced.count(), count, "the partition's pages");
-            assert!(
-                traced.pages().count() < pages.len() || pages.len() <= 2,
-                "a few pages of {}",
-                pages.len(),
-            );
-            assert!(
-                traced
-                    .pages()
-                    .all(|(page, bytes)| pages.get(&page) == Some(bytes)),
-                "the partition's own"
-            );
-            let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
-            assert_eq!(
-                read.read_shown(count, shown),
-                Ok(traced.found().clone()),
-                "the same, from the pages alone"
-            );
-            for (left_out, _) in traced.pages() {
-                let fewer = traced
-                    .pages()
-                    .filter(|&(page, _)| page != left_out)
-                    .map(|(page, bytes)| (page, *bytes));
-                assert_eq!(
-                    read.read_shown(count, fewer),
-                    Err(Unshown(left_out)),
-                    "without page {left_out}"
+            for read in reads(hub, &ends) {
+                let traced = trace(&read, &partitions).unwrap_or_else(|| panic!("held"));
+                assert_eq!(traced.found(), &partitions.read(&read), "as read: {read:?}");
+                assert_eq!(traced.count(), count, "the partition's pages");
+                assert!(
+                    traced.pages().count() < pages.len() || pages.len() <= 2,
+                    "a few pages of {}",
+                    pages.len(),
                 );
+                assert!(
+                    traced
+                        .pages()
+                        .all(|(page, bytes)| pages.get(&page) == Some(bytes)),
+                    "the partition's own"
+                );
+                let ghost = traced.ghost();
+                assert_eq!(
+                    read_shown(&read, count, shown(&traced), ghost),
+                    Ok(traced.found().clone()),
+                    "the same, from the pages alone"
+                );
+                without_each(&read, &traced);
             }
+        }
+    }
+
+    /// `read` misses each of `traced`'s pages that is left out.
+    fn without_each(read: &GraphRead, traced: &Traced) {
+        for (left_out, _) in traced.pages() {
+            let fewer = shown(traced).filter(|&(page, _)| page != left_out);
+            assert_eq!(
+                read_shown(read, traced.count(), fewer, traced.ghost()),
+                Err(Unshown::Page(left_out)),
+                "without page {left_out}"
+            );
+        }
+    }
+
+    /// The edges to a vertex of another partition are found by its ghost,
+    /// without those to others, and no other node passes for it.
+    #[test]
+    fn the_ghost_a_read_names_is_the_one_or_is_refused() {
+        let (partitions, hub) = hub(200);
+        let (count, pages) = pages_of(&partitions, Vgp::new(1));
+        // The first vertex of partition 4 is the hub's first neighbor.
+        let to = GlobalVertexId::new(Vgp::new(4), NodeId::new(0));
+        let read = GraphRead::Between(Ends::new(hub, EdgeLabel::new(2), to));
+        let traced = trace(&read, &partitions).unwrap_or_else(|| panic!("held"));
+        let Some(ghost) = traced.ghost() else {
+            panic!("partition 1 has a ghost of {to:?}");
+        };
+        assert_eq!(traced.found(), &Ok(Found::Between(vec![None])));
+        let all = || pages.clone();
+        assert_eq!(
+            read_shown(&read, count, all(), None),
+            Ok(traced.found().clone()),
+            "every edge tells the same"
+        );
+        // The hub, and a node there is not.
+        for other in [hub.node(), NodeId::new(9999)] {
+            assert_ne!(other, ghost);
+            assert_eq!(
+                read_shown(&read, count, all(), Some(other)),
+                Err(Unshown::Ghost(other)),
+                "{other:?}"
+            );
         }
     }
 
     #[test]
     fn a_partition_not_held_shows_no_page() {
         let (partitions, _) = hub(1);
-        let elsewhere = GlobalVertexId::new(Vgp::new(9), lara_graph::NodeId::new(0));
-        let read = Neighbors::new(elsewhere, EdgeLabel::new(2), Direction::Outgoing);
-        assert_eq!(read.trace(&partitions), None);
+        let elsewhere = GlobalVertexId::new(Vgp::new(9), NodeId::new(0));
+        assert_eq!(trace(&GraphRead::Labels(elsewhere), &partitions), None);
     }
 
     #[test]
     fn a_ghost_is_refused_from_the_pages_as_from_the_graph() {
         let (partitions, _) = hub(1);
         // Node 1 of partition 4 is the hub's ghost there.
-        let ghost = GlobalVertexId::new(Vgp::new(4), lara_graph::NodeId::new(1));
-        let read = Neighbors::new(ghost, EdgeLabel::new(2), Direction::Incoming);
-        let traced = read.trace(&partitions).unwrap_or_else(|| panic!("held"));
-        assert_eq!(traced.found(), &Err(Refusal::Ghost(ghost)), "a ghost");
-        let shown = traced.pages().map(|(page, bytes)| (page, *bytes));
-        assert_eq!(
-            read.read_shown(traced.count(), shown),
-            Ok(traced.found().clone())
-        );
+        let ghost = GlobalVertexId::new(Vgp::new(4), NodeId::new(1));
+        for read in reads(ghost, &[ghost]) {
+            let traced = trace(&read, &partitions).unwrap_or_else(|| panic!("held"));
+            assert_eq!(traced.found(), &Err(Refusal::Ghost(ghost)), "{read:?}");
+            assert_eq!(
+                read_shown(&read, traced.count(), shown(&traced), None),
+                Ok(traced.found().clone())
+            );
+        }
     }
 }

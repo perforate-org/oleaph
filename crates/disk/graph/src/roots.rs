@@ -4,21 +4,24 @@
 //! partition's root follows from its pages alone, wherever it is held,
 //! and a read of it is proved by the pages it reads.
 
+mod shown;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Bound;
 
+use lara_graph::NodeId;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Invalid;
 use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 
-use crate::answer::Refusal;
-use crate::id::Vgp;
+use crate::id::{Vgp, number};
 use crate::memory::PAGE;
-use crate::neighbors::Neighbors;
-use crate::neighbors::found::Neighboring;
 use crate::partitions::Partitions;
 use crate::partitions::seen::Seen;
+use crate::read::GraphRead;
+use crate::read::found::Finding;
+use crate::refusal::Refusal;
 
 /// The label of partition `vgp` in the tree of roots: its number,
 /// big-endian.
@@ -79,15 +82,14 @@ impl Roots {
         }
     }
 
-    /// What shows a read of `neighbors` in `graph`: the root of its
+    /// What shows `read` in `graph`: the root of its
     /// partition's tree, or its absence, and each page the read reads
     /// with the hashes beside them.
     #[must_use]
-    pub fn prove(&self, graph: &Partitions, neighbors: &Neighbors) -> Paged {
-        let vgp = neighbors.vgp();
+    pub fn prove(&self, graph: &Partitions, read: &GraphRead) -> Paged {
+        let vgp = read.vgp();
         let witness = self.tree.witness(only(&label(vgp)));
-        let shown = neighbors
-            .trace(graph)
+        let shown = shown::trace(read, graph)
             .zip(self.partitions.get(&vgp))
             .map(|(traced, tree)| {
                 let pages: BTreeMap<u32, Vec<u8>> = traced
@@ -99,6 +101,7 @@ impl Roots {
                     count: tree.count(),
                     branches: tree.prove(&numbers),
                     pages,
+                    ghost: traced.ghost(),
                 }
             });
         Paged { witness, shown }
@@ -115,6 +118,9 @@ struct Read {
     pages: BTreeMap<u32, Vec<u8>>,
     /// The hashes beside them in the partition's tree.
     branches: Branches,
+    /// The node that stands in the partition for the vertex of another that
+    /// the read names, if one does: the pages show whether it is.
+    ghost: Option<NodeId>,
 }
 
 /// Why a [`Paged`] does not show a read.
@@ -141,7 +147,7 @@ pub struct Paged {
 }
 
 impl Paged {
-    /// What a read of `neighbors` found, run again on the pages this
+    /// What `read` found, run again on the pages this
     /// shows, after checking them against `graph`, the root of the tree
     /// of roots.
     ///
@@ -150,8 +156,8 @@ impl Paged {
     /// [`Unpaged`] when this is not of a tree with that root, or does
     /// not show the root of the partition's tree or its absence, or every
     /// page the read reads.
-    pub fn neighbors(&self, graph: Digest, neighbors: &Neighbors) -> Result<Neighboring, Unpaged> {
-        let vgp = neighbors.vgp();
+    pub fn read(&self, graph: Digest, read: &GraphRead) -> Result<Finding, Unpaged> {
+        let vgp = read.vgp();
         let labelled = label(vgp);
         let shown = self
             .witness
@@ -175,7 +181,7 @@ impl Paged {
             .branches
             .verify(*root, pages.count, &leaves)
             .map_err(Unpaged::Witness)?;
-        let read = pages
+        let held = pages
             .pages
             .iter()
             .map(|(&page, bytes)| {
@@ -183,15 +189,13 @@ impl Paged {
                 Ok((page, bytes))
             })
             .collect::<Result<Vec<_>, Unpaged>>()?;
-        neighbors
-            .read_shown(pages.count, read)
-            .map_err(|_| Unpaged::Pages)
+        shown::read_shown(read, pages.count, held, pages.ghost).map_err(|_| Unpaged::Pages)
     }
 
     /// Writes the witness, then `0` for no pages, or `1`, the count of
     /// pages of the partition, `u32`, the count of pages shown, `u32`,
-    /// each page's number, `u32`, and bytes, length prefixed, and the
-    /// hashes beside them.
+    /// each page's number, `u32`, and bytes, length prefixed, the
+    /// hashes beside them, and `0` for no ghost, or `1` and its node, `u32`.
     ///
     /// # Errors
     ///
@@ -209,7 +213,12 @@ impl Paged {
             out.write_all(&page.to_le_bytes())?;
             put_bytes(out, bytes)
         })?;
-        pages.branches.encode(out)
+        pages.branches.encode(out)?;
+        let Some(ghost) = pages.ghost else {
+            return out.write_all(&[0]);
+        };
+        out.write_all(&[1])?;
+        out.write_all(&number(ghost).to_le_bytes())
     }
 
     /// Reads what [`Paged::encode`] wrote.
@@ -229,10 +238,16 @@ impl Paged {
                     let _old = pages.insert(page, reader.bytes()?.to_vec());
                 }
                 let branches = Branches::decode(reader)?;
+                let ghost = match reader.read::<u8>()? {
+                    0 => None,
+                    1 => Some(NodeId::new(reader.read::<u32>()?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
                 Some(Read {
                     count,
                     pages,
                     branches,
+                    ghost,
                 })
             }
             other => return Err(DecodeError::Tag(other)),
@@ -291,8 +306,11 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use crate::change::Change;
+    use crate::change::intent::Ends;
     use crate::id::GlobalVertexId;
     use crate::partitions::Applied;
+    use crate::read::Neighbors;
+    use crate::read::found::Found;
 
     use super::*;
 
@@ -347,7 +365,11 @@ mod tests {
         let mut graph = Partitions::default();
         let vertex = add(&mut graph, 3);
         let trees = Roots::of(&graph);
-        let read = Neighbors::new(vertex, EdgeLabel::new(0), Direction::Outgoing);
+        let read = GraphRead::Neighbors(Neighbors::new(
+            vertex,
+            EdgeLabel::new(0),
+            Direction::Outgoing,
+        ));
         let paged = trees.prove(&graph, &read);
         let mut bytes = Vec::new();
         paged.encode(&mut bytes).unwrap();
@@ -355,8 +377,8 @@ mod tests {
         assert_eq!(Paged::decode(&mut reader).unwrap(), paged, "round trip");
         reader.finish().unwrap();
         assert_eq!(
-            paged.neighbors(trees.root(), &read),
-            Ok(read.read(&graph)),
+            paged.read(trees.root(), &read),
+            Ok(graph.read(&read)),
             "as read"
         );
         let read_from = &paged.shown.as_ref().unwrap().pages;
@@ -367,8 +389,34 @@ mod tests {
             assert_ne!(paged.changed(at), paged, "changed {at}");
             assert_eq!(paged.changed(at).changed(at), paged, "and back {at}");
             for forged in [paged.without(at), paged.changed(at)] {
-                assert!(forged.neighbors(trees.root(), &read).is_err(), "{at}");
+                assert!(forged.read(trees.root(), &read).is_err(), "{at}");
             }
         }
+    }
+
+    #[test]
+    fn a_read_of_the_edges_to_another_partition_is_shown_with_its_ghost() {
+        let mut graph = Partitions::default();
+        let [from, to, other] = [3, 7, 7].map(|vgp| add(&mut graph, vgp));
+        let label = EdgeLabel::new(0);
+        for end in [to, other, to] {
+            let linked = graph.apply(&Change::AddEdge(Ends::new(from, label, end)));
+            assert_eq!(linked, Ok(Applied::Linked), "{end:?}");
+        }
+        let trees = Roots::of(&graph);
+        let read = GraphRead::Between(Ends::new(from, label, to));
+        let paged = trees.prove(&graph, &read);
+        let mut bytes = Vec::new();
+        paged.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        let sent = Paged::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        assert_eq!(sent, paged, "round trip");
+        let found = Ok(Found::Between(vec![None; 2]));
+        assert_eq!(sent.read(trees.root(), &read), Ok(found), "both edges");
+        // The other vertex's ghost in place of this one's.
+        let another = trees.prove(&graph, &GraphRead::Between(Ends::new(from, label, other)));
+        let forged = another.read(trees.root(), &read);
+        assert_eq!(forged, Err(Unpaged::Pages), "not its ghost");
     }
 }

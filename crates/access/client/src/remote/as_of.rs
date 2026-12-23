@@ -1,9 +1,9 @@
 //! Reads of a shard's graph as of a moment on the clock the shards share,
-//! as [`Call::NeighborsAsOf`](super::Call::NeighborsAsOf) asks for them.
+//! as [`Call::GraphAsOf`](super::Call::GraphAsOf) asks for them.
 //!
 //! ```text
-//! as-of     = u64(moment) count u32 neighbors*
-//! found     = count u32 neighboring*
+//! as-of     = u64(moment) count u32 read*
+//! found     = count u32 finding*
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 
@@ -11,32 +11,32 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::Replicated;
-use oleaph_graph::{Neighboring, Neighbors};
+use oleaph_graph::{Finding, GraphRead};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{Command, Deadline, Unsettled};
 
-use super::{MOST_LATEST, NEIGHBORS_AS_OF, NEIGHBORS_THEN, Reply, UNSETTLED, failed, put_count};
+use super::{GRAPH_AS_OF, GRAPH_THEN, MOST_LATEST, Reply, UNSETTLED, failed, put_count};
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
 
-/// Reads of vertices' neighbors, all as of one moment.
+/// Reads of vertices, all as of one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsOf {
     moment: Deadline,
-    reads: Vec<Neighbors>,
+    reads: Vec<GraphRead>,
 }
 
 impl AsOf {
     /// `reads` as of `moment`; at most [`MOST_LATEST`] of them.
     #[must_use]
-    pub const fn new(moment: Deadline, reads: Vec<Neighbors>) -> Self {
+    pub const fn new(moment: Deadline, reads: Vec<GraphRead>) -> Self {
         Self { moment, reads }
     }
 
     /// Appends the reads, tagged.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(NEIGHBORS_AS_OF);
+        out.push(GRAPH_AS_OF);
         out.extend_from_slice(&self.moment.millis().to_le_bytes());
         put_count(out, self.reads.len())?;
         for read in &self.reads {
@@ -53,7 +53,7 @@ impl AsOf {
             return Err(DecodeError::Invalid);
         }
         let reads = (0..count)
-            .map(|_| Neighbors::decode(reader))
+            .map(|_| GraphRead::decode(reader))
             .collect::<Result<_, _>>()?;
         Ok(Self { moment, reads })
     }
@@ -83,9 +83,9 @@ impl AsOf {
                 }
                 self.reads
                     .iter()
-                    .map(|read| state.neighbors_as_of(self.moment, read))
+                    .map(|read| state.graph_as_of(self.moment, read))
                     .collect::<Result<_, _>>()
-                    .map(Reply::NeighborsAsOf)
+                    .map(Reply::GraphAsOf)
                     .map_err(|unsettled| (unsettled, state.kv().held_before(self.moment)))
             })
             .await;
@@ -99,8 +99,8 @@ impl AsOf {
 }
 
 /// Appends what each read found, tagged.
-pub(super) fn put_found(out: &mut Vec<u8>, found: &[Neighboring]) -> io::Result<()> {
-    out.push(NEIGHBORS_THEN);
+pub(super) fn put_found(out: &mut Vec<u8>, found: &[Finding]) -> io::Result<()> {
+    out.push(GRAPH_THEN);
     put_count(out, found.len())?;
     found
         .iter()
@@ -108,7 +108,7 @@ pub(super) fn put_found(out: &mut Vec<u8>, found: &[Neighboring]) -> io::Result<
 }
 
 /// Reads what [`put_found`] wrote past its tag.
-pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<Vec<Neighboring>, DecodeError> {
+pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<Vec<Finding>, DecodeError> {
     let mut found = Vec::new();
     for _ in 0..reader.read::<u32>()? {
         found.push(oleaph_graph::found::decode(reader)?);

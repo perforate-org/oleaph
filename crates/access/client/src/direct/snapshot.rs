@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join_all;
 use lara_graph::{Direction, EdgeLabel};
-use oleaph_graph::{GlobalVertexId, Neighboring, Neighbors, Refusal};
+use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, Deadline, Unsettled};
 
-use super::{Direct, misrouted, pauses};
+use super::{Direct, answer_to, misrouted, pauses};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, MOST_LATEST, Reply};
 use crate::shards::{Error, Shards};
@@ -51,7 +51,7 @@ pub struct Snapshot<'shards, S> {
 }
 
 /// Reads of one call, each with its place among all.
-type Part = Vec<(usize, Neighbors)>;
+type Part = Vec<(usize, GraphRead)>;
 
 impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// The graph of `namespace` on `shards` as it is now, on the clock
@@ -77,7 +77,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ///
     /// # Errors
     ///
-    /// As [`Snapshot::neighbors`].
+    /// As [`Snapshot::read`].
     pub async fn follow(
         &self,
         starts: impl IntoIterator<Item = GlobalVertexId> + Send,
@@ -86,7 +86,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut reached: BTreeSet<_> = starts.into_iter().collect();
         for step in steps {
             let reads: Vec<_> = reached.iter().map(|vertex| step.from(*vertex)).collect();
-            let found = self.neighbors(&reads).await?;
+            let found = self.read(&reads).await?;
             reached = match found.into_iter().collect::<Result<Vec<_>, _>>() {
                 Ok(found) => found.into_iter().flatten().collect(),
                 Err(refusal) => return Ok(Err(refusal)),
@@ -95,7 +95,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(Ok(reached))
     }
 
-    /// What each of `reads` finds, in their order. It waits for what may
+    /// What each of `asks` finds, in their order. It waits for what may
     /// still commit by the snapshot's moment.
     ///
     /// # Errors
@@ -105,13 +105,16 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// come to it in time: a new snapshot may be read. [`Error::Failed`]
     /// when a vertex's partition names no slot, and as
     /// [`Direct::range`].
-    pub async fn neighbors(&self, reads: &[Neighbors]) -> Result<Vec<Neighboring>, Error> {
-        let mut found: BTreeMap<usize, Neighboring> = BTreeMap::new();
+    pub async fn read<A: Ask + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Error> {
+        let mut found: BTreeMap<usize, Finding> = BTreeMap::new();
         let mut pauses = pauses();
         loop {
-            let unread = reads
+            let unread = asks
                 .iter()
-                .copied()
+                .map(|ask| ask.read())
                 .enumerate()
                 .filter(|(place, _)| !found.contains_key(place));
             let calls = self.by_shard(unread)?;
@@ -124,7 +127,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 }
             }
             let Some(error) = waits else {
-                return Ok(found.into_values().collect());
+                return found.into_values().map(answer_to::<A>).collect();
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -137,7 +140,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// at most [`MOST_LATEST`] to a call.
     fn by_shard(
         &self,
-        reads: impl Iterator<Item = (usize, Neighbors)>,
+        reads: impl Iterator<Item = (usize, GraphRead)>,
     ) -> Result<Vec<(ShardId, Part)>, Error> {
         let mut shards: BTreeMap<ShardId, Part> = BTreeMap::new();
         for (place, read) in reads {
@@ -159,11 +162,11 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         &self,
         shard: ShardId,
         part: Part,
-    ) -> Result<Result<Vec<(usize, Neighboring)>, Error>, Error> {
+    ) -> Result<Result<Vec<(usize, Finding)>, Error>, Error> {
         let (places, reads): (Vec<_>, Vec<_>) = part.into_iter().unzip();
-        let call = Call::NeighborsAsOf(AsOf::new(self.moment, reads));
+        let call = Call::GraphAsOf(AsOf::new(self.moment, reads));
         let reply = self.direct.call(shard, call).await?;
-        if let Reply::NeighborsAsOf(found) = reply {
+        if let Reply::GraphAsOf(found) = reply {
             return if found.len() == places.len() {
                 Ok(Ok(places.into_iter().zip(found).collect()))
             } else {

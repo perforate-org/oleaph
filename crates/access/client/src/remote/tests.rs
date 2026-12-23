@@ -382,21 +382,16 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
         oleaph_graph::Applied::Linked,
         "linked"
     );
-    let read = |vertex| {
-        Call::LatestNeighbors(oleaph_graph::Neighbors::new(
-            vertex,
-            label,
-            lara_graph::Direction::Outgoing,
-        ))
-    };
+    let read =
+        |vertex| Call::LatestGraph(neighbors_of(vertex, label, lara_graph::Direction::Outgoing));
     assert_eq!(
         ask(&replica, read(from)),
-        Reply::Neighbors(Ok(vec![to])),
+        Reply::Graph(Ok(oleaph_graph::Found::Neighbors(vec![to]))),
         "the other end"
     );
     assert_eq!(
         ask(&replica, read(vertex(8, 0))),
-        Reply::Neighbors(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
+        Reply::Graph(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
             8
         )))),
         "a partition the replica does not hold"
@@ -411,14 +406,23 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
     );
 }
 
+/// A read of the neighbors of `vertex`.
+const fn neighbors_of(
+    vertex: oleaph_graph::GlobalVertexId,
+    label: lara_graph::EdgeLabel,
+    direction: lara_graph::Direction,
+) -> oleaph_graph::GraphRead {
+    oleaph_graph::GraphRead::Neighbors(oleaph_graph::Neighbors::new(vertex, label, direction))
+}
+
 /// The neighbors of vertex 0 of `vgp` as of `millis`.
 fn as_of(millis: u64, vgp: u16) -> Call {
-    let read = oleaph_graph::Neighbors::new(
+    let read = neighbors_of(
         vertex(vgp, 0),
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    Call::NeighborsAsOf(AsOf::new(oleaph_storage::Deadline::new(millis), vec![read]))
+    Call::GraphAsOf(AsOf::new(oleaph_storage::Deadline::new(millis), vec![read]))
 }
 
 /// Adds a vertex to partition 7 of `replica`.
@@ -438,7 +442,7 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
     let at = applied(&replica);
     assert_eq!(
         ask(&replica, as_of(9, 7)),
-        Reply::NeighborsAsOf(vec![Err(oleaph_graph::Refusal::Failed {
+        Reply::GraphAsOf(vec![Err(oleaph_graph::Refusal::Failed {
             vgp: oleaph_graph::Vgp::new(7),
             failure: oleaph_graph::Failure::Missing,
         })]),
@@ -448,7 +452,7 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
     replica.tick(11);
     assert_eq!(
         ask(&replica, as_of(10, 7)),
-        Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+        Reply::GraphAsOf(vec![Ok(oleaph_graph::Found::Neighbors(Vec::new()))]),
         "once the clock moved past it"
     );
     assert!(applied(&replica) > at, "by a tick");
@@ -496,7 +500,7 @@ fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
     );
     assert_eq!(applied(&replica), at, "no write would help");
     assert!(
-        matches!(ask(&replica, as_of(10, 7)), Reply::NeighborsAsOf(_)),
+        matches!(ask(&replica, as_of(10, 7)), Reply::GraphAsOf(_)),
         "it commits past 10"
     );
 }
@@ -684,7 +688,7 @@ fn call() -> impl Strategy<Value = Call> {
             Place::Behind(at)
         ))),
         (any::<u16>(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
-            Call::LatestNeighbors(oleaph_graph::Neighbors::new(
+            Call::LatestGraph(neighbors_of(
                 vertex(vgp, node),
                 lara_graph::EdgeLabel::new(label),
                 lara_graph::Direction::Incoming,
@@ -777,17 +781,18 @@ fn reply() -> impl Strategy<Value = Reply> {
         (any::<u64>(), proptest::collection::vec(bytes(), 0..3))
             .prop_map(|(length, values)| Reply::Indexed(Indexed::Window { length, values })),
         proptest::collection::vec((any::<u16>(), any::<u32>()), 0..3).prop_map(|ends| {
-            Reply::Neighbors(Ok(ends
-                .into_iter()
-                .map(|(partition, number)| vertex(partition, number))
-                .collect()))
+            Reply::Graph(Ok(oleaph_graph::Found::Neighbors(
+                ends.into_iter()
+                    .map(|(partition, number)| vertex(partition, number))
+                    .collect(),
+            )))
         }),
-        any::<u16>().prop_map(|vgp| Reply::Neighbors(Err(oleaph_graph::Refusal::Unheld(
+        any::<u16>().prop_map(|vgp| Reply::Graph(Err(oleaph_graph::Refusal::Unheld(
             oleaph_graph::Vgp::new(vgp)
         )))),
         proptest::collection::vec(any::<(u16, u32)>(), 0..3).prop_map(|found| {
-            let one = |(vgp, number)| Ok(vec![vertex(vgp, number)]);
-            Reply::NeighborsAsOf(found.into_iter().map(one).collect())
+            let one = |(vgp, number)| Ok(oleaph_graph::Found::Neighbors(vec![vertex(vgp, number)]));
+            Reply::GraphAsOf(found.into_iter().map(one).collect())
         }),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
@@ -1005,13 +1010,13 @@ fn a_call_reads_at_most_so_many_latest_keys() {
 
 #[test]
 fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
-    let read = oleaph_graph::Neighbors::new(
+    let read = neighbors_of(
         vertex(1, 1),
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
     let moment = oleaph_storage::Deadline::new(4);
-    let reads = |count| Call::NeighborsAsOf(AsOf::new(moment, vec![read; count]));
+    let reads = |count| Call::GraphAsOf(AsOf::new(moment, vec![read; count]));
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), reads(count)),
         super::MOST_LATEST,
