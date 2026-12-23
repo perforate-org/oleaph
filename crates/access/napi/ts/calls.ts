@@ -36,6 +36,11 @@ export class Calls {
     });
   }
 
+  /** The frame that answers the call `begin` makes. */
+  async read(begin: (id: number) => void): Promise<Reader> {
+    return new Reader((await this.answer(begin)) ?? new Uint8Array());
+  }
+
   /** Settles the calls that `frame` answers. */
   readonly take = (frame: Uint8Array): void => {
     const read = new Reader(frame);

@@ -8,7 +8,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_data::{Key as _, KeyPart, Map, Raw, Value};
+use oleaph_data::{Key as _, KeyPart, Map, NodeId, Raw, Value};
 use serde_json::Value as Json;
 
 fn layout() -> Json {
@@ -66,6 +66,14 @@ fn key(kind: &Json, value: &Json, out: &mut Vec<u8>) {
         "text" => part(&value.as_str().unwrap().to_owned(), out),
         "bytes" => part(&unhex(value.as_str().unwrap()), out),
         "bool" => part(&value.as_bool().unwrap(), out),
+        "node" => {
+            let [_, _, high, low, a, b, c, d] = number::<u64>(value).to_be_bytes();
+            let partition = u16::from_be_bytes([high, low]);
+            part(
+                &NodeId::new(partition, u32::from_be_bytes([a, b, c, d])),
+                out,
+            );
+        }
         other => panic!("no key kind {other}"),
     }
 }
@@ -145,6 +153,7 @@ fn malformed_keys_do_not_read() {
             "bool" => bool::decode(&bytes).map(drop),
             "u32" => u32::decode(&bytes).map(drop),
             "u8" => u8::decode(&bytes).map(drop),
+            "node" => NodeId::decode(&bytes).map(drop),
             other => panic!("no key kind {other}"),
         };
         assert!(read.is_err(), "{each}");
