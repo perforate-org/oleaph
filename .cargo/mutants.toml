@@ -294,6 +294,10 @@ exclude_re = [
     # A record that ends before the moment asked for ends so from whichever
     # of its states it is played: trying the ones before only takes longer.
     "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # A round that is told of more heights to record when there are none asks
+    # for them forever: a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # A page that ends at the height a replay starts from holds none after
     # it, and the replay passes over those it has.
     "replace > with >= in Chronicle::play",

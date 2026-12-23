@@ -27,6 +27,9 @@ use crate::charter::founding;
 const SHARD: ShardId = ShardId::new(40);
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
 const MIB: usize = 1 << 20;
+/// How many heights a member may make before one of its states shows: it
+/// writes them behind.
+const TRIES: usize = 10_000;
 
 /// A shard of one member, which keeps a state every four heights, and the
 /// archive it is recorded in.
@@ -99,7 +102,7 @@ impl Alone {
     /// Makes heights until the member kept a state of after `last`, and a
     /// certificate shows it.
     async fn keep(&self, last: Height) -> Height {
-        loop {
+        for _ in 0..TRIES {
             ticked(vec![Arc::clone(&self.replica)]).await;
             let picture = self.replica.picture();
             let height = picture.map(|picture| picture.state().height());
@@ -109,6 +112,7 @@ impl Alone {
                 return height;
             }
         }
+        panic!("no state after {last} in {TRIES} heights");
     }
 
     /// What `a` held at `to`, as `chronicle` says.
@@ -220,7 +224,10 @@ async fn a_state_is_due_once_there_is_as_much_to_play() {
     assert!(!line.is_due(now), "as long to read as to play");
     line.logged += 1;
     assert!(line.is_due(now));
-    line.logged = 0;
+    lines.record(&alone.committees, now).unwrap();
+    let same = lines.each.get_mut(&SHARD).unwrap();
+    assert!(same.logged > 0, "the member kept no later state");
+    same.logged = 0;
 
     // Two files of heights, in one round.
     let pages = alone.chronicle().pages().unwrap().len();
@@ -234,6 +241,23 @@ async fn a_state_is_due_once_there_is_as_much_to_play() {
     assert_eq!(states(&chronicle), [state, next]);
     let after = lines.each[&SHARD].logged;
     assert_eq!(after, 0, "that state is to play from");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_lets_go_of_moments_it_need_not_keep() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = Lines::new(alone.archive(), Duration::ZERO);
+    let _put = alone.put(b"1".to_vec()).await;
+    let state = alone.keep(Height::ZERO).await;
+    let now = alone.replica.now();
+    lines
+        .record(&alone.committees, clock(now, Duration::ZERO))
+        .unwrap();
+    assert_eq!(states(&alone.chronicle()), [state]);
+    let next = alone.keep(state).await;
+    let later = clock(now, Duration::from_secs(2 * 86_400));
+    lines.record(&alone.committees, later).unwrap();
+    assert_eq!(states(&alone.chronicle()), [next], "it serves them all");
 }
 
 #[tokio::test(flavor = "multi_thread")]
