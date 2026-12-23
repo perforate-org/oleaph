@@ -448,10 +448,8 @@ impl<C: Config> Replica<C> {
     ///
     /// [`Error::Medium`] when the keys cannot be read.
     pub fn copied(&self) -> Result<ShardState> {
-        self.machine.read(|state| {
-            let kv = state.kv().to_memory().map_err(Error::Medium)?;
-            Ok(ShardState::new(state.shard().clone(), kv))
-        })
+        self.machine
+            .read(|state| state.to_memory().map_err(Error::Medium))
     }
 
     /// Moves this replica's keys a step towards keeping the keys of the

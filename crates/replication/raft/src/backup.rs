@@ -13,9 +13,9 @@
 //! is whole.
 //!
 //! - **What it holds.** Each shard's state as the node's replica applied
-//!   it: its keys with the versions they keep, the transactions across
-//!   shards it holds prepared, and the decisions it remembers. No log and
-//!   no membership: the cluster it is restored into has its own.
+//!   it: its keys with the versions they keep, its graph, the transactions
+//!   across shards it holds prepared, and the decisions it remembers. No
+//!   log and no membership: the cluster it is restored into has its own.
 //! - **Where the new cluster starts.** A planted shard's log starts after
 //!   every entry of the old shard's, so the placement its new leader
 //!   reports to the meta shard is newer than any the old cluster's meta
