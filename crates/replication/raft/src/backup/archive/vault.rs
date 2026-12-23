@@ -26,6 +26,9 @@ pub trait Vault: fmt::Debug + Send + Sync {
     /// The bytes of `name` in `folder`, if it is there.
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>>;
 
+    /// Whether `name` is in `folder`.
+    fn holds(&self, folder: &str, name: &str) -> io::Result<bool>;
+
     /// The names of the files and folders in `folder`, in order: none, when
     /// there is no such folder.
     fn names(&self, folder: &str) -> io::Result<Vec<String>>;
@@ -90,6 +93,10 @@ impl Vault for Directory {
 
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         missing(fs::read(self.path(folder, name)))
+    }
+
+    fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+        self.path(folder, name).try_exists()
     }
 
     fn names(&self, folder: &str) -> io::Result<Vec<String>> {

@@ -104,7 +104,7 @@ impl Audit {
             Ok(verdict) => verdict,
             Err(Broken::Io(error)) => return Err(error.into()),
             // Trimmed meanwhile, with what it needs.
-            Err(Broken::Missing(_)) if self.0.vault.get(&folder, before)?.is_none() => {
+            Err(Broken::Missing(_)) if !self.0.vault.holds(&folder, before)? => {
                 return Ok(Checkup::Clear);
             }
             Err(error) => Verdict::Unsound(error.to_string()),

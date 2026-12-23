@@ -62,6 +62,7 @@ mod types;
 
 pub use backup::Backup;
 pub use backup::archive::audit::{Audit, Check, Checkup, Verdict};
+pub use backup::archive::held::Held;
 pub use backup::archive::trim::{Trim, Trimmed};
 pub use backup::archive::vault::Vault;
 pub use backup::archive::{Archive, Broken, Sent};

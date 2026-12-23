@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -350,10 +350,15 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut born,
         mut unrecorded,
         anchors,
+        chunks,
+        said: restored,
     } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
     announce(&mut out, &scrapes, &server).await?;
+    for line in restored {
+        say(&mut out, &line).await?;
+    }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
     let mut told = report::Beats::new(announcements(&settings, &server));
@@ -374,7 +379,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
-            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept()))
+            let client = Arc::new(anchors.give(client(&store, &quic)));
+            let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
+            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept()).with(bodies))
         })
         .transpose()?;
     let mut reaping = reap::Reaping::default();
@@ -870,6 +877,10 @@ struct Opened {
     /// record.
     unrecorded: Vec<Chartered>,
     anchors: Anchors,
+    /// The chunks it keeps beside its replicas.
+    chunks: Arc<client::Chunks>,
+    /// What to say of what it was restored from.
+    said: Vec<String>,
 }
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
@@ -909,7 +920,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    restored(settings, &me)?;
+    let said = restored(settings, &me).await?;
     let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
@@ -931,7 +942,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
-    let tidying = chunks.tidy(inside(settings, me.clone(), &server, &anchors)?);
+    let tidying = Arc::clone(&chunks).tidy(inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
@@ -970,6 +981,8 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         born,
         unrecorded: chartered,
         anchors,
+        chunks,
+        said,
     })
 }
 
@@ -999,9 +1012,9 @@ fn bft(
 }
 
 /// Plants what `settings` have the node, reached as `me`, found a new
-/// cluster from, if anything. A node that did so before goes on from what
-/// it holds.
-fn restored(settings: &Settings, me: &Peer) -> Result<(), NodeError> {
+/// cluster from, if anything: what to say of it. A node that did so before
+/// goes on from what it holds.
+async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeError> {
     let (dir, node, me) = (settings.dir(), settings.id(), me.clone());
     if matches!(settings.start(), Start::Restore(_) | Start::Rewind(..))
         && let Some(archive) = settings.archive()
@@ -1012,10 +1025,17 @@ fn restored(settings: &Settings, me: &Peer) -> Result<(), NodeError> {
     }
     match settings.start() {
         Start::Restore(from) => restore::backup(from, dir, node, me)?,
-        Start::Rewind(from, at) => restore::rewound(&from.open()?, *at, dir, node, me)?,
+        Start::Rewind(from, at) => {
+            let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
+            if let Some(lost) = NonZeroUsize::new(lost) {
+                return Ok(vec![format!(
+                    "restored but for {lost} chunks of large objects, which the archive lacks"
+                )]);
+            }
+        }
         Start::Wait | Start::Found => {}
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Proofs of what the registry `shard` follows lists for it that

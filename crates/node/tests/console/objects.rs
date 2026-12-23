@@ -93,30 +93,32 @@ fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &str) -> Str
     response
 }
 
-/// A node in `dir` that keeps a bucket, `notes`, and where it answers S3
+/// A node in `dir`, started with `args` too, and where it answers S3
 /// requests.
-fn keeping(dir: &Path) -> (Console, String) {
+fn answering(dir: &Path, args: &[&str]) -> (Console, String) {
     let keys = dir.join("s3.keys");
     std::fs::write(&keys, format!("# the tests\n{KEY} default {SECRET}\n")).unwrap();
-    let mut console = Console::start(
-        &[
-            "--id",
-            "1",
-            "--listen",
-            "127.0.0.1:0",
-            "--s3",
-            "127.0.0.1:0",
-            "--s3-keys",
-            keys.to_str().unwrap(),
-            "--found",
-        ],
-        &dir.join("node"),
-    );
+    let own = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--s3",
+        "127.0.0.1:0",
+    ];
+    let keyed = ["--s3-keys", keys.to_str().unwrap()];
+    let console = Console::start(&[&own[..], &keyed, args].concat(), &dir.join("node"));
     let answering = console.read(1);
     let addr = answering
         .strip_prefix("answering S3 requests at http://")
         .unwrap_or_else(|| panic!("answering: {answering:?}"))
         .to_owned();
+    (console, addr)
+}
+
+/// The same, which founds a cluster and keeps a bucket, `notes`.
+fn keeping(dir: &Path, args: &[&str]) -> (Console, String) {
+    let (mut console, addr) = answering(dir, &[&["--found"], args].concat());
     // The cluster takes writes once its shard has a leader.
     let mut made = String::new();
     assert!(
@@ -132,7 +134,7 @@ fn keeping(dir: &Path) -> (Console, String) {
 #[test]
 fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut console, addr) = keeping(dir.path());
+    let (mut console, addr) = keeping(dir.path(), &[]);
     let addr = addr.as_str();
     let put = s3(addr, ("PUT", "/notes/plan.typ"), SECRET, "= Plan");
     assert!(put.starts_with("HTTP/1.1 200 "), "{put}");
@@ -183,21 +185,30 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
 }
 
 #[test]
-fn a_bucket_holds_the_archive_of_another_cluster() {
+fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     let (buckets, old, new) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
     );
-    let (kept, addr) = keeping(buckets.path());
-    let archive = format!("http://{addr}/notes/db");
+    let (kept, store) = keeping(buckets.path(), &[]);
+    let archive = format!("http://{store}/notes/db");
     let key = buckets.path().join("archive.key");
     std::fs::write(&key, format!("{KEY} {SECRET}\n")).unwrap();
     let opened_by = ["--archive-keys", key.to_str().unwrap()];
-    let id = ["--id", "1", "--listen", "127.0.0.1:0"];
-    let sending = [&id[..], &["--archive", &archive, "--found"], &opened_by].concat();
-    let mut first = Console::start(&sending, old.path());
+    let sending = [&["--archive", &archive], &opened_by[..]].concat();
+    let (mut first, addr) = keeping(old.path(), &sending);
     drop(ask_for(&mut first, "put apple red", 1, "ok at"));
+    // Its body lies in chunks beside the shard.
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    assert!(
+        first.rounds_until("keep", |_| {
+            put = s3(&addr, ("PUT", "/notes/long.typ"), SECRET, &long);
+            put.starts_with("HTTP/1.1 200 ")
+        }),
+        "{put}"
+    );
     for _ in 0..2 {
         assert_eq!(first.ask("after archive", 1), "ok: archive ran");
     }
@@ -211,11 +222,18 @@ fn a_bucket_holds_the_archive_of_another_cluster() {
     );
     let then = archived_until(&shown);
     drop(ask_for(&mut first, "put apple brown", 1, "ok at"));
+    let removed = s3(&addr, ("DELETE", "/notes/long.typ"), SECRET, "");
+    assert!(removed.starts_with("HTTP/1.1 204 "), "{removed}");
     assert!(first.quit().is_empty(), "nothing more");
 
-    let rewinding = [&id[..], &["--restore", &archive, "--at", then], &opened_by].concat();
-    let mut second = Console::start(&rewinding, new.path());
+    let rewinding = [&["--restore", &archive, "--at", then], &opened_by[..]].concat();
+    let (mut second, again) = answering(new.path(), &rewinding);
     assert_eq!(ask_for(&mut second, "get apple", 1, "red"), "red", "then");
-    assert!(second.quit().is_empty(), "nothing more");
+    let got = s3(&again, ("GET", "/notes/long.typ"), SECRET, "");
+    assert!(
+        got.starts_with("HTTP/1.1 200 ") && got.ends_with(&long),
+        "{got:.200}"
+    );
+    assert!(second.quit().is_empty(), "nothing lost, nothing more");
     assert!(kept.quit().is_empty(), "nothing more");
 }

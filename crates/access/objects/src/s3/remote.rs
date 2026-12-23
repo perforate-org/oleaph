@@ -250,6 +250,20 @@ impl Remote {
         }
     }
 
+    /// Whether `key` is there.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Remote::put`].
+    pub fn holds(&self, key: &str) -> io::Result<bool> {
+        let wanted = self.wanted(Method::HEAD, key, &[]);
+        match self.ask(&wanted)? {
+            (status, _) if status.is_success() => Ok(true),
+            (StatusCode::NOT_FOUND, _) => Ok(false),
+            answer => Err(self.refused(&wanted, &answer)),
+        }
+    }
+
     /// Removes `key`, if it is there.
     ///
     /// # Errors

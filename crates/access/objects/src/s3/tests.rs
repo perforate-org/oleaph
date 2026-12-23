@@ -1365,6 +1365,7 @@ async fn a_remote_reaches_the_objects_under_its_prefix() {
         }
         assert_eq!(notes.get("a").unwrap().unwrap(), b"2", "the last put");
         assert_eq!(notes.get("b/c").unwrap().unwrap(), long);
+        assert!(notes.holds("b/c").unwrap() && !notes.holds("b").unwrap());
         let names = |prefix: &str| {
             let listing = notes.list(prefix).unwrap();
             let objects = listing.objects.into_iter().map(|(name, _)| name);

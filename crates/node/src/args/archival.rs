@@ -153,6 +153,10 @@ impl Vault for Shelf {
         self.0.get(&key(folder, name))
     }
 
+    fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+        self.0.holds(&key(folder, name))
+    }
+
     fn names(&self, folder: &str) -> io::Result<Vec<String>> {
         let listing = self.0.list(&key(folder, ""))?;
         let files = listing.objects.into_iter().map(|(name, _)| name);
