@@ -10,13 +10,12 @@
 //! A length, and a place, is as [`put_len`] writes it. With the hashes, only
 //! the groups that change again are hashed again.
 
-use std::collections::BTreeMap;
-
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach};
 
 use crate::FieldError;
 use crate::len::{put_len, read_len};
+use crate::over::over;
 use crate::page::{Held, Known, Page};
 
 /// A key that was written, with the digest of what it holds since: none for
@@ -32,12 +31,15 @@ enum When {
     Now,
 }
 
+/// A key that changed, with the digest of what it holds now, and when.
+type Changed<'n> = (&'n [u8], (Option<Digest>, When));
+
 /// What changed in a plot since its page was written.
 pub(crate) struct Since<'n> {
     /// What the groups of the page with a change became.
     known: Vec<Known>,
-    /// The keys that changed, each with what it holds now.
-    keys: BTreeMap<&'n [u8], (Option<Digest>, When)>,
+    /// The keys that changed, in order, each with what it holds now.
+    keys: Vec<Changed<'n>>,
 }
 
 impl<'n> Since<'n> {
@@ -54,7 +56,7 @@ impl<'n> Since<'n> {
                 let group = read_len(&mut reader)?;
                 known.push((group, Digest::new(reader.read()?)));
             }
-            let mut keys = BTreeMap::new();
+            let mut keys = Vec::new();
             while reader.remaining() > 0 {
                 let len = read_len(&mut reader)?;
                 let key = reader.take(len)?;
@@ -63,19 +65,21 @@ impl<'n> Since<'n> {
                     1 => Some(Digest::new(reader.read()?)),
                     other => return Err(DecodeError::Tag(other)),
                 };
-                let _new = keys.insert(key, (digest, When::Before));
+                keys.push((key, (digest, When::Before)));
             }
             Ok(Self { known, keys })
         };
         read(Reader::new(note)).map_err(|_: DecodeError| FieldError::Note)
     }
 
-    /// The same, with `written` after it.
-    pub(crate) fn with(mut self, written: impl IntoIterator<Item = &'n Written>) -> Self {
+    /// The same, with `written`, keys in order, after it.
+    pub(crate) fn with(self, written: impl IntoIterator<Item = &'n Written>) -> Self {
         let written = written.into_iter();
-        self.keys
-            .extend(written.map(|(key, digest)| (key.as_slice(), (*digest, When::Now))));
-        self
+        let now = written.map(|(key, digest)| (key.as_slice(), (*digest, When::Now)));
+        Self {
+            keys: over(self.keys, now).collect(),
+            ..self
+        }
     }
 
     /// Each key that changed, in order.
@@ -115,8 +119,9 @@ impl<'n> Since<'n> {
     /// left. It notes all this.
     pub(crate) fn plot(&self, plot: &Plot, page: &Page) -> Result<Option<Plot>, FieldError> {
         let is_new = |key: &[u8]| {
-            let changed = self.keys.get(key);
-            changed.is_some_and(|(_, when)| *when == When::Now)
+            let place = self.keys.binary_search_by(|(other, _)| (*other).cmp(key));
+            let changed = place.ok().and_then(|at| self.keys.get(at));
+            changed.is_some_and(|(_, (_, when))| *when == When::Now)
         };
         let own = self.own(plot, page);
         let Some((stand, known)) = page.goes_on(&own, &self.known, is_new) else {
@@ -139,7 +144,9 @@ impl<'n> Since<'n> {
             put_len(&mut note, key.len())?;
             note.extend_from_slice(key);
             note.push(u8::from(digest.is_some()));
-            note.extend(digest.iter().flat_map(Digest::as_bytes));
+            if let Some(digest) = digest {
+                note.extend_from_slice(digest.as_bytes());
+            }
         }
         Ok(note.into())
     }

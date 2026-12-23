@@ -23,6 +23,7 @@ use oleaph_crypto::merkle::{Digest, Leaves, Stand, parting};
 use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::len::{put_len, read_len, width};
+use crate::over::over;
 
 /// About how many bytes a page takes at most, unless it is of one leaf.
 const PAGE: usize = 4096;
@@ -352,7 +353,8 @@ impl Page {
     /// their file.
     pub(crate) fn decode(bytes: Vec<u8>, after: u64) -> Result<Self, DecodeError> {
         let (mut cells, groups) = Cells::of(&bytes, after)?;
-        let mut keys = Vec::new();
+        // Most keys share some bytes, and take more here than there.
+        let mut keys = Vec::with_capacity(bytes.len());
         let mut spots = Vec::with_capacity(cells.left);
         let mut before = 0_usize;
         while let Some(Cell { alike, rest, held }) = cells.next()? {
@@ -441,12 +443,14 @@ impl Page {
             let last = leaves.end.checked_sub(1)?;
             let ends = (self.leaf(leaves.start)?.0, self.leaf(last)?.0);
             let stand = Stand::known(ends, leaves.len(), group.hash);
-            // Changes before the group, those to it, and the rest.
-            let before =
-                left.partition_point(|(key, _)| (*key).cmp(ends.0).is_lt() && !stand.takes(key));
+            let reach = stand.reach();
+            // Changes before the group, those to it, and the rest. They are
+            // few, and most groups have none.
+            let comes = |key: &[u8]| key < ends.0 && !reach.takes(key);
+            let before = left.iter().take_while(|(key, _)| comes(key)).count();
             let (before, from) = left.split_at_checked(before)?;
-            let within = from.partition_point(|(key, _)| stand.takes(key));
-            let (within, after) = from.split_at_checked(within)?;
+            let within = from.iter().take_while(|(key, _)| reach.takes(key));
+            let (within, after) = from.split_at_checked(within.count())?;
             left = after;
             parts.extend(self.merged(0..0, before).map(leaf));
             if within.is_empty() {
@@ -473,18 +477,13 @@ impl Page {
         within: Range<usize>,
         changes: &[(&'p [u8], Option<Digest>)],
     ) -> impl Iterator<Item = (&'p [u8], Named<'p>)> {
-        let place = |key: &[u8]| changes.binary_search_by(|(other, _)| (*other).cmp(key));
         let held = within
             .filter_map(|at| self.leaf(at))
-            .filter(|(key, _)| place(key).is_err())
             .map(|(key, held)| (key, Some(Named::Held(held))));
-        let changes = changes.iter();
-        let changes = changes.map(|(key, digest)| (*key, digest.map(Named::Digest)));
-        let mut merged: Vec<_> = held.chain(changes).collect();
-        merged.sort_unstable_by_key(|(key, _)| *key);
-        merged
-            .into_iter()
-            .filter_map(|(key, named)| Some((key, named?)))
+        let changes = changes
+            .iter()
+            .map(|(key, digest)| (*key, digest.map(Named::Digest)));
+        over(held, changes).filter_map(|(key, named)| Some((key, named?)))
     }
 }
 
