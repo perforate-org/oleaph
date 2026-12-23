@@ -60,21 +60,12 @@ pub(super) fn changes(
         .zip(ends.chain(std::iter::once(Bound::Unbounded)));
     let mut gone = Vec::new();
     for (start, end) in gaps {
-        if is_empty(start, end) {
-            continue;
-        }
         let mut within = held(start, end)?;
         within.retain(|key| !set.contains(key.as_slice()));
         gone.extend(within.into_iter().map(|key| (key, None)));
     }
     changes.extend(gone);
     Ok(changes)
-}
-
-/// Whether no key can be from `start` to `end`, of which one or both are
-/// left out.
-fn is_empty(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
-    matches!((start, end), (Bound::Excluded(start), Bound::Excluded(end)) if start >= end)
 }
 
 /// The key whose label is `label`.
