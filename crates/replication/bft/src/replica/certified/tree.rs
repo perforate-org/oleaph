@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Content, Digest, Sealed, Tree};
-use oleaph_graph::{Neighbors, Partitions, Roots as GraphRoots, Vgp};
+use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::ShardState;
 use oleaph_storage::{
     KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version, Versions,
@@ -448,19 +448,18 @@ impl StateTree {
         }
     }
 
-    /// A proof of what a read of `neighbors` finds in `graph`: the root
-    /// of the vertex's partition's tree, or its absence, and each page
-    /// the read reads.
-    pub(crate) fn prove_neighbors(
+    /// A proof of what `read` finds in `graph`: the root of the vertex's
+    /// partition's tree, or its absence, and each page the read reads.
+    pub(crate) fn prove_graph(
         &self,
         summary: Summary,
         graph: &Partitions,
-        neighbors: &Neighbors,
+        read: &GraphRead,
     ) -> Proof {
         Proof {
             summary,
             roots: self.roots(),
-            shows: Shows::Graph(self.graph.prove(graph, neighbors)),
+            shows: Shows::Graph(self.graph.prove(graph, read)),
         }
     }
 

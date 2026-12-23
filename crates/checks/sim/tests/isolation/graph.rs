@@ -244,7 +244,7 @@ impl Run {
             reads.collect::<Vec<_>>()
         };
         let (out, into) = (read(Direction::Outgoing), read(Direction::Incoming));
-        let (out, into) = join(snapshot.neighbors(&out), snapshot.neighbors(&into)).await;
+        let (out, into) = join(snapshot.read(&out), snapshot.read(&into)).await;
         let mut leaving = BTreeMap::new();
         let mut entering = BTreeMap::new();
         for (at, found) in self.vertices.iter().zip(out?.into_iter().zip(into?)) {
@@ -404,7 +404,7 @@ fn place_past_a_split(seed: u64) {
             .map(|vertex| Neighbors::new(*vertex, FOLLOWS, Direction::Outgoing))
             .collect();
         let snapshot = Snapshot::now(&cluster, NamespaceId::DEFAULT);
-        let found = snapshot.neighbors(&reads).await.unwrap();
+        let found = snapshot.read(&reads).await.unwrap();
         assert!(
             found
                 .iter()

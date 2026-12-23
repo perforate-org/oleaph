@@ -8,7 +8,9 @@
 use lara_graph::EdgeLabel;
 use oleaph_codec as _;
 use oleaph_crypto as _;
-use oleaph_graph::{Applied, Change, EdgeIntent, Ends, Error, GlobalVertexId, Partitions, Vgp};
+use oleaph_graph::{
+    Applied, Change, EdgeIntent, Effect, Ends, Error, GlobalVertexId, Partitions, Vgp,
+};
 use oleaph_pages as _;
 use proptest as _;
 use tempfile as _;
@@ -72,7 +74,8 @@ fn a_vertex_takes_every_edge_promised_to_it() {
     };
     assert_eq!((promised.len(), refused), (3, Some(full)));
     for intent in &promised {
-        assert_eq!(partitions.carry_out(intent), Ok(Applied::Linked));
+        let carried_out = partitions.carry_out(intent).map(Effect::applied);
+        assert_eq!(carried_out, Ok(Applied::Linked));
     }
 }
 

@@ -16,9 +16,9 @@
 //!   before it, so a proof of keys shows that one, and that no other
 //!   comes between;
 //! - each page of receipts the ledger keeps, under `r`, the slot, `u64`
-//!   big-endian, and the two bytes the page's ingress ids start with:
-//!   the count of receipts, `u32`, then for each, in order of id, the
-//!   ingress id, its expiry, `u64`, and the receipt as it encodes;
+//!   big-endian, and the twelve bits the page's ingress ids start with, in
+//!   two bytes: the count of receipts, `u32`, then for each, in order of
+//!   id, the ingress id, its expiry, `u64`, and the receipt as it encodes;
 //! - each transaction across shards the state knows of, under `t` and
 //!   the transaction's id, `u128` big-endian, with its [`Standing`] as it
 //!   encodes: so that another shard can tell how far it came here;
@@ -52,7 +52,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Witness};
-use oleaph_graph::{Neighboring, Neighbors, Paged, Unpaged};
+use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Call, Command, Deadline, End, KvState, Message, MessageId, OutcallId, Outcalled, Retention,
@@ -640,7 +640,7 @@ impl Proof {
         Ok(Keys::Read(entries))
     }
 
-    /// What a read of `neighbors` found, as the state whose attested
+    /// What `read` found, as the state whose attested
     /// root is `root` shows: the read, run again on the pages the proof
     /// shows of the vertex's partition.
     ///
@@ -649,13 +649,13 @@ impl Proof {
     /// [`Unproved`] when the proof is not of that state, or does not show
     /// the root of the partition's tree or its absence, or every page the
     /// read reads.
-    pub fn neighbors(&self, root: Digest, neighbors: &Neighbors) -> Result<Neighboring, Unproved> {
+    pub fn graph(&self, root: Digest, read: &GraphRead) -> Result<Finding, Unproved> {
         let _summary = self.state(root)?;
         let Shows::Graph(paged) = &self.shows else {
             return Err(Unproved::Content);
         };
         paged
-            .neighbors(self.roots.graph, neighbors)
+            .read(self.roots.graph, read)
             .map_err(|unpaged| match unpaged {
                 Unpaged::Witness(invalid) => Unproved::Witness(invalid),
                 Unpaged::Pages | _ => Unproved::Content,
@@ -835,12 +835,12 @@ pub enum Claim {
     Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
     Txn(TxnId),
-    /// What a read of a vertex's neighbors finds, at the newest version.
-    Neighbors(Neighbors),
     /// The message an app of the shard sent as this outcall.
     Sent(OutcallId),
     /// What this message, from another shard, came to.
     Taken(MessageId),
+    /// What a read of a vertex finds in the graph, at the newest version.
+    Graph(GraphRead),
 }
 
 /// A proof, and the certificate of the attested root it checks against:
@@ -969,13 +969,13 @@ impl Vouched<'_> {
         self.proof.status(self.root, id, expiry)
     }
 
-    /// What a read of `neighbors` found, as [`Proof::neighbors`].
+    /// What `read` found, as [`Proof::graph`].
     ///
     /// # Errors
     ///
-    /// As [`Proof::neighbors`].
-    pub fn neighbors(&self, neighbors: &Neighbors) -> Result<Neighboring, Unproved> {
-        self.proof.neighbors(self.root, neighbors)
+    /// As [`Proof::graph`].
+    pub fn graph(&self, read: &GraphRead) -> Result<Finding, Unproved> {
+        self.proof.graph(self.root, read)
     }
 
     /// Where the transaction across shards `id` stands, as
@@ -1368,12 +1368,12 @@ mod tests {
         (ledger, hub)
     }
 
-    fn out_of(vertex: oleaph_graph::GlobalVertexId) -> oleaph_graph::Neighbors {
-        oleaph_graph::Neighbors::new(
+    fn out_of(vertex: oleaph_graph::GlobalVertexId) -> oleaph_graph::GraphRead {
+        oleaph_graph::GraphRead::Neighbors(oleaph_graph::Neighbors::new(
             vertex,
             lara_graph::EdgeLabel::new(2),
             lara_graph::Direction::Outgoing,
-        )
+        ))
     }
 
     #[test]
@@ -1381,29 +1381,24 @@ mod tests {
         let (ledger, hub) = graph_ledger(30);
         let root = ledger.attested();
         let read = out_of(hub);
-        let proof = round_trip(&ledger.prove(&Claim::Neighbors(read)));
-        let found = proof.neighbors(root, &read).unwrap();
-        assert_eq!(
-            found.as_ref().map(Vec::len),
-            Ok(30),
-            "every edge: {found:?}"
-        );
-        assert_eq!(
-            found.as_ref().map(|found| found
-                .iter()
-                .filter(|vertex| vertex.vgp() == oleaph_graph::Vgp::new(4))
-                .count()),
-            Ok(10),
-            "through the ghosts of partition 4"
-        );
+        let proof = round_trip(&ledger.prove(&Claim::Graph(read)));
+        let found = proof.graph(root, &read).unwrap();
+        let Ok(oleaph_graph::Found::Neighbors(found)) = found else {
+            panic!("neighbors: {found:?}");
+        };
+        assert_eq!(found.len(), 30, "every edge: {found:?}");
+        let far = found
+            .iter()
+            .filter(|vertex| vertex.vgp() == oleaph_graph::Vgp::new(4));
+        assert_eq!(far.count(), 10, "through the ghosts of partition 4");
         let paged = proof.paged();
         assert!(paged.shown() > 0, "the pages read");
         // A page taken away, or changed, no longer reads.
         for at in 0..paged.shown() {
             let fewer = proof.showing(paged.without(at));
-            assert!(fewer.neighbors(root, &read).is_err(), "without {at}");
+            assert!(fewer.graph(root, &read).is_err(), "without {at}");
             let changed = proof.showing(paged.changed(at));
-            assert!(changed.neighbors(root, &read).is_err(), "changed {at}");
+            assert!(changed.graph(root, &read).is_err(), "changed {at}");
         }
         // Another state's root.
         let mut other = Ledger::new(ShardState::default());
@@ -1412,7 +1407,7 @@ mod tests {
             &vouchers(),
         );
         assert!(
-            proof.neighbors(other.attested(), &read).is_err(),
+            proof.graph(other.attested(), &read).is_err(),
             "another root"
         );
     }
@@ -1425,9 +1420,9 @@ mod tests {
             oleaph_graph::Vgp::new(9),
             lara_graph::NodeId::new(0),
         );
-        let absent = round_trip(&ledger.prove(&Claim::Neighbors(out_of(elsewhere))));
+        let absent = round_trip(&ledger.prove(&Claim::Graph(out_of(elsewhere))));
         assert_eq!(
-            absent.neighbors(root, &out_of(elsewhere)),
+            absent.graph(root, &out_of(elsewhere)),
             Ok(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
                 9
             )))),
@@ -1436,15 +1431,15 @@ mod tests {
         assert_eq!(absent.paged().shown(), 0, "no page to show");
         // Nor does that proof say a held partition is absent.
         assert!(
-            absent.neighbors(root, &out_of(hub)).is_err(),
+            absent.graph(root, &out_of(hub)).is_err(),
             "the hub's partition is held"
         );
         // A proof of absence that shows pages too proves nothing.
-        let held = ledger.prove(&Claim::Neighbors(out_of(hub)));
+        let held = ledger.prove(&Claim::Graph(out_of(hub)));
         let padded = absent.showing(absent.paged().with_pages_of(held.paged()));
         assert!(padded.paged().shown() > 0, "pages to pad it with");
         assert_eq!(
-            padded.neighbors(root, &out_of(elsewhere)),
+            padded.graph(root, &out_of(elsewhere)),
             Err(Unproved::Content),
             "pages of a partition it says is absent"
         );

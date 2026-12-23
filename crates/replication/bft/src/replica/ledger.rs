@@ -747,10 +747,9 @@ impl Ledger {
                 self.tree
                     .prove_taken(self.summary(), (*id, came.as_deref()))
             }
-            Claim::Neighbors(neighbors) => {
-                self.tree
-                    .prove_neighbors(self.summary(), self.state.graph(), neighbors)
-            }
+            Claim::Graph(read) => self
+                .tree
+                .prove_graph(self.summary(), self.state.graph(), read),
             Claim::State => self.prove_keys(&self.first_key()),
         }
     }
@@ -783,7 +782,7 @@ impl Ledger {
                 let came = (*id, self.apps.came_to(*id));
                 self.tree.prove_taken_back(height, came)
             }
-            Claim::Receipt(..) | Claim::Neighbors(_) => None,
+            Claim::Receipt(..) | Claim::Graph(_) => None,
         }
     }
 

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use oleaph_consensus::{Accepted, Replicated};
-use oleaph_graph::Neighbors;
+use oleaph_graph::GraphRead;
 use oleaph_shard::Reading;
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
@@ -44,9 +44,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
-        Call::LatestNeighbors(neighbors) => latest_neighbors(replica, &neighbors).await,
+        Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
-        Call::NeighborsAsOf(asked) => Box::pin(asked.lead(replica)).await,
+        Call::GraphAsOf(asked) => Box::pin(asked.lead(replica)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
@@ -387,16 +387,16 @@ async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Repl
     .await
 }
 
-/// The answer to [`Call::LatestNeighbors`]: what `neighbors` finds in
+/// The answer to [`Call::LatestGraph`]: what `read` finds in
 /// the graph as of the newest command the replica applied, if the shard
 /// holds the vertex's partition.
-async fn latest_neighbors(replica: &impl Replicated, neighbors: &Neighbors) -> Reply {
-    let vgp = neighbors.vgp();
+async fn latest_graph(replica: &impl Replicated, read: &GraphRead) -> Reply {
+    let vgp = read.vgp();
     held(
         replica,
         |held| holds_partition(held, vgp),
-        Reply::Neighbors,
-        |state| Ok(Ok(neighbors.read(state.graph()))),
+        Reply::Graph,
+        |state| Ok(Ok(state.graph().read(read))),
     )
     .await
 }

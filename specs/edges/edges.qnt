@@ -24,6 +24,12 @@
 ///   shard can no longer say no.
 /// - A removal finds the edge there as it prepares, or answers that there
 ///   is none, which ends its transaction.
+/// - Edges may carry values, which this spec leaves out: parts contend
+///   whatever their edges carry, so when a removal is carried out both ends
+///   have the same edges, and the least value among them is the same edge
+///   at both (`Partitions::carry_out`). A part whose value is of another
+///   type than its label's is refused as it prepares, as one without room
+///   is, counting the types promised by parts prepared before.
 /// - Readers count the edges at each end as of a moment, on the closed
 ///   clock of `specs/snapshot`.
 ///

@@ -219,6 +219,11 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
     assert_eq!(edges_prepared(&shards), [vec![back]]);
 }
 
+/// A read of neighbors that found `vertices`.
+const fn neighbors(vertices: Vec<oleaph_graph::GlobalVertexId>) -> oleaph_graph::Found {
+    oleaph_graph::Found::Neighbors(vertices)
+}
+
 #[test]
 fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     let vertex = oleaph_graph::GlobalVertexId::new(
@@ -230,15 +235,18 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
         lara_graph::EdgeLabel::new(0),
         lara_graph::Direction::Outgoing,
     );
-    let shards = Scripted::new([misrouted(), Reply::Neighbors(Ok(vec![vertex]))]);
+    let shards = Scripted::new([misrouted(), Reply::Graph(Ok(neighbors(vec![vertex])))]);
     let found = Direct::new(&shards)
-        .neighbors(NamespaceId::DEFAULT, read)
+        .read_graph(NamespaceId::DEFAULT, read)
         .now_or_never()
         .expect("ready");
     assert_eq!(found, Ok(Ok(vec![vertex])), "found");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::LatestNeighbors(read), Call::LatestNeighbors(read)],
+        [
+            Call::LatestGraph(oleaph_graph::GraphRead::Neighbors(read)),
+            Call::LatestGraph(oleaph_graph::GraphRead::Neighbors(read))
+        ],
         "tried again past a split"
     );
     let beyond = oleaph_graph::Neighbors::new(
@@ -251,14 +259,14 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     );
     let unsent = Scripted::new([]);
     let refused = Direct::new(&unsent)
-        .neighbors(NamespaceId::DEFAULT, beyond)
+        .read_graph(NamespaceId::DEFAULT, beyond)
         .now_or_never()
         .expect("ready");
     assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
     assert!(unsent.calls.lock().is_empty(), "nothing sent");
     let failed = Scripted::new([Reply::Failed("down".to_owned())]);
     let answered = Direct::new(&failed)
-        .neighbors(NamespaceId::DEFAULT, read)
+        .read_graph(NamespaceId::DEFAULT, read)
         .now_or_never()
         .expect("ready");
     assert_eq!(
@@ -266,6 +274,12 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
         Err(Error::Failed("down".to_owned())),
         "not tried again"
     );
+    let another = Scripted::new([Reply::Graph(Ok(oleaph_graph::Found::Degree(1)))]);
+    let wrong = Direct::new(&another)
+        .read_graph(NamespaceId::DEFAULT, read)
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(wrong, Err(Error::Failed(_))), "no answer to it");
 }
 
 /// Vertex `node` of partition `vgp`.
@@ -281,13 +295,13 @@ const FOLLOWS: crate::Step = crate::Step::new(
 /// A read of whom each of `vertices` follows, at the clock's 100.
 fn hop(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
     let read = |vertex: &_| {
-        oleaph_graph::Neighbors::new(
+        oleaph_graph::GraphRead::Neighbors(oleaph_graph::Neighbors::new(
             *vertex,
             lara_graph::EdgeLabel::new(2),
             lara_graph::Direction::Outgoing,
-        )
+        ))
     };
-    Call::NeighborsAsOf(crate::AsOf::new(
+    Call::GraphAsOf(crate::AsOf::new(
         Deadline::new(100),
         vertices.iter().map(read).collect(),
     ))
@@ -309,7 +323,8 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
     assert_eq!(now, Deadline::new(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
-    let found = |found: Vec<Vec<_>>| Reply::NeighborsAsOf(found.into_iter().map(Ok).collect());
+    let found =
+        |found: Vec<Vec<_>>| Reply::GraphAsOf(found.into_iter().map(neighbors).map(Ok).collect());
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
         second: Some(&[0xFF, 0x20, 0x00]),
@@ -336,10 +351,10 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
         ..Scripted::new([
-            Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
             Reply::Unsettled(open),
             misrouted(),
-            Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
         ])
     };
     assert_eq!(two_hops(&shards, &[a, c]), Ok(Ok(Vec::new())));
@@ -361,7 +376,7 @@ fn a_snapshot_moves_the_clock_of_a_byzantine_shard_on() {
         ..Scripted::new([
             Reply::Unsettled(open),
             Reply::Applied(Outcome::Committed(Version::new(4))),
-            Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
         ])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
@@ -379,13 +394,13 @@ fn a_snapshot_a_shard_forgot_or_answers_wrongly_fails() {
         "a new one may be read"
     );
     let missing = oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(1));
-    let refused = Scripted::new([Reply::NeighborsAsOf(vec![Err(missing)])]);
+    let refused = Scripted::new([Reply::GraphAsOf(vec![Err(missing)])]);
     assert_eq!(
         two_hops(&refused, &[a]),
         Ok(Err(missing)),
         "why it read none"
     );
-    let short = Scripted::new([Reply::NeighborsAsOf(Vec::new())]);
+    let short = Scripted::new([Reply::GraphAsOf(Vec::new())]);
     assert!(matches!(two_hops(&short, &[a]), Err(Error::Failed(_))));
 }
 
@@ -406,7 +421,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
         },
         aborted(),
         aborted(),
-        Reply::NeighborsAsOf(vec![Ok(Vec::new())]),
+        Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
     ]);
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
     let is_decision = |call: &&Call| matches!(call, Call::Propose(Command::Decide(_)));

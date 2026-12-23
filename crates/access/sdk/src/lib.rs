@@ -27,8 +27,11 @@
 //! methods are named as those of `lara-graph`, the graph each partition
 //! of a namespace is, and take its labels: [`Graph::add_node`],
 //! [`Graph::add_edge`], [`Graph::neighbors_directed`]. A [`Snapshot`]
-//! reads many nodes, whichever shards hold them, as of one moment. What a
-//! program keeps about its nodes is a map of them:
+//! reads many nodes, whichever shards hold them, as of one moment. An
+//! edge can carry a value ([`Graph::add_edge_with_value`]) and a node have
+//! some under a [`Property`] ([`Graph::set_property`]), each a [`GraphValue`]
+//! of up to 16 bytes, kept in the graph where a traversal reads them. What
+//! else a program keeps about its nodes is a map of them:
 //! `Map<NodeId, Profile>`.
 //!
 //! Keys are encoded so that their byte order is their order as values
@@ -57,7 +60,7 @@ pub use batch::{Batch, Guarded};
 pub use db::{Change, Db};
 pub use error::Error;
 pub use graph::{Graph, Snapshot};
-pub use lara_graph::{Direction, EdgeLabel, NodeLabel};
+pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue};
 pub use map::Map;
 pub use oleaph_client::{Answered, Hit, Quality, Step};
 pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, NodeId, Raw, Value};

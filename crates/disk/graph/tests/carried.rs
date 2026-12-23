@@ -1,0 +1,192 @@
+//! Edges that carry values: both ends keep them alike, and a removal takes
+//! the same one at both.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test code: a failure should panic with context"
+)]
+
+use lara_graph::{Direction, EdgeLabel, Value};
+use oleaph_codec as _;
+use oleaph_crypto as _;
+use oleaph_graph::{
+    Applied, Change, EdgeIntent, EdgeValue, Ends, Error, Failure, GHOST, GlobalVertexId,
+    Partitions, Refusal, Removed, Vgp,
+};
+use oleaph_pages as _;
+use proptest::prelude::*;
+use tempfile as _;
+use thiserror as _;
+
+const WEIGHT: EdgeLabel = EdgeLabel::new(0);
+
+fn value<V: Value>(value: &V) -> EdgeValue {
+    EdgeValue::of(value).unwrap()
+}
+
+/// A vertex in each of `vgps`.
+fn vertices<const N: usize>(vgps: [u16; N]) -> (Partitions, [GlobalVertexId; N]) {
+    let mut partitions = Partitions::default();
+    let added = vgps.map(|vgp| {
+        let vgp = Vgp::new(vgp);
+        let labels = Vec::new();
+        match partitions.apply(&Change::AddNode { vgp, labels }) {
+            Ok(Applied::Added(vertex)) => vertex,
+            other => panic!("{other:?}"),
+        }
+    });
+    (partitions, added)
+}
+
+fn mistyped(result: Result<Applied, Error>) -> bool {
+    let refusal = result.map_err(Refusal::from);
+    matches!(
+        refusal,
+        Err(Refusal::Failed {
+            failure: Failure::Mistyped,
+            ..
+        })
+    )
+}
+
+fn ghosts(partitions: &Partitions) -> usize {
+    let held = partitions.held().filter_map(|vgp| partitions.graph(vgp));
+    held.map(|graph| graph.nodes_with_label(GHOST).count())
+        .sum()
+}
+
+#[test]
+fn an_edges_value_is_read_at_both_its_ends() {
+    for vgps in [[1, 1], [1, 2]] {
+        let (mut partitions, [a, b]) = vertices(vgps);
+        let ends = Ends::new(a, WEIGHT, b);
+        let value = value(&0.5_f32);
+        let added = partitions.apply(&Change::AddEdgeWithValue { ends, value });
+        assert_eq!(added, Ok(Applied::Linked));
+        assert_eq!(partitions.edges_between(ends), Ok(vec![Some(value)]));
+        let from = partitions.edges_directed(a, WEIGHT, Direction::Outgoing);
+        assert_eq!(from, Ok(vec![(b, Some(value))]));
+        let to = partitions.edges_directed(b, WEIGHT, Direction::Incoming);
+        assert_eq!(to, Ok(vec![(a, Some(value))]));
+        let found = partitions.neighbors(a, WEIGHT, Direction::Outgoing);
+        assert_eq!(found, Ok(vec![b]));
+        assert_eq!(partitions.degree(a, WEIGHT, Direction::Outgoing), Ok(1));
+        assert_eq!(partitions.degree(a, WEIGHT, Direction::Incoming), Ok(0));
+        let back = Ends::new(b, WEIGHT, a);
+        assert_eq!(partitions.edges_between(back), Ok(vec![]), "the other way");
+        assert_eq!(value.read::<f32>(), Some(0.5));
+    }
+}
+
+#[test]
+fn an_edge_that_carries_nothing_is_read_so() {
+    let (mut partitions, [a, b]) = vertices([1, 2]);
+    let ends = Ends::new(a, WEIGHT, b);
+    for _ in 0..2 {
+        let _added = partitions.apply(&Change::AddEdge(ends)).unwrap();
+    }
+    assert_eq!(partitions.edges_between(ends), Ok(vec![None, None]));
+    let from = partitions.edges_directed(a, WEIGHT, Direction::Outgoing);
+    assert_eq!(from, Ok(vec![(b, None), (b, None)]));
+    let removed = partitions.apply(&Change::RemoveEdge(ends));
+    assert_eq!(removed, Ok(Applied::Unlinked(Removed::Gone)));
+    assert_eq!(partitions.edges_between(ends), Ok(vec![None]));
+}
+
+/// A label's edges in a partition all carry values of one type, or none:
+/// an edge that differs is refused at whichever end finds it, and leaves
+/// neither a half of itself nor a ghost.
+#[test]
+fn an_edge_of_another_type_is_refused_whole() {
+    let (mut partitions, [a, b, c]) = vertices([1, 2, 3]);
+    let first = Change::AddEdgeWithValue {
+        ends: Ends::new(a, WEIGHT, b),
+        value: value(&1_u32),
+    };
+    let _added = partitions.apply(&first).unwrap();
+    let before = partitions.clone();
+    for ends in [Ends::new(b, WEIGHT, c), Ends::new(c, WEIGHT, b)] {
+        for value in [value(&1_i32), value(&1_u64)] {
+            let refused = partitions.apply(&Change::AddEdgeWithValue { ends, value });
+            assert!(mistyped(refused), "{refused:?}");
+        }
+        let refused = partitions.apply(&Change::AddEdge(ends));
+        assert!(mistyped(refused), "{refused:?}");
+    }
+    assert!(partitions == before, "nothing changed");
+    assert_eq!(ghosts(&partitions), 2, "those of the first edge");
+
+    let plain = Ends::new(a, EdgeLabel::new(1), b);
+    let _plain = partitions.apply(&Change::AddEdge(plain)).unwrap();
+    let value = value(&1_u32);
+    let refused = partitions.apply(&Change::AddEdgeWithValue { ends: plain, value });
+    assert!(mistyped(refused), "values after none: {refused:?}");
+}
+
+/// Edges promised beside each other are of one type, though the label has
+/// none yet.
+#[test]
+fn promises_of_one_label_are_of_one_type() {
+    let (partitions, [a, b, c]) = vertices([1, 2, 3]);
+    let promise = |to, value| EdgeIntent::link_with_value(Ends::new(a, WEIGHT, to), value);
+    let promised = promise(b, value(&1_u32));
+    let check = |intent: EdgeIntent| {
+        let checked = partitions.check(&intent);
+        checked.and_then(|()| partitions.check_room(&intent, &[&promised]))
+    };
+    assert_eq!(check(promise(c, value(&2_u32))), Ok(()), "alike");
+    let refused = [
+        promise(c, value(&2_i32)),
+        EdgeIntent::link(Ends::new(a, WEIGHT, c)),
+    ];
+    for intent in refused {
+        let checked = check(intent).map(|()| Applied::Linked);
+        assert!(mistyped(checked), "{checked:?}");
+    }
+    let elsewhere = [
+        EdgeIntent::link(Ends::new(a, EdgeLabel::new(1), c)),
+        EdgeIntent::link_with_value(Ends::new(c, WEIGHT, c), value(&2_i32)),
+    ];
+    for intent in elsewhere {
+        assert_eq!(check(intent), Ok(()), "another label, or partition");
+    }
+    let one = EdgeIntent::unlink(Ends::new(a, WEIGHT, b));
+    assert_eq!(partitions.check_room(&one, &[&promised]), Ok(()));
+}
+
+proptest! {
+    /// Of several edges between two vertices, a removal takes one with the
+    /// least value, at both ends, whether they are in one partition or two
+    /// and in whatever order they came.
+    #[test]
+    fn both_ends_lose_the_same_edge(
+        values in proptest::collection::vec(any::<u16>(), 1..12),
+        to in 1_u16..3,
+        removals in 1_usize..13,
+    ) {
+        let (mut partitions, [a, b]) = vertices([1, to]);
+        let ends = Ends::new(a, WEIGHT, b);
+        for carried in &values {
+            let value = value(carried);
+            let _added = partitions.apply(&Change::AddEdgeWithValue { ends, value }).unwrap();
+        }
+        let mut left: Vec<_> = values.iter().map(|carried| Some(value(carried))).collect();
+        left.sort_unstable();
+        for _ in 0..removals {
+            let removed = partitions.apply(&Change::RemoveEdge(ends));
+            let expected = if left.is_empty() { Removed::Absent } else { Removed::Gone };
+            prop_assert_eq!(removed, Ok(Applied::Unlinked(expected)));
+            left = left.into_iter().skip(1).collect();
+            let leaving = partitions.edges_between(ends).unwrap();
+            prop_assert_eq!(&leaving, &left);
+            let mut entering: Vec<_> = partitions
+                .edges_directed(b, WEIGHT, Direction::Incoming)
+                .unwrap()
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect();
+            entering.sort_unstable();
+            prop_assert_eq!(&entering, &left);
+        }
+    }
+}

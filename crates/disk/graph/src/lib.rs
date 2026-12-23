@@ -31,28 +31,30 @@
 //! # Ok::<(), oleaph_graph::Error>(())
 //! ```
 
-mod answer;
+mod ask;
 mod change;
 mod id;
-mod intent;
 mod memory;
-mod neighbors;
 mod partitions;
 mod past;
-mod place;
+mod read;
+mod refusal;
 mod roots;
-mod stored;
+mod value;
 
-pub use answer::{Answer, Failure, Refusal};
+pub use ask::{Ask, Degree, EdgesBetween, EdgesDirected, NodeLabels, PropertyOf};
+pub use change::intent::{EdgeIntent, EdgeIntents, Ends};
+pub use change::place::Place;
 pub use change::{Change, TooManyLabels};
 pub use id::{GlobalVertexId, Vgp};
-pub use intent::{EdgeIntent, EdgeIntents, Ends};
 pub use memory::{PAGE, SharedMemory};
-pub use neighbors::Neighbors;
-pub use neighbors::found::{self, Neighboring, TooManyVertices};
+pub use partitions::answer::Answer;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
-pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
+pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use past::Past;
-pub use place::Place;
+pub use read::found::{self, Finding, Found, TooMany};
+pub use read::{GraphRead, Neighbors};
+pub use refusal::{Failure, Refusal};
 pub use roots::{Paged, Roots, Unpaged};
-pub use stored::{REGION_PAGES, Stored, StoredError};
+pub use value::{AnyProperty, EdgeValue, PropertyValue, Unkept, ValueType};

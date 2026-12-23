@@ -19,7 +19,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         }
         Call::Txn(id, _) => Claim::Txn(*id),
         Call::Deliver(id, _) => Claim::Taken(*id),
-        Call::LatestNeighbors(neighbors) => Claim::Neighbors(*neighbors),
+        Call::LatestGraph(read) => Claim::Graph(*read),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
                 return None;
@@ -29,7 +29,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::NeighborsAsOf(_)
+        | Call::GraphAsOf(_)
         | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)
