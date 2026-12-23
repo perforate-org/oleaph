@@ -131,12 +131,7 @@ impl Archiving {
         }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
-        let now = SystemTime::now();
-        let reach = Reach::since(self.whole, now);
-        if reach == Reach::Whole {
-            // One that fails keeps those left fresh.
-            self.whole = Some(now);
-        }
+        let reach = self.reach(SystemTime::now());
         let bodies = self.bodies.clone();
         self.round = Some(tokio::spawn(async move {
             ticked(idle).await;
@@ -151,6 +146,16 @@ impl Archiving {
             .await
         }));
         Looked::Began(said)
+    }
+
+    /// Which bodies a round that begins at `now` sends.
+    fn reach(&mut self, now: SystemTime) -> Reach {
+        let reach = Reach::since(self.whole, now);
+        if reach == Reach::Whole {
+            // One that fails keeps those left fresh.
+            self.whole = Some(now);
+        }
+        reach
     }
 
     /// Those of `replicas` that lead and applied nothing since the last
@@ -329,9 +334,15 @@ async fn trimmed(
 
 /// Whether one of `replicas` is of `shard` and leads it.
 fn leads(replicas: &[Arc<Replica>], shard: ShardId) -> bool {
-    replicas
+    let duties = replicas
         .iter()
-        .any(|replica| replica.shard_id() == shard && replica.duty() == Duty::Mine)
+        .map(|replica| (replica.shard_id(), replica.duty()));
+    is_led(duties, shard)
+}
+
+/// Whether the replica of `shard` leads it, by the `duties` of a node's.
+fn is_led(mut duties: impl Iterator<Item = (ShardId, Duty)>, shard: ShardId) -> bool {
+    duties.any(|(of, duty)| of == shard && duty == Duty::Mine)
 }
 
 /// Has each of `idle` apply a tick. One that cannot is no leader any more,
@@ -351,12 +362,12 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io;
     use std::path::PathBuf;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::ShardId;
 
-    use super::{Archiving, Checks, TRIMMED, Trims};
+    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Trims, is_led};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
@@ -442,5 +453,28 @@ mod tests {
         trims.last = began.and_then(|began| began.checked_sub(TRIMMED));
         assert_eq!(trims.next(&archive, None).await, None);
         assert!(trims.going.is_some(), "an hour later");
+    }
+
+    #[test]
+    fn a_round_sends_every_body_once_a_day() {
+        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
+        let now = SystemTime::now();
+        assert_eq!(archiving.reach(now), Reach::Whole, "the first");
+        assert_eq!(archiving.reach(now), Reach::Fresh);
+        let tomorrow = now + Duration::from_hours(24);
+        assert_eq!(archiving.reach(tomorrow), Reach::Whole);
+    }
+
+    #[test]
+    fn a_node_sees_to_the_shards_it_leads() {
+        let other = ShardId::new(9);
+        let duties = [(ShardId::META, Duty::Mine), (ShardId::FIRST, Duty::Unknown)];
+        for (shard, led) in [
+            (ShardId::META, true),
+            (ShardId::FIRST, false),
+            (other, false),
+        ] {
+            assert_eq!(is_led(duties.into_iter(), shard), led, "{shard}");
+        }
     }
 }

@@ -182,3 +182,67 @@ impl Vault for Shelf {
 fn key(folder: &str, name: &str) -> String {
     format!("{folder}/{name}")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use oleaph_objects::s3::Remote;
+    use oleaph_raft::Vault as _;
+
+    use super::Shelf;
+
+    /// What a server of S3 says is under `log/`.
+    const LISTED: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
+        <Contents><Key>db/log/b</Key><LastModified>1970-01-01T00:00:09Z</LastModified></Contents>\
+        <CommonPrefixes><Prefix>db/log/a/</Prefix></CommonPrefixes></ListBucketResult>";
+
+    #[test]
+    fn a_file_of_an_archive_is_an_object_whose_key_names_its_folder() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let answers = ["", "hi", "", LISTED, LISTED, ""];
+        let (asks, asked) = mpsc::channel();
+        let _answering = thread::spawn(move || {
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                asks.send(lines.next().unwrap()).unwrap();
+                let _headers = lines.take_while(|line| !line.is_empty()).count();
+                let len = answer.len();
+                let whole = format!(
+                    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {len}\r\n\r\n{answer}"
+                );
+                (&stream).write_all(whole.as_bytes()).unwrap();
+            }
+        });
+        let address = format!("{server}/b/db").parse().unwrap();
+        let shelf = Shelf(Remote::new(address, "ME hush".parse().unwrap()).unwrap());
+
+        shelf.put("log", "b", b"").unwrap();
+        assert_eq!(shelf.get("log", "b").unwrap(), Some(b"hi".to_vec()));
+        assert!(shelf.holds("log", "b").unwrap());
+        assert_eq!(shelf.names("log").unwrap(), ["a", "b"], "folders too");
+        let put = UNIX_EPOCH + Duration::from_secs(9);
+        assert_eq!(shelf.dated("log").unwrap(), [("b".to_owned(), put)]);
+        shelf.remove("log", "b").unwrap();
+        assert_eq!(shelf.place("log", "b"), format!("{server}/b/db/log/b"));
+
+        let listed = "GET /b?delimiter=%2F&list-type=2&prefix=db%2Flog%2F HTTP/1.1";
+        assert_eq!(
+            asked.try_iter().collect::<Vec<_>>(),
+            [
+                "PUT /b/db/log/b HTTP/1.1",
+                "GET /b/db/log/b HTTP/1.1",
+                "HEAD /b/db/log/b HTTP/1.1",
+                listed,
+                listed,
+                "DELETE /b/db/log/b HTTP/1.1",
+            ]
+        );
+    }
+}
