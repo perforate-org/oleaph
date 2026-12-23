@@ -12,10 +12,10 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Footprint, Freezing, Hand, Handing, Interpreted,
-    Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint, PagesError,
-    Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut,
-    Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Hand, Handing,
+    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
+    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
+    Uncut, Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -206,6 +206,10 @@ impl<M: Eq> Eq for ShardStateOn<M> {}
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
+/// One shard's state whose keys are in fields on disk, but for those
+/// changed since, or in memory alone.
+pub type FieldedShard = ShardStateOn<Fielded>;
+
 /// What a read sees of a shard's state: the shard, its keys and its graph,
 /// as they are while the read runs.
 #[derive(Debug)]
@@ -346,6 +350,17 @@ impl<M: Medium + Default> Default for ShardStateOn<M> {
 }
 
 impl<M: Keys> ShardStateOn<M> {
+    /// The same state on another medium, as [`KvStateOn::into_medium`]
+    /// says.
+    pub fn into_medium<N: From<M>>(self) -> ShardStateOn<N> {
+        ShardStateOn {
+            shard: self.shard,
+            kv: self.kv.into_medium(),
+            graph: self.graph,
+            past: self.past,
+        }
+    }
+
     /// The shard `shard` holding `kv`, and no graph.
     #[must_use]
     pub fn new(shard: Shard, kv: KvStateOn<M>) -> Self {

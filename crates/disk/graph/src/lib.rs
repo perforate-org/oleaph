@@ -42,11 +42,13 @@ mod removal;
 mod roots;
 mod value;
 
-pub use ask::{Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertyOf};
+pub use ask::{
+    AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertyOf,
+};
 pub use change::intents::EdgeIntents;
 pub use change::place::Place;
 pub use change::{Change, TooManyLabels};
-pub use id::{Ends, GlobalVertexId, Vgp};
+pub use id::{Ends, GlobalVertexId, Step, Vgp};
 pub use intent::EdgeIntent;
 pub use partitions::answer::Answer;
 pub use partitions::apart::Apart;

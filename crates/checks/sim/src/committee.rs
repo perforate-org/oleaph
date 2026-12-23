@@ -9,7 +9,6 @@
 //! the meta shard held when the committee started, and each member's
 //! answers, which a liar changes as its [`Lie`] says.
 
-use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -315,12 +314,13 @@ impl Committee {
         self.network.echoes()
     }
 
-    /// The members whose state holds a write the liar forged.
+    /// The members whose state holds a write the liar forged, or cannot
+    /// say.
     pub async fn forged(&self) -> Vec<NodeId> {
         let mut holding = Vec::new();
         for (id, replica) in &self.members {
             let read = replica
-                .read(|state| state.kv().get(FORGED).sure().is_some())
+                .read(|state| !matches!(state.kv().get(FORGED), Ok(None)))
                 .await;
             if matches!(read, Ok(true)) {
                 holding.push(*id);

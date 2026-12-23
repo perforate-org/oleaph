@@ -26,6 +26,33 @@ await db.change(scores, ["alice", 1], (held = 0n) => Change.put(held * 2n));
 cluster.close();
 ```
 
+A namespace has a graph as well, of nodes and labeled edges between them:
+
+```ts
+import { EdgeLabel, fixed, NodeLabel, Property } from "@oleaph/client";
+
+const PERSON = new NodeLabel(0);
+const FOLLOWS = new EdgeLabel(0);
+const RATED = new EdgeLabel(1, fixed.f32); // edges that carry a float
+const AGE = new Property(0, fixed.u32);
+
+const graph = db.graph();
+const alice = await graph.addNode({ labels: [PERSON] });
+const bob = await graph.addNode({ labels: [PERSON], near: [alice] });
+await graph.addEdge(alice, bob, FOLLOWS);
+await graph.addEdgeWithValue(alice, bob, RATED, 4.5);
+await graph.setProperty(alice, AGE, 31);
+await graph.neighbors(alice, FOLLOWS); // [bob]
+
+// Reads that agree with each other, and a walk of two hops made of them.
+const now = graph.snapshot();
+const out = { label: FOLLOWS, direction: "outgoing" } as const;
+await now.follow([alice], [out, out]);
+```
+
+A node is a plain number, so a `Set` of nodes works, and `keys.node` makes it
+the key of a `Map`: what a program keeps about its nodes.
+
 - `dir` keeps the client's secret, made when there is none. `clientKey(dir)`
   is the public key a node lets it in by (`oleaph run --client <key>`).
 - `charters` names the charter files of Byzantine fault tolerant namespaces.
@@ -40,7 +67,8 @@ crate `oleaph-data` does: Rust and TypeScript programs read each other's.
 
 Keys and values become bytes in TypeScript, and a call hands the native half
 one buffer and takes one back. `ts/frame.ts` and `src/frame.rs` are the two
-sides of those bytes.
+sides of those bytes. The graph's reads and changes cross as they travel
+between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out.
 
 ```sh
 npm ci --prefix ../data/js && npm ci

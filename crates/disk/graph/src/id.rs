@@ -1,10 +1,15 @@
 //! What names a vertex across a namespace, the partition it lives in and
-//! its number there, and an edge: its ends and its label.
+//! its number there, an edge, its ends and its label, and a hop: the edges
+//! of a label that lead one way.
 
 use std::fmt;
 
-use lara_graph::{EdgeLabel, NodeId};
+use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec::{DecodeError, Reader};
+
+const OUTGOING: u8 = 1;
+const INCOMING: u8 = 2;
+const UNDIRECTED: u8 = 3;
 
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
 ///
@@ -105,7 +110,12 @@ impl GlobalVertexId {
 
     /// Takes one id, as [`Self::to_bits`] packs it, off the front of
     /// `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when a reserved bit is set, and
+    /// [`DecodeError::Truncated`] when the input ends inside the id.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::from_bits(reader.read::<u64>()?).ok_or(DecodeError::Invalid)
     }
 }
@@ -164,6 +174,57 @@ impl Ends {
         let label = reader.read::<u16>()?;
         let to = GlobalVertexId::decode(reader)?;
         Ok(Self { from, label, to })
+    }
+}
+
+/// One hop: the edges it follows from each vertex it comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    label: EdgeLabel,
+    direction: Direction,
+}
+
+impl Step {
+    /// A hop along the edges of `label` in `direction`.
+    #[must_use]
+    pub const fn new(label: EdgeLabel, direction: Direction) -> Self {
+        Self { label, direction }
+    }
+
+    pub(crate) const fn label(self) -> EdgeLabel {
+        self.label
+    }
+
+    pub(crate) const fn direction(self) -> Direction {
+        self.direction
+    }
+
+    /// Appends the hop: its label's `u16`, then its direction, 1 out, 2 in
+    /// or 3 undirected.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.label.id().to_le_bytes());
+        out.push(match self.direction {
+            Direction::Outgoing => OUTGOING,
+            Direction::Incoming => INCOMING,
+            Direction::Undirected => UNDIRECTED,
+        });
+    }
+
+    /// Takes one hop off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Tag`] for a direction this build does not know, and
+    /// [`DecodeError::Truncated`] when the input ends inside the hop.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let label = EdgeLabel::new(reader.read::<u16>()?);
+        let direction = match reader.read::<u8>()? {
+            OUTGOING => Direction::Outgoing,
+            INCOMING => Direction::Incoming,
+            UNDIRECTED => Direction::Undirected,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(label, direction))
     }
 }
 

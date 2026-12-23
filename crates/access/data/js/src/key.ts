@@ -6,7 +6,9 @@
  * sorts as its parts do, one after another.
  */
 
+import { type Shape, sorted, unsorted, whole } from "./integer.ts";
 import { Malformed } from "./malformed.ts";
+import { NodeId } from "./node.ts";
 
 const ZERO = 0x00;
 const ESCAPED_ZERO = 0xff;
@@ -131,44 +133,21 @@ export const bool: KeyPart<boolean> = part(
   },
 );
 
-/** An integer of `width` bytes, big-endian, its sign bit flipped when signed. */
+/** An integer of `width` bytes, as {@link sorted} lays it out. */
 function integer(width: number, signed: boolean): KeyPart<bigint> {
-  const bits = BigInt(width * 8);
-  const least = signed ? -(1n << (bits - 1n)) : 0n;
-  const most = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
-  const offset = signed ? 1n << (bits - 1n) : 0n;
+  const shape: Shape = { width, signed };
   return part(
     (value, out) => {
-      if (value < least || value > most) {
-        throw new RangeError(`${value} does not fit in ${width * 8} bits`);
-      }
-      let shifted = value + offset;
-      const bytes = new Array<number>(width);
-      for (let at = width - 1; at >= 0; at -= 1) {
-        bytes[at] = Number(shifted & 0xffn);
-        shifted >>= 8n;
-      }
-      out.push(...bytes);
+      out.push(...sorted(value, shape));
     },
-    (reader) => {
-      let value = 0n;
-      for (const byte of reader.take(width)) {
-        value = (value << 8n) | BigInt(byte);
-      }
-      return value - offset;
-    },
+    (reader) => unsorted(reader.take(width), shape),
   );
 }
 
 /** A narrower integer, as a JS number. */
 function small(wide: KeyPart<bigint>): KeyPart<number> {
   return part(
-    (value, out) => {
-      if (!Number.isInteger(value)) {
-        throw new RangeError(`${value} is no integer`);
-      }
-      wide.encode(BigInt(value), out);
-    },
+    (value, out) => wide.encode(whole(value), out),
     (reader) => Number(wide.read(reader)),
   );
 }
@@ -181,6 +160,24 @@ export const i8 = small(integer(1, true));
 export const i16 = small(integer(2, true));
 export const i32 = small(integer(4, true));
 export const i64 = integer(8, true);
+
+/**
+ * A node of a graph: two zero bytes, which a later format may give meaning,
+ * then its partition and its number there.
+ */
+export const node: KeyPart<NodeId> = part(
+  (value, out) => {
+    u16.encode(0, out);
+    u16.encode(NodeId.partition(value), out);
+    u32.encode(NodeId.index(value), out);
+  },
+  (reader) => {
+    if (u16.read(reader) !== 0) {
+      throw new Malformed("node");
+    }
+    return NodeId.at(u16.read(reader), u32.read(reader));
+  },
+);
 
 /** The values of `parts`, one after another. */
 export function tuple<T extends unknown[]>(

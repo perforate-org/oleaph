@@ -2,7 +2,6 @@
 //! claim, the BFT ones charters keep, finding either by its name, and the
 //! shards that take a namespace's word or its operator's imports.
 
-use oleaph_storage::Sure as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::{Feeds, Rejection};
@@ -13,7 +12,7 @@ use oleaph_meta::global::{
     Named, Refusal, Registry, Side, Step,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::KvState;
+use oleaph_storage::FieldedState;
 
 use super::fixture::{Operator, change, signed};
 use super::{
@@ -72,14 +71,12 @@ fn an_admitted_operator_claims_its_namespaces() {
 }
 
 /// Where the namespace named `name` lives, as a client finds it in `kv`.
-fn found(kv: &KvState, name: &str) -> Result<Found, DecodeError> {
+fn found(kv: &FieldedState, name: &str) -> Result<Found, DecodeError> {
     let name = name.parse().map_err(|_| DecodeError::Invalid)?;
     let mut finding = Finding::new(name);
     loop {
-        match finding
-            .clone()
-            .read(kv.get(&finding.key()).sure().as_deref())?
-        {
+        let held = kv.get(&finding.key()).map_err(|_| DecodeError::Truncated)?;
+        match finding.clone().read(held.as_deref())? {
             Step::Read(next) => finding = next,
             Step::Found(found) => return Ok(found),
             _ => return Err(DecodeError::Invalid),

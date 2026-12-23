@@ -5,7 +5,6 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
@@ -1058,16 +1057,19 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         .iter()
         .flat_map(|span| {
             kv.iter()
-                .map(Sure::sure)
+                .map(Result::unwrap)
                 .filter(|(key, _)| span.contains(key))
                 .map(|(key, value)| (key.to_vec(), value.to_vec()))
                 .collect::<Vec<_>>()
         })
         .collect();
     let standby = Standby::new(entries);
-    let kept_here = Standby::kept(kv);
-    assert!(kept_here.records(ShardId::new(7)), "chartered");
-    assert!(!kept_here.records(ShardId::new(8)), "never chartered");
+    let kept_here = Standby::kept(kv).unwrap();
+    assert!(kept_here.records(ShardId::new(7)).unwrap(), "chartered");
+    assert!(
+        !kept_here.records(ShardId::new(8)).unwrap(),
+        "never chartered"
+    );
     let (kept, stopped) = (Track::new(8, 0).unwrap(), Track::new(8, 0b111).unwrap());
     let tracks = |of_12| {
         [(11, kept), (12, of_12), (13, kept), (14, kept)]
@@ -1140,7 +1142,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
 #[test]
 fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped() {
     let meta = Meta::new();
-    let standby = Standby::kept(meta.ledger.kv());
+    let standby = Standby::kept(meta.ledger.kv()).unwrap();
     let (kept, stopped) = (Track::new(8, 0).unwrap(), Track::new(8, 0b111).unwrap());
     let all: BTreeSet<NodeId> = (1..=4).map(NodeId::new).collect();
     let halted: BTreeMap<NodeId, Track> = [(1, kept), (2, stopped), (3, kept), (4, kept)]
@@ -1694,7 +1696,9 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     let version = Registry::version(meta.ledger.kv()).unwrap();
     let listing = listed(&meta, 7).order().unwrap().encode();
     assert_eq!(
-        follower.advance(Time::ZERO, [listing.as_slice()], &self::meta()),
+        follower
+            .advance(Time::ZERO, [listing.as_slice()], &self::meta())
+            .unwrap(),
         vec![Settled::Listed(version, Vec::new())]
     );
     let feed = fed(&alice, 3, "a");
@@ -1708,6 +1712,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         matches!(
             follower
                 .advance(Time::ZERO, [other.as_slice()], &self::meta())
+                .unwrap()
                 .as_slice(),
             [Settled::Unlisted(_)]
         ),
@@ -1730,7 +1735,7 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
             Version::new(1),
             Command::Kv(WriteBatch::new().put("z", "2")),
         )
-        .sure();
+        .unwrap();
     let terms = Terms::first()
         .with(Setting::Peer(ShardId::META, self::meta()))
         .with(Setting::Follow(ShardId::META));
@@ -1739,7 +1744,9 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         .listed(Arc::new(Listings::new()));
     let listing = listed(&meta, 7).order().unwrap().encode();
     let recorded = Registry::version(meta.ledger.kv()).unwrap();
-    let settled = follower.advance(Time::ZERO, [listing.as_slice()], &self::meta());
+    let settled = follower
+        .advance(Time::ZERO, [listing.as_slice()], &self::meta())
+        .unwrap();
     let [Settled::Listed(taken, parted)] = settled.as_slice() else {
         panic!("not listed: {settled:?}");
     };
@@ -1749,17 +1756,17 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
     assert_eq!(*taken, recorded);
     let span = |id| Registry::span(meta.ledger.kv(), id).unwrap();
     assert_eq!(Some(follower.shard()), span(shard).as_ref(), "as recorded");
-    assert_eq!(follower.kv().get(b"z").sure(), None, "handed on");
+    assert_eq!(follower.kv().get(b"z").unwrap(), None, "handed on");
     let vouchers = meta.standing(10).unwrap().vouchers().clone();
     assert_eq!(
         right.vouchers(),
         Some(&vouchers),
         "as the registry lists it"
     );
-    let right = Ledger::born(right.clone());
+    let right = Ledger::born(right.clone()).unwrap();
     assert_eq!(Some(right.shard()), span(ShardId::new(10)).as_ref());
     assert_eq!(
-        right.kv().get(b"z").sure().as_deref(),
+        right.kv().get(b"z").unwrap().as_deref(),
         Some(b"2".as_slice()),
         "with its keys"
     );

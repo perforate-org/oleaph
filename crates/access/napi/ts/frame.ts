@@ -4,9 +4,14 @@
  * whatever it reads or writes.
  */
 
+import type { NodeId } from "@oleaph/data";
+
 /** What says whether a value follows, or a failure. */
 const NONE = 0;
 const FAILED = 2;
+
+/** How many numbers the lower half of an integer of 64 bits holds. */
+const HALF = 2 ** 32;
 
 /** Lengths and integers are little-endian. */
 const LITTLE = true;
@@ -48,6 +53,32 @@ export class Writer {
     this.#view.setUint32(at, value.length, LITTLE);
     this.#bytes.set(value, at + 4);
     return this;
+  }
+
+  /** Bytes as they are: whoever reads them knows how many. */
+  raw(value: Uint8Array): this {
+    const at = this.#place(value.length);
+    this.#bytes.set(value, at);
+    return this;
+  }
+
+  /** An unsigned integer of 16 bits. */
+  short(value: number): this {
+    const at = this.#place(2);
+    this.#view.setUint16(at, value, LITTLE);
+    return this;
+  }
+
+  /** An unsigned integer of 32 bits. */
+  unsigned(value: number): this {
+    const at = this.#place(4);
+    this.#view.setUint32(at, value, LITTLE);
+    return this;
+  }
+
+  /** A node, as an integer of 64 bits. */
+  node(value: NodeId): this {
+    return this.unsigned(value % HALF).unsigned(Math.floor(value / HALF));
   }
 
   /** A signed integer of 64 bits. */
@@ -92,6 +123,32 @@ export class Reader {
     return this.#bytes.subarray(start, end);
   }
 
+  byte(): number {
+    const value = this.#view.getUint8(this.#at);
+    this.#at += 1;
+    return value;
+  }
+
+  /** The next `length` bytes: a view of the frame. */
+  raw(length: number): Uint8Array {
+    const start = this.#at;
+    this.#at += length;
+    return this.#bytes.subarray(start, this.#at);
+  }
+
+  /** An unsigned integer of 16 bits. */
+  short(): number {
+    const value = this.#view.getUint16(this.#at, LITTLE);
+    this.#at += 2;
+    return value;
+  }
+
+  /** A node, as an integer of 64 bits: its upper 16 are zeros. */
+  node(): NodeId {
+    const low = this.unsigned();
+    return (this.unsigned() * HALF + low) as NodeId;
+  }
+
   /** An unsigned integer of 32 bits. */
   unsigned(): number {
     const value = this.#view.getUint32(this.#at, LITTLE);
@@ -113,8 +170,6 @@ export class Reader {
 
   /** Bytes, or nothing. */
   held(): Uint8Array | undefined {
-    const said = this.#view.getUint8(this.#at);
-    this.#at += 1;
-    return said === NONE ? undefined : this.bytes();
+    return this.byte() === NONE ? undefined : this.bytes();
   }
 }

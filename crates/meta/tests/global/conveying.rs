@@ -19,7 +19,7 @@ use oleaph_shard::{Applied, Manifest, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
-    Outline, Part, Passage, Prepare, Primary, Span, Sure as _, Version, Way,
+    Outline, Part, Passage, Prepare, Primary, Span, Version, Way,
 };
 
 use super::fixture::{certificate, key, signed};
@@ -115,7 +115,8 @@ impl Party {
         let vouchers = self.vouchers();
         let mut settled = self
             .ledger
-            .advance(self.now, [order.encode().as_slice()], &vouchers);
+            .advance(self.now, [order.encode().as_slice()], &vouchers)
+            .unwrap();
         settled.remove(0)
     }
 
@@ -196,7 +197,7 @@ fn prepare(conveyance: &Conveyance, giver: &mut Party, taker: &mut Party) {
     }
     let state = giver.ledger.reading();
     let manifest = Manifest::of((state.kv(), state.graph()), &span());
-    let contents = manifest.sure().unwrap().contents();
+    let contents = manifest.unwrap().unwrap().contents();
     let part = |way| part(way, contents);
     let parts = [Way::Give, Way::Take].map(|way| part(way).digest().unwrap());
     let outline = Outline::of(parts).unwrap();
@@ -231,7 +232,7 @@ fn settles(meta: &Meta, proof: &Certified) -> Result<bool, Refusal> {
 fn found(meta: &Meta) -> Vec<Shard> {
     let mut finding = Finding::new("ledger".parse().unwrap());
     loop {
-        let value = meta.ledger.kv().get(&finding.key()).sure();
+        let value = meta.ledger.kv().get(&finding.key()).unwrap();
         let step = finding.read(value.as_deref()).unwrap();
         if let Step::Read(next) = step {
             finding = next;
@@ -301,7 +302,7 @@ fn the_registrys_spans_make_the_conveyance_between_two_shards() {
     let read = |shards: (ShardId, ShardId)| {
         let held = Between::spans(shards.0, shards.1).into_iter();
         let entries = held.filter_map(|span| {
-            let value = kv.get(span.start()).sure()?.to_vec();
+            let value = kv.get(span.start()).unwrap()?.to_vec();
             Some((span.start().to_vec(), value))
         });
         Between::new(&entries.collect(), shards.0, shards.1).unwrap()

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Batch, Guarded, keys, Map, values } from "../ts/index.ts";
+import { Batch, Guarded, keys, Map, NodeId, values } from "../ts/index.ts";
 import { Reader, Writer } from "../ts/frame.ts";
 
 const bytes = (...held: number[]) => Uint8Array.from(held);
@@ -54,4 +54,11 @@ test("what no counter can hold is not sent", () => {
   assert.throws(() => new Guarded().addWithin(counters, key, 1n, within), RangeError);
   const unsigned = Map.whole(keys.raw, values.u64);
   assert.equal(new Guarded().add(unsigned, key, 1n).size, 1);
+});
+
+test("a node crosses as 64 bits, whichever half is large", () => {
+  for (const node of [NodeId.at(0, 0), NodeId.at(7, 42), NodeId.at(2 ** 16 - 1, 2 ** 32 - 1)]) {
+    assert.equal(new Reader(new Writer().node(node).frame).node(), node);
+  }
+  assert.deepEqual(new Writer().node(NodeId.at(7, 42)).frame, bytes(42, 0, 0, 0, 7, 0, 0, 0));
 });

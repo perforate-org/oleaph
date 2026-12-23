@@ -7,7 +7,6 @@
 //! seats the same node, by the same change, so that their endorsements of
 //! it gather into one.
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -15,7 +14,7 @@ use oleaph_bft::dag::Track;
 use oleaph_bft::{Change, Entries, Epoch};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Ceiling, ShardId};
-use oleaph_storage::{Command, KvState, Span, Version, WriteBatch};
+use oleaph_storage::{Command, FieldedState, KvState, Span, Sure as _, Version, WriteBatch};
 
 use super::registry::{Refusal, Registry, shard_key, standby_spans};
 
@@ -24,7 +23,7 @@ use super::registry::{Refusal, Registry, shard_key, standby_spans};
 /// requirements, which also say when a shard splits.
 #[derive(Debug, Clone)]
 pub struct Standby {
-    kv: KvState,
+    kv: FieldedState,
 }
 
 impl Standby {
@@ -44,24 +43,26 @@ impl Standby {
             });
         let mut kv = KvState::default();
         let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
-        Self { kv }
+        Self {
+            kv: kv.into_medium(),
+        }
     }
 
     /// The registry's keys that `kv`, a replica's own state of it, holds
     /// in [`Standby::spans`]: for a node that keeps the registry, which
     /// needs no proof of what it decided itself.
-    #[must_use]
-    pub fn kept(kv: &KvState) -> Self {
-        let entries = Self::spans()
-            .iter()
-            .flat_map(|span| {
-                kv.range(Bound::Included(span.start()), Bound::Unbounded)
-                    .map(Sure::sure)
-                    .take_while(|(key, _)| span.contains(key))
-                    .map(|(key, value)| (key.to_vec(), value.to_vec()))
-            })
-            .collect();
-        Self::new(entries)
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn kept(kv: &FieldedState) -> Result<Self, Refusal> {
+        let spans = Self::spans();
+        let entries = spans.iter().flat_map(|span| {
+            kv.range(Bound::Included(span.start()), Bound::Unbounded)
+                .take_while(|record| !matches!(record, Ok((key, _)) if !span.contains(key)))
+                .map(|record| record.map(|(key, value)| (key.into_owned(), value.into_owned())))
+        });
+        Ok(Self::new(entries.collect::<Result<Vec<_>, _>>()?))
     }
 
     /// How large the registry lets a shard grow before its committee
@@ -76,9 +77,12 @@ impl Standby {
 
     /// Whether the keys record `shard`: false for a shard that keeps no
     /// registry, read as [`Standby::kept`].
-    #[must_use]
-    pub fn records(&self, shard: ShardId) -> bool {
-        self.kv.get(&shard_key(shard)).sure().is_some()
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn records(&self, shard: ShardId) -> Result<bool, Refusal> {
+        Ok(self.kv.get(&shard_key(shard))?.is_some())
     }
 
     /// The change that hands `shard`, which decides in `epoch` and whose
@@ -144,13 +148,13 @@ impl Standby {
 #[cfg(test)]
 mod tests {
     use oleaph_shard::Ceiling;
-    use oleaph_storage::KvState;
+    use oleaph_storage::FieldedState;
 
     use super::Standby;
 
     #[test]
     fn a_registry_that_requires_nothing_yet_splits_bft_shards_above_the_default() {
-        let standby = Standby::kept(&KvState::default());
+        let standby = Standby::kept(&FieldedState::default()).unwrap();
         assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "128 MiB");
     }
 }

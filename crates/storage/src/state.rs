@@ -140,6 +140,10 @@ pub type KvState = KvStateOn<Memory>;
 /// The key-value state in pages on disk.
 pub type PagedState = KvStateOn<Paged>;
 
+/// The key-value state in fields on disk, but for the keys changed since,
+/// or in memory alone.
+pub type FieldedState = KvStateOn<Fielded>;
+
 /// States are equal by what they hold; a held version is not part of it.
 impl<M: PartialEq> PartialEq for KvStateOn<M> {
     fn eq(&self, other: &Self) -> bool {

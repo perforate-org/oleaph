@@ -46,7 +46,9 @@
 //!
 //! `specs/import/import.qnt` models it.
 
-use oleaph_storage::Sure;
+use crate::rejection::{Faulty as _, Undone};
+use oleaph_storage::PagedError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
@@ -55,7 +57,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Command, Cut, Deadline, Decide, Decision, Draft, End, Export, KvOp, KvState, MAX_PARTS,
+    Command, Cut, Deadline, Decide, Decision, Draft, End, Export, FieldedState, KvOp, MAX_PARTS,
     Outcome, Outline, Parcel, ParcelDigest, Part, PartDigest, Prepare, Primary, Span, Spans, TxnId,
     Version, WriteBatch,
 };
@@ -661,15 +663,15 @@ impl Pending {
 
 /// The parcels `kv` holds of `span` now, by their digests, cut as a
 /// crash fault tolerant shard cuts the span it exports.
-fn cut(kv: &KvState, span: &Span) -> BTreeMap<ParcelDigest, Parcel> {
+fn cut(kv: &FieldedState, span: &Span) -> Result<BTreeMap<ParcelDigest, Parcel>, PagedError> {
     let mut export = Export::new(span.clone(), kv.version(), Cut::DEFAULT);
     let mut held = BTreeMap::new();
-    while let Ok(Some(parcel)) = export.next_parcel(kv).sure() {
+    while let Ok(Some(parcel)) = export.next_parcel(kv)? {
         if let Ok(digest) = parcel.digest() {
             drop(held.insert(digest, parcel));
         }
     }
-    held
+    Ok(held)
 }
 
 /// The moment `now` is, as a deadline counts it.
@@ -705,15 +707,16 @@ fn part(shard: &Shard, span: &Span, at: Version, batch: &WriteBatch) -> Result<P
 fn asked(
     owner: Principal,
     asking: Asking,
-    (held, kv, terms): (&Spans, &KvState, &Terms),
-) -> Result<Vec<u8>, Unimported> {
+    (held, kv, terms): (&Spans, &FieldedState, &Terms),
+) -> Result<Vec<u8>, Undone<Unimported>> {
     let _source = terms.fed(owner, &asking.span).ok_or(Unimported::Unfed)?;
     if !asking.bounds() || held.split_at(&asking.at).is_none() {
-        return Err(Unimported::Unfit);
+        return Err(Unimported::Unfit.into());
     }
     let (start, end) = asking.span.clip(Bound::Unbounded, Bound::Unbounded);
-    if kv.range(start, end).map(Sure::sure).next().is_some() {
-        return Err(Unimported::Occupied);
+    let first = kv.range(start, end).next().transpose().faulty()?;
+    if first.is_some() {
+        return Err(Unimported::Occupied.into());
     }
     Ok(asking.at)
 }
@@ -733,9 +736,9 @@ impl Imports {
         &mut self,
         owner: Principal,
         step: ImportStep,
-        (shard, kv, terms): (&Shard, &KvState, &Terms),
+        (shard, kv, terms): (&Shard, &FieldedState, &Terms),
         now: Time,
-    ) -> Result<Taken, Unimported> {
+    ) -> Result<Taken, Undone<Unimported>> {
         let held = shard.keys();
         match step {
             ImportStep::Open(opening) => {
@@ -744,13 +747,14 @@ impl Imports {
                 // later steps are the opener's alone.
                 let _source = terms.fed(owner, &opening.span).ok_or(Unimported::Unfed)?;
                 if terms.is_conveying() {
-                    return Err(Unimported::Unfit);
+                    return Err(Unimported::Unfit.into());
                 }
-                self.open(owner, opening, held, now)
-                    .map(|()| Taken::Kept(id))
+                self.open(owner, opening, held, now)?;
+                Ok(Taken::Kept(id))
             }
             ImportStep::Stage(id, parcel) => {
-                self.stage(owner, id, parcel).map(|()| Taken::Kept(id))
+                self.stage(owner, id, parcel)?;
+                Ok(Taken::Kept(id))
             }
             ImportStep::Seal(id) => {
                 let batch = self.landing(owner, id, kv)?;
@@ -895,12 +899,12 @@ impl Imports {
         &mut self,
         owner: Principal,
         id: ImportId,
-        kv: &KvState,
-    ) -> Result<WriteBatch, Unimported> {
+        kv: &FieldedState,
+    ) -> Result<WriteBatch, Undone<Unimported>> {
         let pending = self.unjoined(owner, id)?;
         let opening = &pending.opening;
         let held = match opening.landing {
-            Landing::Patch => cut(kv, &opening.span),
+            Landing::Patch => cut(kv, &opening.span).faulty()?,
             Landing::Fresh | Landing::Replace => BTreeMap::new(),
         };
         // Each parcel the manifest lists, staged or held.
@@ -913,13 +917,13 @@ impl Imports {
             }
         }
         if missing > 0 {
-            return Err(Unimported::Missing(missing));
+            return Err(Unimported::Missing(missing).into());
         }
         let mut listed = BTreeSet::new();
         let mut last: Option<&[u8]> = None;
         for parcel in parcels {
             if last.is_some_and(|last| last >= parcel.first()) {
-                return Err(Unimported::Unordered);
+                return Err(Unimported::Unordered.into());
             }
             last = Some(parcel.last());
             listed.extend(parcel.entries().map(|(key, _)| key));
@@ -930,17 +934,20 @@ impl Imports {
             batch.put_for(key, stored.value(), stored.lifetime())
         });
         let (start, end) = opening.span.clip(Bound::Unbounded, Bound::Unbounded);
-        let mut present = kv.range(start, end).map(Sure::sure);
+        let mut present = kv.range(start, end);
         match opening.landing {
             Landing::Fresh => {
-                if present.next().is_some() {
-                    return Err(Unimported::Occupied);
+                if present.next().transpose().faulty()?.is_some() {
+                    return Err(Unimported::Occupied.into());
                 }
             }
             Landing::Replace | Landing::Patch => {
-                let gone = present.filter(|(key, _)| !listed.contains(&**key));
-                for (key, _) in gone {
-                    batch = batch.delete(key);
+                let gone = present.filter_map(|record| {
+                    let gone = |(key, _): &(Cow<'_, [u8]>, _)| !listed.contains(&**key);
+                    record.map(|entry| Some(entry).filter(gone)).transpose()
+                });
+                for entry in gone {
+                    batch = batch.delete(entry.faulty()?.0);
                 }
             }
         }
@@ -955,7 +962,7 @@ impl Imports {
     pub(crate) fn advance(
         &mut self,
         now: Time,
-        (shard, kv): (&Shard, &KvState),
+        (shard, kv): (&Shard, &FieldedState),
         mut dropped: impl FnMut(ImportId),
     ) -> Vec<Decide> {
         let mut aborts = Vec::new();

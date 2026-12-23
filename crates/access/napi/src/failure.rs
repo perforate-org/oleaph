@@ -6,6 +6,7 @@ use std::io;
 use napi::{Env, JsError};
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
+use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
 use oleaph_join::Error as JoinError;
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
@@ -64,6 +65,15 @@ codes! {
     Contended = "contended",
     /// The keys lie on several shards, and must lie on one.
     Scattered = "scattered",
+    /// A node of the graph is not there.
+    NoNode = "no-node",
+    /// A property, or the edges of a label, hold values of another type.
+    Mistyped = "mistyped",
+    /// The part of the graph a node lies in, or the node, holds no more.
+    Full = "full",
+    /// A shard no longer knows what it held at a snapshot's moment: a new
+    /// snapshot may do.
+    Unsettled = "unsettled",
     /// The write may or may not have applied.
     Uncertain = "uncertain",
     /// The shard refused, as it does a client that may not write.
@@ -123,16 +133,44 @@ impl From<ClientError> for Failure {
             ClientError::Uncertain => Code::Uncertain,
             ClientError::Contended => Code::Contended,
             ClientError::Scattered => Code::Scattered,
+            ClientError::Unsettled(_) => Code::Unsettled,
             ClientError::Unjudged
             | ClientError::Recorded(_)
             | ClientError::Unmixed(_)
             | ClientError::Misrouted(_)
-            | ClientError::Unsettled(_)
             | ClientError::Failed(_)
             | ClientError::Unheld { .. }
             | _ => Code::Failed,
         };
         Self::new(code, &error)
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        let code = match refusal {
+            Refusal::Unheld(_) | Refusal::Ghost(_) => Code::NoNode,
+            Refusal::ReservedLabel | Refusal::ReservedProperty => Code::Invalid,
+            Refusal::Failed { failure, .. } => match failure {
+                Unapplied::Missing => Code::NoNode,
+                Unapplied::Mistyped => Code::Mistyped,
+                Unapplied::Full => Code::Full,
+                Unapplied::Damaged => Code::Failed,
+                Unapplied::Declined | _ => Code::Refused,
+            },
+            Refusal::Held(_)
+            | Refusal::Absent
+            | Refusal::Scattered(_)
+            | Refusal::Crowded(_)
+            | _ => Code::Refused,
+        };
+        Self::new(code, &refusal)
+    }
+}
+
+impl From<TooMany> for Failure {
+    fn from(error: TooMany) -> Self {
+        Self::new(Code::Failed, &error)
     }
 }
 
@@ -176,9 +214,10 @@ impl From<io::Error> for Failure {
 #[cfg(test)]
 mod tests {
     use oleaph_client::Error as ClientError;
+    use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Abort, Failure as Held};
+    use oleaph_storage::{Abort, Failure as Held, Unsettled};
 
     use super::{Code, Failure};
 
@@ -194,6 +233,27 @@ mod tests {
     }
 
     #[test]
+    fn what_the_graph_refuses_names_its_kind() {
+        let vgp = Vgp::new(1);
+        let vertex = GlobalVertexId::from_bits(1).unwrap();
+        let failed = |failure| Refusal::Failed { vgp, failure };
+        for (refusal, code) in [
+            (Refusal::Unheld(vgp), Code::NoNode),
+            (Refusal::Ghost(vertex), Code::NoNode),
+            (failed(Unapplied::Missing), Code::NoNode),
+            (failed(Unapplied::Mistyped), Code::Mistyped),
+            (failed(Unapplied::Full), Code::Full),
+            (failed(Unapplied::Damaged), Code::Failed),
+            (failed(Unapplied::Declined), Code::Refused),
+            (Refusal::ReservedLabel, Code::Invalid),
+            (Refusal::ReservedProperty, Code::Invalid),
+            (Refusal::Crowded(vertex), Code::Refused),
+        ] {
+            assert_eq!(Failure::from(refusal), Failure::new(code, &refusal));
+        }
+    }
+
+    #[test]
     fn what_a_client_says_names_its_kind() {
         let key = b"k".to_vec();
         for (error, code) in [
@@ -206,6 +266,10 @@ mod tests {
             (ClientError::Uncertain, Code::Uncertain),
             (ClientError::Contended, Code::Contended),
             (ClientError::Scattered, Code::Scattered),
+            (
+                ClientError::Unsettled(Unsettled::Forgotten),
+                Code::Unsettled,
+            ),
             (ClientError::Failed("why".to_owned()), Code::Failed),
             (ClientError::Refused(Abort::Crowded), Code::Refused),
             (failed(Held::Taken(key.clone())), Code::Taken),

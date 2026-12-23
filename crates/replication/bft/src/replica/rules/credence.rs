@@ -1,7 +1,7 @@
 //! Whom a shard believes about who made a call.
 
 use oleaph_crypto::Trust;
-use oleaph_storage::{Body, Call, Deadline, Face, KvState, Language, face};
+use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
 use oleaph_web::vouched;
 
 use super::Disallowed;
@@ -30,7 +30,7 @@ impl<'ledger> Credence<'ledger> {
     /// an app installed in `kv`, and asks for this very call.
     pub(crate) fn vouches(
         self,
-        kv: &KvState,
+        kv: &FieldedState,
         call: &Call,
         now: Deadline,
     ) -> Result<(), Disallowed> {
@@ -42,7 +42,7 @@ impl<'ledger> Credence<'ledger> {
 }
 
 /// How the app `call` runs in `kv` meets the web.
-fn met(kv: &KvState, call: &Call) -> Face {
+fn met(kv: &FieldedState, call: &Call) -> Face {
     let kept = kv.resolve(call).ok();
     let installed = kept
         .as_ref()
