@@ -20,7 +20,7 @@ use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, 
 use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Claim, Ledger, Settled};
+use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -461,6 +461,52 @@ fn kept(table: &mut Table, seat: usize) -> Vec<u64> {
 /// A ledger that keeps its state every other height.
 fn keeping() -> Ledger {
     unwritten().every(Interval::new(NonZeroU64::new(2).unwrap()))
+}
+
+/// As [`keeping`], its keys in files as they change.
+fn filing() -> Ledger {
+    keeping().keeping_in(KeysIn::Files(Slack::at_least(0)))
+}
+
+#[test]
+fn members_that_keep_their_keys_in_files_go_on_as_the_others() {
+    let mut table = Table::shaped(filing, shedding);
+    table.cut = vec![4];
+    // Each writes files of its own, and one is cut off for so long that it
+    // takes the state another keeps in files.
+    let mut nonces = 1..;
+    let mut write = |all: &mut Table, seat: usize, heights: usize| {
+        for nonce in nonces.by_ref().take(heights) {
+            all.submit(seat, put(nonce, &nonce.to_string(), &[nonce; 100]));
+            all.carry();
+            all.expire(&[0, 1, 2]);
+            for member in &mut all.members {
+                member.depot.wait();
+            }
+        }
+    };
+    write(&mut table, 0, 9);
+    let in_files = |all: &Table, seat: usize| all.members[seat].ledger.kv().fields().is_some();
+    assert!((0..3).all(|seat| in_files(&table, seat)));
+    table.cut.clear();
+    for _ in 0..6 {
+        table.say();
+    }
+    assert!(table.leapt[3].is_some());
+    // One goes on with its keys in memory, those in files read from there,
+    // and one that had them in memory with files.
+    table.restart(1, |_| keeping());
+    table.restart(3, |_| filing());
+    table.carry();
+    assert!(in_files(&table, 1), "those it had there");
+    write(&mut table, 3, 4);
+    table.say();
+    for seat in 0..4 {
+        assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+        assert_eq!(read(&table, seat, "1"), Some(vec![1; 100]), "seat {seat}");
+        assert_eq!(read(&table, seat, "12"), Some(vec![12; 100]));
+    }
+    assert!(in_files(&table, 3));
 }
 
 #[test]

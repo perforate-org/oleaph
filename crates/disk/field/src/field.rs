@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
+use oleaph_wal::disk;
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -238,21 +239,16 @@ impl Field {
             pages.push(page);
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        let mut out = BufWriter::new(&file);
-        out.write_all(&size(index.len()).to_le_bytes())?;
-        out.write_all(&index)?;
-        for (plot, page) in plots.iter().zip(&pages) {
-            out.write_all(page)?;
-            long(plot).try_for_each(|content| out.write_all(content))?;
-        }
-        out.flush()?;
-        drop(out);
-        file.sync_all()?;
+        let file = disk::create(path, |file| {
+            let mut out = BufWriter::new(file);
+            out.write_all(&size(index.len()).to_le_bytes())?;
+            out.write_all(&index)?;
+            for (plot, page) in plots.iter().zip(&pages) {
+                out.write_all(page)?;
+                long(plot).try_for_each(|content| out.write_all(content))?;
+            }
+            out.flush()
+        })?;
         Self::with(file, path, id, &index)
     }
 
@@ -264,18 +260,22 @@ impl Field {
     /// When the file cannot be read or is not a field.
     pub fn open(path: &Path, id: FieldId) -> Result<(Self, Vec<Plot>), FieldError> {
         let file = File::open(path)?;
-        let mut lead = [0; 8];
-        file.read_exact_at(&mut lead, 0)?;
-        let len = u64::from_le_bytes(lead);
-        if file.metadata()?.len().checked_sub(len).is_none() {
-            return Err(FieldError::Damaged {
-                path: path.to_path_buf(),
-                error: DecodeError::Truncated,
-            });
-        }
-        let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        file.read_exact_at(&mut index, LEAD)?;
+        let index = framed(&file, path)?;
         Self::with(file, path, id, &index)
+    }
+
+    /// Its plots, in the order of their keys: it reads them again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Field::open`].
+    pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
+        let read = Index::read(&framed(&self.file, &self.path)?, self.id);
+        let (_, _, plots) = read.map_err(|error| FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        })?;
+        Ok(plots)
     }
 
     /// The field in `file`, whose index is `framed`.
@@ -407,6 +407,22 @@ impl Field {
         }
         Ok(Cow::Owned(content))
     }
+}
+
+/// The index of the field in `file`, at `path`, framed.
+fn framed(file: &File, path: &Path) -> Result<Vec<u8>, FieldError> {
+    let mut lead = [0; 8];
+    file.read_exact_at(&mut lead, 0)?;
+    let len = u64::from_le_bytes(lead);
+    if file.metadata()?.len().checked_sub(len).is_none() {
+        return Err(FieldError::Damaged {
+            path: path.to_path_buf(),
+            error: DecodeError::Truncated,
+        });
+    }
+    let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+    file.read_exact_at(&mut index, LEAD)?;
+    Ok(index)
 }
 
 /// `len` as a file has it.

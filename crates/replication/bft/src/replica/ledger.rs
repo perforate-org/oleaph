@@ -18,8 +18,12 @@ use oleaph_storage::{
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{End, Housing as _, Mend, Shelf, Shelved, Span};
+use oleaph_field::FieldError;
+use oleaph_storage::{
+    End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
+};
 
+pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -39,6 +43,8 @@ use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
+
+mod slack;
 
 /// What became of one command of a decided block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +199,7 @@ pub struct Ledger {
     trust: Trust,
     /// Its namespace's name, if its charter gives it one.
     name: Option<Arc<str>>,
+    keeping_in: KeysIn,
     terms: Terms,
     commands: Commands,
     directing: Directing,
@@ -259,6 +266,7 @@ impl Ledger {
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
             name: None,
+            keeping_in: KeysIn::Memory,
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
@@ -320,6 +328,13 @@ impl Ledger {
     #[must_use]
     pub fn trust(self, trust: Trust) -> Self {
         Self { trust, ..self }
+    }
+
+    /// The same ledger, which keeps its keys in `keeping_in` from now on.
+    /// Each replica of the shard may choose its own: no root shows it.
+    #[must_use]
+    pub fn keeping_in(self, keeping_in: KeysIn) -> Self {
+        Self { keeping_in, ..self }
     }
 
     /// The same ledger, of the namespace called `name`: a call that carries
@@ -408,7 +423,7 @@ impl Ledger {
         let ((state, receipts, imports, apps, terms, _annals), kept, held) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::of(&state, (&receipts, &imports), apps.all_came_to())
+            tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
                 .map_err(Fault::from)?,
             state,
             receipts,
@@ -506,7 +521,8 @@ impl Ledger {
     /// As [`Ledger::advance`].
     pub(crate) fn name(&mut self) -> Result<(), Fault> {
         self.grow()?;
-        self.tree.seal(self.height, self.summary());
+        let summary = self.summary();
+        self.tree.seal(self.height, summary, self.state.kv());
         Ok(())
     }
 
@@ -629,6 +645,39 @@ impl Ledger {
     /// says: later states go by that.
     pub(crate) fn shelved(&mut self, shelved: &Shelved) {
         self.state.shelved(shelved);
+    }
+
+    /// The keys to write into files next, if it keeps them there and enough
+    /// changed since they last were.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
+        let KeysIn::Files(slack) = self.keeping_in else {
+            return Ok(None);
+        };
+        let held = self.state.kv().footprint()?;
+        let is_due = self.state.changed().bytes() > slack.of(held.bytes());
+        Ok(is_due.then(|| self.state.gathering()).flatten())
+    }
+
+    /// Goes by the files `gathered` for the keys they took, unless the shard
+    /// split since: it holds the same.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read, or they do not hold what it did.
+    pub(crate) fn gathered(&mut self, gathered: &Gathered) -> Result<(), Fault> {
+        // The tree is of the keys as they are now before it names the files.
+        self.grow()?;
+        match self.state.install(gathered) {
+            Err(PagedError::Fields(FieldError::Stale)) => Ok(()),
+            installed => {
+                installed?;
+                Ok(self.tree.replant(gathered, self.state.kv())?)
+            }
+        }
     }
 
     /// Lets the files of keys go that neither it nor `last`, the last state
@@ -827,17 +876,25 @@ impl Ledger {
 
     /// A proof of what became of ingress `id`, which expires at
     /// `expiry`, against [`Ledger::attested`].
-    #[must_use]
-    pub fn prove_receipt(&self, id: IngressId, expiry: Time) -> Proof {
-        self.tree
-            .prove_receipt(self.summary(), &self.receipts, (id, expiry))
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
+    pub fn prove_receipt(&self, id: IngressId, expiry: Time) -> Result<Proof, Fault> {
+        let held = (self.state.kv(), &self.receipts);
+        let proof = self.tree.prove_receipt(self.summary(), held, (id, expiry));
+        Ok(proof?)
     }
 
     /// A proof of where the transaction across shards `id` stands,
     /// against [`Ledger::attested`].
-    #[must_use]
-    pub fn prove_txn(&self, id: TxnId) -> Proof {
-        self.tree.prove_txn(self.summary(), self.state.kv(), id)
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
+    pub fn prove_txn(&self, id: TxnId) -> Result<Proof, Fault> {
+        let proof = self.tree.prove_txn(self.summary(), self.state.kv(), id);
+        Ok(proof?)
     }
 
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
@@ -851,13 +908,13 @@ impl Ledger {
         Ok(match claim {
             Claim::Keys(span) => self.prove_keys(span)?,
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at)?,
-            Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
-            Claim::Txn(id) => self.prove_txn(*id),
-            Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id),
+            Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
+            Claim::Txn(id) => self.prove_txn(*id)?,
+            Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id)?,
             Claim::Taken(id) => {
                 let came = self.apps.came_to(*id);
                 self.tree
-                    .prove_taken(self.summary(), (*id, came.as_deref()))
+                    .prove_taken(self.summary(), self.state.kv(), (*id, came.as_deref()))?
             }
             Claim::Graph(read) => self
                 .tree
@@ -892,11 +949,11 @@ impl Ledger {
                 let first = self.first_key();
                 self.tree.prove_keys_back(height, kv, &first, None)?
             }
-            Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
-            Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id),
+            Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id)?,
+            Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id)?,
             Claim::Taken(id) => {
                 let came = (*id, self.apps.came_to(*id));
-                self.tree.prove_taken_back(height, came)
+                self.tree.prove_taken_back(height, came)?
             }
             Claim::Receipt(..) | Claim::Graph(_) => None,
         })
@@ -1365,6 +1422,9 @@ fn part(
 ) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
     match state.split(split, Fielded::default()).faulty()? {
         Ok((_halves, right)) => {
+            if state.kv().fields().is_some() {
+                touched.refiled();
+            }
             for record in right.kv().all_versions() {
                 let (key, _) = record.faulty()?;
                 touched.key(&key, None);

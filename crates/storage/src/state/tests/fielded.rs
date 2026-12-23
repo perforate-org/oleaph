@@ -7,7 +7,7 @@ use std::path::Path;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Tree;
-use oleaph_field::{Changes as _, replant, tend};
+use oleaph_field::{Bounds, plant, replant, tend};
 use proptest::prelude::*;
 
 use super::{Step, batch, everything, retention, step, transaction};
@@ -15,7 +15,7 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::state::medium::{
-    Fielded, Gathering, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
+    Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
@@ -82,7 +82,15 @@ impl Pair {
         labels.dedup();
         let keys = &self.fielded.keys;
         if let Some(fields) = keys.fields() {
-            tend(&mut self.tree, (&labels, keys), fields, HANDS).unwrap();
+            let digest = |label: &Vec<u8>| {
+                let versions = keys.versions(&label[1..], version).unwrap();
+                versions.map(|versions| versions.digest())
+            };
+            let written: Vec<_> = labels
+                .into_iter()
+                .map(|label| (label.clone(), digest(&label)))
+                .collect();
+            tend(&mut self.tree, &written, fields, HANDS).unwrap();
         } else {
             self.tree = tree_over(&self.memory);
         }
@@ -93,7 +101,8 @@ impl Pair {
         let gathered = gathering.write().unwrap();
         self.fielded.keys.install(&gathered).unwrap();
         let keys = &self.fielded.keys;
-        let fields = (keys.fields().unwrap(), keys);
+        let since = keys.written(gathered.merged().bounds());
+        let fields = (keys.fields().unwrap(), &since[..]);
         replant(&mut self.tree, gathered.merged(), fields, HANDS).unwrap();
         assert!(self.fielded.keys.install(&gathered).is_err(), "only once");
     }
@@ -185,14 +194,11 @@ fn assert_kept(dir: &Path, shelf: &Shelf, memory: &KvState) {
     let decoded = Shelf::decode(&mut reader).unwrap();
     reader.finish().unwrap();
     assert_eq!(&decoded, shelf, "as it was written");
-    let (keys, plots) = Fielded::open(apart.path(), &decoded, memory.version()).unwrap();
+    let keys = Fielded::open(apart.path(), &decoded, memory.version()).unwrap();
     let mut tree = Tree::new();
-    let mut batch = tree.batch();
-    assert!(plots.into_iter().all(|plot| batch.plant(plot)), "apart");
-    drop(batch);
-    let changed: Vec<_> = keys.since(&[]).map(|(label, _)| label).collect();
+    let changed = keys.written(&Bounds::ALL);
     if let Some(fields) = keys.fields() {
-        tend(&mut tree, (&changed, &keys), fields, HANDS).unwrap();
+        plant(&mut tree, (fields, &changed), HANDS).unwrap();
         assert_eq!(tree.root(), tree_over(memory).root(), "the root");
     }
     let mut head = Vec::new();

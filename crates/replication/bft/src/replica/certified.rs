@@ -1185,7 +1185,7 @@ mod tests {
             Bound::Included(label.as_slice()),
             Bound::Included(label.as_slice()),
         );
-        let shown = tree.show::<std::convert::Infallible>(range, |_| Ok(None));
+        let shown = tree.show(kv, range, |_| Ok(None));
         *forged.leaves_mut().1 = Some((second, shown.unwrap()));
         let rebuilt = tree.attested(older.summary());
         assert_eq!(
@@ -1204,7 +1204,7 @@ mod tests {
             StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
         let newest = u64::try_from(RECENT).unwrap() + 1;
         for height in 1..=newest {
-            tree.seal(Height::new(height), summary.clone());
+            tree.seal(Height::new(height), summary.clone(), kv);
         }
         let proved = |height| {
             tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None)
@@ -1476,14 +1476,20 @@ mod tests {
                 .payload()
                 .to_vec(),
         );
-        let proof = round_trip(&ledger.prove_receipt(applied.id(), applied.expiry()));
+        let proof = round_trip(
+            &ledger
+                .prove_receipt(applied.id(), applied.expiry())
+                .unwrap(),
+        );
         let Ok(Lookup::Settled(Receipt::Data(_))) =
             proof.status(root, applied.id(), applied.expiry())
         else {
             panic!("settled");
         };
         let unknown = ingress(100, 77, Vec::new());
-        let absent = ledger.prove_receipt(unknown.id(), unknown.expiry());
+        let absent = ledger
+            .prove_receipt(unknown.id(), unknown.expiry())
+            .unwrap();
         assert_eq!(
             absent.status(root, unknown.id(), Time::new(100)),
             Ok(Lookup::Pending),
@@ -1563,7 +1569,7 @@ mod tests {
             &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
             &vouchers(),
         );
-        let proof = round_trip(&ledger.prove_txn(id));
+        let proof = round_trip(&ledger.prove_txn(id).unwrap());
         let prepared = Standing::new(
             primary.clone(),
             deadline,
@@ -1622,7 +1628,7 @@ mod tests {
         );
         let root = ledger.attested();
         assert_eq!(
-            ledger.prove_txn(id).txn(root, id),
+            ledger.prove_txn(id).unwrap().txn(root, id),
             Ok(Some(committed)),
             "committed"
         );
@@ -1641,15 +1647,14 @@ mod tests {
         let _collected = ledger.apply(&block(late, steps.to_vec()), &vouchers());
         let collected = ledger.attested();
         assert_eq!(
-            ledger.prove_txn(id).txn(collected, id),
+            ledger.prove_txn(id).unwrap().txn(collected, id),
             Ok(None),
             "forgotten"
         );
         assert_eq!(ledger.afresh(), collected, "the tree follows forgetting");
+        let other = TxnId::new(9);
         assert_eq!(
-            ledger
-                .prove_txn(TxnId::new(9))
-                .txn(collected, TxnId::new(9)),
+            ledger.prove_txn(other).unwrap().txn(collected, other),
             Ok(None),
             "never known"
         );

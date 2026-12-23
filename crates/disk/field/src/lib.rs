@@ -10,9 +10,9 @@
 //! A [`Field`] is a file of the plots of a range of keys, written once and
 //! never again. To read a key, one opens the [`Page`] of its plot. To
 //! change some, one asks the page what the plot [becomes](Page::becomes)
-//! with the digests of what they hold now, and keeps what they hold
-//! elsewhere, until a new field takes the place of the old one with all
-//! the changes to it since.
+//! with the digests of what they hold now, which the plot notes, and keeps
+//! what they hold elsewhere, until a new field takes the place of the old
+//! one with all the changes to it since.
 //!
 //! [`Fields`] are those of a whole state, side by side. Taking changes in
 //! [merges](Fields::merging) some of them at a time, away from the thread
@@ -65,6 +65,7 @@ mod len;
 mod merge;
 mod nursery;
 mod page;
+mod since;
 mod tending;
 
 pub use bounds::Bounds;
@@ -74,4 +75,5 @@ pub use fields::Fields;
 pub use leaves::Leaves;
 pub use merge::{Merged, Merging};
 pub use page::{Held, Long, Page};
-pub use tending::{Changes, leaves, replant, tend};
+pub use since::Written;
+pub use tending::{leaves, plant, replant, tend};

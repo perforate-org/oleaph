@@ -6,16 +6,43 @@ use std::ops::Bound;
 use oleaph_field::{Fields, Merged, Merging};
 
 use super::label::{keys, label};
-use crate::state::Versions;
 use crate::state::medium::cow::{CowMap, Keep};
 use crate::state::medium::paged::encode;
 use crate::state::medium::{History, PagedError};
+use crate::state::{Footprint, Versions};
+
+/// What takes the keys that changed into [`Fields`], some at a time. None of
+/// this changes what it holds.
+pub trait Gathers {
+    /// How many bytes the keys changed since they were gathered take, as
+    /// [`Footprint`] counts them: about what they take in memory.
+    #[must_use]
+    fn changed(&self) -> Footprint;
+
+    /// The keys of the field most of whose bytes changed, to take into new
+    /// ones in its place: `None` when no key changed, or all are to stay in
+    /// memory. The first takes all there are.
+    ///
+    /// It copies those that changed. They go on changing meanwhile: only
+    /// what is still as it was then leaves memory in the end.
+    #[must_use]
+    fn gathering(&self) -> Option<Gathering>;
+
+    /// Puts the fields that took some keys in place of those they were in,
+    /// and leaves what they took out of memory.
+    ///
+    /// # Errors
+    ///
+    /// When the fields those keys were in are no longer there: it is left
+    /// as it was.
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError>;
+}
 
 /// Keys side by side that changed, with what they hold now.
 type Taken = Vec<(Vec<u8>, Versions)>;
 
 /// Keys to take into fields: see
-/// [`Fielded::gathering`](super::Fielded::gathering).
+/// [`Gathers::gathering`].
 #[derive(Debug)]
 pub struct Gathering {
     merging: Merging,
@@ -62,7 +89,7 @@ impl Gathering {
 }
 
 /// Fields that took what changed: see
-/// [`Fielded::install`](super::Fielded::install).
+/// [`Gathers::install`].
 #[derive(Debug)]
 pub struct Gathered {
     merged: Merged,

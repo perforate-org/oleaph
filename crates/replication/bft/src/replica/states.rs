@@ -33,7 +33,9 @@ use std::thread::{self, JoinHandle};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Path as Way, Twig};
 use oleaph_shard::FieldedShard;
-use oleaph_storage::{Fielded, Mend, Shelf, Shelved, Shelving, Stock, Version};
+use oleaph_storage::{
+    Fielded, Gathered, Gathering, Mend, Shelf, Shelved, Shelving, Stock, Version,
+};
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
@@ -394,18 +396,11 @@ impl States {
     /// # Errors
     ///
     /// When the thread cannot be started.
-    pub(crate) fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing> {
+    pub(crate) fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing<Written>> {
         let dir = self.dir.clone();
-        let thread = thread::Builder::new()
-            .name(format!(
-                "oleaph-bft-state-{}",
-                snapshot.milestone.height().get()
-            ))
-            .spawn(move || write(&dir, snapshot))?;
-        Ok(Writing {
-            thread: Some(thread),
-            joined: None,
-        })
+        let height = snapshot.milestone.height().get();
+        let name = format!("oleaph-bft-state-{height}");
+        Writing::start(name, move || write(&dir, snapshot))
     }
 
     /// The newest state kept, and its keys to hand over: none when none
@@ -421,7 +416,7 @@ impl States {
         let dir = self.keys();
         let stock = Stock::open(&dir, &entry.shelf).map_err(io::Error::other)?;
         let newest = Version::new(u64::MAX);
-        let (keys, _plots) = Fielded::open(&dir, &entry.shelf, newest).map_err(io::Error::other)?;
+        let keys = Fielded::open(&dir, &entry.shelf, newest).map_err(io::Error::other)?;
         let stored = Stored {
             milestone: Milestone::new(height, entry.manifest.root()),
             framed,
@@ -709,28 +704,50 @@ fn path(dir: &Path, height: Height) -> PathBuf {
     dir.join(format!("{:020}{SUFFIX}", height.get()))
 }
 
-/// A state being written on a thread of its own: see
+/// Something being written on a thread of its own, which ends as a `T`: see
 /// [`States::keep_behind`]. Dropping it waits for the thread.
 #[derive(Debug)]
-pub(crate) struct Writing {
+pub(crate) struct Writing<T> {
     /// `None` once joined.
-    thread: Option<JoinHandle<io::Result<Written>>>,
+    thread: Option<JoinHandle<io::Result<T>>>,
     /// What the thread ended with, once joined before it was asked for.
-    joined: Option<io::Result<Written>>,
+    joined: Option<io::Result<T>>,
 }
 
-impl Writing {
-    /// Waits for the state to be written, and returns it.
+impl<T: Send + 'static> Writing<T> {
+    /// Has `write` run on a thread called `name`.
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started.
+    fn start(
+        name: String,
+        write: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            thread: Some(thread::Builder::new().name(name).spawn(write)?),
+            joined: None,
+        })
+    }
+}
+
+impl<T> Writing<T> {
+    /// Waits for it to be written, and returns it.
     ///
     /// # Errors
     ///
     /// When it could not be written, or the thread panicked.
-    pub(crate) fn finish(mut self) -> io::Result<Written> {
+    pub(crate) fn finish(mut self) -> io::Result<T> {
         self.joined.take().unwrap_or_else(|| self.join())
     }
 
-    /// Waits for the state to be written, keeping what that ended with
-    /// for [`Writing::finish`].
+    /// Whether it is written, or failed to be.
+    fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Waits for it to be written, keeping what that ended with for
+    /// [`Writing::finish`].
     #[cfg(test)]
     fn wait(&mut self) {
         if self.thread.is_some() {
@@ -738,18 +755,18 @@ impl Writing {
         }
     }
 
-    fn join(&mut self) -> io::Result<Written> {
+    fn join(&mut self) -> io::Result<T> {
         let thread = self
             .thread
             .take()
-            .ok_or_else(|| io::Error::other("the state was written already"))?;
+            .ok_or_else(|| io::Error::other("it was written already"))?;
         thread
             .join()
-            .map_err(|_| io::Error::other("the thread writing the state panicked"))?
+            .map_err(|_| io::Error::other("the thread writing it panicked"))?
     }
 }
 
-impl Drop for Writing {
+impl<T> Drop for Writing<T> {
     fn drop(&mut self) {
         if self.thread.is_some() {
             let _written = self.join();
@@ -775,7 +792,9 @@ fn parse(name: &str) -> Option<Height> {
 pub(crate) struct Depot {
     states: States,
     /// The state being written.
-    writing: Option<Writing>,
+    writing: Option<Writing<Written>>,
+    /// The keys being written into files.
+    gathering: Option<Writing<Gathered>>,
     /// The height of the newest state it knows written, and its keys to
     /// hand over.
     written: Option<(Height, Larder)>,
@@ -792,6 +811,7 @@ impl Depot {
         Ok(Self {
             states,
             writing: None,
+            gathering: None,
             written: None,
         })
     }
@@ -856,6 +876,34 @@ impl Depot {
         Ok(())
     }
 
+    /// Whether keys are being written into files, or are and were not
+    /// [taken](Depot::gathered) yet.
+    pub(crate) const fn is_gathering(&self) -> bool {
+        self.gathering.is_some()
+    }
+
+    /// Writes keys of the ledger into files, as `gathering` says, behind.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot start to.
+    pub(crate) fn gather(&mut self, gathering: Gathering) -> io::Result<()> {
+        let write = || gathering.write().map_err(io::Error::other);
+        let name = "oleaph-bft-keys".to_owned();
+        self.gathering = Some(Writing::start(name, write)?);
+        Ok(())
+    }
+
+    /// The files keys were written into, once they are.
+    ///
+    /// # Errors
+    ///
+    /// When they could not be written.
+    pub(crate) fn gathered(&mut self) -> io::Result<Option<Gathered>> {
+        let written = self.gathering.take_if(|writing| writing.is_finished());
+        written.map(Writing::finish).transpose()
+    }
+
     /// Waits for the state being written to be on disk, without taking
     /// it as written: a test sees the files a member keeps as they will
     /// be, and the next checkpoint still learns of it.
@@ -863,6 +911,9 @@ impl Depot {
     pub(crate) fn wait(&mut self) {
         if let Some(writing) = self.writing.as_mut() {
             writing.wait();
+        }
+        if let Some(gathering) = self.gathering.as_mut() {
+            gathering.wait();
         }
     }
 

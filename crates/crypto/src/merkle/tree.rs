@@ -230,6 +230,19 @@ impl Tree {
             .ok()
     }
 
+    /// [`Tree::witness`] of a tree with plots, whose leaves `open` reads as
+    /// for [`Tree::witness_open`].
+    #[must_use]
+    pub fn witness_opening(
+        &self,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        open: impl FnMut(&Plot) -> Option<Leaves>,
+    ) -> Option<Witness> {
+        Reading::new((&self.beds, &self.forks), self.now(), open)
+            .witness(range)
+            .ok()
+    }
+
     /// How many keys it holds.
     #[must_use]
     pub const fn len(&self) -> usize {

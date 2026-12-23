@@ -2,15 +2,18 @@
 //! the state by its root and to prove what it holds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::convert::Infallible;
+use std::num::NonZeroUsize;
 use std::ops::Bound;
+use std::sync::LazyLock;
+use std::thread;
 
-use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree, Twig};
+use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
+use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    FieldedState, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError, Span,
-    Sure as _, TxnId, Version, Versions,
+    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError,
+    Span, TxnId, Version, Versions,
 };
 
 use super::{
@@ -64,6 +67,17 @@ pub(crate) struct Touched {
     partitions: BTreeSet<Vgp>,
     /// What messages from other shards came to, or that it is forgotten.
     taken: BTreeMap<MessageId, Option<Vec<u8>>>,
+    files: Files,
+}
+
+/// Whether the files of the keys are those the tree names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Files {
+    /// They are.
+    #[default]
+    Same,
+    /// Some were written anew, or left, as the shard split.
+    Others,
 }
 
 impl Touched {
@@ -74,6 +88,11 @@ impl Touched {
             Some(known) => *known = now,
             None => drop(self.keys.insert(key.to_vec(), now)),
         }
+    }
+
+    /// Every leaf of the keys, whose files are others now.
+    pub(crate) const fn refiled(&mut self) {
+        self.files = Files::Others;
     }
 
     /// The leaf of `page` of receipts.
@@ -151,6 +170,15 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
 
+/// How many threads at most read the files of the keys a height wrote.
+const MOST_HANDS: usize = 4;
+
+/// How many do.
+static HANDS: LazyLock<NonZeroUsize> = LazyLock::new(|| {
+    let most = NonZeroUsize::new(MOST_HANDS).unwrap_or(NonZeroUsize::MIN);
+    thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(most))
+});
+
 /// The tree a ledger keeps over its keys, its graph and its receipts,
 /// as they change.
 #[derive(Debug, Clone, Default)]
@@ -159,9 +187,31 @@ pub(crate) struct StateTree {
     graph: GraphRoots,
     /// The messages sent that have a leaf.
     sent: BTreeSet<OutcallId>,
-    /// The trees of the last heights, oldest first, each with the root
-    /// of the graph's then and what its attested root says besides.
-    recent: VecDeque<(Height, Sealed, Digest, Summary)>,
+    /// The trees of the last heights, oldest first.
+    recent: VecDeque<Kept>,
+}
+
+/// The tree of a height before, with all it takes to show what it held.
+#[derive(Debug, Clone)]
+struct Kept {
+    height: Height,
+    sealed: Sealed,
+    /// The root of the graph's tree then.
+    graph: Digest,
+    /// What its attested root says besides.
+    summary: Summary,
+    /// The files its plots are in, if any: they read for as long as it is
+    /// kept, though later ones took their place and their names are gone.
+    fields: Option<Fields>,
+}
+
+impl Kept {
+    const fn roots(&self) -> Roots {
+        Roots {
+            tree: self.sealed.root(),
+            graph: self.graph,
+        }
+    }
 }
 
 impl PartialEq for StateTree {
@@ -185,13 +235,47 @@ impl StateTree {
         (receipts, imports): (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, M::Error> {
-        let kv = state.kv();
         let mut tree = Tree::new();
         let mut batch = tree.batch();
-        for record in kv.all_versions() {
+        for record in state.kv().all_versions() {
             let (key, versions) = record?;
             let _new = batch.insert(&key_label(&key), versions.digest());
         }
+        drop(batch);
+        Ok(Self::over(tree, state, (receipts, imports), taken))
+    }
+
+    /// The same tree, of a state whose keys may be in files: it reads the
+    /// index of each, and of the keys only what changed since.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub(crate) fn planted(
+        state: &FieldedShard,
+        held: (&Receipts, &Imports),
+        taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
+    ) -> Result<Self, PagedError> {
+        let kv = state.kv();
+        let Some(fields) = kv.fields() else {
+            return Self::of(state, held, taken);
+        };
+        let mut tree = Tree::new();
+        let since = kv.ungathered(None);
+        plant(&mut tree, (fields, &since), *HANDS)?;
+        Ok(Self::over(tree, state, held, taken))
+    }
+
+    /// `tree`, that of the keys of `state`, with everything else that
+    /// [`StateTree::of`] says.
+    fn over<M: Medium>(
+        mut tree: Tree,
+        state: &ShardStateOn<M>,
+        (receipts, imports): (&Receipts, &Imports),
+        taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
+    ) -> Self {
+        let kv = state.kv();
+        let mut batch = tree.batch();
         for page in receipts.pages() {
             put(&mut batch, &page_label(page), receipts.digest(page));
         }
@@ -213,12 +297,12 @@ impl StateTree {
             let _new = sent.insert(id);
         }
         drop(batch);
-        Ok(Self {
+        Self {
             tree,
             graph: GraphRoots::of(state.graph()),
             sent,
             recent: VecDeque::new(),
-        })
+        }
     }
 
     /// The subtrees of the tree over the keys alone, side by side, all of
@@ -257,17 +341,39 @@ impl StateTree {
         Ok(())
     }
 
-    /// Keeps the tree as it is now, the tree of `height`, whose attested
-    /// root says `summary` besides: for the last [`RECENT`] heights.
-    pub(crate) fn seal(&mut self, height: Height, summary: Summary) {
-        let graph = self.graph.root();
-        self.recent
-            .push_back((height, self.tree.seal(), graph, summary));
+    /// Names the files `gathered` in place of the keys they took, once they
+    /// are installed in `kv`, whose tree it is: it holds the same.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read, or they do not hold what `kv` did.
+    pub(crate) fn replant(
+        &mut self,
+        gathered: &Gathered,
+        kv: &FieldedState,
+    ) -> Result<(), PagedError> {
+        let merged = gathered.merged();
+        let fields = kv.fields().ok_or(FieldError::Stale)?;
+        let since = kv.ungathered(Some(merged.bounds()));
+        Ok(replant(&mut self.tree, merged, (fields, &since), *HANDS)?)
+    }
+
+    /// Keeps the tree as it is now, the tree of `height`, which is that of
+    /// the keys of `kv` and whose attested root says `summary` besides: for
+    /// the last [`RECENT`] heights.
+    pub(crate) fn seal(&mut self, height: Height, summary: Summary, kv: &FieldedState) {
+        self.recent.push_back(Kept {
+            height,
+            sealed: self.tree.seal(),
+            graph: self.graph.root(),
+            summary,
+            fields: kv.fields().cloned(),
+        });
         if self.recent.len() > RECENT {
             let _oldest = self.recent.pop_front();
         }
-        if let Some((_, oldest, ..)) = self.recent.front() {
-            self.tree.release(oldest);
+        if let Some(oldest) = self.recent.front() {
+            self.tree.release(&oldest.sealed);
         }
     }
 
@@ -287,10 +393,10 @@ impl StateTree {
         span: &Span,
         at: Option<Version>,
     ) -> Result<Option<Proof>, PagedError> {
-        let Some((sealed, graph, summary)) = self.kept(height) else {
+        let Some(kept) = self.kept(height) else {
             return Ok(None);
         };
-        let then = summary.version();
+        let then = kept.summary.version();
         let at = at.unwrap_or(then);
         if at > then {
             return Ok(None);
@@ -310,18 +416,13 @@ impl StateTree {
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        let Some(shown) = self.show_back::<PagedError>(sealed, range, content)? else {
+        let Some(shown) = self.show_back(kept, range, content)? else {
             return Ok(None);
         };
-        let clock = self
-            .show_back::<Infallible>(sealed, moments, |label| Ok(marked(kv, label)))
-            .sure();
+        let clock = self.show_back(kept, moments, |label| Ok(marked(kv, label)))?;
         Ok(clock.map(|clock| Proof {
-            summary: summary.clone(),
-            roots: Roots {
-                tree: sealed.root(),
-                graph,
-            },
+            summary: kept.summary.clone(),
+            roots: kept.roots(),
             shows: Shows::Leaves {
                 shown,
                 clock: Some((from, clock)),
@@ -329,87 +430,100 @@ impl StateTree {
         }))
     }
 
-    /// The tree of `height`, one of the last it kept, with the root of its
-    /// graph and what its attested root says besides.
-    fn kept(&self, height: Height) -> Option<(&Sealed, Digest, &Summary)> {
-        self.recent
-            .iter()
-            .find(|(kept, ..)| *kept == height)
-            .map(|(_, sealed, graph, summary)| (sealed, *graph, summary))
+    /// The tree of `height`, one of the last it kept.
+    fn kept(&self, height: Height) -> Option<&Kept> {
+        self.recent.iter().find(|kept| kept.height == height)
     }
 
     /// [`StateTree::prove_txn`] against the tree of `height`, one of the
     /// last it kept: unless it no longer keeps that tree, or the
     /// transaction came further since.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
     pub(crate) fn prove_txn_back(
         &self,
         height: Height,
         kv: &FieldedState,
         id: TxnId,
-    ) -> Option<Proof> {
+    ) -> Result<Option<Proof>, PagedError> {
         let content = kv.standing(id).map(|standing| standing_content(&standing));
         self.prove_one_back(height, &txn_label(id), content)
     }
 
     /// [`StateTree::prove_sent`] against the tree of `height`, as
     /// [`StateTree::prove_txn_back`]: unless the message is answered since.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
     pub(crate) fn prove_sent_back(
         &self,
         height: Height,
         kv: &FieldedState,
         id: OutcallId,
-    ) -> Option<Proof> {
+    ) -> Result<Option<Proof>, PagedError> {
         self.prove_one_back(height, &sent_label(id), sent_content(kv, id))
     }
 
     /// [`StateTree::prove_taken`] against the tree of `height`, as
     /// [`StateTree::prove_txn_back`]: unless the message was taken since.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
     pub(crate) fn prove_taken_back(
         &self,
         height: Height,
         (id, content): (MessageId, Option<Vec<u8>>),
-    ) -> Option<Proof> {
+    ) -> Result<Option<Proof>, PagedError> {
         self.prove_one_back(height, &taken_label(id), content)
     }
 
     /// A proof of the leaf of `label` alone against the tree of `height`,
     /// one of the last it kept: unless it no longer keeps that tree, or
     /// the leaf held something other than `content`, what it holds now.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read.
     fn prove_one_back(
         &self,
         height: Height,
         label: &[u8],
         content: Option<Vec<u8>>,
-    ) -> Option<Proof> {
-        let (sealed, graph, summary) = self.kept(height)?;
+    ) -> Result<Option<Proof>, PagedError> {
+        let Some(kept) = self.kept(height) else {
+            return Ok(None);
+        };
         let range = (Bound::Included(label), Bound::Included(label));
         // One gone since has no content, which is not what it held.
         let content = content.unwrap_or_default();
-        let shown = self
-            .show_back::<Infallible>(sealed, range, |_| Ok(Some(content.clone())))
-            .sure()?;
-        Some(Proof {
-            summary: summary.clone(),
-            roots: Roots {
-                tree: sealed.root(),
-                graph,
-            },
+        let shown = self.show_back(kept, range, |_| Ok(Some(content.clone())))?;
+        Ok(shown.map(|shown| Proof {
+            summary: kept.summary.clone(),
+            roots: kept.roots(),
             shows: Shows::Leaves { shown, clock: None },
-        })
+        }))
     }
 
-    /// [`StateTree::show`] in the tree `sealed`, unless what `contents`
-    /// gives a leaf is not what that tree held.
-    fn show_back<E>(
+    /// [`StateTree::show`] in the tree `kept`, unless what `contents` gives
+    /// a leaf is not what that tree held.
+    fn show_back(
         &self,
-        sealed: &Sealed,
+        kept: &Kept,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, E>,
-    ) -> Result<Option<Shown>, E> {
-        let Some(witness) = self.tree.witness_at(sealed, range) else {
+        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
+    ) -> Result<Option<Shown>, PagedError> {
+        let mut opening = Opening::of(kept.fields.as_ref());
+        let witness = self
+            .tree
+            .witness_open(&kept.sealed, range, |plot| opening.leaves(plot));
+        let Some(witness) = opening.shown(witness)? else {
             return Ok(None);
         };
-        let Ok(leaves) = witness.verify(sealed.root(), range) else {
+        let Ok(leaves) = witness.verify(kept.sealed.root(), range) else {
             return Ok(None);
         };
         let mut held = Vec::new();
@@ -449,18 +563,36 @@ impl StateTree {
             imports: opened,
             partitions,
             taken,
+            files,
         } = touched;
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);
-        let mut batch = self.tree.batch();
-        for (key, known) in keys {
-            let digest = match known {
+        let digest = |key: &[u8], known: Known| {
+            Ok::<_, PagedError>(match known {
                 Known::Digest(digest) => Some(digest),
                 Known::Gone => None,
-                Known::Unread => kv.versions(&key)?.as_ref().map(History::digest),
-            };
-            put(&mut batch, &key_label(&key), digest);
-        }
+                Known::Unread => kv.versions(key)?.as_ref().map(History::digest),
+            })
+        };
+        let mut batch = if let Some(fields) = kv.fields() {
+            if files == Files::Others {
+                let since = kv.ungathered(None);
+                plant(&mut self.tree, (fields, &since), *HANDS)?;
+            } else {
+                let written = keys
+                    .into_iter()
+                    .map(|(key, known)| Ok((key_label(&key), digest(&key, known)?)))
+                    .collect::<Result<Vec<_>, PagedError>>()?;
+                tend(&mut self.tree, &written, fields, *HANDS)?;
+            }
+            self.tree.batch()
+        } else {
+            let mut batch = self.tree.batch();
+            for (key, known) in keys {
+                put(&mut batch, &key_label(&key), digest(&key, known)?);
+            }
+            batch
+        };
         for page in pages {
             put(&mut batch, &page_label(page), receipts.digest(page));
         }
@@ -517,13 +649,22 @@ impl StateTree {
     }
 
     /// The leaves of `range` of labels, as `contents` gives each label's
-    /// content.
-    pub(super) fn show<E>(
+    /// content, of the state whose keys are those of `kv`.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(super) fn show(
         &self,
+        kv: &FieldedState,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, E>,
-    ) -> Result<Shown, E> {
-        let witness = self.tree.witness(range);
+        contents: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, PagedError>,
+    ) -> Result<Shown, PagedError> {
+        let mut opening = Opening::of(kv.fields());
+        let witness = self
+            .tree
+            .witness_opening(range, |plot| opening.leaves(plot));
+        let witness = opening.shown(witness)?.ok_or(FieldError::Stale)?;
         // The witness shows what the tree holds: its contents are the
         // ledger's own.
         let contents = witness
@@ -531,28 +672,8 @@ impl StateTree {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(label, _)| contents(label).transpose())
-            .collect::<Result<_, E>>()?;
+            .collect::<Result<_, _>>()?;
         Ok(Shown { witness, contents })
-    }
-
-    /// A proof of `range` of labels, with `summary`, as `contents` gives
-    /// each label's content.
-    fn prove(
-        &self,
-        summary: Summary,
-        range: (Bound<&[u8]>, Bound<&[u8]>),
-        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
-    ) -> Proof {
-        Proof {
-            summary,
-            roots: self.roots(),
-            shows: Shows::Leaves {
-                shown: self
-                    .show::<Infallible>(range, |label| Ok(contents(label)))
-                    .sure(),
-                clock: None,
-            },
-        }
     }
 
     /// A proof of what `read` finds in `graph`: the root of the vertex's
@@ -597,26 +718,41 @@ impl StateTree {
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        let moments = self.show::<Infallible>(moments, |label| Ok(marked(kv, label)));
+        let moments = self.show(kv, moments, |label| Ok(marked(kv, label)))?;
         Ok(Proof {
             summary,
             roots: self.roots(),
             shows: Shows::Leaves {
-                shown: self.show::<PagedError>(range, content)?,
-                clock: Some((from, moments.sure())),
+                shown: self.show(kv, range, content)?,
+                clock: Some((from, moments)),
             },
         })
     }
 
     /// A proof of where the transaction across shards `id` stands.
-    pub(crate) fn prove_txn(&self, summary: Summary, kv: &FieldedState, id: TxnId) -> Proof {
+    ///
+    /// # Errors
+    ///
+    /// When a key beside it cannot be read, as for each proof of one leaf.
+    pub(crate) fn prove_txn(
+        &self,
+        summary: Summary,
+        kv: &FieldedState,
+        id: TxnId,
+    ) -> Result<Proof, PagedError> {
         let content = kv.standing(id).map(|standing| standing_content(&standing));
-        self.prove_one(summary, &txn_label(id), content.as_deref())
+        self.prove_one((summary, kv), &txn_label(id), content.as_deref())
     }
 
     /// A proof of the message an app of the shard sent as `id`.
-    pub(crate) fn prove_sent(&self, summary: Summary, kv: &FieldedState, id: OutcallId) -> Proof {
-        self.prove_one(summary, &sent_label(id), sent_content(kv, id).as_deref())
+    pub(crate) fn prove_sent(
+        &self,
+        summary: Summary,
+        kv: &FieldedState,
+        id: OutcallId,
+    ) -> Result<Proof, PagedError> {
+        let content = sent_content(kv, id);
+        self.prove_one((summary, kv), &sent_label(id), content.as_deref())
     }
 
     /// A proof of what message `id` came to, `content` as its leaf holds
@@ -624,15 +760,27 @@ impl StateTree {
     pub(crate) fn prove_taken(
         &self,
         summary: Summary,
+        kv: &FieldedState,
         (id, content): (MessageId, Option<&[u8]>),
-    ) -> Proof {
-        self.prove_one(summary, &taken_label(id), content)
+    ) -> Result<Proof, PagedError> {
+        self.prove_one((summary, kv), &taken_label(id), content)
     }
 
-    /// A proof of the leaf of `label` alone, which holds `content`.
-    fn prove_one(&self, summary: Summary, label: &[u8], content: Option<&[u8]>) -> Proof {
+    /// A proof of the leaf of `label` alone, which holds `content`, of the
+    /// state whose keys are those of `kv`, with `summary`.
+    fn prove_one(
+        &self,
+        (summary, kv): (Summary, &FieldedState),
+        label: &[u8],
+        content: Option<&[u8]>,
+    ) -> Result<Proof, PagedError> {
         let range = (Bound::Included(label), Bound::Included(label));
-        self.prove(summary, range, |_| content.map(<[u8]>::to_vec))
+        let shown = self.show(kv, range, |_| Ok(content.map(<[u8]>::to_vec)))?;
+        Ok(Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Leaves { shown, clock: None },
+        })
     }
 
     /// A proof of what became of ingress `id`, which expires at
@@ -640,15 +788,46 @@ impl StateTree {
     pub(crate) fn prove_receipt(
         &self,
         summary: Summary,
-        receipts: &Receipts,
+        (kv, receipts): (&FieldedState, &Receipts),
         (id, expiry): (IngressId, Time),
-    ) -> Proof {
+    ) -> Result<Proof, PagedError> {
         let page = Page::of(id, expiry);
-        self.prove_one(
-            summary,
-            &page_label(page),
-            receipts.content(page).as_deref(),
-        )
+        let content = receipts.content(page);
+        self.prove_one((summary, kv), &page_label(page), content.as_deref())
+    }
+}
+
+/// Reads the leaves of the tree that are kept in files, for a witness.
+struct Opening<'f> {
+    /// None for a state whose keys are all in memory: its tree has every
+    /// leaf itself.
+    fields: Option<&'f Fields>,
+    failed: Option<FieldError>,
+}
+
+impl<'f> Opening<'f> {
+    /// Reads those in `fields`.
+    const fn of(fields: Option<&'f Fields>) -> Self {
+        Self {
+            fields,
+            failed: None,
+        }
+    }
+
+    /// The leaves of `plot`, unless they cannot be read.
+    fn leaves(&mut self, plot: &Plot) -> Option<Leaves> {
+        oleaph_field::leaves(plot, self.fields?)
+            .map_err(|error| self.failed = Some(error))
+            .ok()
+    }
+
+    /// `witness`, made of what it read.
+    ///
+    /// # Errors
+    ///
+    /// When some of that could not be read.
+    fn shown(self, witness: Option<Witness>) -> Result<Option<Witness>, PagedError> {
+        self.failed.map_or(Ok(witness), |error| Err(error.into()))
     }
 }
 
