@@ -1,0 +1,37 @@
+{
+  "seed": 1,
+  "now": 1798000000000,
+  "expiry": 1798000150000,
+  "principal": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe",
+  "delegation": { "expiration": "1798086400000000000", "challenge": "5b4aa7e16297bd2ee7973fd1ccb301c96ed778a90156fdf5df3f0c91956bcaf8" },
+  "request": {
+    "method": "POST",
+    "host": "app.example:8080",
+    "target": "/ledger/web/caller?say=%C3%A9&n=1",
+    "headers": [
+      ["accept", "text/plain"],
+      ["content-type", "text/plain;charset=UTF-8"],
+      ["idempotency-key", "k-\u00e9"]
+    ],
+    "body": "h\u00e9llo"
+  },
+  "sent": {
+    "oleaph-chain": "a9132ed77e012cbff4199d56df6c058ccf11499b0663715d47f56128a5e73b74",
+    "oleaph-signature": "4c737a04df24fdf2f037dcedb37018c89bc52a76e6ed933a7f1571695a1f62e9",
+    "oleaph-headers": "accept, content-type, idempotency-key"
+  },
+  "socket": {
+    "target": "/ledger/web/room",
+    "nonce": "000102030405060708090a0b0c0d0e0f",
+    "said": ["hello", "", "h\u00e9"],
+    "close": [1000, "bye"],
+    "id": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe.0f0e0d0c0b0a09080706050403020100",
+    "frames": [
+      "e3696186f733dff4f4d1ad97d5c43be147eb1704f265ffa0fed2f788930b86f9",
+      "f9703780deac6b94616e93d5b5a9582928a85e24b829f9afdd5099de91d7cd84",
+      "5e03b70b1a48d45ad73809bcfcd8dae15bb70ac1a1a3c6703dbdbc3880b1c600",
+      "a47b5d77d5a33fa841528c1015a45d1e4b42ddb18b9b3057fbdab0e9cce0e6c3",
+      "cc11d8e8eb5c3c5143b3db22cec30b47196f3b42568b9c0d25a39f46ba7cf68c"
+    ]
+  }
+}
