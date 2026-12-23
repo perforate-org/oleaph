@@ -60,6 +60,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: The data layout's types and tests
+        working-directory: crates/access/data/js
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          npm test
       - name: The SDK's types and tests
         working-directory: crates/procedures/js
         run: |

@@ -12,7 +12,7 @@ import * as outcalls from "oleaph:db/outcalls@0.1.0";
 import * as own from "oleaph:db/keys@0.1.0";
 import * as granted from "oleaph:db/shared@0.1.0";
 
-import type { Map, Bounds } from "./map.ts";
+import type { Map, Bounds } from "@oleaph/data";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
