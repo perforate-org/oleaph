@@ -45,8 +45,12 @@ struct Layer {
 /// and gives them with the tier of that.
 fn youngest(layers: &mut Vec<Layer>) -> (Vec<Layer>, u32) {
     let (mut from, mut tier) = (layers.len(), 0_u32);
-    while let Some(alike) = layers.get(..from).and_then(|older| alike(older, tier)) {
-        from = from.saturating_sub(alike.get());
+    let older = |end: usize, most| {
+        let alike = alike(layers.get(..end)?, most)?;
+        end.checked_sub(alike.get())
+    };
+    while let Some(left) = older(from, tier) {
+        from = left;
         tier = tier.saturating_add(1);
     }
     (layers.split_off(from), tier)
