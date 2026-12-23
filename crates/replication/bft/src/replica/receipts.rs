@@ -11,9 +11,9 @@
 //! past the last expiry in it, and then forgotten whole: until then, an
 //! ingress without a receipt whose expiry passed is known never to
 //! apply. Within a slot, receipts are kept by [`Page`]: those whose ids
-//! start with the same two bytes, which the state tree holds as one leaf.
+//! start with the same twelve bits, which the state tree holds as one leaf.
 //! However many ingresses a shard takes, a slot is never more than
-//! 65536 leaves, and forgetting it never more than as many changes. The
+//! 4096 leaves, and forgetting it never more than as many changes. The
 //! clock and the receipts are part of the ledger's state, so that every
 //! replica, and one that starts from a checkpoint, judges an ingress
 //! alike.
@@ -32,7 +32,6 @@
 //! refused, or tag `6` and the digest of the drafted part.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::io;
 use std::time::Duration;
 
@@ -104,7 +103,7 @@ impl Slot {
 }
 
 /// The receipts of a [`Slot`] whose ingresses' ids start with the same
-/// two bytes: one leaf of the state tree.
+/// twelve bits: one leaf of the state tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Page {
     slot: Slot,
@@ -131,11 +130,16 @@ impl Page {
     }
 }
 
-/// The two bytes `id` starts with.
+/// The twelve bits `id` starts with, and four zeros. With all sixteen a
+/// page held two or three receipts at 18,000 writes a second, and its leaf
+/// took as much memory in the state tree as they did.
 const fn prefix(id: IngressId) -> [u8; 2] {
     let [first, second, ..] = *id.as_bytes();
-    [first, second]
+    [first, second & 0xf0]
 }
+
+/// The bytes of the count a page's leaf starts with.
+const COUNT: usize = 4;
 
 const DATA: u8 = 0;
 const MISROUTED: u8 = 1;
@@ -305,11 +309,6 @@ impl<'a> Entries<'a> {
         entry(&mut self.reader).map(Some)
     }
 
-    /// How many bytes those still to come take.
-    const fn remaining(&self) -> usize {
-        self.reader.remaining()
-    }
-
     /// Checks that nothing comes after the last.
     const fn finish(self) -> Result<(), DecodeError> {
         self.reader.finish()
@@ -325,42 +324,63 @@ fn entry(reader: &mut Reader<'_>) -> Result<(IngressId, Time, Receipt), DecodeEr
 
 /// The receipts on a [`Page`], as its leaf in the state tree holds them:
 /// how many, `u32`, and each in order of id, as the module docs say. An
-/// encoded receipt takes a third of what it does as a [`Receipt`], and a
-/// page holds few, so it is read through for one of them.
+/// encoded receipt takes a third of what it does as a [`Receipt`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Leaf(Vec<u8>);
+struct Leaf {
+    content: Vec<u8>,
+    /// Where in `content` each receipt starts, in order.
+    starts: Vec<u32>,
+}
 
 impl Leaf {
-    /// The page that holds `entry` alone, encoded.
-    fn new(entry: &[u8]) -> Self {
-        Self([&1_u32.to_le_bytes(), entry].concat())
-    }
-
-    /// The receipt of ingress `id`, or where in the bytes it would go.
-    fn find(&self, id: IngressId) -> Result<Result<Receipt, usize>, DecodeError> {
-        let mut entries = Entries::of(&self.0)?;
-        loop {
-            let at = self.0.len().saturating_sub(entries.remaining());
-            match entries.next()? {
-                Some((listed, _, _)) if listed < id => {}
-                Some((listed, _, receipt)) if listed == id => return Ok(Ok(receipt)),
-                Some(_) | None => return Ok(Err(at)),
-            }
+    /// A page that holds none.
+    fn new() -> Self {
+        Self {
+            content: vec![0; COUNT],
+            starts: Vec::new(),
         }
     }
 
+    /// The bytes from `start` on.
+    fn from(&self, start: u32) -> Option<&[u8]> {
+        self.content.get(usize::try_from(start).ok()?..)
+    }
+
+    /// Which of its receipts is that of ingress `id`, or would be.
+    fn find(&self, id: IngressId) -> Result<usize, usize> {
+        self.starts.binary_search_by(|start| {
+            let listed = self.from(*start).and_then(<[u8]>::first_chunk);
+            listed.cmp(&Some(id.as_bytes()))
+        })
+    }
+
+    /// The receipt of ingress `id`, if it holds one.
+    fn get(&self, id: IngressId) -> Option<Receipt> {
+        let start = self.starts.get(self.find(id).ok()?)?;
+        // What it wrote reads back.
+        let (_, _, receipt) = entry(&mut Reader::new(self.from(*start)?)).ok()?;
+        Some(receipt)
+    }
+
     /// Puts `entry` in, the receipt of ingress `id`, encoded, unless it
-    /// holds one of `id`.
-    fn put(&mut self, id: IngressId, entry: &[u8]) -> Result<(), DecodeError> {
-        let Err(at) = self.find(id)? else {
-            return Err(DecodeError::Invalid);
-        };
-        let count = self.0.first_chunk_mut().ok_or(DecodeError::Truncated)?;
-        *count = u32::from_le_bytes(*count).saturating_add(1).to_le_bytes();
-        // Pages are many, and each is written a few times.
-        self.0.reserve_exact(entry.len());
-        drop(self.0.splice(at..at, entry.iter().copied()));
-        Ok(())
+    /// holds one of `id` or has no room for it.
+    fn put(&mut self, id: IngressId, entry: &[u8]) -> Option<()> {
+        let at = self.find(id).err()?;
+        let len = u32::try_from(entry.len()).ok()?;
+        let end = u32::try_from(self.content.len()).ok()?;
+        let _within = end.checked_add(len)?;
+        let start = self.starts.get(at).copied().unwrap_or(end);
+        let count = u32::try_from(self.starts.len()).ok()?.checked_add(1)?;
+        // Pages are many, so what they do not use adds up.
+        self.content.reserve_exact(entry.len());
+        let from = usize::try_from(start).ok()?;
+        drop(self.content.splice(from..from, entry.iter().copied()));
+        *self.content.first_chunk_mut()? = count.to_le_bytes();
+        for later in self.starts.get_mut(at..)? {
+            *later = later.saturating_add(len);
+        }
+        self.starts.insert(at, start);
+        Some(())
     }
 }
 
@@ -394,23 +414,16 @@ impl Filed {
         id.encode(&mut entry)?;
         entry.extend_from_slice(&expiry.get().to_le_bytes());
         receipt.encode(&mut entry)?;
-        match self.leaves.entry(prefix(id)) {
-            Entry::Vacant(page) => {
-                let _new = page.insert(Leaf::new(&entry));
-            }
-            Entry::Occupied(page) => {
-                let put = page.into_mut().put(id, &entry);
-                put.map_err(io::Error::other)?;
-            }
-        }
+        let leaf = self.leaves.entry(prefix(id)).or_insert_with(Leaf::new);
+        let put = leaf.put(id, &entry);
+        put.ok_or_else(|| io::Error::other("a second receipt, or no room"))?;
         self.roll.push(&entry);
         Ok(())
     }
 
     /// The receipt of the ingress `id`, if it holds one.
     fn get(&self, id: IngressId) -> Option<Receipt> {
-        // What it wrote reads back.
-        self.leaves.get(&prefix(id))?.find(id).ok()?.ok()
+        self.leaves.get(&prefix(id))?.get(id)
     }
 
     /// Its chunks, for a checkpoint.
@@ -493,7 +506,7 @@ impl Receipts {
     /// when there are none.
     pub(crate) fn content(&self, page: Page) -> Option<&[u8]> {
         let leaf = self.slots.get(&page.slot)?.leaves.get(&page.prefix)?;
-        Some(&leaf.0)
+        Some(&leaf.content)
     }
 
     /// Every page that holds a receipt, in order.
@@ -835,9 +848,11 @@ mod tests {
         let mut receipts = at(0);
         let page = receipts.keep(id(2, 9), Time::new(5), &committed(1));
         let same = receipts.keep(id(2, 3), Time::new(6), &committed(2));
-        let other_prefix = receipts.keep(id(3, 0), Time::new(5), &committed(3));
+        let other_prefix = receipts.keep(id(0x12, 0), Time::new(5), &committed(3));
+        let low_bits = receipts.keep(id(3, 1), Time::new(7), &committed(5));
         let other_slot = receipts.keep(id(2, 1), Time::new(nanos(SLOT)), &committed(4));
         assert_eq!(page, same, "the same slot and prefix");
+        assert_eq!(page, low_bits, "the first twelve bits count");
         assert_ne!(page, other_prefix, "another prefix");
         assert_ne!(page, other_slot, "another slot");
         let mut entries = Entries::of(receipts.content(page).unwrap()).unwrap();
@@ -845,6 +860,8 @@ mod tests {
         let second = (id(2, 9), Time::new(5), committed(1));
         assert_eq!(entries.next(), Ok(Some(first)), "in order of id");
         assert_eq!(entries.next(), Ok(Some(second)));
+        let third = (id(3, 1), Time::new(7), committed(5));
+        assert_eq!(entries.next(), Ok(Some(third)));
         assert_eq!(entries.next(), Ok(None));
         let last = receipts.lookup(id(2, 9), Time::new(5));
         assert_eq!(last, Lookup::Settled(committed(1)), "past the first");
