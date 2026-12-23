@@ -5,9 +5,10 @@ use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Digest, Incoming, Interpret, Interpreted, Language, Readiness,
-    Response, Unadmitted, admit, interpret_with,
+    Body, Call, Callee, Calling, Digest, Fuel, Incoming, Interpret, Interpreted, Kept, Language,
+    Readiness, Response, Unadmitted, admit, interpret_with,
 };
+use crate::Access;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::install::Sizes;
@@ -296,7 +297,7 @@ proptest! {
             Some((name, true)) => Call::procedure(Digest::new(bytes_of), name, keys, args),
             None => Call::new(Digest::new(bytes_of), keys, args),
         };
-        let call = call.with_access(if read_only { super::Access::Read } else { super::Access::Write });
+        let call = call.with_access(if read_only { Access::Read } else { Access::Write });
         let call = match body {
             Some(body) => call.with_body(body),
             None => call,
@@ -712,4 +713,16 @@ fn why_a_body_is_unadmitted_round_trips() {
     }
     assert!(Unadmitted::decode(&mut Reader::new(&[3])).is_err());
     assert!(Unadmitted::decode(&mut Reader::new(&[2, 1, 0, 0, 0, 0xFF])).is_err());
+}
+
+/// What a call runs with says what it may do in the graph: not the same as
+/// one that may do nothing there.
+#[test]
+fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
+    let none = Kept::new(None, Fuel::DEFAULT);
+    let reads = none.clone().reaching(Some(Access::Read));
+    let writes = none.clone().reaching(Some(Access::Write));
+    assert_ne!(none, reads);
+    assert_ne!(reads, writes);
+    assert_eq!(writes.reaching(None), none);
 }

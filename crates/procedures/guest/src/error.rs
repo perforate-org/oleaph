@@ -2,7 +2,7 @@
 
 use oleaph_data::Malformed;
 
-use crate::__bindings::oleaph::db::keys;
+use crate::__bindings::oleaph::db::{graph, keys};
 
 /// Why the database refused an operation: it wrote nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -24,6 +24,29 @@ pub enum Refusal {
     /// No app may have the name a message gives.
     #[error("no app may have that name")]
     Misnamed,
+    /// A node named is not there.
+    #[error("the node is not there")]
+    Missing,
+    /// There is no room: in a node's partition, or for another edge or label
+    /// at it.
+    #[error("there is no room for it")]
+    Full,
+    /// The property's values, or those the label's edges carry, are of
+    /// another type.
+    #[error("the values are of another type")]
+    Mistyped,
+    /// A value of the type is no bytes wide, or more than 16.
+    #[error("a value is 1 to 16 bytes wide")]
+    Unkept,
+    /// The label or the property is kept for the database.
+    #[error("the label or the property is reserved")]
+    Reserved,
+    /// The node has more edges than one operation reads, or removes.
+    #[error("the node has too many edges for one operation")]
+    Crowded,
+    /// The graph refused for another reason.
+    #[error("the graph refused")]
+    Declined,
 }
 
 impl From<keys::Refusal> for Refusal {
@@ -37,7 +60,22 @@ impl From<keys::Refusal> for Refusal {
     }
 }
 
-/// Why an operation on a map did not happen.
+impl From<graph::Refusal> for Refusal {
+    fn from(refusal: graph::Refusal) -> Self {
+        match refusal {
+            graph::Refusal::ReadOnly => Self::ReadOnly,
+            graph::Refusal::Missing => Self::Missing,
+            graph::Refusal::Full => Self::Full,
+            graph::Refusal::Mistyped => Self::Mistyped,
+            graph::Refusal::Unkept => Self::Unkept,
+            graph::Refusal::Reserved => Self::Reserved,
+            graph::Refusal::Crowded => Self::Crowded,
+            graph::Refusal::Declined => Self::Declined,
+        }
+    }
+}
+
+/// Why an operation on a map or the graph did not happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

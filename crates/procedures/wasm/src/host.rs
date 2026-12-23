@@ -59,6 +59,11 @@ impl Host {
         &mut self.limits
     }
 
+    /// Where its host calls leave what they ask of the session.
+    pub(crate) const fn mailbox(&self) -> &Mailbox {
+        &self.mailbox
+    }
+
     /// The catalog of objects as the call's app reaches it.
     async fn objects(&self) -> Result<Objects, Fault> {
         Objects::of(self.mailbox.clone(), self.now).await

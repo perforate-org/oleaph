@@ -4,13 +4,17 @@
 
 use std::ops::Bound;
 
+use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
+
 use super::asked::{Asked, Published};
-use super::holding::{Holding, Overlay};
+use super::graphing::{Bounded, Graphing};
+use super::holding::{Holding, Overlay, Unread};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
+use crate::command::body::Access;
 use crate::command::outcall::Outcall;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
-use crate::outcome::{Answer, Failure};
+use crate::outcome::{Abort, Answer, Failure};
 
 /// Keys with their values, in key order.
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
@@ -25,6 +29,8 @@ pub struct Session<'held, H: ?Sized> {
     now: Deadline,
     asked: Asked,
     burned: u64,
+    /// The graph beside the keys, if there is one.
+    graph: Option<Bounded<'held>>,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -44,7 +50,52 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             now,
             asked: Asked::nothing(),
             burned: 0,
+            graph: None,
         }
+    }
+
+    /// The session, which reaches `graph` too, as `access` says.
+    #[must_use]
+    pub(crate) fn beside(
+        mut self,
+        graph: &'held mut (dyn Graphing + Send + 'held),
+        access: Option<Access>,
+    ) -> Self {
+        self.graph = Some(Bounded::new(graph, access));
+        self
+    }
+
+    /// Runs `read` in the graph after the changes made so far: what it
+    /// finds, or why it does not.
+    ///
+    /// # Errors
+    ///
+    /// [`Unread::Ungraphed`] when the call cannot go on.
+    pub fn read_graph(&mut self, read: &GraphRead) -> Result<Finding, Unread> {
+        self.graphed()?.read(read)
+    }
+
+    /// Makes `change` to the graph after those made so far: what the graph
+    /// answers. It applies with the session's writes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn change_graph(&mut self, change: Change) -> Result<GraphAnswer, Unread> {
+        self.graphed()?.make(change)
+    }
+
+    /// Where a vertex goes whose edges will lead to or from `near`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Unread> {
+        self.graphed()?.place(near)
+    }
+
+    fn graphed(&mut self) -> Result<&mut Bounded<'held>, Unread> {
+        self.graph.as_mut().ok_or(Unread::Ungraphed)
     }
 
     /// Runs `op` after those run before: its answer, or why it cannot
@@ -230,9 +281,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.burned
     }
 
-    /// What the operations run so far wrote, and what else was asked for.
+    /// What the operations run so far wrote, what else was asked for, and
+    /// why the call cannot go on, if it reached for a graph it may not.
     #[must_use]
-    pub fn into_parts(self) -> (WriteBatch, Asked) {
-        (self.keys.into_batch(), self.asked)
+    pub(crate) fn into_parts(self) -> (WriteBatch, Asked, Option<Abort>) {
+        let stopped = self.graph.and_then(Bounded::into_stopped);
+        (self.keys.into_batch(), self.asked, stopped)
     }
 }

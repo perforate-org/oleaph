@@ -10,6 +10,7 @@ use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Prop
 pub(crate) mod answer;
 pub(crate) mod chunks;
 mod contents;
+pub(crate) mod draft;
 mod edges;
 pub(crate) mod memory;
 pub(crate) mod past;
@@ -245,6 +246,24 @@ impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
 impl<M: Memory + Eq> Eq for Partitions<M> {}
 
 impl<M: Memory + Default> Partitions<M> {
+    /// Holds a copy of `vgp` as `held` does, unless it holds one already or
+    /// `held` holds none.
+    fn copy_from(&mut self, held: &Self, vgp: Vgp)
+    where
+        M: Clone,
+    {
+        if let Entry::Vacant(vacant) = self.held.entry(vgp)
+            && let Some(partition) = held.held.get(&vgp)
+        {
+            let _copy = vacant.insert(partition.clone());
+        }
+    }
+
+    /// Holds each partition `changed` does as it does.
+    fn take_in(&mut self, changed: Self) {
+        self.held.extend(changed.held);
+    }
+
     /// Holds `vgp`, empty.
     ///
     /// # Errors
@@ -327,6 +346,29 @@ impl<M: Memory + Default> Partitions<M> {
             }),
         };
         applied.map(Effect::from)
+    }
+
+    /// Makes `change` as [`Self::make`] does, unless it is of an edge that
+    /// takes the room of one of `promised`, those that parts of transactions
+    /// not decided yet add here, or carries a value of another type than
+    /// they do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`] and [`Self::check_room`].
+    pub fn make_beside(
+        &mut self,
+        change: &Change,
+        promised: &[EdgeIntent],
+    ) -> Result<Effect, Error> {
+        if let Some(edge) = change.intent()
+            && !promised.is_empty()
+            && self.check(&edge).is_ok()
+        {
+            let promised: Vec<&EdgeIntent> = promised.iter().collect();
+            self.check_room(&edge, &promised)?;
+        }
+        self.make(change)
     }
 
     /// Removes `vertex`, all of whose edges are here.

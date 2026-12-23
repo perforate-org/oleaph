@@ -1558,6 +1558,45 @@ fn a_query_runs_as_of_its_version_and_its_moment() {
     );
 }
 
+/// A call that changes the graph goes through the log, one that reads it, or
+/// failed, does not; and a query sees it as of its version.
+#[test]
+fn a_call_reads_the_graph_and_changes_it_through_the_log() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let grant = oleaph_storage::Install::Grants {
+        app: crate::fixture::shop(),
+        grants: "write-graph".parse().unwrap(),
+    };
+    let _granted = replica.apply(Command::Install(grant));
+    let before = applied(&replica);
+    let called = |name: &str, args: &[&str]| {
+        let call = crate::fixture::call(name, args);
+        let Reply::Applied(Outcome::Called { reply, .. }) =
+            ask(&replica, Call::Propose(Command::Call(call)))
+        else {
+            panic!("called");
+        };
+        reply
+    };
+    let failed = called("node", &["fail"]);
+    assert!(matches!(failed, oleaph_storage::Interpreted::Failed(_)));
+    assert_eq!(applied(&replica), before, "nothing went through the log");
+    let added = called("node", &[]);
+    let after = applied(&replica);
+    assert!(after > before, "the vertex did");
+    let vertex = String::from_utf8(added.into_bytes()).unwrap();
+    let there = called("there", &[&vertex]);
+    assert_eq!(there.into_bytes(), b"true");
+    assert_eq!(applied(&replica), after, "a read does not");
+    for (at, found) in [(before, "false"), (after, "true")] {
+        let reply = oleaph_storage::Interpreted::Replied(found.into());
+        assert_eq!(
+            queried(&replica, at, NOW, ("there", &[&vertex])),
+            Reply::Applied(Outcome::Called { at, reply })
+        );
+    }
+}
+
 #[test]
 fn a_query_asks_for_nothing_and_strays_nowhere() {
     let bare = Fake::whole(Route::Here);

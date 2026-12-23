@@ -8,6 +8,7 @@ use oleaph_data::{Counter, Value};
 use crate::__bindings::oleaph::db::{channels, clock, outcalls};
 use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
+use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
 use crate::place::Placed;
 use crate::said::Said;
@@ -158,6 +159,12 @@ impl Query<'_> {
             .collect()
     }
 
+    /// The namespace's graph, to read: with what the call changed before.
+    #[must_use]
+    pub const fn graph(&self) -> Graph<'_> {
+        Graph::__new()
+    }
+
     /// The moment the call runs at, in milliseconds since the Unix epoch:
     /// the shard's, the same on every replica.
     #[must_use]
@@ -235,6 +242,11 @@ impl Update<'_> {
             .__place()
             .add(&map.__map().key(key), by)
             .map_err(Refusal::from)?)
+    }
+
+    /// The namespace's graph, to read and to change.
+    pub const fn graph(&mut self) -> GraphMut<'_> {
+        GraphMut::__new()
     }
 
     /// Asks for `request` once the call's writes apply: its answer comes

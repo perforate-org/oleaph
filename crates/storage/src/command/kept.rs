@@ -24,6 +24,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::Touched;
 
 use self::charge::Charge;
 use self::received::Received;
@@ -94,7 +95,10 @@ impl Procedures {
         let digest = call.installed(|app| self.apps.get(app).copied())?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
-            return Ok(Kept::installed(carried, self.fuel(), digest));
+            let kept = Kept::installed(carried, self.fuel(), digest);
+            // It is granted nothing, and names keys as they are: so the
+            // graph.
+            return Ok(kept.reaching(Some(Access::Write)));
         };
         if self.curb(app) == Curb::Exhausted {
             return Err(Abort::Exhausted);
@@ -107,7 +111,8 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        Ok(Kept::installed(modules::body(digest), self.fuel(), digest))
+        let kept = Kept::installed(modules::body(digest), self.fuel(), digest);
+        Ok(kept.reaching(grants.graph()))
     }
 
     /// `call` as it runs on a shard of `held`: the call of an HTTP
@@ -131,8 +136,8 @@ impl Procedures {
         Cow::Owned(call.clone().opened(prefixes))
     }
 
-    /// Takes in what `call`, which ran at `at` and replied `reply`, asks
-    /// of the shard besides its writes, `writes`: the outcalls among
+    /// Takes in what `call`, which ran at `at`, replied `reply` and
+    /// `touched` the graph, asks of the shard besides its writes, `writes`: the outcalls among
     /// `asked`, the body it carried, which the shard keeps beside its keys
     /// from now on, and the message it took, if it delivers one. Returns the
     /// messages it publishes, which the shard does not keep.
@@ -141,7 +146,8 @@ impl Procedures {
     ///
     /// [`Abort::Ungranted`] when a call of an app writes a key outside
     /// its space that no grant lets it write, [`Abort::Full`] when it
-    /// writes while its space stores more than its namespace lets it,
+    /// writes, or changes the graph, while its space stores more than its
+    /// namespace lets it,
     /// [`Abort::Guarded`] when another call writes an app's space, and
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
     /// publishes. Nothing changes then.
@@ -149,7 +155,7 @@ impl Procedures {
         &mut self,
         (at, now): (Version, Deadline),
         call: &Call,
-        (reply, writes): (&Interpreted, &WriteBatch),
+        (reply, writes, touched): (&Interpreted, &WriteBatch, &Touched),
         asked: Asked,
     ) -> Result<Vec<Published>, Abort> {
         if self.oversteps(call, writes) {
@@ -158,6 +164,9 @@ impl Procedures {
         let by_app = call.app_name();
         if let Some(app) = by_app {
             self.admits(app, writes)?;
+            if !touched.is_read_only() && self.curb(app) == Curb::Full {
+                return Err(Abort::Full);
+            }
         }
         // A call of an app writes only its own space and what its grants
         // open: it declares no other key.

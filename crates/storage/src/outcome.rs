@@ -17,7 +17,7 @@
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
-//!         | 29 unhanded unhanded | 30 crowded
+//!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -92,6 +92,8 @@ const UNHANDED: u8 = 29;
 const CROWDED: u8 = 30;
 /// The tag of [`Abort::Unfounded`].
 const UNFOUNDED: u8 = 31;
+/// The tag of [`Abort::Ungraphed`].
+const UNGRAPHED: u8 = 32;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -432,8 +434,15 @@ pub enum Abort {
     /// A call of an app declared, or wrote, keys outside the app's space
     /// that its namespace does not grant it: it wrote nothing. Running it
     /// again fails the same way until the operator grants them.
-    #[error("the app is not granted those keys outside its space")]
+    /// So does one that reached for the graph, or changed it, without a
+    /// grant that lets it.
+    #[error("the app is not granted those keys outside its space, or the graph")]
     Ungranted,
+    /// A call reached for the graph where it is not held: a partition of
+    /// another shard, or any, as a call across shards runs. It wrote
+    /// nothing.
+    #[error("the call reached for a part of the graph not held where it runs")]
+    Ungraphed,
     /// A part of a transaction across shards that a call of an app wrote
     /// ran ahead on another version of the app than the shard has
     /// installed: it locked nothing. Running the call again runs the
@@ -596,6 +605,7 @@ impl Abort {
             Self::Unanswerable => out.push(UNANSWERABLE),
             Self::Unawaited => out.push(UNAWAITED),
             Self::Ungranted => out.push(UNGRANTED),
+            Self::Ungraphed => out.push(UNGRAPHED),
             Self::Reinstalled => out.push(REINSTALLED),
             Self::Expired => out.push(EXPIRED),
             Self::Early => out.push(EARLY),
@@ -658,6 +668,7 @@ impl Abort {
             UNANSWERABLE => Self::Unanswerable,
             UNAWAITED => Self::Unawaited,
             UNGRANTED => Self::Ungranted,
+            UNGRAPHED => Self::Ungraphed,
             REINSTALLED => Self::Reinstalled,
             EXPIRED => Self::Expired,
             EARLY => Self::Early,
@@ -985,6 +996,7 @@ mod tests {
             Just(Abort::Unanswerable),
             Just(Abort::Unawaited),
             Just(Abort::Ungranted),
+            Just(Abort::Ungraphed),
             Just(Abort::Reinstalled),
             Just(Abort::Expired),
             Just(Abort::Early),

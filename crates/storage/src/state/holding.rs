@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use oleaph_graph::Touched;
+
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
@@ -17,11 +19,11 @@ use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
-use crate::command::script::{Holding, Script};
+use crate::command::script::{Graphing, Holding, Script};
 use crate::command::txn::WriteBatch;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
-use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Spans};
 use crate::version::Version;
 
@@ -246,6 +248,7 @@ impl<M: Medium> KvStateOn<M> {
         &mut self,
         version: Version,
         call: &Call,
+        graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         match self.procedures.admit(call, self.clock.now()) {
@@ -258,13 +261,13 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
-        let ran = match call.run(self.clock.now(), &mut holding, &kept)? {
+        let ran = match call.run_beside(self.clock.now(), (&mut holding, &mut *graph), &kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let burned = ran.burned();
         noted(Noted::Burned(burned));
-        let (reply, writes, asked, strayed) = ran.into_parts();
+        let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
         }
@@ -272,24 +275,33 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(abort) = self.locks.shuts(&call.home()) {
             return Ok(Outcome::Aborted(abort));
         }
-        if let Some(key) = strayed {
-            return Ok(Outcome::Aborted(Abort::Undeclared(key)));
+        if let Some(abort) = self.locks.holds_touched(graph.touched()) {
+            return Ok(Outcome::Aborted(abort));
         }
+        if let Some(abort) = stopped {
+            return Ok(Outcome::Aborted(abort));
+        }
+        // A call that failed changes nothing.
+        let touched = match reply {
+            Interpreted::Replied(_) => graph.touched(),
+            Interpreted::Failed(_) => &Touched::NONE,
+        };
         let asks = !asked.is_empty();
-        let published =
-            match self
-                .procedures
-                .ran((version, self.clock.now()), call, (&reply, &writes), asked)
-            {
-                Ok(published) => published,
-                Err(abort) => return Ok(Outcome::Aborted(abort)),
-            };
+        let published = match self.procedures.ran(
+            (version, self.clock.now()),
+            call,
+            (&reply, &writes, touched),
+            asked,
+        ) {
+            Ok(published) => published,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
         if let Some(app) = call.app_name() {
             self.procedures.burned(app, burned);
         }
         // What it asked for is named by its version, which no later call's
-        // may be.
-        if asks || !writes.is_empty() {
+        // may be; what it changed in the graph, it changed at its version.
+        if asks || !writes.is_empty() || !touched.is_read_only() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         if let Some(app) = call.app_name() {
@@ -306,13 +318,19 @@ impl<M: Medium> KvStateOn<M> {
         &mut self,
         version: Version,
         outcalled: &Outcalled,
+        graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
             Ok(sent) => sent,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let outcome = self.call(version, &Call::answering(outcalled, sent.clone()), noted)?;
+        let outcome = self.call(
+            version,
+            &Call::answering(outcalled, sent.clone()),
+            graph,
+            noted,
+        )?;
         if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
             self.procedures.unanswered(outcalled.id(), sent);
         }
