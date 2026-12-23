@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use hyper::header::{AUTHORIZATION, HeaderMap};
+use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName};
 use hyper::{Method, Uri};
 use sha2::{Digest as _, Sha256};
 
@@ -21,6 +21,14 @@ const DATE: &str = "x-amz-date";
 
 /// The header that names the hash of a request's body.
 const CONTENT: &str = "x-amz-content-sha256";
+
+/// How the headers begin that say what S3 is to do. Every one of a
+/// request must be signed, or whoever carries the request could add one.
+const OURS: &str = "x-amz-";
+
+/// The service and the end of the scope of every key this entry point
+/// takes: a key derived for another service signs nothing here.
+const SERVICE: [&str; 2] = ["s3", "aws4_request"];
 
 /// How far a request's date may be from now.
 const SKEW: Duration = Duration::from_secs(15 * 60);
@@ -68,6 +76,7 @@ pub(crate) struct Signed {
     key: String,
     scope: String,
     day: String,
+    region: String,
     stamp: String,
     headers: Vec<String>,
     signature: String,
@@ -97,9 +106,18 @@ impl Signed {
         }
         let credential = credential.ok_or(Fault::AccessDenied)?;
         let (key, scope) = credential.split_once('/').ok_or(Fault::AccessDenied)?;
-        let day = scope.split('/').next().unwrap_or_default().to_owned();
+        let mut parts = scope.split('/');
+        let (day, region) = parts
+            .next()
+            .zip(parts.next())
+            .filter(|(_, region)| !region.is_empty())
+            .ok_or(Fault::AccessDenied)?;
+        if !parts.eq(SERVICE) {
+            return Err(Fault::AccessDenied);
+        }
         let stamp = text(headers, DATE)?.to_owned();
-        if !stamp.starts_with(&day) {
+        let (dated, _time) = stamp.split_once('T').ok_or(Fault::AccessDenied)?;
+        if dated != day {
             return Err(Fault::SignatureDoesNotMatch);
         }
         let content = text(headers, CONTENT)?.to_owned();
@@ -116,7 +134,8 @@ impl Signed {
         Ok(Self {
             key: key.to_owned(),
             scope: scope.to_owned(),
-            day,
+            day: day.to_owned(),
+            region: region.to_owned(),
             stamp,
             headers: names,
             signature: signature.ok_or(Fault::AccessDenied)?.to_owned(),
@@ -132,7 +151,8 @@ impl Signed {
 
     /// Checks that the secret `secret` of the key signed `request`
     /// (`method`, `uri`, `headers`), dated within [`SKEW`] of `now`,
-    /// and if so what the signature says of the body.
+    /// and if so what the signature says of the body. A request that
+    /// leaves unsigned what S3 has every client sign is refused.
     pub(crate) fn check(
         &self,
         secret: &str,
@@ -147,6 +167,7 @@ impl Signed {
         if apart > SKEW {
             return Err(Fault::RequestTimeTooSkewed);
         }
+        self.covers(headers)?;
         let expected = self.signature(secret, (method, uri, headers))?;
         let same = expected.len() == self.signature.len()
             && expected
@@ -158,6 +179,31 @@ impl Signed {
             Ok(&self.payload)
         } else {
             Err(Fault::SignatureDoesNotMatch)
+        }
+    }
+
+    /// Refuses `headers` unless `host` and every header of [`OURS`] is
+    /// signed. [`CONTENT`] need not be named, as S3 has it: its value
+    /// ends the canonical request whether or not it is.
+    ///
+    /// One of [`OURS`] given twice is refused too. It is signed as its
+    /// values joined by commas, so one value `a,b` could be split into
+    /// `a` and `b` on the way, under the same signature.
+    fn covers(&self, headers: &HeaderMap) -> Result<(), Fault> {
+        let signs = |name: &str| self.headers.iter().any(|signed| signed == name);
+        let told = |name: &str| {
+            (name == CONTENT || signs(name)) && headers.get_all(name).iter().nth(1).is_none()
+        };
+        let covered = signs(HOST.as_str())
+            && headers
+                .keys()
+                .map(HeaderName::as_str)
+                .filter(|name| name.starts_with(OURS))
+                .all(told);
+        if covered {
+            Ok(())
+        } else {
+            Err(Fault::AccessDenied)
         }
     }
 
@@ -176,7 +222,7 @@ impl Signed {
             hex(&Sha256::digest(canonical.as_bytes()))
         );
         let mut key = mac(format!("AWS4{secret}").as_bytes(), self.day.as_bytes());
-        for part in self.scope.split('/').skip(1) {
+        for part in std::iter::once(self.region.as_str()).chain(SERVICE) {
             key = mac(&key, part.as_bytes());
         }
         Ok(hex(&mac(&key, to_sign.as_bytes())))
