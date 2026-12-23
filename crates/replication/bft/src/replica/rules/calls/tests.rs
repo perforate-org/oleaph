@@ -4,9 +4,9 @@
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Install,
-    Interpreted, MessageId, NamespaceId, Outcome, Primary, RequestHead, Scout, Span, TxnId,
-    Version,
+    Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Incoming,
+    Install, Interpreted, MessageId, Method, NamespaceId, Outcome, Primary, RequestHead, Scout,
+    Span, TxnId, Version,
 };
 
 use super::super::fixture::{installed, shop};
@@ -198,6 +198,31 @@ fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     );
     let across = settled(&mut ledger, 3, vec![ahead(read)]).remove(0);
     assert!(!matches!(across, Settled::Disallowed(_)), "{across:?}");
+}
+
+#[test]
+fn only_its_owner_speaks_on_a_websocket_whoever_hands_it_over() {
+    let web = |owner: Principal, body: &[u8]| {
+        let name = oleaph_storage::connection_of(owner, 7).into_bytes();
+        let headers = vec![(oleaph_storage::CONNECTION_ID.into(), name)];
+        let incoming = Incoming::new(Method::Post, "/room", headers, body.to_vec());
+        Call::web(shop(), &incoming).unwrap()
+    };
+    let other = Principal::from_bytes(b"other").unwrap();
+    let said = b"TEXT 2\r\nhi\r\n".as_slice();
+    for (call, taken) in [
+        (web(other, said), false),
+        (web(other, said).by(Caller::Principal(me())), false),
+        (web(me(), said).by(Caller::Principal(me())), true),
+        (web(other, b"DISCONNECT\r\n"), true),
+    ] {
+        for command in [Command::Call(call.clone()), ahead(call)] {
+            let ended = settled(&mut installed(), 1, vec![command]).remove(0);
+            let why = format!("{ended:?}");
+            assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken, "{why}");
+            assert_eq!(why.contains("only its owner"), !taken, "{why}");
+        }
+    }
 }
 
 #[test]

@@ -78,8 +78,7 @@ use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
-use crate::NodeError;
-use crate::charter::anchors::Anchors;
+use oleaph_join::Anchors;
 
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -819,7 +818,7 @@ async fn carry(
         return Carrying::Stopped(format!("{from} or {into} is not known"));
     };
     if client.unanchored(into) {
-        return Carrying::Stopped(NodeError::Unanchored(into.clone()).to_string());
+        return Carrying::Stopped(oleaph_join::Error::Unanchored(into.clone()).to_string());
     }
     match client
         .carry(&Carriage::new(source, target, span, Landing::Fresh))

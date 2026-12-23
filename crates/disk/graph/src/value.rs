@@ -4,11 +4,14 @@
 //!
 //! ```text
 //! type  = kind (1 raw | 2 bool | 3 unsigned | 4 signed | 5 float | 6 custom)
-//!       | width u8, 1 to 16, or for an edge's 20, 24, 28 or 32 too
+//!       | width u8, 1 to 32, but an edge's past 16 only 20, 24, 28 or 32
 //! value = type | byte * width
 //! ```
 
 use std::cmp::Ordering;
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::marker::PhantomData;
 
 use lara_graph::low_level::Width;
 use lara_graph::{Property, Value, ValueKind};
@@ -21,39 +24,80 @@ const SIGNED: u8 = 4;
 const FLOAT: u8 = 5;
 const CUSTOM: u8 = 6;
 
-/// The widest value a graph keeps under a property, in bytes.
-const PROPERTY: usize = 16;
+/// The widest value a graph keeps, in bytes.
+const WIDEST: usize = 32;
 
-/// The widest value a graph keeps at an edge, in bytes.
-const EDGE: usize = 32;
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// What a graph keeps a value for: [`UnderProperty`] or [`AtEdge`]. It decides
+/// how wide the value may be.
+pub trait Keeper: sealed::Sealed + Debug + Copy + Eq + Hash {
+    /// Whether values `width` bytes wide are kept there.
+    fn keeps(width: u8) -> bool;
+}
+
+/// What a vertex has under a property: of any width up to the widest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a name for a place, with no values"
+)]
+pub enum UnderProperty {}
+
+/// What an edge carries: of the widths a [`Width`] tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a name for a place, with no values"
+)]
+pub enum AtEdge {}
+
+impl sealed::Sealed for UnderProperty {}
+
+impl sealed::Sealed for AtEdge {}
+
+impl Keeper for UnderProperty {
+    fn keeps(width: u8) -> bool {
+        (1..=WIDEST).contains(&usize::from(width))
+    }
+}
+
+impl Keeper for AtEdge {
+    fn keeps(width: u8) -> bool {
+        width != 0 && Width::new(width).is_some()
+    }
+}
 
 /// A property whose values' type is known only as it runs: the
 /// [`Property`] of the same number, whatever its type.
 pub type AnyProperty = Property<PropertyValue>;
 
 /// The type of a property's values.
-pub type PropertyType = ValueType<PROPERTY>;
+pub type PropertyType = ValueType<UnderProperty>;
 
 /// The type of the values a label's edges carry.
-pub type EdgeType = ValueType<EDGE>;
+pub type EdgeType = ValueType<AtEdge>;
 
-/// The type of values of at most `WIDEST` bytes: how wide they are, and
-/// what they are of that width.
+/// The type of values a graph keeps at `P`: how wide they are, and what they
+/// are of that width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ValueType<const WIDEST: usize> {
+pub struct ValueType<P: Keeper> {
     kind: ValueKind,
     width: u8,
+    place: PhantomData<P>,
 }
 
 /// A value of a property, as its graph keeps it: bytes that sort as the
 /// values do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PropertyValue(Typed<PROPERTY>);
+pub struct PropertyValue(Typed<UnderProperty>);
 
 /// What an edge carries, as its graph keeps it. Those of one type have an
 /// order, that of their bytes, by which every replica finds the least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EdgeValue(Typed<EDGE>);
+pub struct EdgeValue(Typed<AtEdge>);
 
 impl Ord for EdgeValue {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -70,20 +114,20 @@ impl PartialOrd for EdgeValue {
 
 /// Bytes, and the type of the value they keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Typed<const WIDEST: usize> {
-    of: ValueType<WIDEST>,
+struct Typed<P: Keeper> {
+    of: ValueType<P>,
     /// The value, then zeros.
     bytes: [u8; WIDEST],
 }
 
 /// A type whose values are of a width that no graph keeps: under a property
-/// they are 1 to 16 bytes, and at an edge those or 20, 24, 28 or 32.
+/// they are 1 to 32 bytes, and at an edge 1 to 16, 20, 24, 28 or 32.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a property is 1 to 16 bytes wide, and what an edge carries 1 to 16, 20, 24, 28 or 32")]
+#[error("a property is 1 to 32 bytes wide, and what an edge carries 1 to 16, 20, 24, 28 or 32")]
 #[non_exhaustive]
 pub struct Unkept;
 
-impl<const WIDEST: usize> ValueType<WIDEST> {
+impl<P: Keeper> ValueType<P> {
     /// The type `V`.
     ///
     /// # Errors
@@ -99,12 +143,12 @@ impl<const WIDEST: usize> ValueType<WIDEST> {
     ///
     /// [`Unkept`] when no graph keeps values as wide.
     pub fn sized(kind: ValueKind, width: usize) -> Result<Self, Unkept> {
-        if !(1..=WIDEST).contains(&width) {
-            return Err(Unkept);
-        }
-        let width = u8::try_from(width).ok().and_then(Width::new);
-        let width = width.ok_or(Unkept)?.bytes();
-        Ok(Self { kind, width })
+        let width = u8::try_from(width).ok().filter(|&width| P::keeps(width));
+        Ok(Self {
+            kind,
+            width: width.ok_or(Unkept)?,
+            place: PhantomData,
+        })
     }
 
     /// What its values are.
@@ -156,9 +200,9 @@ impl<const WIDEST: usize> ValueType<WIDEST> {
     }
 }
 
-impl<const WIDEST: usize> Typed<WIDEST> {
+impl<P: Keeper> Typed<P> {
     /// The value of type `of` whose bytes are zeros, to be read into.
-    const fn zero(of: ValueType<WIDEST>) -> Self {
+    const fn zero(of: ValueType<P>) -> Self {
         Self {
             of,
             bytes: [0; WIDEST],
@@ -176,7 +220,7 @@ impl<const WIDEST: usize> Typed<WIDEST> {
     /// The bytes that keep a `V`, if it is one: of its width and kind, or
     /// `V` is raw bytes of its width.
     fn read<V: Value>(&self) -> Option<V::Bytes> {
-        let of = ValueType::<WIDEST>::of::<V>().ok()?;
+        let of = ValueType::<P>::of::<V>().ok()?;
         self.of.reads_as(of).then(|| {
             let mut bytes = V::Bytes::default();
             copy(self.bytes(), bytes.as_mut());
@@ -336,6 +380,8 @@ pub(crate) mod tests {
             any::<f64>().prop_map(|value| PropertyValue::of(&value)),
             any::<bool>().prop_map(|value| PropertyValue::of(&value)),
             any::<[u8; 16]>().prop_map(|value| PropertyValue::of(&value)),
+            any::<[u8; 17]>().prop_map(|value| PropertyValue::of(&value)),
+            any::<[u8; 32]>().prop_map(|value| PropertyValue::of(&value)),
             any::<u8>().prop_map(|value| PropertyValue::of(&Mine(value))),
         ]
         .prop_filter_map("kept", Result::ok)
@@ -387,7 +433,7 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn any_bytes_decode_or_fail_without_panicking(bytes in proptest::collection::vec(any::<u8>(), 0..32)) {
+        fn any_bytes_decode_or_fail_without_panicking(bytes in proptest::collection::vec(any::<u8>(), 0..40)) {
             let mut reader = Reader::new(&bytes);
             if let Ok(value) = PropertyValue::decode(&mut reader) {
                 let used = bytes.len().saturating_sub(reader.remaining());
@@ -433,19 +479,23 @@ pub(crate) mod tests {
             assert_eq!(value.is_some(), width > 0 && kept.is_some(), "{width}");
             assert!(value.is_none_or(|value| value.bytes() == bytes), "{width}");
         }
-        assert_eq!(usize::from(lara_graph::MAX_WIDTH), EDGE, "the widest");
+        assert_eq!(usize::from(lara_graph::MAX_WIDTH), WIDEST, "the widest");
     }
 
     #[test]
     fn what_no_property_keeps_is_refused() {
         assert_eq!(PropertyValue::of(&()), Err(Unkept), "no bytes");
-        assert_eq!(PropertyValue::of(&[0_u8; 17]), Err(Unkept), "too many");
         assert_eq!(PropertyType::of::<()>(), Err(Unkept));
-        assert!(PropertyType::of::<[u8; 16]>().is_ok(), "the widest");
+        for width in 0..=40 {
+            let value = PropertyValue::kept(ValueKind::RawBytes, &vec![7; width]);
+            assert_eq!(value.is_ok(), (1..=32).contains(&width), "{width}");
+        }
         let decode = |bytes: [u8; 2]| PropertyType::decode(&mut Reader::new(&bytes));
         assert_eq!(decode([UNSIGNED, 0]), Err(DecodeError::Invalid));
-        assert_eq!(decode([RAW, 17]), Err(DecodeError::Invalid));
-        assert_eq!(decode([RAW, 32]), Err(DecodeError::Invalid), "an edge's");
+        assert!(decode([RAW, 17]).is_ok(), "no edge's");
+        assert_eq!(decode([RAW, 33]), Err(DecodeError::Invalid));
+        let edge = |bytes: [u8; 2]| EdgeType::decode(&mut Reader::new(&bytes));
+        assert_eq!(edge([RAW, 17]), Err(DecodeError::Invalid), "a property's");
         assert_eq!(decode([9, 1]), Err(DecodeError::Tag(9)));
     }
 }

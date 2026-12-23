@@ -35,7 +35,7 @@ export const { call, catalog } = procedures({
 npx oleaph-js build app.ts app.wasm
 ```
 
-- Keys and values lie as `oleaph-data` lays them out
+- Keys and values are `@oleaph/data`, which lays them out as `oleaph-data` does
   (`crates/access/data/tests/layout.json` holds the bytes both check), so
   a JS app, a Rust app and a client read each other's maps.
 - The app runs on every replica alike: `Date.now()` reads the call's
@@ -114,6 +114,16 @@ namespace, publish this way from a socket's handler too: a message of
 no other node takes one node's word for what an app said. Messages are
 kept nowhere: one can be lost as a shard changes its leader, so a client
 that connects again reads what it shows afresh.
+
+A client that signs each message it sends (the subprotocol
+`oleaph.signed`, which `oleaph-http`'s documentation gives the form of) is
+who `db.caller()` names in `open`, `message` and `close`, and `socket.id`
+begins with their principal: on a Byzantine fault tolerant namespace too,
+where the shard's members check each signature themselves. `close` runs
+with no caller when the connection drops, or closes without a signed
+message. There, anyone who knows a connection's name can say that it
+dropped, so take it as a hint: mark who is gone, and delete nothing. On a
+connection that signs nothing, `db.caller()` names no one.
 
 ## Node handlers: Express and the like
 

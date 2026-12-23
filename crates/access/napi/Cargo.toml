@@ -1,0 +1,38 @@
+[package]
+name = "oleaph-napi"
+description = "The native half of OleaphDB's client for JavaScript: the Rust client, as a Node-API module that takes and answers bytes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3.18.0", features = ["tokio_rt"] }
+napi-derive = "3.9.0"
+oleaph-client.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+oleaph-join.workspace = true
+oleaph-meta.workspace = true
+oleaph-net.workspace = true
+oleaph-sdk.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+
+[build-dependencies]
+napi-build = "2.8.0"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

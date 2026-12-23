@@ -649,3 +649,4 @@ mod hosted;
 mod objects;
 mod proven;
 mod socket;
+mod speaking;

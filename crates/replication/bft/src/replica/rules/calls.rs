@@ -61,7 +61,8 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
 /// a body it brings. It is made by its sender, or by no one, or by whoever
 /// signed the request it carries, as `vouched` checks: the app is told of
 /// no other caller, whom the sender would only name. A message is not one
-/// writer's to deliver; a signed request says itself how it is.
+/// writer's to deliver; a signed request says itself how it is. Of a
+/// WebSocket that has an owner, an app's handler is told by the owner alone.
 pub(super) fn call(
     call: Call,
     sender: Principal,
@@ -69,6 +70,8 @@ pub(super) fn call(
 ) -> Result<Command, Disallowed> {
     let refused = if call.app_name().is_none() || call.body().is_some() {
         "a call runs an app the shard has installed"
+    } else if !call.is_its_to_tell() {
+        NOT_OWNED
     } else if call.proof().is_some() {
         return vouched(&call).map(|()| Command::Call(call));
     } else if call.delivery().is_some() {
@@ -89,7 +92,9 @@ pub(super) fn ahead(
     sender: Principal,
     vouched: impl FnOnce(&Call) -> Result<(), Disallowed>,
 ) -> Result<Command, Disallowed> {
-    if ahead.call().proof().is_some() {
+    if !ahead.call().is_its_to_tell() {
+        Err(Disallowed::new(NOT_OWNED))
+    } else if ahead.call().proof().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
@@ -100,6 +105,10 @@ pub(super) fn ahead(
 
 /// Why a call that names another caller than its sender is refused.
 const ANOTHER_S: &str = "a call is made by its sender or by no one";
+
+/// Why a call that tells of what another said on their `WebSocket` is
+/// refused.
+const NOT_OWNED: &str = "only its owner speaks on a WebSocket";
 
 /// Whether `call` names `sender` as its caller, or no one.
 fn is_made_by(call: &Call, sender: Principal) -> bool {

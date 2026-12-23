@@ -77,6 +77,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/crypto` | 署名鍵と署名。どれもアルゴリズム(`Algorithm`: Ed25519・ECDSA・ML-DSA-65/87・ML-DSA-65 と Ed25519 の合成・SLH-DSA)の識別子を持ち、用途ごとに耐量子の方式へ移す。`NodeSecret` から用途(`KeyPurpose`)ごとの鍵を導出 |
 | `crates/disk/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
+| `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
@@ -84,6 +85,9 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
 | `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。グラフの頂点ごとの中身は、頂点と同じシャードに乗る `Beside<V>` と、プロパティを 1 つの値にまとめる `Record`。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
 | `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復) |
+| `crates/access/charter` | charter の読み書き: BFT シャードの始まり方を書いたファイル。ノードもクライアントも同じ読み方をする |
+| `crates/access/join` | クライアントがクラスタに加わる手順: 秘密鍵、最初に聞くノード、信じる charter から、今の委員会までたどる。ノードのコマンドと他の言語のドライバが同じコードを使う |
+| `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): Rust のクライアントを Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
 | `crates/access/query` | GQL・SQL の問い合わせ層(`oleaph-query`)の土台: ラベルとプロパティの名前と番号の対応 `Catalog` と、それを名前空間の中の 1 つのキーに置く `Catalogs`。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
@@ -329,7 +333,13 @@ BFT の名前空間のアプリは、charter の `controller <principal>` が名
 命令に署名した本人か、ノード経由の HTTP なら要求に署名した本人で、署名がなければ「誰でもない」に
 なる。署名つきの要求はそのまま命令に載り、委員会の全員が署名を確かめて要求から呼び出しを
 作り直すので、間に立つノードは呼び出し元も中身も変えられない。このとき HTTP ハンドラに見えるヘッダーは、
-ホストと、`oleaph-headers` に名前を挙げて署名に含めたものだけになる。タイマーと
+ホストと、`oleaph-headers` に名前を挙げて署名に含めたものだけになる。WebSocket でも、
+サブプロトコル `oleaph.signed` でつなぎ、メッセージを 1 通ごとに署名すれば、アプリに本人が見える
+(CFT の名前空間でも同じ。形式は `oleaph-http` の説明)。接続の名前は本人の principal で始まり、
+その接続のメッセージは本人の署名がなければ委員会が断る。間に立つノードにできるのは、メッセージを
+期限(最大 5 分)まで遅らせるか、捨てるか、順番を入れ替えることだけで、順番の入れ替わりと抜けは
+`connection-message` ヘッダーの番号で分かる。切断の知らせ(`DISCONNECT`)には署名がなく、接続の名前を
+知る者なら誰でも送れるので、アプリは手がかりとしてだけ扱う。タイマーと
 同じシャードのアプリへのメッセージは、委員会の全員が各高さの初めと終わりに、その高さの時刻で動かす
 (燃料は高さの上限の半分まで)。アプリが配信(publish)したメッセージは、メンバーのノードなら
 自分の適用したとおりに、それ以外のノードなら f+1 台が同じ内容を同じ順番で伝えたときに
