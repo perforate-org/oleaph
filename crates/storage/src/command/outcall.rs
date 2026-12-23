@@ -24,7 +24,7 @@ use self::message::Message;
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
-use crate::outcome::Interpreted;
+use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
 /// What an outcall asks the server to do.
@@ -285,7 +285,7 @@ impl Outcall {
     /// The moment it is due at, if it is a timer: no answer to it applies
     /// before the shard's clock reaches it.
     #[must_use]
-    pub(crate) const fn due(&self) -> Option<Deadline> {
+    pub const fn due(&self) -> Option<Deadline> {
         match &self.to {
             Recipient::Later(due) => Some(*due),
             Recipient::Web(_) | Recipient::App(_) => None,
@@ -379,6 +379,12 @@ impl OutcallId {
     #[must_use]
     pub const fn new(at: Version, index: u32) -> Self {
         Self { at, index }
+    }
+
+    /// The version of the call that asked for it.
+    #[must_use]
+    pub const fn asked_at(self) -> Version {
+        self.at
     }
 
     /// Appends `at u64 | index u32`.
@@ -494,10 +500,13 @@ pub enum Unanswered {
     /// the message, as every answer to its deliveries was lost until long
     /// after its moment: it ran once, or never, and never will now.
     Unknown,
+    /// The members of a BFT shard's committee each sent the request, and
+    /// too few of them were answered alike.
+    Disagreed,
 }
 
 impl Unanswered {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::TimedOut,
         Self::Forbidden,
         Self::TooLarge,
@@ -505,7 +514,32 @@ impl Unanswered {
         Self::Refused,
         Self::Expired,
         Self::Unknown,
+        Self::Disagreed,
     ];
+
+    /// Why a message whose delivery was aborted for `abort` is never
+    /// delivered: it came too late, or so late that the receiving shard
+    /// forgot whether it took it, or the app is not installed or its keys
+    /// are not its to touch. `None` when it is to be delivered again.
+    #[must_use]
+    pub const fn of_delivery(abort: &Abort) -> Option<Self> {
+        if matches!(abort, Abort::Expired) {
+            Some(Self::Expired)
+        } else if matches!(abort, Abort::Unrecalled) {
+            Some(Self::Unknown)
+        } else if matches!(
+            abort,
+            Abort::Uninstalled
+                | Abort::Ungranted
+                | Abort::Undeclared(_)
+                | Abort::Guarded
+                | Abort::Unscripted
+        ) {
+            Some(Self::Refused)
+        } else {
+            None
+        }
+    }
 
     /// Its tag, from 1: tag 0 is an answer, and 7 to 9 are what came
     /// back otherwise.
@@ -518,6 +552,7 @@ impl Unanswered {
             Self::Refused => 5,
             Self::Expired => 6,
             Self::Unknown => 10,
+            Self::Disagreed => 11,
         }
     }
 
@@ -646,7 +681,11 @@ impl Outcalled {
     /// for an answer, `id | 7 | reply` or `id | 8 | reply` for a reply
     /// of a procedure that ended well or failed, or `id | tag u8` for why
     /// there was none.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When a part is longer than its prefix counts.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.id.encode(out);
         match &self.answer {
             Ok(Returned::Reply(Interpreted::Replied(reply))) => {
@@ -673,7 +712,11 @@ impl Outcalled {
     }
 
     /// Reads what [`Outcalled::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no answer.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = OutcallId::decode(reader)?;
         let answer = match reader.read::<u8>()? {
             ANSWERED => Ok(Returned::Response(Response::decode(reader)?)),

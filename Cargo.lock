@@ -2689,8 +2689,10 @@ name = "oleaph-sdk"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "lara-graph",
  "oleaph-client",
  "oleaph-data",
+ "oleaph-graph",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",

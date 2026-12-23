@@ -41,6 +41,7 @@ pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted}
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Uncarried, Unresolved};
 pub use client::{Client, Time};
+pub use direct::installs::Controller;
 pub use direct::{Direct, Next, Page, Snapshot, Step, Watched};
 pub use flush::{Round, Unflushed, flush};
 #[cfg(feature = "json")]
@@ -49,9 +50,75 @@ pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Hit, Indexed,
     Indexing, JUDGE_PATIENCE, Judging, MOST_CHUNK, MOST_HITS, MOST_JUDGED, MOST_LATEST,
     MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed, Procedure,
-    Progress, Quality, Ranked, Ranking, Reach, Reply, Request, Routed, Search, Sorted, Standing,
-    Status, UnknownQuality, answer,
+    Progress, Quality, Query, Ranked, Ranking, Reach, Reply, Request, Routed, Search, Sorted,
+    Standing, Status, UnknownQuality, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft, patience};
+
+/// An app and an interpreter of it, for the tests of this crate.
+#[cfg(test)]
+mod fixture {
+    use std::sync::Arc;
+
+    use oleaph_storage::{
+        AppName, Body, Call, Calling, Face, Interpret, Interpreted, Language, Library, Published,
+        Said, WriteBatch,
+    };
+
+    /// Runs a procedure by its name: `put` writes `1` to each key its
+    /// arguments name, and replies `ok`; `get` replies the value of the key its argument names,
+    /// `@` and the moment it is told; `say` publishes, and replies `ok`.
+    struct Shop;
+
+    impl Interpret for Shop {
+        fn interpret(
+            &self,
+            _body: Body<'_>,
+            call: &Call,
+            session: &mut Calling<'_, '_>,
+        ) -> Interpreted {
+            match call.procedure_name() {
+                Some(b"put") => session.write(
+                    call.args()
+                        .iter()
+                        .fold(WriteBatch::new(), |batch, key| batch.put(key.clone(), "1")),
+                ),
+                Some(b"get") => {
+                    let key = call.args().first().cloned().unwrap_or_default();
+                    let value = session.value(&key).ok().flatten().unwrap_or_default();
+                    let told = format!("@{}", session.now().millis());
+                    return Interpreted::Replied([value, told.into_bytes()].concat());
+                }
+                _ => session.publish(Published::new("news", Said::Text("hi".into()))),
+            }
+            Interpreted::Replied(b"ok".to_vec())
+        }
+
+        fn register(&self, _code: &[u8]) -> Result<Library, String> {
+            Err("no libraries".to_owned())
+        }
+
+        fn face(&self, body: Body<'_>) -> Face {
+            if body.bytes() == b"handler" {
+                Face::Handler
+            } else {
+                Face::Procedures
+            }
+        }
+    }
+
+    /// The app's name.
+    pub(crate) fn shop() -> AppName {
+        "shop".parse().unwrap()
+    }
+
+    /// A call of the app's procedure `name`, which this process then knows
+    /// how to run.
+    pub(crate) fn call(name: &str, args: &[&str]) -> Call {
+        let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+        let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
+        Call::app(shop(), name.as_bytes().to_vec(), Vec::new(), args)
+    }
+}

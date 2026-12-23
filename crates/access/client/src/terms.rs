@@ -33,6 +33,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
+        | Call::Query(_)
+        | Call::Face(_)
         | Call::Hold(_)
         | Call::Chunk(_)
         | Call::Await { .. }
@@ -97,6 +99,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         | Settled::Exhausted
         | Settled::Change(_)
         | Settled::Endorsed
+        | Settled::Answered
         | Settled::Refused(_)
         | Settled::Untimely
         | Settled::Forged(_)

@@ -53,10 +53,10 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
+pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
-    Body, Call, Callee, Calling, Digest, Face, Interpret, Kept, Language, Readiness, Target,
-    Unadmitted, Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare,
-    register,
+    Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
+    Uncatalogued, Unread, Unregistered, admit, catalog, face, interpret_with, prepare, register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
@@ -65,9 +65,10 @@ pub use command::install::{
     Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::kept::modules::{Modules, body as module, fetch_modules_with};
+pub use command::kept::modules::{
+    Modules, body as module, fetch_modules_with, keep as keep_module,
+};
 pub use command::kept::usage::Spent;
-pub use command::library::{Access, Card, Kind, Library, Need, Parameter, Registered, Writes};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::{
@@ -75,6 +76,7 @@ pub use command::outcall::{
     Sent, Unanswered, Unmethodical,
 };
 pub use command::script::asked::{Asked, Published, Said};
+pub use command::script::library::{Library, Registered, Writes};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,

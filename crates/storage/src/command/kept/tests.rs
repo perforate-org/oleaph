@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
-use crate::command::call::Digest;
+use crate::command::body::Digest;
 use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::Abort;
@@ -15,7 +15,7 @@ proptest! {
     fn procedures_round_trip(bodies in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..16), 0..4)) {
         let mut procedures = Procedures::EMPTY;
         for body in &bodies {
-            procedures.keep(Digest::of(body), body);
+            procedures.keep(Digest::component(body), body);
         }
         let mut out = Vec::new();
         procedures.encode(&mut out).unwrap();
@@ -28,16 +28,19 @@ proptest! {
 #[test]
 fn a_body_is_kept_once_under_its_digest() {
     let mut procedures = Procedures::EMPTY;
-    procedures.keep(Digest::of(b"a"), b"a");
-    procedures.keep(Digest::of(b"a"), b"other");
-    assert_eq!(procedures.get(Digest::of(b"a")).as_deref(), Some(&b"a"[..]));
-    assert_eq!(procedures.get(Digest::of(b"b")), None);
+    procedures.keep(Digest::component(b"a"), b"a");
+    procedures.keep(Digest::component(b"a"), b"other");
+    assert_eq!(
+        procedures.get(Digest::component(b"a")).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert_eq!(procedures.get(Digest::component(b"b")), None);
 }
 
 #[test]
 fn a_body_whose_digest_is_not_its_own_does_not_decode() {
     let mut procedures = Procedures::EMPTY;
-    procedures.keep(Digest::of(b"b"), b"a");
+    procedures.keep(Digest::component(b"b"), b"a");
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
     assert_eq!(
@@ -50,11 +53,11 @@ fn a_body_whose_digest_is_not_its_own_does_not_decode() {
 fn bodies_out_of_order_do_not_decode() {
     let mut out = 2_u32.to_le_bytes().to_vec();
     let (mut first, mut second) = (b"x".to_vec(), b"y".to_vec());
-    if Digest::of(&first) < Digest::of(&second) {
+    if Digest::component(&first) < Digest::component(&second) {
         std::mem::swap(&mut first, &mut second);
     }
     for body in [&first, &second] {
-        out.extend_from_slice(Digest::of(body).bytes());
+        Digest::component(body).encode(&mut out);
         oleaph_codec::put_bytes(&mut out, body).unwrap();
     }
     assert_eq!(
@@ -142,7 +145,7 @@ fn a_shard_burns_the_fuel_installed_last() {
     assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
     assert!(reader.finish().is_ok());
     let call = crate::command::call::Call::procedure(
-        Digest::of(b"x"),
+        Digest::component(b"x"),
         b"p".to_vec(),
         Vec::new(),
         Vec::new(),
@@ -381,7 +384,7 @@ fn an_app_writes_no_entry_that_charges_another() {
         Charge::new(app.parse().unwrap(), 3).encode(&mut value);
         WriteBatch::new().put(b"objects/b/k/a".to_vec(), value)
     };
-    let digest = Digest::of(&body);
+    let digest = Digest::component(&body);
     assert_eq!(procedures.written_by(&shop, digest, &entry("shop")), Ok(()));
     assert_eq!(
         procedures.written_by(&shop, digest, &entry("cart")),

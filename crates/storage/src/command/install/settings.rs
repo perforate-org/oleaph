@@ -59,7 +59,9 @@ impl Settings {
             | Install::Grants { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
-            | Install::Sizes(_) => {}
+            | Install::Sizes(_)
+            | Install::Part(_)
+            | Install::Assembly { .. } => {}
         }
     }
 

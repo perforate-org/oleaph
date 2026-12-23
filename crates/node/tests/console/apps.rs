@@ -4,7 +4,7 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
-use super::{ANSWER_TIMEOUT, Console, ask_for};
+use super::{ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, key_of, once, principal_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -691,5 +691,249 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
     assert!(set.ends_with("\r\n\r\nset"), "{set}");
     assert!(console.rounds_within("send", 1, |_| true), "a look");
     assert_eq!(heard(&mut socket), "rang 10", "by a timer's procedure");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A BFT namespace installs what the controller its charter names signs,
+/// from outside, and nothing of anyone else.
+/// A node that alone decides the BFT namespace `ledger`, whose controller
+/// is the client of the first of `clients`: its console, where it answers
+/// HTTP, and its charter.
+fn committee_of_one(
+    dir: &std::path::Path,
+    clients: (&std::path::Path, &std::path::Path),
+) -> (Console, String, String) {
+    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let charter = dir.join("charter");
+    let controller = principal_of(clients.0);
+    std::fs::write(
+        &charter,
+        format!(
+            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n\
+             member 1 {listen} {transport} {consensus} alice\n"
+        ),
+    )
+    .unwrap();
+    let charter = charter.to_str().unwrap().to_owned();
+    let (client_key, stranger_key) = (key_of(clients.0), key_of(clients.1));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        &listen,
+        "--client",
+        &client_key,
+        "--client",
+        &stranger_key,
+        "--bft",
+        &charter,
+        "--http",
+        "127.0.0.1:0",
+        "--found",
+    ];
+    let console = Console::start(&args, dir);
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    (console, addr, charter)
+}
+
+/// Runs `oleaph` once with `command`, joining as the client of `joins`,
+/// on the namespace `ledger` of `charter`.
+fn on_ledger(
+    (command, joins, charter): (&str, &std::path::Path, &str),
+    rest: &[&str],
+) -> (bool, String) {
+    let common = [
+        "--dir",
+        joins.to_str().unwrap(),
+        "--charter",
+        charter,
+        "--namespace",
+        "ledger",
+    ];
+    once(command, &[common.as_slice(), rest].concat())
+}
+
+#[test]
+fn an_app_on_a_bft_namespace_calls_out_and_takes_the_answer() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let (port, serving) = price_server();
+    let place = format!("127.0.0.1:{port}");
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(on_ledger(ours, &["install", "shop", GUEST]), installed);
+    assert_eq!(on_ledger(ours, &["outcalls", &place]), installed);
+    let target = format!("/ledger/shop/fetch?key=k&arg=http://{place}/price");
+    let asked = http(&addr, "POST", &target, "");
+    assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    let mut taken = String::new();
+    assert!(
+        console.rounds_within("send", 100, |_| {
+            taken = http(&addr, "POST", "/ledger/shop/take?key=k", "");
+            taken.ends_with("\r\n\r\nctx 200 price")
+        }),
+        "{taken}"
+    );
+    let request = serving.join().unwrap().to_ascii_lowercase();
+    assert!(request.contains("idempotency-key: "), "{request}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A node outside the committee believes it of what its apps publish, as
+/// the committee's own node hands it out as it applies it.
+#[test]
+fn what_an_app_on_a_bft_namespace_publishes_reaches_the_websockets_of_every_node() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(on_ledger(ours, &["install", "site", WEB_GUEST]), installed);
+
+    let written = std::fs::read_to_string(&charter).unwrap();
+    let member = written
+        .split_whitespace()
+        .skip_while(|word| *word != "member");
+    let [listen, transport] = [2, 3].map(|at| member.clone().nth(at).unwrap());
+    let peer = format!("1={listen},{transport}");
+    let gate_dir = tempfile::tempdir().unwrap();
+    let gate_key = key_of(gate_dir.path());
+    let gate_listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let args = [
+        "--id",
+        "2",
+        "--listen",
+        &gate_listen,
+        "--peer",
+        &peer,
+        "--charter",
+        &charter,
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let mut gate = Console::start(&args, gate_dir.path());
+    let calling = gate.read(1);
+    let gate_addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    drop(ask_for(
+        &mut console,
+        &format!("add 2 {gate_listen} {gate_key}"),
+        1,
+        "ok",
+    ));
+    let served = gate.rounds_within("send", 100, |_| {
+        http(&gate_addr, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
+    });
+    assert!(served, "the gateway serves the committee's app");
+    let mut near = websocket(&addr, "/ledger/site/room");
+    let mut far = websocket(&gate_addr, "/ledger/site/room");
+    // The two nodes learn of each other as each next looks: what is
+    // published before reaches no one at the other.
+    let briefly = std::time::Duration::from_millis(500);
+    far.set_read_timeout(Some(briefly)).unwrap();
+    let reached = console.rounds_within("send", 100, |_| {
+        let said = http(&addr, "POST", "/ledger/site/say", "hi");
+        assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+        far.peek(&mut [0]).is_ok()
+    });
+    assert!(reached, "at the gateway");
+    far.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    // What no request at either asked for: a timer long due.
+    let set = http(&gate_addr, "POST", "/ledger/site/later", "1");
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    assert!(console.rounds_within("send", 1, |_| true), "a look");
+    for stream in [&mut near, &mut far] {
+        assert_eq!(heard(stream), "hi");
+        let after = std::iter::repeat_with(|| heard(stream)).find(|text| text != "hi");
+        assert_eq!(after.as_deref(), Some("rang 10"));
+    }
+    assert!(gate.quit().is_empty(), "nothing more");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_controller_installs_on_a_bft_namespace() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let stranger_dir = tempfile::tempdir().unwrap();
+    let keys = (client_dir.path(), stranger_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let charter = charter.as_str();
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    assert_eq!(
+        console.ask(&format!("install ledger shop {GUEST}"), 1),
+        "error: ledger's apps are its controllers' to install, with `oleaph apps`",
+        "not the console's"
+    );
+    let ledger = |command: &str, joins: &std::path::Path, rest: &[&str]| {
+        on_ledger((command, joins, charter), rest)
+    };
+    let ours = client_dir.path();
+
+    let installed = (true, "ok: ledger's shards installed it".to_owned());
+    assert_eq!(ledger("apps", ours, &["install", "shop", GUEST]), installed);
+    let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
+        let (done, why) = ledger(command, joins, rest);
+        assert!(!done && why.contains(says), "{rest:?}: {why}");
+    };
+    let set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=v", "");
+    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    let echoed = http(&addr, "GET", "/ledger/shop/echo?arg=a&arg=b", "");
+    assert!(echoed.ends_with("\r\n\r\nab"), "{echoed}");
+    assert_eq!(
+        ledger("apps", ours, &["install", "web", WEB_GUEST]),
+        installed
+    );
+    let counted = http(&addr, "POST", "/ledger/web/count", "");
+    assert!(counted.ends_with("\r\n\r\n1"), "{counted}");
+    let count = http(&addr, "GET", "/ledger/web/count", "");
+    assert!(count.ends_with("\r\n\r\n1"), "its handler reads: {count}");
+    drop(http(&addr, "POST", "/ledger/web/later", "1"));
+    let rang = console.rounds_within("send", 50, |_| {
+        http(&addr, "GET", "/ledger/web/count", "").ends_with("\r\n\r\n11")
+    });
+    assert!(rang, "its handler adds ten");
+    // Nothing but its timer wakes the shard for a job's next round: reads
+    // make no block.
+    let began = http(&addr, "POST", "/ledger/web/every", "");
+    assert!(began.ends_with("\r\n\r\ndone"), "{began}");
+    let twice = console.rounds_within("send", 100, |_| {
+        let counting = http(&addr, "GET", "/ledger/web/count", "");
+        let sum = counting.rsplit("\r\n").next().unwrap();
+        sum.parse::<i64>().unwrap() >= 211
+    });
+    assert!(twice, "a second apart");
+    drop(http(&addr, "DELETE", "/ledger/web/every", ""));
+    refused("apps", ours, &["install", "shop", charter], "no such app");
+    // Of no controller's.
+    let stranger = stranger_dir.path();
+    refused("apps", stranger, &["writers", "apps"], "did not apply");
+    let (wrote, shown) = ledger("client", ours, &["put", "a", "1"]);
+    assert!(wrote, "nothing changed: {shown}");
+    assert_eq!(ledger("apps", ours, &["writers", "apps"]), installed);
+    let aborted = (true, "aborted: try again".to_owned());
+    assert_eq!(
+        ledger("client", ours, &["put", "a", "2"]),
+        aborted,
+        "only apps write now"
+    );
+    let app_set = http(&addr, "POST", "/ledger/shop/set-get?key=k&arg=w", "");
+    assert!(app_set.starts_with("HTTP/1.1 200 "), "an app: {app_set}");
     assert!(console.quit().is_empty(), "nothing more");
 }

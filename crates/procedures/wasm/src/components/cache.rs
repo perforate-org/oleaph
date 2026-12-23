@@ -178,7 +178,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine();
         let cache = Cache::new(dir.path().join("compiled"), &engine);
-        let digest = Digest::of(GUEST);
+        let digest = Digest::component(GUEST);
         assert!(
             cache.component(&engine, Named::Whole(digest)).is_none(),
             "none kept yet"
@@ -205,7 +205,7 @@ mod tests {
         assert!(cache.code(&engine, named).is_none(), "none kept yet");
         let code = wasmtime::Module::new(&engine, parted.code()).unwrap();
         cache.keep_code(named, &code);
-        let digest = Digest::of(GUEST);
+        let digest = Digest::component(GUEST);
         assert!(
             cache.component(&engine, Named::Parted(digest)).is_none(),
             "not the component"
@@ -246,7 +246,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine();
         let cache = Cache::new(dir.path().to_path_buf(), &engine);
-        let digest = Digest::of(GUEST);
+        let digest = Digest::component(GUEST);
         cache.keep_component(
             Named::Whole(digest),
             &Component::new(&engine, GUEST).unwrap(),
@@ -273,7 +273,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine();
         let cache = Cache::new(dir.path().to_path_buf(), &engine);
-        let digest = Digest::of(GUEST);
+        let digest = Digest::component(GUEST);
         let forged = b"not what wasmtime wrote";
         let mut file = blake3::hash(forged).as_bytes().to_vec();
         file.extend_from_slice(forged);

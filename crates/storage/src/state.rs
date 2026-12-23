@@ -78,6 +78,8 @@ pub enum Noted<'key> {
     /// the state does not keep it. A replica that applies the call again,
     /// as from its log, tells it again.
     Published(&'key AppName, &'key Published),
+    /// The fuel a call burned as it ran, whatever came of it.
+    Burned(u64),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at
@@ -1691,6 +1693,16 @@ impl<'a, M: Keys> View<'a, M> {
         Ok(versions
             .and_then(|versions| self.shown(versions))
             .and_then(|stored| alive(stored, self.seen.moment())))
+    }
+
+    /// The value of `key` at this version and its lifetime, alive or not.
+    fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        let versions = self.state.keys.versions(key, self.state.version)?;
+        let shown = versions.and_then(|versions| self.shown(versions));
+        Ok(shown
+            .as_deref()
+            .and_then(Stored::read)
+            .map(|stored| (stored.value().to_vec(), stored.lifetime())))
     }
 
     /// The entries with keys between `start` and `end` at this version

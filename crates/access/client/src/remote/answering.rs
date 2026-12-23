@@ -12,8 +12,11 @@ use oleaph_storage::{
     Span, Spans, Unreadable, Version,
 };
 
-use super::writers::Writers;
+use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, bounds, failed};
+
+pub(super) mod query;
+mod writers;
 
 /// The scripts whose calls wrote when this process's leaders last tried
 /// them as reads.
@@ -50,6 +53,10 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Nor routes: the node beside it does, as it reads its apps.
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
+        Call::Query(asked) => {
+            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
+        }
+        Call::Face(app) => query::face(replica, &app).await,
         Call::Scan { at, span } => scan(replica, at, &span).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,
         Call::Digests(span) => digested(replica, &span).await,

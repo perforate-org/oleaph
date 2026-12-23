@@ -4,8 +4,8 @@
 //! The meta shard records them apart from the namespace:
 //!
 //! ```text
-//! app/<id u32 BE><name>   the digest of the app's version, [u8; 20]
-//! module/<digest [u8; 20]> the version's body, kept once recorded
+//! app/<id u32 BE><name>   the digest of the app's version
+//! module/<digest [u8; 32]> the version's body, kept once recorded
 //! writers/<id u32 BE>     1 when only apps may write the namespace
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
@@ -217,12 +217,9 @@ impl Apps {
         for entry in kv.range(Bound::Included(APPS), Bound::Excluded(APPS_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             let (id, app) = app_of(&key)?;
-            let digest = Digest::new(
-                value
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| DecodeError::Invalid)?,
-            );
+            let mut reader = Reader::new(value.as_ref());
+            let digest = Digest::decode(&mut reader)?;
+            reader.finish()?;
             let _earlier = apps
                 .installed
                 .entry(installs(id)?)
@@ -331,7 +328,7 @@ impl Apps {
             put_count(out, apps.len())?;
             for (app, digest) in apps {
                 put_bytes(out, app.as_str().as_bytes())?;
-                out.extend_from_slice(digest.bytes());
+                digest.encode(out);
             }
         }
         put_count(out, self.guarded.len())?;
@@ -536,13 +533,13 @@ fn decode_grants(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Grants>, D
     Ok(apps)
 }
 
-/// Reads `count u32 | (name | digest [20])*` off the front of `reader`,
+/// Reads `count u32 | (name | digest)*` off the front of `reader`,
 /// the names in order.
 fn decode_apps(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Digest>, DecodeError> {
     let mut apps: BTreeMap<AppName, Digest> = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
         let app = name(reader.bytes()?)?;
-        let digest = Digest::new(reader.read()?);
+        let digest = Digest::decode(reader)?;
         if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
             return Err(DecodeError::Invalid);
         }
@@ -587,10 +584,10 @@ pub enum Installing {
 pub(crate) fn record(txn: &mut impl Transaction, namespace: NamespaceId, install: &Install) {
     match install {
         Install::App { app, body } => {
-            let digest = Digest::of(body);
+            let digest = Digest::component(body);
             let key = app_key(namespace, app);
             txn.put(module_key(digest), body.clone());
-            txn.put(key, digest.bytes().to_vec());
+            txn.put(key, version(digest));
         }
         Install::Removal(app) => {
             let key = app_key(namespace, app);
@@ -733,6 +730,13 @@ fn name(bytes: &[u8]) -> Result<AppName, DecodeError> {
         .map_err(|_| DecodeError::Invalid)
 }
 
+/// The record of an app whose version is of `digest`.
+fn version(digest: Digest) -> Vec<u8> {
+    let mut record = Vec::new();
+    digest.encode(&mut record);
+    record
+}
+
 /// The key of the body of the version of `digest`.
 fn module_key(digest: Digest) -> Vec<u8> {
     [MODULES, digest.bytes()].concat()
@@ -817,7 +821,7 @@ mod tests {
     use super::{
         APPS, Apps, JUDGED, MODULES, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, fuel_key,
         grants_key, id_of, limits_key, module, module_key, outcalls_key, record, searchable_key,
-        sizes, spend, writers_key,
+        sizes, spend, version, writers_key,
     };
     use crate::apps::spending::{WINDOWS, WINDOWS_END};
     use crate::apps::{Day, Spending};
@@ -898,7 +902,7 @@ mod tests {
         installing(&mut kv, version("shop", b"one"));
         installing(&mut kv, version("cart", b"one"));
         installing(&mut kv, version("shop", b"two"));
-        let kept = |state: &KvState, body: &[u8]| module(state, Digest::of(body)).unwrap();
+        let kept = |state: &KvState, body: &[u8]| module(state, Digest::component(body)).unwrap();
         assert_eq!(kept(&kv, b"one"), Some(b"one".to_vec()), "cart is of it");
         assert_eq!(kept(&kv, b"two"), Some(b"two".to_vec()));
         installing(&mut kv, Install::Removal("cart".parse().unwrap()));
@@ -912,7 +916,7 @@ mod tests {
             .of(games)
             .map(|(app, digest)| (app.clone(), digest))
             .collect();
-        assert_eq!(names, [(shop(), Digest::of(b"two"))]);
+        assert_eq!(names, [(shop(), Digest::component(b"two"))]);
         assert_eq!(apps.writers(games), Writers::Anyone);
         installing(&mut kv, Install::Writers(Writers::Apps));
         let guarded = Apps::read(&kv, installs).unwrap();
@@ -1251,21 +1255,15 @@ mod tests {
     }
 
     fn recorded() -> KvState {
-        let digest = Digest::of(b"body");
+        let digest = Digest::component(b"body");
         holding(
             WriteBatch::new()
-                .put(
-                    app_key(NamespaceId::new(2), &shop()),
-                    digest.bytes().to_vec(),
-                )
+                .put(app_key(NamespaceId::new(2), &shop()), version(digest))
                 .put(
                     app_key(NamespaceId::new(2), &"cart".parse().unwrap()),
-                    digest.bytes().to_vec(),
+                    version(digest),
                 )
-                .put(
-                    app_key(NamespaceId::new(3), &shop()),
-                    digest.bytes().to_vec(),
-                )
+                .put(app_key(NamespaceId::new(3), &shop()), version(digest))
                 .put(module_key(digest), b"body".to_vec())
                 .put(writers_key(NamespaceId::new(3)), vec![ONLY_APPS])
                 .put(fuel_key(NamespaceId::new(3)), 7_u64.to_le_bytes().to_vec())
@@ -1286,7 +1284,7 @@ mod tests {
     fn the_records_say_the_apps_and_writers_of_each_namespace() {
         let kv = recorded();
         let apps = Apps::read(&kv, installs).unwrap();
-        let digest = Digest::of(b"body");
+        let digest = Digest::component(b"body");
         let names = |id| {
             apps.of(NamespaceId::new(id))
                 .map(|(app, kept)| (app.as_str().to_owned(), kept))
@@ -1318,7 +1316,7 @@ mod tests {
             [("shop", "write:orders/".to_owned())]
         );
         assert_eq!(module(&kv, digest).unwrap(), Some(b"body".to_vec()));
-        assert_eq!(module(&kv, Digest::of(b"other")).unwrap(), None);
+        assert_eq!(module(&kv, Digest::component(b"other")).unwrap(), None);
     }
 
     #[test]

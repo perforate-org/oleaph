@@ -25,6 +25,35 @@ use crate::span::NamespaceId;
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
 
+#[test]
+fn a_script_reads_a_view_as_the_keys_of_its_version() {
+    use crate::command::script::Holding as _;
+    let state = state();
+    let all = (Unbounded, Unbounded);
+    let held = |at: u64, key: &[u8]| {
+        let mut view = state.view(Version::new(at)).unwrap();
+        view.held(key).sure().map(|(value, _lasting)| value)
+    };
+    assert_eq!(held(1, b"a"), Some(b"1".to_vec()));
+    assert_eq!(held(2, b"a"), Some(b"9".to_vec()));
+    assert_eq!(held(2, b"b"), None, "removed");
+    for (at, keys) in [(1, vec!["a", "b", "c"]), (2, vec!["a", "c"])] {
+        let mut view = state.view(Version::new(at)).unwrap();
+        let keys: Vec<_> = keys
+            .into_iter()
+            .map(|key| key.as_bytes().to_vec())
+            .collect();
+        assert_eq!(view.keys_between(all.0, all.1).sure(), keys, "at {at}");
+        let count = u64::try_from(keys.len()).unwrap();
+        assert_eq!(view.count_between(all.0, all.1).sure(), count);
+        for (index, key) in (0_u64..).zip(&keys) {
+            let nth = view.nth_between(all.0, all.1, index).sure();
+            assert_eq!(nth.as_ref(), Some(key), "at {at}, {index}");
+        }
+        assert_eq!(view.nth_between(all.0, all.1, count).sure(), None);
+    }
+}
+
 fn state() -> KvState {
     let mut state = KvState::default();
     let _first = state.apply(

@@ -11,27 +11,34 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use oleaph_bft::Posted;
 use oleaph_client::{
-    Across, Client, Coordinator, Direct, Reach, Shards as _, Signer, Transacted, Unresolved,
+    Across, Client, Controller, Coordinator, Direct, Reach, Shards as _, Signer, Transacted,
+    Unresolved,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
+use oleaph_http::Channels;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
-use oleaph_net::{Endpoint, Hearing, Inbox, Near, Plane, Publisher, Quic, Wall};
+use oleaph_net::{
+    Endpoint, Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Verdict, Vouching, Wall,
+};
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Digest, Face, Language, Published};
+use oleaph_storage::{
+    AppName, Body, Digest, Face, Install, Language, Published, Sizes, Unadmitted,
+};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::NodeError;
-use crate::args::{Gateway, Joining, Numbered, Op, Session};
+use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session};
 use crate::charter::anchors::Anchors;
 use crate::secret;
 
@@ -96,6 +103,33 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
     }
     anchors.follow(&client).await?;
     Ok((endpoint, client))
+}
+
+/// Has a BFT namespace install what `installing` names, as one of its
+/// controllers, and says so.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such namespace,
+/// the file of an app cannot be read or holds none, or a shard refuses
+/// it, as one does whose terms name this client no controller.
+pub async fn install(installing: Installing) -> Result<String, NodeError> {
+    let (joining, installation) = installing.into_parts();
+    let install = installation.read()?;
+    if let Install::App { body, .. } = &install {
+        crate::speak_wasm(joining.dir())?;
+        match oleaph_storage::admit(Language::Wasm, body, &Sizes::DEFAULT) {
+            // Built without Wasm, it measures only the body.
+            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
+            Err(unadmitted) => return Err(unadmitted.into()),
+        }
+    }
+    let (_endpoint, client) = join(&joining).await?;
+    let namespace = id(&client, joining.namespace()).await?;
+    Controller::new(&client)
+        .install(namespace, &install)
+        .await?;
+    Ok(format!("ok: {}'s shards installed it", joining.namespace()))
 }
 
 /// Serves `joining`'s namespace to an AI as an MCP server, over standard
@@ -230,6 +264,7 @@ impl Web {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
                 () = look(&looks.client, |_| {}) => {}
+                () = broadcasting.believing(&looks.client) => {}
             }
         });
         Ok(Self { task, addr })
@@ -478,7 +513,12 @@ impl oleaph_http::Apps for Apps {
 
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
         let Some((digest, fuel)) = self.client.installed(namespace, app) else {
-            return Face::Procedures;
+            // The registry tells of the apps of crash fault tolerant
+            // namespaces: the shards of others tell of theirs.
+            return Direct::new(&self.client)
+                .face(namespace, app)
+                .await
+                .unwrap_or(Face::Procedures);
         };
         let known = self
             .faces
@@ -789,8 +829,8 @@ const QUEUE: usize = 1 << 12;
 /// dropped, and the message with it.
 const DEADLINE: Duration = Duration::from_secs(2);
 
-/// A message published on a channel: the channel and the message.
-type Spreading = (Arc<[u8]>, Arc<[u8]>);
+/// A message published on a channel: whose, the channel and the message.
+type Spreading = (Plane, Arc<[u8]>, Arc<[u8]>);
 
 /// What a node hears that the others publish: what their Redis clients
 /// publish, for its own, and what their apps publish, for its apps'
@@ -798,11 +838,36 @@ type Spreading = (Arc<[u8]>, Arc<[u8]>);
 #[derive(Debug, Default)]
 pub struct Hearers {
     redis: OnceLock<Arc<Server>>,
-    apps: OnceLock<Arc<oleaph_http::Channels>>,
+    apps: OnceLock<Arc<Channels>>,
+    /// Whom to believe of what the apps of BFT shards publish.
+    vouching: Arc<Vouching>,
+}
+
+impl Hearers {
+    /// Whether to believe one node alone of what is published on
+    /// `channel`: unless a committee keeps its app's shards, for which one
+    /// says nothing.
+    fn believes(&self, channel: &[u8]) -> bool {
+        Channels::namespace(channel).is_some_and(|namespace| !self.vouching.knows(namespace))
+    }
+
+    /// The channel of an app to hand `message` out on now, if enough
+    /// members told by now, with `from`, that it was published there, as
+    /// `noticed` says.
+    fn vouched<'channel>(
+        &self,
+        from: NodeId,
+        noticed: &'channel [u8],
+        message: &[u8],
+    ) -> Option<&'channel [u8]> {
+        let (notice, channel) = Notice::split(noticed)?;
+        let told = (Channels::namespace(channel)?, channel, message);
+        (self.vouching.heard(from, notice, told) == Verdict::Hand).then_some(channel)
+    }
 }
 
 impl Hearing for Hearers {
-    fn hear(&self, plane: Plane, channel: &[u8], message: &[u8]) {
+    fn hear(&self, from: NodeId, plane: Plane, channel: &[u8], message: &[u8]) {
         match plane {
             Plane::Redis => {
                 if let Some(server) = self.redis.get() {
@@ -810,8 +875,14 @@ impl Hearing for Hearers {
                 }
             }
             Plane::Apps => {
-                if let Some(channels) = self.apps.get() {
+                if let (true, Some(channels)) = (self.believes(channel), self.apps.get()) {
                     channels.hear(channel, message);
+                }
+            }
+            Plane::Committee => {
+                let vouched = self.vouched(from, channel, message);
+                if let (Some(on), Some(channels)) = (vouched, self.apps.get()) {
+                    channels.hear(on, message);
                 }
             }
         }
@@ -864,8 +935,10 @@ impl Publishing {
 #[derive(Debug)]
 pub struct Broadcasting {
     me: NodeId,
-    channels: Arc<oleaph_http::Channels>,
+    channels: Arc<Channels>,
     spread: Arc<Spread>,
+    /// Whom to believe of what the apps of BFT shards publish.
+    vouching: Arc<Vouching>,
 }
 
 impl Broadcasting {
@@ -875,12 +948,13 @@ impl Broadcasting {
     pub fn new(me: NodeId, quic: Quic, hearers: &Hearers) -> Self {
         let spread = Arc::new(Spread::new(Plane::Apps, quic));
         let relay: Arc<dyn oleaph_http::Relay> = Arc::<Spread>::clone(&spread);
-        let channels = Arc::new(oleaph_http::Channels::relaying(relay));
+        let channels = Arc::new(Channels::relaying(relay));
         let _first = hearers.apps.set(Arc::clone(&channels));
         Self {
             me,
             channels,
             spread,
+            vouching: Arc::clone(&hearers.vouching),
         }
     }
 
@@ -900,6 +974,20 @@ impl Broadcasting {
         Aiming { task }
     }
 
+    /// Believes the committees `client` believes, every [`LOOK_EVERY`],
+    /// for good, once it followed them on if someone else spoke for their
+    /// shards.
+    async fn believing(&self, client: &Client<Near, Wall>) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            if self.vouching.doubted() {
+                client.learn_committees().await;
+            }
+            self.vouching.believe(client.committees());
+        }
+    }
+
     /// Spreads to every node of `peers` but this one: a node that serves
     /// no apps drops what it hears.
     fn aim(&self, mut peers: BTreeMap<NodeId, Peer>) {
@@ -912,6 +1000,23 @@ impl Broadcasting {
 impl Herald for Broadcasting {
     fn herald(&self, namespace: NamespaceId, app: &AppName, published: &Published) {
         self.channels.announce(namespace, app, published);
+    }
+}
+
+/// What apps publish on the BFT shards this node keeps a replica of: it
+/// hands it to its own connections, as it applied what published it, and
+/// tells every other node, which believes it once enough members do.
+impl Posts for Broadcasting {
+    fn post(&self, notice: Notice, namespace: NamespaceId, posted: &Posted) {
+        let Some((channel, message)) = Channels::told(namespace, posted.app(), posted.published())
+        else {
+            return;
+        };
+        if self.vouching.own(notice) == Verdict::Hand {
+            self.channels.hear(&channel, &message);
+        }
+        let channel = notice.on(&channel);
+        self.spread.spread(Plane::Committee, &channel, &message);
     }
 }
 
@@ -959,15 +1064,15 @@ impl Spread {
             }
             let (sender, receiver) = mpsc::channel(QUEUE);
             let publisher = Publisher::new(&self.quic, node, &peer);
-            drop(tokio::spawn(publish(publisher, self.plane, receiver)));
+            drop(tokio::spawn(publish(publisher, receiver)));
             let _new = queues.insert(node, (peer, sender));
         }
     }
 
-    /// Hands `message`, published on `channel` here, to each node it
-    /// spreads to.
-    fn spread(&self, channel: &[u8], message: &[u8]) {
-        let published: Spreading = (Arc::from(channel), Arc::from(message));
+    /// Hands `message`, published on `channel` of `plane` here, to each
+    /// node it spreads to.
+    fn spread(&self, plane: Plane, channel: &[u8], message: &[u8]) {
+        let published: Spreading = (plane, Arc::from(channel), Arc::from(message));
         let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
         for (_, sender) in queues.values() {
             // A full queue drops the message for that node alone.
@@ -984,20 +1089,20 @@ fn stays(peer: &Peer, aimed: Option<&Peer>) -> bool {
 
 impl Relay for Spread {
     fn relay(&self, channel: &[u8], message: &[u8]) {
-        self.spread(channel, message);
+        self.spread(self.plane, channel, message);
     }
 }
 
 impl oleaph_http::Relay for Spread {
     fn relay(&self, channel: &[u8], message: &[u8]) {
-        self.spread(channel, message);
+        self.spread(self.plane, channel, message);
     }
 }
 
-/// Publishes what comes on `receiver` on `plane` through `publisher`,
-/// until the queue is dropped.
-async fn publish(mut publisher: Publisher, plane: Plane, mut receiver: mpsc::Receiver<Spreading>) {
-    while let Some((channel, message)) = receiver.recv().await {
+/// Publishes what comes on `receiver` through `publisher`, until the
+/// queue is dropped.
+async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreading>) {
+    while let Some((plane, channel, message)) = receiver.recv().await {
         // One the node could not take is gone; the next opens a new stream.
         let _published = publisher
             .publish((plane, &channel), &message, DEADLINE)
@@ -1017,8 +1122,8 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Aiming, Broadcasting, Buckets, Duration, Hearers, Inside, Plane, Spread, Tidying, Web,
-        local, mpsc, origin, seen, stays,
+        Aiming, Broadcasting, Buckets, Channels, Duration, Hearers, Inside, Notice, Plane,
+        Published, Spread, Tidying, Web, local, mpsc, origin, seen, stays,
     };
 
     #[test]
@@ -1057,11 +1162,40 @@ mod tests {
             .unwrap()
             .insert(NodeId::new(2), (peer, sender));
         oleaph_http::Relay::relay(&spread, b"room", b"hi");
-        let (channel, message) = receiver.try_recv().unwrap();
+        let (plane, channel, message) = receiver.try_recv().unwrap();
+        assert_eq!(plane, Plane::Apps);
         assert_eq!((&*channel, &*message), (&b"room"[..], &b"hi"[..]));
         oleaph_resp::Relay::relay(&spread, b"news", b"yo");
-        let (redis, _) = receiver.try_recv().unwrap();
+        let (_, redis, _) = receiver.try_recv().unwrap();
         assert_eq!(&*redis, b"news", "Redis clients' too");
+    }
+
+    #[test]
+    fn one_node_is_believed_of_an_app_unless_a_committee_keeps_it() {
+        let published = |namespace: u32| {
+            let message = Published::new("room", oleaph_storage::Said::Text("hi".into()));
+            Channels::told(
+                NamespaceId::new(namespace),
+                &"site".parse().unwrap(),
+                &message,
+            )
+            .unwrap()
+        };
+        let hearers = Hearers::default();
+        let committee = (1..=4).map(NodeId::new).collect();
+        let shard = ShardId::new(40);
+        let believed = [(shard, (NamespaceId::new(7), committee))].into();
+        hearers.vouching.believe(believed);
+        let (plain, _) = published(1);
+        let (channel, message) = published(7);
+        assert!(hearers.believes(&plain));
+        assert!(!hearers.believes(&channel), "a committee's");
+        assert!(!hearers.believes(b"no channel"));
+        let noticed = Notice::new(shard, (1, 0)).on(&channel);
+        let one = hearers.vouched(NodeId::new(1), &noticed, &message);
+        assert_eq!(one, None);
+        let two = hearers.vouched(NodeId::new(2), &noticed, &message);
+        assert_eq!(two, Some(&*channel));
     }
 
     #[tokio::test]

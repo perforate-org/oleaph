@@ -27,8 +27,8 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, AppName, Command, Draft, End, Finished, Interpreted, KeyValue, KvOp, Outcome,
-    Parcel, Script, Searchable, Span, Version, WriteBatch,
+    Abort, Access, Answer, AppName, Caller, Command, Draft, End, Face, Finished, Interpreted,
+    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Span, Version, WriteBatch,
 };
 
 use self::fast::Sent;
@@ -38,7 +38,7 @@ use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1079,10 +1079,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard holds
     /// no body of its digest and it carries none: send it again with the
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
-    /// or prefix it declares; [`Error::Failed`] on a Byzantine fault
-    /// tolerant namespace, whose shards run no such scripts, or when the
+    /// or prefix it declares; [`Error::Failed`] for a script on a
+    /// Byzantine fault tolerant namespace, whose shards run only the apps
+    /// they installed, or when the
     /// keys a call by digest, or one that delivers a message, may touch
-    /// lie on more than one shard. A call of an app whose keys do runs
+    /// lie on more than one shard, [`Error::Scattered`] when those of a
+    /// call on a Byzantine fault tolerant namespace do. A call of an app whose keys do runs
     /// ahead in a transaction across them
     /// ([`Across::run_in`]), as many times as writes to what it read come
     /// first: [`Error::Contended`] when they always do; and as
@@ -1092,10 +1094,19 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+        // A Byzantine fault tolerant shard's members hold the bodies of
+        // the apps it has installed, and run no other.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) && call.app_name().is_none() {
             return Err(Error::Failed(
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
             ));
+        }
+        // One that only reads takes no place in the shard's blocks.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft)
+            && call.access() == Access::Read
+            && call.caller() == Caller::Anonymous
+        {
+            return self.query(namespace, call).await;
         }
         let key = call.home();
         let mut pauses = pauses();
@@ -1119,6 +1130,56 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Runs `call` of an app, which only reads, on a Byzantine fault
+    /// tolerant shard of `namespace`: its members agree on a version, and
+    /// on what the call replies as of it.
+    async fn query(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Interpreted, Error> {
+        let key = call.home();
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, &key)?;
+            let (held, at) = self.begin(shard).await?;
+            let query = Query::new(at, self.shards.now(), call.clone())
+                .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+            let reply = self.call(held.id(), Call::Query(Box::new(query))).await?;
+            let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
+                return Ok(replied);
+            } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
+                return Err(Error::Refused(abort));
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            if spans(call, &key, &error) {
+                return Err(Error::Scattered);
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// How `app`, as the shards of `namespace` installed it, meets the
+    /// web, as they tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
+    /// and as [`Direct::get`].
+    pub async fn face(self, namespace: NamespaceId, app: &AppName) -> Result<Face, Error> {
+        let shard = self.locate(namespace, &[])?;
+        let reply = self.call(shard, Call::Face(app.clone())).await?;
+        if let Reply::Face(face) = reply {
+            Ok(face)
+        } else {
+            Err(Error::of(reply))
+        }
+    }
+
     /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
     /// transaction across them, and commits what it wrote: what it
     /// replied. A transaction that a write to a key it read came before
@@ -1128,6 +1189,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
+        // No committee takes this client's word that the app wrote what a
+        // transaction carries.
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+            return Err(Error::Scattered);
+        }
         // A message is taken once by the shard that runs it, which a
         // transaction across shards does not do.
         let Some(app) = call.app_name().filter(|_| call.delivery().is_none()) else {
@@ -1251,6 +1317,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
+            Abort::Crowded => Ok(Error::Refused(abort)),
             Abort::Locked { .. } | Abort::Held { .. } => {
                 let (held, _) = self.begin(shard).await?;
                 let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
@@ -1535,6 +1602,7 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
 
 mod fast;
 mod held;
+pub(crate) mod installs;
 mod placing;
 mod snapshot;
 #[cfg(test)]

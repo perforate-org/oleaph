@@ -16,7 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::command::call::{self, Digest};
+use crate::command::body::Digest;
+use crate::command::call;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -43,8 +44,9 @@ pub fn fetch_modules_with(source: Arc<dyn Modules>) -> Result<(), Arc<dyn Module
 }
 
 /// Keeps `body` as the body of `digest`, and has it prepared when it is
-/// new here.
-pub(crate) fn keep(digest: Digest, body: Arc<[u8]>) {
+/// new here: a replica whose state came with the bodies of its apps gives
+/// them so.
+pub fn keep(digest: Digest, body: Arc<[u8]>) {
     let mut bodies = bodies();
     if bodies.contains_key(&digest) {
         return;
@@ -89,7 +91,7 @@ pub fn body(digest: Digest) -> Option<Arc<[u8]>> {
     let fetched = SOURCE
         .get()?
         .fetch(digest)
-        .filter(|body| Digest::of(body) == digest)?;
+        .filter(|body| digest.names_component(body))?;
     keep(digest, Arc::clone(&fetched));
     Some(fetched)
 }
@@ -113,7 +115,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Modules, body, expect, fetch_modules_with, had, keep};
-    use crate::command::call::Digest;
+    use crate::command::body::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";
@@ -124,9 +126,9 @@ mod tests {
 
     impl Modules for Source {
         fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
-            if digest == Digest::of(FETCHED) {
+            if digest == Digest::component(FETCHED) {
                 Some(Arc::from(FETCHED))
-            } else if digest == Digest::of(EXPECTED) {
+            } else if digest == Digest::component(EXPECTED) {
                 Some(Arc::from(EXPECTED))
             } else if digest == forged() {
                 Some(Arc::from(FORGED))
@@ -137,14 +139,14 @@ mod tests {
     }
 
     fn forged() -> Digest {
-        Digest::of(b"the body the source should have had")
+        Digest::component(b"the body the source should have had")
     }
 
     #[test]
     fn a_body_kept_is_had_by_its_digest_alone() {
         let kept: Arc<[u8]> = Arc::from(&b"a body kept here"[..]);
-        let digest = Digest::of(&kept);
-        assert_eq!(body(Digest::of(b"a body never kept")), None);
+        let digest = Digest::component(&kept);
+        assert_eq!(body(Digest::component(b"a body never kept")), None);
         keep(digest, Arc::clone(&kept));
         assert_eq!(body(digest), Some(Arc::clone(&kept)));
     }
@@ -155,12 +157,12 @@ mod tests {
             fetch_modules_with(Arc::new(Source)).is_ok(),
             "the only source"
         );
-        assert_eq!(body(Digest::of(FETCHED)), Some(Arc::from(FETCHED)));
+        assert_eq!(body(Digest::component(FETCHED)), Some(Arc::from(FETCHED)));
         assert_eq!(body(forged()), None, "another body than its digest's");
-        assert_eq!(body(Digest::of(b"a body none has")), None);
+        assert_eq!(body(Digest::component(b"a body none has")), None);
 
         // A body expected is fetched apart, before anything asks for it.
-        let expected = Digest::of(EXPECTED);
+        let expected = Digest::component(EXPECTED);
         assert_eq!(had(expected), None);
         expect([expected]);
         let fetched = (0..50_000_000).any(|_| {

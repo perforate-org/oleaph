@@ -21,6 +21,7 @@
 
 pub(crate) mod asked;
 mod holding;
+pub(crate) mod library;
 mod list;
 mod members;
 mod pick;

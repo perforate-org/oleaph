@@ -66,7 +66,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub use replica::{Disallowed, Rules};
+pub use replica::{Disallowed, Posted, Rules, Turn};
 pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one
@@ -173,6 +173,19 @@ mod fixture {
     /// holds it.
     pub(crate) fn order(ingress: &Ingress) -> Vec<u8> {
         Order::Command(SignedIngress::sign(&caller(), &shard(), ingress.clone())).encode()
+    }
+
+    /// `commands`, each signed by the tests' client under a nonce of its own
+    /// from `nonce`.
+    pub(crate) fn tick(nonce: u8, commands: Vec<oleaph_storage::Command>) -> Tick {
+        let orders = (nonce..)
+            .zip(commands)
+            .map(|(nonce, command)| {
+                let bytes = command.encode().unwrap().payload().to_vec();
+                order(&ingress(2, nonce, bytes))
+            })
+            .collect();
+        Tick::untimed(orders)
     }
 
     /// Nodes 1 to 4.

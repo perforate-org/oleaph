@@ -19,7 +19,7 @@ use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::hold::Holding;
-use crate::publish::{self, Hearing};
+use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster};
 use crate::route::Routing;
 use crate::search::{Judges, Searching, Unsearched};
@@ -427,18 +427,20 @@ async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: 
 /// the stream.
 async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(published)) = frame::next(&mut recv).await {
-        match posting.roster.identify(&posting.key) {
-            Some(Caller::Node(_)) => {
-                let Some((plane, channel, message)) = publish::decode(&published) else {
-                    return;
-                };
-                if let Some(hearing) = serving.hearing.get() {
-                    hearing.hear(plane, channel, message);
-                }
-            }
-            // Only nodes publish to each other.
-            Some(Caller::Client | Caller::Member(_)) => return,
-            None => return cut_off(&posting.connection),
+        let Some(caller) = posting.roster.identify(&posting.key) else {
+            return cut_off(&posting.connection);
+        };
+        let Some((plane, channel, message)) = publish::decode(&published) else {
+            return;
+        };
+        let from = match (caller, plane) {
+            (Caller::Node(from), _) | (Caller::Member(from), Plane::Committee) => from,
+            // Only nodes publish to each other, and members what their
+            // shards' apps do.
+            (Caller::Client | Caller::Member(_), _) => return,
+        };
+        if let Some(hearing) = serving.hearing.get() {
+            hearing.hear(from, plane, channel, message);
         }
     }
 }
