@@ -20,6 +20,7 @@
 //! it has to read again.
 
 pub(crate) mod asked;
+pub(crate) mod graphing;
 mod holding;
 pub(crate) mod library;
 mod list;
@@ -33,9 +34,10 @@ use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub use self::graphing::Graphing;
 pub(crate) use self::holding::Held;
-pub use self::holding::Holding;
 use self::holding::Overlay;
+pub use self::holding::{Holding, Unread};
 pub use self::list::{Edit, Side};
 pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};

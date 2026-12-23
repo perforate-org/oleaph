@@ -759,7 +759,11 @@ mod tests {
         let took = procedures.ran(
             (Version::new(1), Deadline::new(1)),
             &call.delivering(delivery),
-            (&Interpreted::Replied(Vec::new()), &WriteBatch::new()),
+            (
+                &Interpreted::Replied(Vec::new()),
+                &WriteBatch::new(),
+                &oleaph_graph::Touched::NONE,
+            ),
             Asked::nothing(),
         );
         assert_eq!(took, Ok(Vec::new()));

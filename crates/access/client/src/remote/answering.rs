@@ -5,11 +5,11 @@ use std::time::SystemTime;
 
 use oleaph_consensus::{Accepted, Replicated};
 use oleaph_graph::GraphRead;
-use oleaph_shard::Reading;
+use oleaph_shard::{Reading, Sketch};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, Command, Cut, Deadline, Export, Keys, KvStateOn, Medium, Outcome, ParcelDigest, Script,
-    Span, Spans, Unreadable, Version,
+    Abort, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Keys, KvStateOn, Medium,
+    Outcome, ParcelDigest, Script, Span, Spans, Unreadable, Version,
 };
 
 use self::writers::Writers;
@@ -249,7 +249,8 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
         .read(|state| {
             let (kv, held) = (state.kv(), state.shard().keys());
             let fits = call.fits(held);
-            unwritten_call(kv, &kv.opened(&call, held), moment).map(|tried| (tried, fits))
+            unwritten_call((kv, state.sketch()), &kv.opened(&call, held), moment)
+                .map(|tried| (tried, fits))
         })
         .await;
     match read {
@@ -272,7 +273,7 @@ async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply 
 /// later, if it writes nothing there: `None` when it would write, or
 /// `kv` holds a prepared transaction.
 fn unwritten_call<M: Medium>(
-    kv: &KvStateOn<M>,
+    (kv, mut sketch): (&KvStateOn<M>, Sketch<'_>),
     call: &oleaph_storage::Call,
     moment: Deadline,
 ) -> Result<Option<Outcome>, M::Error> {
@@ -284,26 +285,34 @@ fn unwritten_call<M: Medium>(
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
-    Ok(match call.run(moment.max(kv.now()), &mut holding, &kept)? {
-        Ok(ran) => {
-            let keeps = ran.keeps().is_some();
-            match ran.into_parts() {
-                (_, _, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
-                // A call that asks for outcalls or publishes goes through
-                // the log, even when it writes nothing: the log keeps the
-                // outcalls, and the leader tells what is published as it
-                // applies the call.
-                (reply, writes, asked, None) if writes.is_empty() && asked.is_empty() && !keeps => {
-                    Some(Outcome::Called {
-                        at: kv.version(),
-                        reply,
-                    })
+    Ok(
+        match call.run_beside(moment.max(kv.now()), (&mut holding, &mut sketch), &kept)? {
+            Ok(ran) => {
+                let keeps = ran.keeps().is_some();
+                match ran.into_parts() {
+                    (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
+                    // A call that asks for outcalls or publishes goes through
+                    // the log, even when it writes nothing: the log keeps the
+                    // outcalls, and the leader tells what is published as it
+                    // applies the call.
+                    (reply, writes, asked, None)
+                        if writes.is_empty()
+                            && asked.is_empty()
+                            && !keeps
+                            && (sketch.touched().is_read_only()
+                                || matches!(reply, Interpreted::Failed(_))) =>
+                    {
+                        Some(Outcome::Called {
+                            at: kv.version(),
+                            reply,
+                        })
+                    }
+                    (_, _, _, None) => None,
                 }
-                (_, _, _, None) => None,
             }
-        }
-        Err(abort) => Some(Outcome::Aborted(abort)),
-    })
+            Err(abort) => Some(Outcome::Aborted(abort)),
+        },
+    )
 }
 
 /// The answer to [`Call::Latest`] of `keys`: the newest version the

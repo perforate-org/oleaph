@@ -10,6 +10,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_shard::Look;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Caller, Command, Deadline, Face, KvStateOn, Language, Medium,
     Outcome, Unreadable, Version,
@@ -84,7 +85,8 @@ impl Query {
             },
             |state| {
                 let kv = state.kv();
-                self.run(kv, &kv.opened(&self.call, state.shard().keys()))
+                let look = state.look(self.at);
+                self.run((kv, look), &kv.opened(&self.call, state.shard().keys()))
             },
         )
         .await
@@ -94,7 +96,7 @@ impl Query {
     /// for outcalls or publishes, which only a command does.
     fn run<M: Medium>(
         &self,
-        kv: &KvStateOn<M>,
+        (kv, mut look): (&KvStateOn<M>, Look<'_>),
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
         let mut view = match kv.view(self.at) {
@@ -106,13 +108,13 @@ impl Query {
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
-        let ran = match call.run(now, &mut view, &kept)? {
+        let ran = match call.run_beside(now, (&mut view, &mut look), &kept)? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
-        let (reply, _nothing, asked, strayed) = ran.into_parts();
-        Ok(Ok(match strayed {
-            Some(key) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+        let (reply, _nothing, asked, stopped) = ran.into_parts();
+        Ok(Ok(match stopped {
+            Some(abort) => Some(Outcome::Aborted(abort)),
             None if asked.is_empty() => Some(Outcome::Called { at: self.at, reply }),
             None => None,
         }))

@@ -10,10 +10,6 @@ use oleaph_storage::group::Slot;
 use crate::across::partition_start;
 use crate::shards::{Error, Shards};
 
-/// The bits by which the number of a partition close to another differs
-/// from it: 64 of them stay together when a shard splits, nearly always.
-const CLOSE: u16 = 0x3f;
-
 /// A slot drawn at random: the one the next transaction's id falls in.
 pub(super) fn draw(shards: &impl Shards) -> Slot {
     Slot::of(&shards.next_txn().get().to_le_bytes())
@@ -47,20 +43,14 @@ pub(super) fn place(
             .fold(0, |all, count| count.saturating_add(all));
         (all, Reverse(*shard))
     });
-    let busiest = most.and_then(|(shard, near)| {
-        let (busiest, _) = near.iter().max_by_key(|(_, count)| **count)?;
-        Some((shard, *busiest, near))
+    let anywhere = Vgp::new(drawn.get());
+    let near = most.and_then(|(shard, near)| {
+        let near = near
+            .into_iter()
+            .flat_map(|(vgp, count)| std::iter::repeat_n(vgp, count));
+        let holds =
+            |vgp: Vgp| Slot::new(vgp.get()).is_some_and(|slot| locate(slot.start()) == Ok(shard));
+        Some((shard, Place::among(near, anywhere, holds)?))
     });
-    let Some((shard, busiest, near)) = busiest else {
-        let anywhere = Place::from(Vgp::new(drawn.get()));
-        return Ok((locate(drawn.start())?, anywhere));
-    };
-    // Close by, as long as the shard holds it too.
-    let close = Slot::new(busiest.get() ^ (drawn.get() & CLOSE))
-        .filter(|slot| locate(slot.start()) == Ok(shard))
-        .map_or(busiest, |slot| Vgp::new(slot.get()));
-    let near = near
-        .into_iter()
-        .flat_map(|(vgp, count)| std::iter::repeat_n(vgp, count));
-    Ok((shard, Place::near(near, close)))
+    near.map_or_else(|| Ok((locate(drawn.start())?, Place::from(anywhere))), Ok)
 }

@@ -548,6 +548,7 @@ impl Unanswered {
             abort,
             Abort::Uninstalled
                 | Abort::Ungranted
+                | Abort::Ungraphed
                 | Abort::Undeclared(_)
                 | Abort::Guarded
                 | Abort::Unscripted

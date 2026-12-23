@@ -242,9 +242,9 @@ impl Ahead {
             Err(_missing) => return Founded::refused(kept.fuel().get(), unfounded),
         };
         let burned = ran.burned();
-        let (_reply, writes, asked, strayed) = ran.into_parts();
-        if let Some(key) = strayed {
-            return Founded::refused(burned, Abort::Undeclared(key));
+        let (_reply, writes, asked, stopped) = ran.into_parts();
+        if let Some(abort) = stopped {
+            return Founded::refused(burned, abort);
         }
         if !asked.is_empty() {
             return Founded::refused(burned, Abort::Unanswerable);

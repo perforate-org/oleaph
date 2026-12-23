@@ -43,6 +43,35 @@
 //! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
 //! module a component with `wasm-tools component new`.
 //!
+//! # The graph
+//!
+//! A procedure reads and changes the namespace's graph through
+//! [`Query::graph`] and [`Update::graph`], under the names a client's
+//! typed graph has, once an operator grants its app `read-graph` or
+//! `write-graph`:
+//!
+//! ```no_run
+//! use oleaph_procedure::{Call, EdgeLabel, Failed, Map, NodeId, NodeLabel, Property};
+//!
+//! const PLAYER: NodeLabel = NodeLabel::new(0);
+//! const FRIEND: EdgeLabel = EdgeLabel::new(0);
+//! const LEVEL: Property<u32> = Property::new(0);
+//!
+//! /// Adds a player, a friend of the one who invited them.
+//! fn invited(call: &mut Call, by: NodeId, name: &String) -> Result<NodeId, Failed> {
+//!     let mut update = call.update();
+//!     let mut graph = update.graph();
+//!     let player = graph.add_node_near(&[by], &[PLAYER])?;
+//!     graph.set_property(player, LEVEL, 1)?;
+//!     graph.add_edge(by, player, FRIEND)?;
+//!     update.put(&Map::named("name"), &player, name)?;
+//!     Ok(player)
+//! }
+//! ```
+//!
+//! A call reaches the nodes of the shard it runs on, which is the one that
+//! holds its keys: it writes nothing once it reaches for another's.
+//!
 //! # An HTTP handler
 //!
 //! An app may answer HTTP requests instead, with any framework that
@@ -88,6 +117,7 @@ mod caller;
 mod card;
 mod error;
 mod every;
+mod graph;
 mod objects;
 mod outcall;
 mod place;
@@ -117,8 +147,12 @@ pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
 pub use every::{Due, Every};
+pub use graph::{Graph, GraphMut};
+pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
 pub use objects::{Bucket, Fault, Object, Upload, Voucher, When};
-pub use oleaph_data::{Counter, Key, KeyPart, KeyReader, Malformed, Map, Range, Raw, Value};
+pub use oleaph_data::{
+    Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, Value,
+};
 pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,
 };

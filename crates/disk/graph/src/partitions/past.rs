@@ -109,6 +109,12 @@ impl Past {
         self.since <= version
     }
 
+    /// The first version it can still show the graph at.
+    #[must_use]
+    pub const fn first(&self) -> u64 {
+        self.since
+    }
+
     /// Notes that `change` had `effect` at `version`, the newest.
     pub fn note(&mut self, version: u64, change: &Change, effect: &Effect) {
         let done = match (change, effect.applied()) {

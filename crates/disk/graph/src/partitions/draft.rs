@@ -1,0 +1,423 @@
+//! Changes to a shard's partitions that may yet come to nothing: what a
+//! call of a procedure makes of its graph as it runs.
+
+use std::collections::BTreeSet;
+
+use crate::change::Change;
+use crate::id::{GlobalVertexId, Vgp};
+use crate::intent::{EdgeIntent, EdgeIntents};
+use crate::partitions::{Applied, Effect, Error, Partitions};
+use crate::read::GraphRead;
+use crate::read::found::Finding;
+
+/// Partitions as a run of reads and changes finds and leaves them, over
+/// those a shard holds, which stay as they are until they take it in
+/// ([`Drafted::adopt_into`]).
+///
+/// It copies a partition the first time it changes it, and a copy shares
+/// the pages it does not write, so what a run costs is told by what it
+/// changes. A change adds its vertices under the numbers they will have, and
+/// the reads after a change see it.
+#[derive(Debug)]
+pub struct Draft<'held> {
+    held: &'held Partitions,
+    drafted: Drafted,
+}
+
+/// What a [`Draft`] made, once it no longer looks at the partitions it is
+/// over.
+#[derive(Debug, Default)]
+pub struct Drafted {
+    /// Those it changed, whole.
+    changed: Partitions,
+    made: Vec<(Change, Effect)>,
+}
+
+impl<'held> Draft<'held> {
+    /// Nothing done yet over `held`.
+    #[must_use]
+    pub fn over(held: &'held Partitions) -> Self {
+        Self {
+            held,
+            drafted: Drafted::default(),
+        }
+    }
+
+    /// Runs `read` as [`Partitions::read`] does, after the changes made, and
+    /// notes in `touched` what it reads.
+    ///
+    /// # Errors
+    ///
+    /// As [`Partitions::read`].
+    pub fn read(&self, read: &GraphRead, touched: &mut Touched) -> Finding {
+        touched.note_read(read.vertex());
+        self.holding(read.vgp()).read(read)
+    }
+
+    /// Makes `change` as [`Partitions::make_beside`] does, after those made,
+    /// and notes in `touched` what it changes, refused or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Partitions::make_beside`].
+    pub fn make(
+        &mut self,
+        change: Change,
+        promised: &[EdgeIntent],
+        touched: &mut Touched,
+    ) -> Result<Applied, Error> {
+        let change = self.placed(change);
+        let vgps = self.vgps_of(&change);
+        for vgp in vgps {
+            self.drafted.changed.copy_from(self.held, vgp);
+        }
+        touched.note(&change, &self.drafted.changed);
+        let effect = self.drafted.changed.make_beside(&change, promised)?;
+        let applied = effect.applied();
+        self.drafted.made.push((change, effect));
+        Ok(applied)
+    }
+
+    /// The partitions `change` would change, those the edges of a vertex it
+    /// removes lead to among them.
+    #[must_use]
+    pub fn vgps_of(&self, change: &Change) -> BTreeSet<Vgp> {
+        let mut vgps: BTreeSet<Vgp> = change.vgps().collect();
+        if let Change::RemoveNode(vertex) = change
+            && let Ok(removal) = self.holding(vertex.vgp()).removal_of(*vertex)
+        {
+            vgps.extend(removal.vgps());
+        }
+        vgps
+    }
+
+    /// What it made, for the partitions it is over to take in.
+    #[must_use]
+    pub fn into_drafted(self) -> Drafted {
+        self.drafted
+    }
+
+    /// `change`, which adds a vertex where it says if it left that to the
+    /// partitions.
+    fn placed(&self, change: Change) -> Change {
+        if let Change::PlaceNode { place, labels } = change {
+            let vgp = place.choose(|vgp| self.holding(vgp).grown(vgp));
+            Change::AddNode { vgp, labels }
+        } else {
+            change
+        }
+    }
+
+    /// The partitions that hold `vgp` as the changes made left it.
+    fn holding(&self, vgp: Vgp) -> &Partitions {
+        if self.drafted.changed.graph(vgp).is_some() {
+            &self.drafted.changed
+        } else {
+            self.held
+        }
+    }
+}
+
+impl Drafted {
+    /// Whether it changed nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.made.is_empty()
+    }
+
+    /// The partitions it copied, and may have changed.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
+        self.changed.held()
+    }
+
+    /// Has `held`, those it was drafted over as they were left, take it in:
+    /// the changes made, each with its effect, in order.
+    pub fn adopt_into(self, held: &mut Partitions) -> Vec<(Change, Effect)> {
+        held.take_in(self.changed);
+        self.made
+    }
+}
+
+/// What a run read and changed through a [`Draft`]: what a part of a transaction not
+/// decided yet may be in the way of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Touched {
+    /// The vertices it read anything of.
+    read: BTreeSet<GlobalVertexId>,
+    /// Those whose own labels and properties it changed.
+    own: BTreeSet<GlobalVertexId>,
+    /// The edges and vertices it added or removed.
+    edges: Vec<EdgeIntents>,
+    /// The partitions it changed.
+    vgps: BTreeSet<Vgp>,
+}
+
+impl Touched {
+    /// Nothing read or changed.
+    pub const NONE: Self = Self {
+        read: BTreeSet::new(),
+        own: BTreeSet::new(),
+        edges: Vec::new(),
+        vgps: BTreeSet::new(),
+    };
+
+    /// Whether nothing was changed, nor was to be: a change refused counts.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.vgps.is_empty()
+    }
+
+    /// Whether `part`, of a transaction not decided yet, is in its way: it
+    /// changes what was read, or what was changed in another way.
+    #[must_use]
+    pub fn contends(&self, part: &EdgeIntents) -> bool {
+        self.read.iter().any(|vertex| part.touches(*vertex))
+            || self.own.iter().any(|vertex| part.removes(*vertex))
+            || self.edges.iter().any(|edges| part.contends(edges))
+    }
+
+    /// Every partition it read or changed, ascending.
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
+        let read = self.read.iter().map(|vertex| vertex.vgp());
+        self.vgps.iter().copied().chain(read)
+    }
+
+    /// Notes that something of `vertex` is read.
+    fn note_read(&mut self, vertex: GlobalVertexId) {
+        let _new: bool = self.read.insert(vertex);
+    }
+
+    /// Notes that `change` is to be made in `held`.
+    fn note(&mut self, change: &Change, held: &Partitions) {
+        self.vgps.extend(change.vgps());
+        self.own.extend(change.vertex());
+        self.edges.extend(change.intent().map(EdgeIntents::from));
+        if let Change::RemoveNode(vertex) = change {
+            // One refused was looked at all the same.
+            self.note_read(*vertex);
+            if let Ok(removal) = held.removal_of(*vertex) {
+                self.vgps.extend(removal.vgps());
+                self.edges.push(removal.into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
+
+    use super::{Draft, Touched};
+    use crate::change::Change;
+    use crate::change::place::Place;
+    use crate::id::{GlobalVertexId, Vgp};
+    use crate::intent::{EdgeIntent, EdgeIntents, Ends};
+    use crate::partitions::{Applied, Error, Partitions};
+    use crate::read::{GraphRead, Neighbors};
+    use crate::removal::Removal;
+    use crate::value::{AnyProperty, PropertyValue};
+
+    const LABEL: EdgeLabel = EdgeLabel::new(3);
+    const TAG: NodeLabel = NodeLabel::new(1);
+
+    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+        GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
+    }
+
+    fn node(vgp: u16) -> Change {
+        Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: vec![TAG],
+        }
+    }
+
+    fn edge(from: GlobalVertexId, to: GlobalVertexId) -> Ends {
+        Ends::new(from, LABEL, to)
+    }
+
+    fn neighbors(of: GlobalVertexId) -> GraphRead {
+        GraphRead::Neighbors(Neighbors::new(of, LABEL, Direction::Outgoing))
+    }
+
+    /// Two vertices of partition 1 and one of partition 2, with edges from
+    /// the first to the others.
+    fn held() -> (Partitions, [GlobalVertexId; 3]) {
+        let mut held = Partitions::default();
+        let mut vertices = [1, 1, 2].map(|vgp| {
+            let Ok(Applied::Added(vertex)) = held.apply(&node(vgp)) else {
+                panic!("a vertex");
+            };
+            vertex
+        });
+        let [a, b, c] = vertices;
+        for to in [b, c] {
+            assert_eq!(
+                held.apply(&Change::AddEdge(edge(a, to))),
+                Ok(Applied::Linked)
+            );
+        }
+        vertices.sort();
+        (held, vertices)
+    }
+
+    #[test]
+    fn a_draft_makes_what_the_partitions_would_and_leaves_them_until_adopted() {
+        let (mut held, [a, b, c]) = held();
+        let before = held.clone();
+        let mut direct = held.clone();
+        let property = AnyProperty::new(0);
+        let value = PropertyValue::of(&7_u32).unwrap();
+        let changes = [
+            node(1),
+            Change::AddEdge(edge(vertex(1, 3), a)),
+            Change::SetProperty {
+                vertex: b,
+                property,
+                value,
+            },
+            // Nowhere until now.
+            node(3),
+            Change::AddEdge(edge(vertex(3, 0), c)),
+            Change::RemoveEdge(edge(a, c)),
+            Change::RemoveNode(a),
+        ];
+        let mut draft = Draft::over(&held);
+        let mut touched = Touched::NONE;
+        for change in &changes {
+            let made = draft.make(change.clone(), &[], &mut touched);
+            assert_eq!(made, direct.apply(change), "{change:?}");
+            for read in [neighbors(a), neighbors(vertex(1, 3)), neighbors(c)] {
+                assert_eq!(
+                    draft.read(&read, &mut touched),
+                    direct.read(&read),
+                    "after {change:?}"
+                );
+            }
+        }
+        let drafted = draft.into_drafted();
+        assert!(!drafted.is_empty());
+        assert!(drafted.vgps().eq([1, 2, 3].map(Vgp::new)));
+        assert_eq!(held, before, "as it was");
+        let made: Vec<Change> = drafted
+            .adopt_into(&mut held)
+            .into_iter()
+            .map(|(of, _)| of)
+            .collect();
+        assert_eq!(made, changes);
+        assert_eq!(held, direct);
+    }
+
+    #[test]
+    fn a_draft_copies_only_what_it_changes_and_a_change_refused_is_none() {
+        let (mut held, [a, _, _]) = held();
+        let mut draft = Draft::over(&held);
+        let mut touched = Touched::NONE;
+        assert!(draft.read(&neighbors(a), &mut touched).is_ok());
+        let missing = Change::AddEdge(edge(a, vertex(1, 9)));
+        assert!(matches!(
+            draft.make(missing, &[], &mut touched),
+            Err(Error::Graph { .. })
+        ));
+        let drafted = draft.into_drafted();
+        assert!(drafted.is_empty());
+        assert!(drafted.vgps().eq([Vgp::new(1)]), "not partition 2");
+        let before = held.clone();
+        assert!(drafted.adopt_into(&mut held).is_empty());
+        assert_eq!(held, before);
+        assert_eq!(
+            held.read(&neighbors(a)),
+            before.read(&neighbors(a)),
+            "as it was"
+        );
+    }
+
+    #[test]
+    fn a_vertex_goes_where_its_neighbors_are_as_the_draft_left_them() {
+        let (mut held, _) = held();
+        let mut draft = Draft::over(&held);
+        let mut touched = Touched::NONE;
+        let near = Place::near([Vgp::new(2)], Vgp::new(5));
+        let placed = Change::PlaceNode {
+            place: near,
+            labels: Vec::new(),
+        };
+        assert_eq!(
+            draft.make(placed, &[], &mut touched),
+            Ok(Applied::Added(vertex(2, 2))),
+            "past the ghost there"
+        );
+        let made = draft.into_drafted().adopt_into(&mut held);
+        assert!(matches!(
+            made.first(),
+            Some((Change::AddNode { vgp, .. }, _)) if *vgp == Vgp::new(2)
+        ));
+    }
+
+    #[test]
+    fn what_a_part_changes_is_in_the_way_of_what_was_read_or_changed() {
+        let (held, [a, b, c]) = held();
+        let adds = |from, to| EdgeIntents::from(EdgeIntent::link(edge(from, to)));
+        let removes = |of: GlobalVertexId, at: &[u16]| {
+            EdgeIntents::from(Removal::new(of, at.iter().copied().map(Vgp::new)))
+        };
+        let away = vertex(8, 0);
+
+        let mut reads = Touched::NONE;
+        assert!(Draft::over(&held).read(&neighbors(b), &mut reads).is_ok());
+        assert!(reads.contends(&adds(away, b)), "an edge of it");
+        assert!(!reads.contends(&adds(away, a)), "of another");
+        let entering = EdgeIntent::link(edge(b, c)).halves()[1];
+        assert!(!reads.contends(&entering.into()), "the other end");
+        assert!(reads.contends(&removes(b, &[8])));
+        assert!(reads.contends(&removes(away, &[1])));
+        assert!(!reads.contends(&removes(away, &[2])));
+        assert!(reads.vgps().eq([Vgp::new(1)]));
+        assert!(reads.is_read_only());
+
+        let mut labels = Touched::NONE;
+        let label = Change::AddNodeLabel {
+            vertex: b,
+            label: NodeLabel::new(2),
+        };
+        assert!(Draft::over(&held).make(label, &[], &mut labels).is_ok());
+        assert!(!labels.is_read_only());
+        assert!(labels.contends(&removes(b, &[1])));
+        assert!(!labels.contends(&adds(a, b)), "its edges alone");
+
+        let mut links = Touched::NONE;
+        assert!(
+            Draft::over(&held)
+                .make(Change::AddEdge(edge(b, c)), &[], &mut links)
+                .is_ok()
+        );
+        assert!(!links.contends(&adds(b, c)), "beside another");
+        let unlinks = EdgeIntents::from(EdgeIntent::unlink(edge(b, c)));
+        assert!(links.contends(&unlinks));
+        assert!(links.vgps().eq([1, 2].map(Vgp::new)));
+
+        let mut gone = Touched::NONE;
+        assert!(
+            Draft::over(&held)
+                .make(Change::RemoveNode(a), &[], &mut gone)
+                .is_ok()
+        );
+        assert!(gone.contends(&adds(away, a)));
+        assert!(gone.contends(&removes(c, &[2])), "it led there");
+        let reached = [1, 2].map(Vgp::new);
+        assert!(reached.iter().all(|at| gone.vgps().any(|vgp| vgp == *at)));
+    }
+
+    #[test]
+    fn a_change_leaves_the_room_promised_to_others() {
+        let (held, [a, b, _]) = held();
+        let promised: Vec<EdgeIntent> = (0..70_000).map(|_| EdgeIntent::link(edge(a, b))).collect();
+        let mut draft = Draft::over(&held);
+        let mut touched = Touched::NONE;
+        let add = Change::AddEdge(edge(a, b));
+        assert!(
+            draft.make(add.clone(), &promised, &mut touched).is_err(),
+            "all taken"
+        );
+        assert_eq!(draft.make(add, &[], &mut touched), Ok(Applied::Linked));
+    }
+}

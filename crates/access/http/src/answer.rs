@@ -294,7 +294,7 @@ const fn status(error: &Error) -> StatusCode {
 const fn refused(abort: &Abort) -> StatusCode {
     match abort {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
-        Abort::Undeclared(_) => StatusCode::BAD_REQUEST,
+        Abort::Undeclared(_) | Abort::Ungraphed => StatusCode::BAD_REQUEST,
         Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
         Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
         Abort::Exhausted | Abort::Crowded => StatusCode::TOO_MANY_REQUESTS,

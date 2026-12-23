@@ -11,6 +11,10 @@ use crate::id::Vgp;
 /// splits, as a shard splits between its partitions, never in one.
 const FULL: u32 = 32 << 20;
 
+/// The bits by which the number of a partition close to another differs
+/// from it: 64 of them stay together when a shard splits, nearly always.
+const CLOSE: u16 = 0x3f;
+
 /// How many neighbors in it a full partition would weigh as much as: one
 /// that fills up is worth less, so a community larger than a partition
 /// starts its next before the last is full.
@@ -51,6 +55,24 @@ impl Place {
             *held = held.saturating_add(1);
         }
         Self { otherwise, near }
+    }
+
+    /// Near the neighbors in `partitions`, one for each neighbor, or, when
+    /// none of these is worth it, in one close to that of the most of them,
+    /// so that a community that outgrows a partition stays on its shard:
+    /// `drawn`, drawn at random, says which, and `holds` whether the shard
+    /// holds one. `None` without neighbors.
+    #[must_use]
+    pub fn among(
+        partitions: impl IntoIterator<Item = Vgp>,
+        drawn: Vgp,
+        holds: impl Fn(Vgp) -> bool,
+    ) -> Option<Self> {
+        let Self { near, .. } = Self::near(partitions, drawn);
+        let (&busiest, _) = near.iter().max_by_key(|(_, count)| **count)?;
+        let close = Vgp::new(busiest.get() ^ (drawn.get() & CLOSE));
+        let otherwise = if holds(close) { close } else { busiest };
+        Some(Self { otherwise, near })
     }
 
     /// Every partition it may choose, each once, ascending.
@@ -167,6 +189,28 @@ mod tests {
             chosen(&many, &[(3, FULL_BYTES), (9, 2 * FULL_BYTES)]),
             9,
             "wherever else it goes"
+        );
+    }
+
+    #[test]
+    fn a_community_that_outgrows_its_partition_goes_close_by() {
+        let among = |near: &[u16], drawn: u16, holds: fn(u16) -> bool| {
+            let near = near.iter().copied().map(Vgp::new);
+            let place = Place::among(near, Vgp::new(drawn), |vgp| holds(vgp.get()))?;
+            let full = |vgp: Vgp| if vgp.get() < 200 { FULL_BYTES } else { 0 };
+            Some((place.choose(|_| 0).get(), place.choose(full).get()))
+        };
+        let near = [100, 0x96, 0x96];
+        assert_eq!(among(&[], 7, |_| true), None, "it has none");
+        assert_eq!(
+            among(&near, 0x0ff0, |_| true),
+            Some((0x96, 0x96 ^ 0x30)),
+            "the 64 that stay together when a shard splits"
+        );
+        assert_eq!(
+            among(&near, 0x0ff0, |vgp| vgp == 0x96),
+            Some((0x96, 0x96)),
+            "the shard holds no other"
         );
     }
 

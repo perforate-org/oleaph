@@ -15,8 +15,10 @@ blake3.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
+lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-crypto.workspace = true
+oleaph-graph.workspace = true
 oleaph-objects.workspace = true
 oleaph-storage.workspace = true
 rand.workspace = true
@@ -35,6 +37,7 @@ js-guest = []
 
 [dev-dependencies]
 tempfile.workspace = true
+oleaph-shard.workspace = true
 oleaph-data.workspace = true
 criterion.workspace = true
 

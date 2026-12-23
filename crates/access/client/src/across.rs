@@ -522,9 +522,9 @@ impl<S: Shards> Across<'_, S> {
                     continue;
                 }
             };
-            let (reply, writes, asked, strayed) = ran.into_parts();
-            if let Some(key) = strayed {
-                return Ok(Err(Abort::Undeclared(key)));
+            let (reply, writes, asked, stopped) = ran.into_parts();
+            if let Some(abort) = stopped {
+                return Ok(Err(abort));
             }
             if !asked.is_empty() {
                 return Err(Error::Failed(

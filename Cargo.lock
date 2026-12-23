@@ -2628,6 +2628,7 @@ dependencies = [
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
+ "lara-graph",
  "oleaph-data",
  "thiserror",
  "wit-bindgen 0.64.1",
@@ -2797,10 +2798,13 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
+ "lara-graph",
  "oleaph-client",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-graph",
  "oleaph-objects",
+ "oleaph-shard",
  "oleaph-storage",
  "rand 0.10.4",
  "tempfile",

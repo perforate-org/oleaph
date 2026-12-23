@@ -69,6 +69,109 @@ interface shared {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
+/// The namespace's graph: nodes, and labeled edges between them, under the
+/// names `lara-graph` gives the same operations.
+///
+/// The namespace grants an app the graph, to read or to read and write: a
+/// call of one that has no such grant and reaches for it writes nothing. A
+/// call sees the changes it made, which apply with its writes, or not at
+/// all. It reaches the nodes of the shard it runs on: one that reaches for
+/// another writes nothing.
+interface graph {
+  /// A node: two zero bytes, its partition as a `u16` and its number there
+  /// as a `u32`, from the highest: the key a client's map keeps it under,
+  /// read as a big-endian integer.
+  type node = u64;
+
+  /// Which of a node's edges.
+  enum direction {
+    /// Those that leave it.
+    outgoing,
+    /// Those that enter it.
+    incoming,
+    /// Those that do neither.
+    undirected,
+  }
+
+  /// What the values of a property, or those the edges of a label carry,
+  /// are.
+  enum kind {
+    raw-bytes,
+    %bool,
+    unsigned,
+    signed,
+    %float,
+    custom,
+  }
+
+  /// A value: 1 to 16 bytes, as `lara-graph` keeps it. That of a property
+  /// is kept in bytes that sort as the values do, big-endian; that an edge
+  /// carries, little-endian.
+  record value {
+    kind: kind,
+    bytes: list<u8>,
+  }
+
+  /// Why the graph refused an operation: it changed nothing.
+  enum refusal {
+    /// The call may not write: it runs as a query.
+    read-only,
+    /// A node named is not there.
+    missing,
+    /// There is no room: in the partition, or for another edge or label at
+    /// a node.
+    full,
+    /// The property's values, or those the label's edges carry, are of
+    /// another type.
+    mistyped,
+    /// The value is no bytes wide, or more than 16.
+    unkept,
+    /// The label or the property is kept for the database.
+    reserved,
+    /// The node has more edges than one operation reads, 65536, or removes,
+    /// 16384.
+    crowded,
+    /// The graph refused for another reason.
+    declined,
+  }
+
+  /// Adds a node with `labels`, in any order, repeats counted once, near
+  /// `neighbors`, the nodes its edges will lead to or from: the node. It
+  /// adds no edge.
+  add-node: func(labels: list<u16>, neighbors: list<node>) -> result<node, refusal>;
+  /// Removes `node` with its labels, its properties and every edge at it.
+  remove-node: func(node: node) -> result<_, refusal>;
+  /// Adds an edge from `a` to `b`, which carries `value` if any, alongside
+  /// any there is already.
+  add-edge: func(a: node, b: node, label: u16, value: option<value>) -> result<_, refusal>;
+  /// Removes one edge from `a` to `b`, that which carries the least value,
+  /// by its bytes, of several: whether there was one.
+  remove-edge: func(a: node, b: node, label: u16) -> result<bool, refusal>;
+  /// Gives `node` `value` under `property`, in place of any it had.
+  set-property: func(node: node, property: u16, value: value) -> result<_, refusal>;
+  /// Takes away what `node` has under `property`, whose values are of
+  /// `kind` and `width` bytes wide: what it was.
+  remove-property: func(node: node, property: u16, kind: kind, width: u8) -> result<option<value>, refusal>;
+  /// Gives `node` `label`: whether it is new to it.
+  add-node-label: func(node: node, label: u16) -> result<bool, refusal>;
+  /// Takes `label` away from `node`: whether it had it.
+  remove-node-label: func(node: node, label: u16) -> result<bool, refusal>;
+
+  /// The nodes at the other end of `a`'s edges of `label` in `direction`,
+  /// once for each edge, in no set order.
+  neighbors-directed: func(a: node, label: u16, direction: direction) -> result<list<node>, refusal>;
+  /// The same, each with what its edge carries, if anything.
+  edges-directed: func(a: node, label: u16, direction: direction) -> result<list<tuple<node, option<value>>>, refusal>;
+  /// What each edge from `a` to `b` carries, if anything, the least first.
+  edges-between: func(a: node, b: node, label: u16) -> result<list<option<value>>, refusal>;
+  /// How many edges of `label` `a` has in `direction`.
+  degree: func(a: node, label: u16, direction: direction) -> result<u32, refusal>;
+  /// What `node` has under `property`, if anything.
+  property: func(node: node, property: u16) -> result<option<value>, refusal>;
+  /// `node`'s labels, ascending.
+  node-labels: func(node: node) -> result<list<u16>, refusal>;
+}
+
 /// The buckets and objects of the namespace (Oleaph Storage), as a call
 /// of an app reaches them.
 ///
@@ -398,6 +501,7 @@ interface cards {
 world procedures {
   import keys;
   import shared;
+  import graph;
   import objects;
   import clock;
   import caller;
@@ -429,6 +533,7 @@ world procedures {
 world handler {
   import keys;
   import shared;
+  import graph;
   import objects;
   import clock;
   import caller;

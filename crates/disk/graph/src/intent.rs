@@ -344,6 +344,18 @@ impl EdgeIntents {
         self.removals.iter().any(|of| of.vertex() == vertex)
     }
 
+    /// Whether one of these changes an edge of `vertex`, or may: a vertex
+    /// removed may have edges in every partition its removal reaches.
+    pub(crate) fn touches(&self, vertex: GlobalVertexId) -> bool {
+        self.edges
+            .iter()
+            .any(|edge| edge.vertices().any(|end| end == vertex))
+            || self
+                .removals
+                .iter()
+                .any(|of| of.vertex() == vertex || of.reaches(vertex.vgp()))
+    }
+
     /// Whether any change of `other` is in the way of one of these.
     #[must_use]
     pub fn contends(&self, other: &Self) -> bool {
