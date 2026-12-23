@@ -2556,6 +2556,8 @@ dependencies = [
  "crc32c",
  "proptest",
  "thiserror",
+ "verus_builtin_macros",
+ "vstd",
 ]
 
 [[package]]
@@ -2665,6 +2667,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1_smol",
+ "sha2 0.11.2",
  "thiserror",
  "tokio",
  "tokio-rustls",

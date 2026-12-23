@@ -11,9 +11,39 @@ to, in a `verus!` block; the rest of the crate is not verified.
 | --- | --- |
 | `oleaph_storage::version` | The horizon of a retention `r` is `r` behind the newest version, or the first; a read at `at` is readable exactly when the horizon `<= at <=` the newest; the horizon only moves forward. For every version and retention. |
 | `oleaph_storage::state::versions` (`Versions`) | Reads find the last version at or before them (by bisection); forgetting behind the horizon changes no read at or after it, nor the last write, and leaves a history that was not empty so; a key counts as gone only when every read at or after the horizon finds it removed; writes keep the versions ordered. For histories of every length (Kani covered two versions). `Vec::drain` and `Vec::reserve_exact` are trusted, as Verus has no specification of them. |
-| `oleaph_storage::span` (`Span`, `End`) | A span is never empty; `contains` is `start <= key < end`; `split_at` splits exactly when `at` is inside and after the start, and then every key of the span is in exactly one half, the left one the keys before `at`; no key between the bounds `holds` accepts is outside the span (the successor of an excluded start included). For every key. Trusted: the order of byte slices (`<`, as the lexicographic order `precedes`), `to_vec` and `split_last`. `clip`, `encode` and `decode` are not verified. |
-| `oleaph_crypto::merkle::bits` (`side`, `split`) | `side` reads the key's bit at a position: the bit that says a byte follows, or one of the byte's own bits, the most significant first, and `0` past the key's end. `split` returns the first position at which two keys' bits differ, every earlier bit the same, and `None` only for the same key (or keys beyond `u32::MAX` bytes). For every key and position. Trusted: `u8::leading_zeros` as vstd specifies it. Hashing and the proof walk that uses these are not verified. |
+| `oleaph_codec::order` | The order of keys is one: total, strict and transitive. Trusted: `before`, that byte slices compare (`<`) in the lexicographic order `precedes`. |
+| `oleaph_storage::span` (`Span`, `End`) | A span is never empty; `contains` is `start <= key < end`; `split_at` splits exactly when `at` is inside and after the start, and then every key of the span is in exactly one half, the left one the keys before `at`; no key between the bounds `holds` accepts is outside the span (the successor of an excluded start included). For every key. Trusted: `to_vec` and `split_last`. `clip`, `encode` and `decode` are not verified. |
+| `oleaph_crypto::merkle::bits` (`side`, `split`, `against`) | `side` reads the key's bit at a position: the bit that says a byte follows, or one of the byte's own bits, the most significant first, and `0` past the key's end. `split` returns the first position at which two keys' bits differ, every earlier bit the same, and `None` only for the same key (or keys that share more than `u32::MAX` bytes). Keys order as their bits do, so `against` tells on which side of a whole subtree a key lies. For every key and position. Trusted: `u8::leading_zeros` as vstd specifies it. |
+| `oleaph_crypto::merkle::hash` (`leaf`, `fork`) | What is hashed for a leaf or a branch tells every key, digest and position apart. Trusted: the few lines that hand those bytes to BLAKE3, and that comparing digests compares their bytes. |
+| `oleaph_crypto::merkle::witness` (`Witness::verify`) | A witness that checks out against a root shows exactly what the tree of that root holds in the range asked for, no key missing, added or changed, or else the witness and the tree hold two inputs that BLAKE3 gives one hash (below). For every witness, root, range and tree. `encode` and `decode` are not verified (Kani checks that `decode` never panics on short inputs), nor is the code that makes trees and witnesses. |
+| `oleaph_crypto::delegation` (`Chain::session`) | A key speaks for a caller exactly when the chain leads to it: every delegation signed by the key before it, none ended, no key of an algorithm the node does not trust, at most twenty in all; a passkey's first delegation signed in to with the user present, a canister's vouched for by the Internet Computer the node trusts. A chain with one gap is refused, and a sound one is not. For every chain, time and trust. Trusted: that a signature verifies when the algorithm's library says so (`attests`), that the memory of delegations checked lately answers as that library did (`checked`), what is hashed and signed for a delegation (`Delegation::signed`), the client data's JSON, and the canister signature (`CanisterKey::verify`). |
+| `oleaph_crypto::lattice` (`HybridPublic::verify`), `oleaph_crypto::resistant` (`DualKey::verify`) | A composite signature verifies exactly when it is as long as its two halves and each half signs the one representative of the message; a pair of signatures, exactly when both keys signed the message. Trusted: the algorithms themselves, what the representative hashes, and the split of the signature. |
+| `oleaph_crypto::merkle::dense` (`Branches::verify`) | Leaves that check out against a root and a count are, by number, those of the tree of that root, which has that count, or else the climb from them holds two inputs that BLAKE3 gives one hash. For every root, count, set of leaves and tree. Trusted: the hashes of a branch, of the root and of a place past the end, and that a map gives its entries in order; a test holds `Dense` to the tree the proof speaks of. |
+| `oleaph_crypto::ic::tree` (`HashTree::lookup`, `subtree`, `leaves`, `digest`) | A value found at a path of a pruned tree is at that path in the whole tree of the same hash, or the two hold two inputs that SHA-256 gives one hash. For every tree and path. Trusted: the hash of each kind of node and the comparison of labels. That a value is absent is not proved: nothing accepts a signature on that. What a certificate's signatures cover (`Certificate::verify`) is held by tests. |
 | `oleaph_consensus::tolerance` | A committee of `n` tolerates `f`, the most with `3f + 1 <= n` or fewer where it is set so (`with_faults`). Two quorums of `n - f` share `f + 1` members, so an honest one; the honest members alone make a quorum, and are at least `f + 1` and `2f + 1`; none of it overflows. For every `n`, up to `usize::MAX`. |
+
+## What a Merkle witness shows
+
+A client takes a read from one member of a Byzantine shard because the
+member's witness checks out against a root the committee signed, so a hole in
+`Witness::verify` would let that member lie. The proof
+(`crates/crypto/src/merkle/model.rs`) has two steps:
+
+1. A witness whose hash is a tree's is that tree with subtrees cut off, or
+   somewhere the two hash different inputs to one hash
+   (`one_hash_is_one_tree`).
+2. A tree cut down that `verify` accepts for a range shows all of the range
+   (`a_cut_shows_the_range`).
+
+It does not assume that BLAKE3 has no collisions. That is false of every
+32-byte hash, and a false axiom would prove anything. It treats BLAKE3 as an
+unknown function, and says that a lying witness holds a collision with the
+tree it lies about: whoever makes one has found it. HACL\*'s Merkle trees
+state their security the same way.
+
+What it takes for granted is that the root is of a tree grown as `Tree` grows
+one (`Plant::grows`): the committee signs roots its honest members computed.
+A property test holds `Tree` to that (`a_tree_grows_as_the_proof_supposes`).
 
 The specifications and proofs sit beside the code in `verus! { ... }`
 blocks. An ordinary build erases them with the `verus!` macro alone

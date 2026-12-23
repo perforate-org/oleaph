@@ -75,6 +75,17 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.graphed()?.read(read)
     }
 
+    /// Runs each of `reads` as [`Session::read_graph`] does: what each finds,
+    /// in their order. One call of this for many reads costs a call across
+    /// shards one wait, and not one for each.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn read_graph_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Unread> {
+        self.graphed()?.read_each(reads)
+    }
+
     /// Makes `change` to the graph after those made so far: what the graph
     /// answers. It applies with the session's writes.
     ///

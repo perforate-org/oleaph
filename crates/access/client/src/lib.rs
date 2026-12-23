@@ -64,7 +64,7 @@ mod fixture {
     use std::ops::Bound;
     use std::sync::Arc;
 
-    use lara_graph::{Direction, EdgeLabel};
+    use lara_graph::{Direction, EdgeLabel, NodeLabel};
     use oleaph_graph::{
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
     };
@@ -81,7 +81,8 @@ mod fixture {
     /// replies it, or fails given an argument; `there` replies whether
     /// the vertex its argument names is there; `link` adds an edge from
     /// the vertex its first argument names to the one the second does, and
-    /// replies what the first leads to; `reach` replies what those lead to
+    /// replies what the first leads to; `join` adds a vertex that those its
+    /// arguments name lead to, and replies it; `reach` replies what those lead to
     /// that the vertex its argument names leads to; `say` publishes, and replies
     /// `ok`.
     struct Shop;
@@ -125,6 +126,8 @@ mod fixture {
                 Some(b"there") => return there(call, session),
                 Some(b"link") => return link(call, session),
                 Some(b"reach") => return reach(call, session),
+                Some(b"tag") => return tag(call, session),
+                Some(b"join") => return join(call, session),
                 _ => session.publish(Published::new("news", Said::Text("hi".into()))),
             }
             Interpreted::Replied(b"ok".to_vec())
@@ -206,16 +209,73 @@ mod fixture {
         follow(session, from).map_or_else(|stopped| stopped, |found| told(&found))
     }
 
+    /// Gives each vertex its arguments name one label more than it has, and
+    /// replies how many each has then.
+    fn tag(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let mut counts = Vec::new();
+        for at in 0..call.args().len() {
+            let vertex = vertex(call, at);
+            let label = NodeLabel::new(count_labels(session, vertex));
+            let _answer = session.change_graph(Change::AddNodeLabel { vertex, label });
+            counts.push(count_labels(session, vertex).to_string());
+        }
+        Interpreted::Replied(counts.join(" ").into_bytes())
+    }
+
+    /// How many labels `vertex` has, none if the call was stopped.
+    fn count_labels(session: &mut Calling<'_, '_>, vertex: GlobalVertexId) -> u16 {
+        let found = session.read_graph(&GraphRead::Labels(vertex));
+        let Ok(Ok(Found::Labels(labels))) = found else {
+            return 0;
+        };
+        labels.len().try_into().unwrap()
+    }
+
+    /// Adds a vertex with a label that each vertex its arguments name leads
+    /// to, and replies it.
+    fn join(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let near: Vec<_> = (0..call.args().len()).map(|at| vertex(call, at)).collect();
+        let labels = vec![NodeLabel::new(0)];
+        let answer = session
+            .place(&near)
+            .and_then(|place| session.change_graph(Change::PlaceNode { place, labels }));
+        let Ok(Answer::Applied(Applied::Added(added))) = answer else {
+            return Interpreted::Failed(format!("{answer:?}").into_bytes());
+        };
+        for from in near {
+            let ends = Ends::new(from, EdgeLabel::new(0), added);
+            let _answer = session.change_graph(Change::AddEdge(ends));
+        }
+        told(&[added])
+    }
+
+    /// What the edges of `from` lead to, all read at once.
+    fn follow_each(
+        session: &mut Calling<'_, '_>,
+        from: &[GlobalVertexId],
+    ) -> Result<Vec<GlobalVertexId>, Interpreted> {
+        let label = EdgeLabel::new(0);
+        let reads: Vec<_> = from
+            .iter()
+            .map(|vertex| Neighbors::new(*vertex, label, Direction::Outgoing))
+            .map(GraphRead::Neighbors)
+            .collect();
+        let found = session.read_graph_each(&reads);
+        let found = found.map_err(|unread| Interpreted::Failed(unread.to_string().into_bytes()))?;
+        let mut all = Vec::new();
+        for near in found {
+            match near {
+                Ok(Found::Neighbors(near)) => all.extend(near),
+                other => return Err(Interpreted::Failed(format!("{other:?}").into_bytes())),
+            }
+        }
+        Ok(all)
+    }
+
     /// Replies what is two edges from the vertex its argument names.
     fn reach(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let near = follow(session, vertex(call, 0));
-        let far = near.and_then(|near| {
-            let mut far = Vec::new();
-            for vertex in near {
-                far.extend(follow(session, vertex)?);
-            }
-            Ok(far)
-        });
+        let near = follow_each(session, &[vertex(call, 0)]);
+        let far = near.and_then(|near| follow_each(session, &near));
         far.map_or_else(|stopped| stopped, |found| told(&found))
     }
 

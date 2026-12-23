@@ -115,8 +115,9 @@ no other node takes one node's word for what an app said. Messages are
 kept nowhere: one can be lost as a shard changes its leader, so a client
 that connects again reads what it shows afresh.
 
-A client that signs each message it sends (the subprotocol
-`oleaph.signed`, which `oleaph-http`'s documentation gives the form of) is
+A client that signs each message it sends, as a web page does with
+`@oleaph/signer` (`crates/access/http/js`; the subprotocol is
+`oleaph.signed`, which `oleaph-http`'s documentation gives the form of), is
 who `db.caller()` names in `open`, `message` and `close`, and `socket.id`
 begins with their principal: on a Byzantine fault tolerant namespace too,
 where the shard's members check each signature themselves. `close` runs

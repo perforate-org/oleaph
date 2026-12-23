@@ -45,12 +45,13 @@ mod value;
 pub use ask::{
     AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertyOf,
 };
+pub use change::intents::EdgeIntents;
 pub use change::place::Place;
 pub use change::{Change, TooManyLabels};
 pub use id::{Ends, GlobalVertexId, Step, Vgp};
-pub use intent::{EdgeIntent, EdgeIntents};
+pub use intent::EdgeIntent;
 pub use partitions::answer::Answer;
-pub use partitions::apart::{Apart, Unmade};
+pub use partitions::apart::Apart;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};
 pub use partitions::memory::{PAGE, SharedMemory};

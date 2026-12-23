@@ -9,6 +9,8 @@
 
 use std::cmp::Ordering;
 
+#[cfg(verus_keep_ghost)]
+use oleaph_codec::order::precedes;
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
@@ -34,6 +36,14 @@ pub(crate) open spec fn bit_of(key: Seq<u8>, byte: int, bit: int) -> bool {
 /// proofs.
 pub(crate) open spec fn earlier(byte: int, bit: int, at_byte: int, at_bit: int) -> bool {
     byte < at_byte || (byte == at_byte && bit < at_bit)
+}
+
+/// Whether every bit of `a` before position `(byte, bit)` is `b`'s, in
+/// proofs.
+pub(crate) open spec fn agree(a: Seq<u8>, b: Seq<u8>, byte: int, bit: int) -> bool {
+    forall|at: int, place: int|
+        0 <= place <= 8 && earlier(at, place, byte, bit)
+            ==> #[trigger] bit_of(a, at, place) == bit_of(b, at, place)
 }
 
 /// A place in a key's bits: in the group of the `byte`-th byte, the bit
@@ -94,6 +104,14 @@ impl Position {
         proof { use_type_invariant(self); }
         self.bit
     }
+
+    /// Whether it comes before `at`, as `<` says.
+    const fn is_before(self, at: Self) -> (before: bool)
+        ensures
+            before == earlier(self.group(), self.place(), at.group(), at.place()),
+    {
+        self.byte < at.byte || (self.byte == at.byte && self.bit < at.bit)
+    }
 }
 
 /// Which way a tree branches at a bit: the keys with a `0` there go left.
@@ -145,7 +163,8 @@ pub(crate) fn side(key: &[u8], at: Position) -> (side: Side)
 
 /// The first position at which `a` and `b` differ, unless they are the
 /// same key: before it every bit of the two is the same, and at it they
-/// differ. `None` also when they share more than `u32::MAX` bytes.
+/// differ. `None` also when they share more than `u32::MAX` bytes, and so
+/// every bit at a [`Position`].
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
@@ -154,11 +173,10 @@ pub(crate) fn side(key: &[u8], at: Position) -> (side: Side)
 pub(crate) fn split(a: &[u8], b: &[u8]) -> (at: Option<Position>)
     ensures
         at is None ==> a@ == b@ || a.len() > u32::MAX || b.len() > u32::MAX,
+        at is None ==> agree(a@, b@, u32::MAX + 1, 0),
         at matches Some(at) ==> {
             &&& bit_of(a@, at.group(), at.place()) != bit_of(b@, at.group(), at.place())
-            &&& forall|byte: int, bit: int|
-                0 <= bit <= 8 && earlier(byte, bit, at.group(), at.place())
-                    ==> #[trigger] bit_of(a@, byte, bit) == bit_of(b@, byte, bit)
+            &&& agree(a@, b@, at.group(), at.place())
         },
 {
     let mut same = 0_usize;
@@ -242,22 +260,154 @@ proof fn bits_first_differ_at_the_leading_zeros(x: u8, y: u8)
     assert(((x ^ y) >> top) & 1u8 != 0u8 ==> (((x >> top) & 1u8 == 1u8) != ((y >> top) & 1u8 == 1u8))) by (bit_vector);
 }
 
-} // verus!
-
 /// How `key` orders against every key of a subtree that hangs on the
 /// `side` of a branch at `at`, under which `known` is a key on the other
 /// side: those keys share `known`'s bits before `at`.
 ///
 /// [`Ordering::Equal`] when that cannot tell: `key` begins as they do.
-pub(crate) fn against(key: &[u8], known: &[u8], at: Position, hung: Side) -> Ordering {
-    match split(key, known) {
-        Some(differ) if differ < at => match side(key, differ) {
-            Side::Left => Ordering::Less,
-            Side::Right => Ordering::Greater,
-        },
-        Some(_) | None => side(key, at).cmp(&hung),
+pub(crate) fn against(key: &[u8], known: &[u8], at: Position, hung: Side) -> (order: Ordering)
+    ensures
+        order is Less ==> forall|other: Seq<u8>| #[trigger] hangs(other, known@, at, hung) ==> precedes(key@, other),
+        order is Greater ==> forall|other: Seq<u8>| #[trigger] hangs(other, known@, at, hung) ==> precedes(other, key@),
+{
+    let differ = match split(key, known) {
+        Some(differ) if differ.is_before(at) => differ,
+        Some(_) | None => at,
+    };
+    let own = side(key, differ);
+    proof {
+        use_type_invariant(differ);
+        assert forall|other: Seq<u8>| #[trigger] hangs(other, known@, at, hung) implies
+            agree(key@, other, differ.group(), differ.place()) by {}
+        assert forall|other: Seq<u8>| #[trigger] hangs(other, known@, at, hung)
+            && bit_of(key@, differ.group(), differ.place()) != bit_of(other, differ.group(), differ.place()) implies
+            (if own is Left { precedes(key@, other) } else { precedes(other, key@) }) by {
+            if own is Left {
+                the_smaller_bit_comes_first(key@, other, differ.group(), differ.place());
+            } else {
+                the_smaller_bit_comes_first(other, key@, differ.group(), differ.place());
+            }
+        }
+    }
+    match own {
+        // Where `key` leaves the others before `at`, they go the other way.
+        Side::Left if differ.is_before(at) => Ordering::Less,
+        Side::Right if differ.is_before(at) => Ordering::Greater,
+        Side::Left if matches!(hung, Side::Right) => Ordering::Less,
+        Side::Right if matches!(hung, Side::Left) => Ordering::Greater,
+        Side::Left | Side::Right => Ordering::Equal,
     }
 }
+
+/// Whether `key` may hang on the `hung` side of a branch at `at` that
+/// `known` is under, in proofs.
+pub(crate) open spec fn hangs(key: Seq<u8>, known: Seq<u8>, at: Position, hung: Side) -> bool {
+    agree(key, known, at.group(), at.place()) && bit_of(key, at.group(), at.place()) == (hung is Right)
+}
+
+/// Keys order as their bits do: of two that agree before a bit and differ
+/// at it, the one with a `0` there comes first.
+pub(crate) proof fn the_smaller_bit_comes_first(a: Seq<u8>, b: Seq<u8>, byte: int, bit: int)
+    requires
+        0 <= bit <= 8,
+        agree(a, b, byte, bit),
+        !bit_of(a, byte, bit),
+        bit_of(b, byte, bit),
+    ensures
+        precedes(a, b),
+    decreases byte,
+{
+    if byte > 0 {
+        assert(bit_of(a, 0, 0) == bit_of(b, 0, 0));
+        assert(b.len() > 0 && a.len() > 0);
+        assert forall|place: int| 1 <= place <= 8 implies
+            (#[trigger] (a[0] >> ((8 - place) as u8)) & 1u8 == 1u8) == ((b[0] >> ((8 - place) as u8)) & 1u8 == 1u8) by {
+            assert(bit_of(a, 0, place) == bit_of(b, 0, place));
+        }
+        bytes_of_the_same_bits(a[0], b[0]);
+        let (c, d) = (a.drop_first(), b.drop_first());
+        assert forall|at: int, place: int| 0 <= at implies #[trigger] bit_of(c, at, place) == bit_of(a, at + 1, place) by {}
+        assert forall|at: int, place: int| 0 <= at implies #[trigger] bit_of(d, at, place) == bit_of(b, at + 1, place) by {}
+        assert forall|at: int, place: int|
+            0 <= place <= 8 && earlier(at, place, byte - 1, bit)
+                implies #[trigger] bit_of(c, at, place) == bit_of(d, at, place) by {
+            if 0 <= at {
+                assert(bit_of(a, at + 1, place) == bit_of(b, at + 1, place));
+            }
+        }
+        the_smaller_bit_comes_first(c, d, byte - 1, bit);
+    } else if bit > 0 {
+        assert(bit_of(a, 0, 0) == bit_of(b, 0, 0));
+        assert forall|place: int| 1 <= place < bit implies
+            (#[trigger] (a[0] >> ((8 - place) as u8)) & 1u8 == 1u8) == ((b[0] >> ((8 - place) as u8)) & 1u8 == 1u8) by {
+            assert(bit_of(a, 0, place) == bit_of(b, 0, place));
+        }
+        byte_with_the_smaller_bit(a[0], b[0], bit as u8);
+    }
+}
+
+/// Bytes whose eight bits are the same are one byte.
+proof fn bytes_of_the_same_bits(x: u8, y: u8)
+    requires
+        forall|place: int| 1 <= place <= 8 ==>
+            (#[trigger] (x >> ((8 - place) as u8)) & 1u8 == 1u8) == ((y >> ((8 - place) as u8)) & 1u8 == 1u8),
+    ensures
+        x == y,
+{
+    if x != y {
+        bits_first_differ_at_the_leading_zeros(x, y);
+        axiom_u8_leading_zeros(x ^ y);
+        let place = u8_leading_zeros(x ^ y) + 1;
+        assert((8 - place) as u8 == (7 - u8_leading_zeros(x ^ y)) as u8);
+        assert((x >> ((8 - place) as u8)) & 1u8 == 1u8 || (x >> ((8 - place) as u8)) & 1u8 != 1u8);
+    }
+}
+
+/// Of two bytes that agree above a bit and differ at it, the one with a
+/// `0` there is smaller.
+proof fn byte_with_the_smaller_bit(x: u8, y: u8, bit: u8)
+    requires
+        1 <= bit <= 8,
+        forall|place: int| 1 <= place < bit ==>
+            (#[trigger] (x >> ((8 - place) as u8)) & 1u8 == 1u8) == ((y >> ((8 - place) as u8)) & 1u8 == 1u8),
+        (x >> ((8 - bit) as u8)) & 1u8 != 1u8,
+        (y >> ((8 - bit) as u8)) & 1u8 == 1u8,
+    ensures
+        x < y,
+{
+    assert(x != y);
+    bits_first_differ_at_the_leading_zeros(x, y);
+    axiom_u8_leading_zeros(x ^ y);
+    let zeros = u8_leading_zeros(x ^ y);
+    let first = zeros + 1;
+    assert((8 - first) as u8 == (7 - zeros) as u8);
+    if first < bit {
+        assert((x >> ((8 - first) as u8)) & 1u8 == 1u8 || (x >> ((8 - first) as u8)) & 1u8 != 1u8);
+        assert(false);
+    }
+    if first > bit {
+        assert((x >> ((8 - bit) as u8)) & 1u8 == (y >> ((8 - bit) as u8)) & 1u8);
+        assert(false);
+    }
+    let shift = (8 - bit) as u8;
+    let d = x ^ y;
+    assert(shift < 7 ==> d >> ((shift + 1) as u8) == 0) by {
+        if shift < 7 {
+            assert forall|i: u8| shift < i < 8 implies #[trigger] (d >> i) & 1u8 == 0u8 by {}
+            assert(d >> ((shift + 1) as u8) == 0) by (bit_vector)
+                requires shift < 7, forall|i: u8| shift < i < 8 ==> #[trigger] (d >> i) & 1u8 == 0u8;
+        }
+    }
+    assert(x < y) by (bit_vector)
+        requires
+            shift < 8,
+            d == x ^ y,
+            shift < 7 ==> d >> ((shift + 1) as u8) == 0,
+            (x >> shift) & 1u8 != 1u8,
+            (y >> shift) & 1u8 == 1u8;
+}
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

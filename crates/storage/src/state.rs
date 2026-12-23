@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::{EdgeIntents, GlobalVertexId};
+use oleaph_graph::EdgeIntents;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -803,13 +803,6 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub fn blocks_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
         self.locks.holds_edges(edges)
-    }
-
-    /// The abort of a change to what `vertex` has of its own, its labels or
-    /// its properties, while a part prepared here removes it or read them.
-    #[must_use]
-    pub fn blocks_vertex(&self, vertex: GlobalVertexId) -> Option<Abort> {
-        self.locks.holds_vertex(vertex)
     }
 
     /// Whether `prepare` is one the state would look at anew: it neither

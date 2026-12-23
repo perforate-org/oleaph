@@ -8,6 +8,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use p256::elliptic_curve::ops::ReduceNonZero as _;
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -17,6 +21,65 @@ use crate::hashed::{HashedPublic, HashedSecret};
 use crate::lattice::{HybridPublic, HybridSecret, LatticePublic, LatticeSecret, remembered};
 use ml_dsa::MlDsa87;
 use slh_dsa::{Sha2_128f, Sha2_128s};
+
+verus! {
+
+/// What proofs take of the keys, whose algorithms are other crates'.
+#[cfg(verus_keep_ghost)]
+mod trusted {
+    use super::{Algorithm, Signature, VerifyingKey};
+    use crate::Resistance;
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExVerifyingKey(VerifyingKey);
+
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExSignature(Signature);
+
+    #[verifier::external_type_specification]
+    pub struct ExAlgorithm(Algorithm);
+
+    #[verifier::external_type_specification]
+    pub struct ExResistance(Resistance);
+}
+
+/// Whether `signature` is `key`'s over `message`, in proofs: what
+/// [`VerifyingKey::verify`] answers, of which nothing is known.
+pub uninterp spec fn attests(key: VerifyingKey, message: Seq<u8>, signature: Signature) -> bool;
+
+/// The algorithm of `key`, in proofs.
+pub uninterp spec fn algorithm_of(key: VerifyingKey) -> Algorithm;
+
+/// Whether a quantum computer breaks `algorithm`, in proofs.
+pub uninterp spec fn breaks(algorithm: Algorithm) -> bool;
+
+/// Whether a quantum computer breaks the algorithm of `key`, in proofs.
+pub open spec fn is_classical(key: VerifyingKey) -> bool {
+    breaks(algorithm_of(key))
+}
+
+pub assume_specification[ VerifyingKey::verify ](
+    key: &VerifyingKey,
+    message: &[u8],
+    signature: &Signature,
+) -> (valid: bool)
+    ensures
+        valid == attests(*key, message@, *signature),
+;
+
+pub assume_specification[ VerifyingKey::algorithm ](key: &VerifyingKey) -> (algorithm: Algorithm)
+    ensures
+        algorithm == algorithm_of(*key),
+;
+
+pub assume_specification[ Algorithm::resistance ](algorithm: Algorithm) -> (resistance: crate::Resistance)
+    ensures
+        resistance is Classical <==> breaks(algorithm),
+;
+
+} // verus!
 
 /// A secret key that signs.
 ///

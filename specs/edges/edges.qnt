@@ -47,6 +47,13 @@
 ///   whatever came and went in between (`Partitions::bears_out`), and it
 ///   waits for every part that changes what was read, and they for it: it
 ///   stays as it is until the call is decided.
+/// - A call may change the labels and the properties of vertices too
+///   (`OwnChange` in `crates/disk/graph/src/change/own.rs`), which this spec
+///   leaves out: each lies on one shard whole, and is changed as "linkOnce"
+///   changes the edges there. The call read what was there before, the part
+///   is prepared only if that is there still, and parts that change or read
+///   the same wait for each other. What it takes for a call to add a vertex
+///   is in `specs/numbers`.
 /// - Readers count the edges at each end as of a moment, on the closed
 ///   clock of `specs/snapshot`.
 ///
