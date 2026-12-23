@@ -43,7 +43,27 @@ impl Fields {
         bounds: Bounds,
         ids: &[FieldId],
     ) -> Result<(Self, Vec<Plot>), FieldError> {
-        let nursery = Nursery::open(dir)?;
+        Self::opened(Nursery::open(dir)?, bounds, ids)
+    }
+
+    /// Others of the files in the same directory, `ids`, of keys within the
+    /// same bounds, with their plots: none, for no `ids`. What is written
+    /// of either is numbered apart from the other's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fields::open`].
+    pub fn beside(&self, ids: &[FieldId]) -> Result<(Self, Vec<Plot>), FieldError> {
+        Self::opened(self.nursery.clone(), self.bounds.clone(), ids)
+    }
+
+    /// The fields `ids` whose files are in `nursery`, as [`Fields::open`]
+    /// says.
+    fn opened(
+        nursery: Nursery,
+        bounds: Bounds,
+        ids: &[FieldId],
+    ) -> Result<(Self, Vec<Plot>), FieldError> {
         let (mut held, mut plots) = (Vec::new(), Vec::new());
         for &id in ids {
             let (field, its) = Field::open(&nursery.path(id), id)?;
@@ -61,6 +81,12 @@ impl Fields {
         } else {
             Err(FieldError::Order)
         }
+    }
+
+    /// Whether there are none yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// Their numbers, in the order of their keys: what [`Fields::open`]
@@ -185,6 +211,16 @@ impl Fields {
     ) -> Result<Arc<Field>, FieldError> {
         let bounds = Bounds::new(start.to_vec(), end.map(<[u8]>::to_vec));
         Ok(Arc::new(self.nursery.write(&bounds, leaves)?.0))
+    }
+
+    /// Takes the files of the fields `gone`, none of its own, out of the
+    /// directory, as [`Fields::sweep`] does.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be taken out.
+    pub fn remove(&self, gone: &[FieldId]) -> Result<(), FieldError> {
+        Ok(self.nursery.remove(gone)?)
     }
 
     /// Takes the files out of the directory that are neither theirs nor of

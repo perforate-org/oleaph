@@ -106,7 +106,7 @@ pub use state::{
     Export, Fielded, FieldedRange, FieldedState, Footprint, Freezing, Gathered, Gathering, Held,
     History, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Merged,
     Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Record,
-    Restrata, Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions,
-    View, Written,
+    Restrata, Shelf, Shelved, Shelving, Stage, Standing, Strata, StrataRange, Stratified, Sure,
+    Swept, Tile, Uncut, Versions, View, Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

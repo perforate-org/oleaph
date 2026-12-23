@@ -34,7 +34,7 @@ use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Keeping, Keys,
     Medium, Memory, MemoryRange, Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange,
-    Record, Sure, Swept, Written,
+    Record, Shelf, Shelved, Shelving, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;

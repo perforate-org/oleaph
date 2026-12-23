@@ -5,15 +5,16 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
 
+use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Tree;
-use oleaph_field::{replant, tend};
+use oleaph_field::{Changes as _, replant, tend};
 use proptest::prelude::*;
 
 use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
-use crate::state::medium::{Fielded, Gathering};
+use crate::state::medium::{Fielded, Gathering, Shelf, Shelving};
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
 
@@ -95,6 +96,14 @@ impl Pair {
         assert!(self.fielded.keys.install(&gathered).is_err(), "only once");
     }
 
+    /// Has the layer on the disk, and what no longer counts off it.
+    fn shelve(&mut self, shelving: Shelving) -> Shelf {
+        let shelved = shelving.write().unwrap();
+        self.fielded.keys.shelved(&shelved);
+        self.fielded.keys.clear(shelved.shelf()).unwrap();
+        shelved.shelf().clone()
+    }
+
     fn check(&self) {
         assert_same(&self.fielded, &self.memory);
         assert_eq!(self.tree.root(), tree_over(&self.memory).root(), "the root");
@@ -103,7 +112,7 @@ impl Pair {
 
 /// Whether both read the same.
 fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
-    assert_eq!(everything(fielded), everything(memory), "every key");
+    assert!(everything(fielded) == everything(memory), "every key");
     assert_eq!(fielded.keys.count(), memory.keys.count(), "the count");
     assert_eq!(
         fielded.footprint().unwrap(),
@@ -160,6 +169,36 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
     }
 }
 
+/// `memory` as `shelf`, in `dir`, holds it: opened in a directory of its
+/// own, since that takes out what the shelf does not name.
+fn assert_kept(dir: &Path, shelf: &Shelf, memory: &KvState) {
+    let apart = tempfile::tempdir().unwrap();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let file = file.unwrap();
+        std::fs::hard_link(file.path(), apart.path().join(file.file_name())).unwrap();
+    }
+    let mut encoded = Vec::new();
+    shelf.encode(&mut encoded).unwrap();
+    let mut reader = Reader::new(&encoded);
+    let decoded = Shelf::decode(&mut reader).unwrap();
+    reader.finish().unwrap();
+    assert_eq!(&decoded, shelf, "as it was written");
+    let (keys, plots) = Fielded::open(apart.path(), &decoded, memory.version()).unwrap();
+    let mut tree = Tree::new();
+    let mut batch = tree.batch();
+    assert!(plots.into_iter().all(|plot| batch.plant(plot)), "apart");
+    drop(batch);
+    let changed: Vec<_> = keys.since(&[]).map(|(label, _)| label).collect();
+    if let Some(fields) = keys.fields() {
+        tend(&mut tree, (&changed, &keys), fields, HANDS).unwrap();
+        assert_eq!(tree.root(), tree_over(memory).root(), "the root");
+    }
+    let mut head = Vec::new();
+    memory.encode_head(&mut head).unwrap();
+    let opened = KvStateOn::reopen(&mut Reader::new(&head), keys).unwrap();
+    assert_same(&opened, memory);
+}
+
 /// Whether as many keys of both hold a value up to each key, with and
 /// without it.
 fn assert_same_ends(fielded: &KvStateOn<Fielded>, memory: &KvState) {
@@ -174,6 +213,34 @@ fn assert_same_ends(fielded: &KvStateOn<Fielded>, memory: &KvState) {
     }
 }
 
+/// Where a state is to keep its keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Home {
+    /// In memory alone.
+    Memory,
+    /// In memory, with layers of them all on the disk.
+    Layers,
+    /// In fields.
+    Fields,
+}
+
+/// What comes of a layer started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shelves {
+    Written,
+    /// It is never written, as when that fails.
+    Lost,
+}
+
+/// Whether a step starts a layer.
+fn shelves() -> impl Strategy<Value = Option<Shelves>> {
+    prop_oneof![
+        6 => Just(None),
+        6 => Just(Some(Shelves::Written)),
+        1 => Just(Some(Shelves::Lost)),
+    ]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
@@ -183,18 +250,20 @@ proptest! {
     #[test]
     fn a_state_in_fields_matches_one_in_memory(
         kept in 1..5_u64,
-        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>()), 24),
+        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>(), shelves()), 24),
         at in any::<u8>(),
-        keeping in prop_oneof![3 => Just(Keeping::InPages), 1 => Just(Keeping::InMemory)],
+        home in prop_oneof![1 => Just(Home::Memory), 2 => Just(Home::Layers), 4 => Just(Home::Fields)],
     ) {
         let (dir, right_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let within = |dir| (keeping == Keeping::InPages).then_some(dir);
+        let within = |dir| (home != Home::Memory).then_some(dir);
         let mut pair = Pair::new(within(dir.path()), kept);
-        prop_assert_eq!(pair.fielded.keys.keeping(), keeping);
         let mut version = 0_u64;
-        for (gap, step, gathers) in steps {
+        let mut last = None;
+        for (gap, step, gathers, shelves) in steps {
             version = version.checked_add(gap).unwrap();
-            let gathering = gathers.then(|| pair.fielded.keys.gathering()).flatten();
+            let gathering = (gathers && home == Home::Fields).then(|| pair.fielded.keys.gathering()).flatten();
+            let shelving = shelves
+                .and_then(|when| Some((when, pair.fielded.keys.shelving()?, pair.memory.clone())));
             let command = match step {
                 Step::Batch(writes) => Command::Kv(batch(&writes)),
                 Step::Txn { behind, reads, writes, .. } => {
@@ -204,12 +273,21 @@ proptest! {
                 }
             };
             pair.apply(version, command);
-            if let Some(gathering) = gathering {
-                pair.install(gathering);
+            let gathered = gathering.map(|gathering| pair.install(gathering));
+            if let Some((when, shelving, then)) = shelving
+                && when == Shelves::Written
+            {
+                let shelf = pair.shelve(shelving);
+                assert_kept(dir.path(), &shelf, &then);
+                last = Some((shelf, then));
+            } else if let Some((shelf, then)) = last.as_ref().filter(|_| gathered.is_some()) {
+                assert_kept(dir.path(), shelf, then);
             }
             pair.check();
             assert_same_ends(&pair.fielded, &pair.memory);
         }
+        let gathered = pair.fielded.keys.fields().is_some();
+        prop_assert_eq!(pair.fielded.keys.keeping() == Keeping::InPages, gathered);
         let before = pair.fielded.clone();
         let into = medium(within(right_dir.path()));
         let right = pair.fielded.split_off(&[at], into).unwrap();
@@ -347,4 +425,55 @@ fn keys_in_fields_split_into_fields() {
     in_memory.apply(1, put(0..10, 1));
     let into = Fielded::new(dir.path()).unwrap();
     assert!(in_memory.fielded.split_off(&[0], into).is_err());
+}
+
+/// How many keys each layer of `shelf` holds.
+fn layers(shelf: &Shelf) -> Vec<u64> {
+    shelf.layers().collect()
+}
+
+/// A layer holds what changed since the last alone, until the layers
+/// together hold too many keys twice: then one holds all in their place,
+/// and their files go.
+#[test]
+fn layers_give_way_to_one_of_every_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    // Nothing is forgotten meanwhile, which would change keys too.
+    let mut pair = Pair::new(Some(dir.path()), 100);
+    pair.apply(1, put(0..100, 1));
+    let shelve = |pair: &mut Pair| {
+        let shelving = pair.fielded.keys.shelving().unwrap();
+        let shelf = pair.shelve(shelving);
+        assert_kept(dir.path(), &shelf, &pair.memory);
+        layers(&shelf)
+    };
+    assert_eq!(shelve(&mut pair), [100], "all there are");
+    assert_eq!(shelve(&mut pair), [100, 0], "nothing changed");
+    pair.apply(2, put(0..60, 2));
+    assert_eq!(shelve(&mut pair), [100, 0, 60], "those that changed");
+    pair.apply(3, put(60..100, 3));
+    assert_eq!(shelve(&mut pair), [100, 0, 60, 40], "twice as many");
+    assert_eq!(files(), 4, "one for each");
+    pair.apply(4, put(0..1, 4));
+    assert_eq!(shelve(&mut pair), [100], "one more");
+    assert_eq!(files(), 1, "the others went");
+
+    // What fields hold is in no layer after.
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.apply(5, put(0..1, 5));
+    assert_eq!(shelve(&mut pair), [1], "beside the fields");
+    assert_eq!(files(), 2, "the fields and it");
+
+    // One that comes late is not gone by.
+    let late = pair.fielded.keys.shelving().unwrap();
+    pair.apply(6, put(1..2, 6));
+    let next = pair.fielded.keys.shelving().unwrap();
+    pair.apply(7, put(2..3, 7));
+    let late = late.write().unwrap();
+    pair.fielded.keys.shelved(&late);
+    let _shelf = pair.shelve(next);
+    assert_eq!(shelve(&mut pair), [2, 1], "what changed since the second");
+    assert_eq!(files(), 3, "none of the late one");
 }
