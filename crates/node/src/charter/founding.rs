@@ -143,7 +143,7 @@ mod tests {
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-    use super::{keep, ledger, state};
+    use super::{Unfounded, keep, ledger, state};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -185,6 +185,10 @@ mod tests {
         assert!(same.contains("an id of its own"), "{same}");
         let missing = why(&on(41, ChunkHash::of(b"other")));
         assert!(missing.contains("`oleaph rewind` writes it"), "{missing}");
+        let folder = ChunkHash::of(b"folder");
+        std::fs::create_dir_all(kept.with_file_name(format!("{folder}.restored"))).unwrap();
+        let folder = state(&on(41, folder), &path);
+        assert!(matches!(folder, Err(Unfounded::Io(_))), "{folder:?}");
         let other = ChunkHash::of(b"garbage");
         let named = kept.with_file_name(format!("{other}.restored"));
         std::fs::write(named, "garbage").unwrap();

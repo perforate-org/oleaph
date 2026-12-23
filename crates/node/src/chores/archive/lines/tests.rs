@@ -183,24 +183,27 @@ async fn a_state_another_shard_kept_is_none_to_start_from() {
     let (alone, other) = (Alone::start(64 * MIB), Alone::start(64 * MIB));
     let _one = alone.put(b"1".to_vec()).await;
     let _state = alone.keep(Height::ZERO).await;
-    let _forged = other.put(b"forged".to_vec()).await;
-    let _kept = other.keep(Height::ZERO).await;
     let last = alone.put(b"2".to_vec()).await;
     let _shown = alone.keep(alone.replica.height()).await;
     let mut lines = alone.lines();
     let now = clock(last, Duration::ZERO);
     lines.record(&alone.committees, now).unwrap();
 
+    // It kept its last state, the one to start from, after the shard did.
+    let _forged = other.put(b"forged".to_vec()).await;
+    let _kept = other.keep(Height::ZERO).await;
     let chronicle = alone.chronicle();
     let picture = other.replica.picture().unwrap();
     let nothing = BTreeSet::new();
     let forged = chronicle.keep(&picture, &nothing, |hash| picture.chunk(hash));
     let forged = forged.unwrap().unwrap();
-    let to = alone.replica.now();
+    let to = alone.put(b"3".to_vec()).await;
     assert!(forged.time() <= to, "it would serve");
+    let tried = chronicle.states().unwrap().pop();
+    assert_eq!(tried, Some(forged), "before any other");
     let _more = alone.keep(alone.replica.height()).await;
     lines.record(&alone.committees, now).unwrap();
-    assert_eq!(alone.then(&chronicle, to).unwrap().unwrap(), b"2");
+    assert_eq!(alone.then(&chronicle, to).unwrap().unwrap(), b"3");
 }
 
 #[tokio::test(flavor = "multi_thread")]
