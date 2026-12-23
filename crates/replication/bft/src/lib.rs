@@ -66,7 +66,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub use replica::{Disallowed, Posted, Rules, Turn};
+pub use replica::{Disallowed, Letter, Posted, Rules, Turn};
 pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one

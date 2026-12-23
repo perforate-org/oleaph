@@ -5,8 +5,8 @@ use std::ops::Bound;
 
 use super::{Living, living, put};
 use crate::across::Deadline;
-use crate::command::batch::KvOp;
 use crate::command::script::{Bounds, Lives, Op, Session, When};
+use crate::command::txn::KvOp;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 
@@ -123,7 +123,7 @@ fn reads_see_writes_and_batches_applied_to_the_session() {
     let mut held = living();
     let mut session = Session::new(Deadline::new(7), &mut held);
     session.write(
-        crate::command::batch::WriteBatch::new()
+        crate::command::txn::WriteBatch::new()
             .put("ab", "w")
             .delete("b"),
     );

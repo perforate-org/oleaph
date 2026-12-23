@@ -16,6 +16,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, bounds, failed};
 
 pub(super) mod query;
+pub(super) mod rehearse;
 mod writers;
 
 /// The scripts whose calls wrote when this process's leaders last tried
@@ -54,6 +55,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => {
+            Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
+        }
+        Call::Rehearse(asked) => {
             Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
         }
         Call::Face(app) => query::face(replica, &app).await,
@@ -97,6 +101,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         }
         Call::Certified(_)
         | Call::Txn(..)
+        | Call::Deliver(..)
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Reshaped => {

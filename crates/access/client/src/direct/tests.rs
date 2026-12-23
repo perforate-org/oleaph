@@ -1,6 +1,7 @@
 //! What `Direct` sends for each command, against shards that answer from
 //! a script, and how it gives up.
 
+mod ahead;
 mod graph;
 mod installs;
 
@@ -397,7 +398,8 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .iter()
         .filter_map(|sent| {
             if let Call::Propose(Command::Prepare(prepare)) = sent {
-                Some(prepare.part().writer().cloned())
+                let by = prepare.part().writer();
+                Some(by.map(|by| (by.app().clone(), by.digest())))
             } else {
                 None
             }
@@ -444,31 +446,12 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
         called(vec![crowded(); TRIES + 1]),
         (Err(Error::Refused(Abort::Crowded)), TRIES)
     );
-    let halves = shard()
-        .split(&Split::new(
-            b"app/shop/m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
-        .unwrap();
-    assert_eq!(
-        called(vec![Reply::Misrouted(halves.left().clone())]),
-        (Err(Error::Scattered), 1),
-        "its keys lie on two shards"
-    );
 }
 
 #[test]
 fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     use oleaph_storage::{Access, Caller};
     let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
-    let halves = shard()
-        .split(&Split::new(
-            b"app/shop/m".to_vec(),
-            ShardId::new(2),
-            shard().epoch(),
-        ))
-        .unwrap();
     let asked = |made: &oleaph_storage::Call, reply: Reply| {
         let begun = || Reply::Begun {
             shard: shard(),
@@ -507,11 +490,6 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     assert_eq!(
         asked(&call, Reply::Applied(Outcome::Aborted(Abort::Uninstalled))).0,
         Err(Error::Refused(Abort::Uninstalled))
-    );
-    assert_eq!(
-        asked(&call, Reply::Misrouted(halves.left().clone())).0,
-        Err(Error::Scattered),
-        "its keys lie on two shards"
     );
     let signed = call.by(Caller::Principal(oleaph_crypto::Principal::of(
         &oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32])

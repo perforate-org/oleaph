@@ -50,8 +50,8 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, End, Face, KeyValue, MAX_PARTS, Outcome, Parcel, ParcelDigest, Span,
-    Stage, TxnId, Unsettled, Version, WriteBatch,
+    Abort, AppName, Command, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
+    ParcelDigest, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
 };
 
 mod answering;
@@ -69,6 +69,7 @@ mod search;
 pub use self::answering::answer;
 use self::answering::query;
 pub use self::answering::query::Query;
+pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::as_of::AsOf;
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::indexing::{Indexed, Indexing};
@@ -117,6 +118,8 @@ const GRAPH_AS_OF: u8 = 30;
 const MOVING: u8 = 31;
 const QUERY: u8 = 32;
 const FACE: u8 = 33;
+const REHEARSE: u8 = 34;
+const DELIVER: u8 = 35;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -154,6 +157,7 @@ const GRAPH_THEN: u8 = 34;
 const UNSETTLED: u8 = 35;
 const MOVED: u8 = 36;
 const FACED: u8 = 37;
+const REHEARSED: u8 = 38;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -317,6 +321,12 @@ pub enum Call {
     /// [`Reply::Certified`] of it. The member waits until its committee
     /// vouches for a state that shows the transaction this far.
     Txn(TxnId, Progress),
+    /// Has the shard take a message an app of another Byzantine fault
+    /// tolerant shard sent, on the proof that shard gives of it, which only
+    /// a member answers, with a proof of what the message came to: a
+    /// [`Reply::Certified`], or [`Reply::Uncertified`] when it is to be
+    /// brought again.
+    Deliver(MessageId, Vec<u8>),
     /// [`Call::Propose`], with the proofs from other shards that a
     /// Byzantine fault tolerant shard needs to decide a transaction
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
@@ -371,6 +381,9 @@ pub enum Call {
     /// How an app, as the shard installed it, meets the web: a
     /// [`Reply::Face`].
     Face(AppName),
+    /// Runs a call of an app ahead, writing nothing: a
+    /// [`Reply::Rehearsed`], or a refusal of the version.
+    Rehearse(Box<Rehearse>),
     /// Has the node keep `chunk` of the shard's namespace beside its
     /// replica of the shard, outside the shard's history: a
     /// [`Reply::Held`] once it holds it durably. A node that keeps no
@@ -520,6 +533,8 @@ pub enum Reply {
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`].
     Face(Face),
+    /// The answer to [`Call::Rehearse`].
+    Rehearsed(Box<Rehearsed>),
     /// The answer to [`Call::Hold`]: the node holds the chunk so named.
     Held(ChunkName),
     /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
@@ -679,6 +694,7 @@ impl Call {
             | Self::Watch { .. }
             | Self::Certified(_)
             | Self::Txn(..)
+            | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(_)
             | Self::Successions(_)
@@ -690,6 +706,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Accept { .. }
@@ -738,6 +755,7 @@ impl Call {
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
             Self::Query(query) => query.encode(out)?,
+            Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
@@ -758,6 +776,11 @@ impl Call {
                 out.push(TXN);
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
+            }
+            Self::Deliver(id, proof) => {
+                out.push(DELIVER);
+                out.extend_from_slice(id.bytes());
+                put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => {
                 out.push(GROUNDED);
@@ -811,7 +834,8 @@ impl Call {
             | Self::Get { .. }
             | Self::Scan { .. }
             | Self::Status { .. }
-            | Self::Txn(..) => true,
+            | Self::Txn(..)
+            | Self::Deliver(..) => true,
             // One proof shows one key's newest value, not several.
             Self::Latest(keys) => keys.len() == 1,
             Self::LatestRange(_)
@@ -835,6 +859,7 @@ impl Call {
             | Self::Procedures
             | Self::Query(_)
             | Self::Face(_)
+            | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
             | Self::Digests(_)
@@ -865,6 +890,7 @@ impl Call {
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
+            REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
@@ -889,6 +915,10 @@ impl Call {
                 }
             }
             TXN => read_txn(reader),
+            DELIVER => {
+                let id = MessageId::new(reader.read()?);
+                Ok(Self::Deliver(id, reader.bytes()?.to_vec()))
+            }
             GROUNDED => {
                 let command = Command::decode(reader.bytes()?)?;
                 let count = reader.read::<u32>()?;
@@ -974,6 +1004,7 @@ impl Reply {
             | Self::Routed(_)
             | Self::Procedures(_)
             | Self::Face(_)
+            | Self::Rehearsed(_)
             | Self::Held(_)
             | Self::Chunk(_)
             | Self::Certified(_)
@@ -1061,6 +1092,7 @@ impl Reply {
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
+            Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Face(face) => query::put_face(&mut out, *face),
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1153,6 +1185,7 @@ impl Reply {
             }
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
+            REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
             FACED => Self::Face(query::read_face(&mut reader)?),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1569,4 +1602,4 @@ fn failed(error: oleaph_consensus::Error) -> Reply {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

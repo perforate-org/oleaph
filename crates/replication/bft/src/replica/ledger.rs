@@ -12,7 +12,7 @@ use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
+    Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
     PartDigest, Request, TxnId, Version,
 };
 
@@ -21,17 +21,17 @@ use oleaph_storage::{End, Span};
 
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
-use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::rules::apps::{self, Apps, Posted, Spent, Turn};
-use super::rules::{Commands, Disallowed, Passing, Rules, Unread};
+use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
+use super::rules::grounds::{self, Grounds, Ungrounded};
+use super::rules::{Asker, Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{Height, Interval, Milestone};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
@@ -60,6 +60,9 @@ pub enum Settled {
     /// One member's answer to a request an app made of the web, which
     /// counts from now on: it takes no version.
     Answered,
+    /// A proof from another shard that brought a message to an app or the
+    /// reply to one.
+    Carried,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -239,7 +242,7 @@ impl Ledger {
     #[must_use]
     pub fn new(state: ShardState) -> Self {
         Self {
-            tree: StateTree::of(&state, &Receipts::new(), &Imports::default()),
+            tree: StateTree::of(&state, (&Receipts::new(), &Imports::default()), []),
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
@@ -265,7 +268,9 @@ impl Ledger {
     #[must_use]
     pub fn born(parted: Parted) -> Self {
         let (state, apps, terms) = parted.into_parts();
+        let nothing = (&Receipts::new(), &Imports::default());
         Self {
+            tree: StateTree::of(&state, nothing, apps.all_came_to()),
             origin: Origin::Parted,
             apps,
             ..Self::new(state).on(terms)
@@ -365,7 +370,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::of(&state, &receipts, &imports),
+            tree: StateTree::of(&state, (&receipts, &imports), apps.all_came_to()),
             state,
             receipts,
             imports,
@@ -419,7 +424,9 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
-        self.apps.advance(self.state.kv(), self.receipts.now());
+        for forgotten in self.apps.advance(self.state.kv(), self.receipts.now()) {
+            self.touched.taken(forgotten, None);
+        }
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
         let aborts = self
@@ -458,7 +465,7 @@ impl Ledger {
     /// now.
     fn run_errands(&mut self, committee: &Committee) {
         let now = moment(self.receipts.now());
-        let state = (self.state.shard(), self.state.kv());
+        let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(|command| {
             if self.apps.rests() {
@@ -477,7 +484,24 @@ impl Ledger {
     /// The first moment `committee` has something the shard's apps asked
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
-        self.apps.errand(self.state.kv(), committee)
+        self.apps.errand(self.standing(), committee)
+    }
+
+    /// The shard, its terms and its keys: what its apps ask on.
+    const fn standing(&self) -> (&Shard, &Terms, &KvState) {
+        (self.state.shard(), &self.terms, self.state.kv())
+    }
+
+    /// The messages the shard's apps sent to keys of other shards, for
+    /// `member` of `committee` to carry.
+    pub(crate) fn letters(&self, member: NodeId, committee: &Committee) -> Vec<Letter> {
+        Apps::letters(self.standing(), (member, committee))
+    }
+
+    /// Why a height that held `carried` now would take nothing from it, if
+    /// it would not.
+    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+        self.apps.brought(self.standing(), carried).map(drop)
     }
 
     /// The requests to the web `member` of `committee` is to send for the
@@ -588,7 +612,7 @@ impl Ledger {
             decode(encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
-        self.tree = StateTree::of(&shard, &receipts, &imports);
+        self.tree = StateTree::of(&shard, (&receipts, &imports), apps.all_came_to());
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
@@ -631,20 +655,23 @@ impl Ledger {
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
-        StateTree::of(&self.state, &self.receipts, &self.imports).attested(&self.summary())
+        let held = (&self.receipts, &self.imports);
+        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if no import were open.
     #[cfg(test)]
     pub(crate) fn afresh_without_imports(&self) -> Digest {
-        StateTree::of(&self.state, &self.receipts, &Imports::default()).attested(&self.summary())
+        let held = (&self.receipts, &Imports::default());
+        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if the shard held no graph.
     #[cfg(test)]
     pub(crate) fn afresh_without_graph(&self) -> Digest {
         let bare = ShardState::new(self.state.shard().clone(), self.state.kv().clone());
-        StateTree::of(&bare, &self.receipts, &self.imports).attested(&self.summary())
+        let held = (&self.receipts, &self.imports);
+        StateTree::of(&bare, held, self.apps.all_came_to()).attested(&self.summary())
     }
 
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
@@ -714,6 +741,12 @@ impl Ledger {
             Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
+            Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id),
+            Claim::Taken(id) => {
+                let came = self.apps.came_to(*id);
+                self.tree
+                    .prove_taken(self.summary(), (*id, came.as_deref()))
+            }
             Claim::Graph(read) => self
                 .tree
                 .prove_graph(self.summary(), self.state.graph(), read),
@@ -728,9 +761,9 @@ impl Ledger {
     }
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
-    /// of the last few it applied: unless `claim` is of more than keys or
-    /// a transaction, the ledger no longer keeps that state, or the
-    /// transaction came further since.
+    /// of the last few it applied: unless `claim` is of a receipt or the
+    /// graph, the ledger no longer keeps that state, or the transaction or
+    /// the message came further since.
     #[must_use]
     pub fn prove_back(&self, height: Height, claim: &Claim) -> Option<Proof> {
         if height == self.height {
@@ -744,6 +777,11 @@ impl Ledger {
                 .tree
                 .prove_keys_back(height, kv, &self.first_key(), None),
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
+            Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id),
+            Claim::Taken(id) => {
+                let came = (*id, self.apps.came_to(*id));
+                self.tree.prove_taken_back(height, came)
+            }
             Claim::Receipt(..) | Claim::Graph(_) => None,
         }
     }
@@ -846,6 +884,7 @@ impl Ledger {
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Reshape(..)) => return Settled::Endorsed,
             Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
+            Ok(Order::Carry(carried)) => return self.carry(&carried),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
@@ -968,7 +1007,7 @@ impl Ledger {
     /// What becomes of the command `ingress` carries, with `grounds`.
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
-        let signed = (self.terms.asker(sender), moment(self.receipts.now()));
+        let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let seen = (self.state.kv(), self.passing());
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
@@ -992,8 +1031,8 @@ impl Ledger {
                 return Settled::Disallowed(disallowed);
             }
         };
-        let applied = if self.apps.holds_back(&whole) {
-            Applied::Data(Outcome::Aborted(Abort::Crowded))
+        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+            Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole) {
             applied
         } else {
@@ -1019,6 +1058,40 @@ impl Ledger {
         self.apps
             .answered(on, member, answer)
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    }
+
+    /// What becomes of `carried`, a proof from another shard: a message for
+    /// an app here, or the reply to one an app here sent.
+    fn carry(&mut self, carried: &[u8]) -> Settled {
+        let brought = match self.apps.brought(self.standing(), carried) {
+            Ok(brought) => brought,
+            Err(disallowed) => return Settled::Disallowed(disallowed),
+        };
+        if self.apps.rests() {
+            return Settled::Disallowed(Disallowed::new("the height has no fuel left for it"));
+        }
+        let now = moment(self.receipts.now());
+        let (incoming, applied) = match brought {
+            Brought::Known => return Settled::Carried,
+            Brought::Reply(reply) => {
+                let told = self.write(Command::Outcalled(reply));
+                return told.map_or(Settled::Exhausted, |_| Settled::Carried);
+            }
+            Brought::Stray(incoming) => (incoming, None),
+            Brought::Message(incoming, call) => {
+                let Some(applied) = self.write(Command::Call(*call)) else {
+                    return Settled::Exhausted;
+                };
+                (incoming, Some(applied))
+            }
+        };
+        let message = incoming.message();
+        if self.apps.came(incoming, applied, now) {
+            self.touched.taken(message, self.apps.came_to(message));
+            Settled::Carried
+        } else {
+            Settled::Disallowed(Disallowed::new("a transaction holds its keys"))
+        }
     }
 
     /// What it may hand over to another shard now, or take: nothing while an
@@ -1210,20 +1283,18 @@ mod tests {
 
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Height, Interval, Milestone};
-    use crate::fixture::{DOMAIN, Tick, caller, change_to, ingress, key, order, shard, vouchers};
-    use crate::rejection::Rejection as Refusal;
+    use crate::fixture::{Tick, caller, change_to, ingress, key, order, shard, vouchers};
     use crate::replica::Annals;
-    use crate::replica::terms::{Amendment, AmendmentCertificate, Peers, Setting, Taking, Terms};
+    use crate::replica::terms::{Setting, Terms};
     use crate::view::Epoch;
     use crate::view::Time;
 
     use std::num::NonZeroU64;
 
-    use oleaph_consensus::NodeId;
-    use oleaph_storage::{KvState, NamespaceId, Retention, Span};
+    use oleaph_storage::{KvState, Retention, Span};
     use proptest::prelude::*;
 
-    use crate::replica::certified::{Claim, StateTree};
+    use crate::replica::certified::Claim;
 
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
@@ -1701,84 +1772,6 @@ mod tests {
         );
     }
 
-    /// `setting`, amending the terms of `serial`, signed by `signers`.
-    fn amendment(serial: u64, setting: Setting, signers: &[u64]) -> Vec<u8> {
-        let amendment = Amendment::new(serial, setting);
-        let signatures: Vec<_> = signers
-            .iter()
-            .map(|node| amendment.endorse(&key(*node), DOMAIN, NodeId::new(*node)))
-            .collect();
-        AmendmentCertificate::new(amendment, signatures)
-            .order()
-            .unwrap()
-            .encode()
-    }
-
-    #[test]
-    fn an_amendment_changes_the_terms_once_and_in_turn() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let before = ledger.attested();
-        let first = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let block = Tick::untimed(vec![first.clone()]);
-        assert_eq!(
-            ledger.apply(&block, &vouchers()),
-            vec![Settled::Amended(1)],
-            "amended"
-        );
-        assert_eq!(ledger.terms().serial(), 1, "the next serial");
-        assert_eq!(
-            ledger.terms().taking(NamespaceId::DEFAULT),
-            Taking::Proven(&Peers::none()),
-            "proving"
-        );
-        assert_eq!(ledger.kv().version(), Version::new(0), "no version taken");
-        assert_ne!(ledger.attested(), before, "the attested root covers them");
-        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
-        let again = Tick::untimed(vec![first]);
-        assert_eq!(
-            ledger.apply(&again, &vouchers()),
-            vec![Settled::Refused(Refusal::OutOfTurn(1))],
-            "not twice"
-        );
-    }
-
-    #[test]
-    fn an_amendment_needs_a_quorum_of_the_committee() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let short = amendment(0, Setting::Prove, &[1, 2]);
-        let stranger = amendment(0, Setting::Prove, &[1, 2, 5]);
-        let whole = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let longer = Order::Amend([&whole[1..], &[0]].concat()).encode();
-        let garbled = Order::Amend(vec![1, 2]).encode();
-        let commands = vec![short, stranger, longer, garbled];
-        let block = Tick::untimed(commands);
-        assert_eq!(
-            ledger.apply(&block, &vouchers()),
-            vec![
-                Settled::Refused(Refusal::Short { have: 2, need: 3 }),
-                Settled::Refused(Refusal::Stranger(NodeId::new(5))),
-                Settled::Garbled,
-                Settled::Garbled,
-            ],
-            "refused"
-        );
-        assert_eq!(ledger.terms(), &Terms::first(), "unchanged");
-    }
-
-    #[test]
-    fn terms_survive_a_restart() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
-        let first = Tick::untimed(vec![mix]);
-        let _first = ledger.apply(&first, &vouchers());
-        let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
-        let mut fresh = Ledger::new(ShardState::default());
-        let encoded = ledger.encoded();
-        let _taken = fresh.leap(snapshot.milestone(), &encoded).unwrap();
-        assert_eq!(fresh.terms(), ledger.terms(), "the same terms");
-        assert_eq!(fresh.attested(), ledger.attested(), "the same root");
-    }
-
     #[test]
     fn a_change_takes_no_version() {
         let change = Order::Change(change_to(1, &[1, 2, 3])).encode();
@@ -1796,9 +1789,9 @@ mod tests {
 
     #[test]
     fn a_ledger_starts_again_from_the_state_it_kept() {
-        let mut ledger = Ledger::new(ShardState::default());
-        let prove = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let first = Tick::untimed(vec![put("a", "1"), prove]);
+        let proving = Terms::first().with(Setting::Prove);
+        let mut ledger = Ledger::new(ShardState::default()).on(proving);
+        let first = Tick::untimed(vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
         let _kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
         assert_eq!(
@@ -1978,7 +1971,7 @@ mod tests {
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),
-                    StateTree::of(&ledger.state, &ledger.receipts, &ledger.imports).attested(&ledger.summary())
+                    ledger.afresh()
                 );
             }
         }

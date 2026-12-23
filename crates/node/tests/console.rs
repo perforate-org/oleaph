@@ -1505,15 +1505,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let file = dir.path().join("registration");
     let file = file.to_str().unwrap();
     enrol(&mut console, dir.path(), file, &consensus);
-    let registration = format!("registry 90\n{charter}");
-    std::fs::write(file, &registration).unwrap();
-    let vouched = console.ask(&format!("vouch {file}"), 2);
-    std::fs::write(file, format!("{registration}{vouched}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 3",
-        "the ledger chartered, with its name"
-    );
+    enter(&mut console, file, &charter);
 
     let wrote = in_ledger(&["put", "a", "found"]);
     assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
@@ -1527,7 +1519,7 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     );
     let tail = in_ledger(&["put", "z", "too"]);
     assert!(tail.1.starts_with("committed at"), "{tail:?}");
-    split_ledger(&mut console, dir.path(), file);
+    split_ledger(&mut console, dir.path(), (file, "z"));
     // A client finds both halves by the splits the registry records, and
     // reads each key where it now lives.
     for (key, value) in [("a", "found"), ("z", "too")] {
@@ -1554,10 +1546,26 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Has the registry s90, which the node `console` runs alone and whose
+/// operator it admitted already, record the shard of `charter`, which the
+/// node runs alone too, through the registration `file`.
+fn enter(console: &mut Console, file: &str, charter: &str) {
+    let registration = format!("registry 90\n{charter}");
+    std::fs::write(file, &registration).unwrap();
+    let vouched = console.ask(&format!("vouch {file}"), 2);
+    std::fs::write(file, format!("{registration}{vouched}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 3",
+        "the ledger chartered, with its name"
+    );
+}
+
 /// Has s40, which the node `console` runs alone with its files in `dir`,
 /// follow the registry s90, whose committee sets a ceiling of one byte
-/// through the registration `file`, so that s40 splits.
-fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
+/// through the registration `file`, so that s40 splits: at `half`, the
+/// later of its two keys.
+fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert_eq!(
         console.ask("divide 40", 1),
         "error: s40 follows no registry",
@@ -1579,7 +1587,7 @@ fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
     set_ceiling(console, file, (1, "1B"));
     assert_eq!(
         console.ask("divide 40", 1),
-        "ok: endorsed splitting s40 at z",
+        format!("ok: endorsed splitting s40 at {half}"),
         "at the key that halves it"
     );
     assert_eq!(

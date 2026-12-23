@@ -14,17 +14,25 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::bytes;
 use crate::disk::{self, Appender, sync_dir};
-use crate::frame;
+use crate::error::{Corruption, Error, Result};
+use crate::frame::{self, Decoded};
 use crate::lsn::{Lsn, LsnFiles};
-use crate::seal::{Digest, Sealing};
+use crate::marks::Marks;
+use crate::seal::{self, Digest, Sealing};
 
 /// Size of the fixed part of the header in bytes.
 const BASE_LEN: usize = 16;
 const ANCHOR_LEN: usize = 32;
+/// Size of the longest header in bytes.
+const LONGEST: usize = Format::Signed {
+    anchor: Digest::GENESIS,
+}
+.header_len();
 
 const MAGIC: [u8; 4] = *b"OLWL";
 const VERSION: u16 = 1;
@@ -88,6 +96,8 @@ impl Header {
 pub(crate) struct Segment {
     first: Lsn,
     path: PathBuf,
+    /// Where some of its records are, for [`Segment::read`].
+    marks: Marks,
 }
 
 impl Segment {
@@ -95,6 +105,7 @@ impl Segment {
         Self {
             first,
             path: dir.join(FILES.name(first)),
+            marks: Marks::default(),
         }
     }
 
@@ -106,6 +117,78 @@ impl Segment {
     /// Where the file is.
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Notes that the frame of record `lsn` starts at `offset`.
+    pub(crate) fn mark(&mut self, lsn: Lsn, offset: u64) {
+        self.marks.note(lsn, offset);
+    }
+
+    /// Takes `marks`, found by reading all of the segment.
+    pub(crate) fn index(&mut self, marks: Marks) {
+        self.marks = marks;
+    }
+
+    /// Reads the payload of record `lsn`, which the segment holds, from
+    /// the last mark before it on, a frame's header at a time.
+    ///
+    /// The checksum is checked, and not the seal of a signed record: that
+    /// needs the records before it.
+    pub(crate) fn read(&self, lsn: Lsn) -> Result<Vec<u8>> {
+        let file = File::open(&self.path)?;
+        let mut start = [0; LONGEST];
+        let read = file.read_at(&mut start, 0)?;
+        let header = parse_header(start.get(..read).unwrap_or_default());
+        let format = header
+            .ok_or_else(|| self.corrupt(0, Corruption::BadHeader))?
+            .format();
+        let first = (self.first, bytes::len_u64(format.header_len()));
+        let (mut next, mut at) = self.marks.before(lsn).unwrap_or(first);
+        loop {
+            let mut head = [0; frame::HEADER_LEN];
+            file.read_exact_at(&mut head, at)?;
+            let missing = |found| {
+                let expected = next;
+                self.corrupt(at, Corruption::LsnMismatch { expected, found })
+            };
+            let (found, len) = frame::peek(&head).ok_or_else(|| missing(Lsn::ZERO))?;
+            if found != next {
+                return Err(missing(found));
+            }
+            let len = frame::HEADER_LEN.saturating_add(len);
+            if found == lsn {
+                let mut whole = vec![0; len];
+                file.read_exact_at(&mut whole, at)?;
+                return self.payload(&whole, lsn, at, format.sealing());
+            }
+            at = at.saturating_add(bytes::len_u64(len));
+            next = next.next();
+        }
+    }
+
+    /// The payload of record `lsn`, whose frame at `at` is `whole`,
+    /// protected as `sealing` says.
+    fn payload(&self, whole: &[u8], lsn: Lsn, at: u64, sealing: Sealing) -> Result<Vec<u8>> {
+        let record = match frame::decode(whole) {
+            Decoded::Record { payload, .. } => payload,
+            Decoded::Invalid(invalid) => return Err(self.corrupt(at, Corruption::Frame(invalid))),
+            Decoded::End => return Err(self.corrupt(at, Corruption::BadHeader)),
+        };
+        let payload = match sealing {
+            Sealing::Checksum => record,
+            Sealing::Signature => seal::payload(record)
+                .map_err(|damage| self.corrupt(at, Corruption::Seal { lsn, damage }))?,
+        };
+        Ok(payload.to_vec())
+    }
+
+    /// That the segment is damaged at `offset`, for `reason`.
+    pub(crate) fn corrupt(&self, offset: u64, reason: Corruption) -> Error {
+        Error::Corrupt {
+            path: self.path.clone(),
+            offset,
+            reason,
+        }
     }
 
     /// The segments in `dir`, the purged ones not gone yet, and the
@@ -123,6 +206,7 @@ impl Segment {
                 segments.push(Self {
                     first,
                     path: entry.path(),
+                    marks: Marks::default(),
                 });
             } else if let Some(first) = PURGED.parse(&name) {
                 purged.push((first, Purged::open(entry.path())?));
@@ -161,7 +245,7 @@ impl Segment {
     /// is synced; until then a crash may leave the segment whole, which the
     /// log purges again. `None` when the file is gone.
     pub(crate) fn spare(self) -> io::Result<Option<Spare>> {
-        let Self { first, path } = self;
+        let Self { first, path, .. } = self;
         let to = path.with_file_name(SPARE.name(first));
         match disk::rename(&path, &to) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

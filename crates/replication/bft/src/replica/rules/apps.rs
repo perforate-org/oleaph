@@ -6,13 +6,18 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_shard::Shard;
-use oleaph_storage::{AppName, Command, Deadline, KvState, OutcallId, Published, Request};
+use oleaph_shard::{Applied, Shard};
+use oleaph_storage::{
+    Abort, AppName, Command, Deadline, KvState, MessageId, OutcallId, Published, Request, Unhanded,
+    Way,
+};
 
 use super::Disallowed;
 use super::calls::Burned;
 use crate::committee::Committee;
+use crate::replica::imports::moment;
 use crate::replica::pieces::Piece;
+use crate::replica::terms::Terms;
 use crate::view::{Height, Time};
 
 use self::answers::Answers;
@@ -21,12 +26,16 @@ pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
 pub(crate) use self::errands::Spent;
+pub use self::letters::Letter;
+use self::letters::Letters;
+pub(crate) use self::letters::{Brought, Carried, Incoming};
 pub use self::posts::Posted;
 use self::posts::Posts;
 
 mod answers;
 mod bodies;
 mod errands;
+mod letters;
 mod posts;
 
 /// What a ledger keeps for its apps.
@@ -34,6 +43,7 @@ mod posts;
 pub(crate) struct Apps {
     bodies: Bodies,
     answers: Answers,
+    letters: Letters,
     burned: Burned,
     posts: Posts,
 }
@@ -44,28 +54,67 @@ impl Apps {
         Self {
             bodies: Bodies::new(),
             answers: Answers::new(),
+            letters: Letters::new(),
             burned: Burned::new(),
             posts: Posts::new(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies alone. The members send the requests that went with it
-    /// again.
+    /// bodies, and what messages came to, as it holds the keys of some. The
+    /// members send the requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),
+            letters: self.letters.clone(),
             ..Self::new()
         }
     }
 
     /// Starts a height at `now`, on `kv`: drops what nothing awaits any
-    /// more, and gives the calls the height's fuel.
-    pub(crate) fn advance(&mut self, kv: &KvState, now: Time) {
+    /// more, and gives the calls the height's fuel. Tells which messages
+    /// it forgot what they came to.
+    pub(crate) fn advance(&mut self, kv: &KvState, now: Time) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
         self.burned = Burned::new();
         self.posts = Posts::new();
+        self.letters.advance(moment(now))
+    }
+
+    /// What `carried`, a [`Carried`] as it encodes, brings the shard, as
+    /// [`Letters::read`].
+    ///
+    /// # Errors
+    ///
+    /// Why it brings nothing.
+    pub(crate) fn brought(
+        &self,
+        on: (&Shard, &Terms, &KvState),
+        carried: &[u8],
+    ) -> Result<Brought, Disallowed> {
+        let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
+        self.letters.read(&carried, on)
+    }
+
+    /// As [`Letters::keep`].
+    pub(crate) fn came(
+        &mut self,
+        incoming: Incoming,
+        applied: Option<Applied>,
+        now: Deadline,
+    ) -> bool {
+        self.letters.keep(incoming, applied, now)
+    }
+
+    /// What message `id` came to, as its leaf holds it.
+    pub(crate) fn came_to(&self, id: MessageId) -> Option<Vec<u8>> {
+        self.letters.content(id)
+    }
+
+    /// What each message came to, as its leaf holds it.
+    pub(crate) fn all_came_to(&self) -> impl Iterator<Item = (MessageId, Vec<u8>)> + '_ {
+        self.letters.contents()
     }
 
     /// Adds the message `published` that `app` published at `height`, the
@@ -85,10 +134,19 @@ impl Apps {
         self.burned.burn(fuel);
     }
 
-    /// Whether `command` has to wait for another height, as the calls
-    /// before it burned all this one may.
-    pub(crate) const fn holds_back(&self, command: &Command) -> bool {
-        self.burned.holds_back(command)
+    /// Why `command` is not for now, if it is not: the calls before it
+    /// burned all this height may, or it gives away keys the shard still
+    /// keeps what a message came to for ([`Letters::is_for`]).
+    pub(crate) fn holds_back(&self, command: &Command) -> Option<Abort> {
+        if self.burned.holds_back(command) {
+            return Some(Abort::Crowded);
+        }
+        let Command::Prepare(prepare) = command else {
+            return None;
+        };
+        let handing = prepare.part().hands()?;
+        let gives = handing.way() == Way::Give && self.letters.is_for(handing.span());
+        gives.then(|| Unhanded::Busy.into())
     }
 
     /// Whether what they asked for has to wait for another height, as the
@@ -101,7 +159,7 @@ impl Apps {
     /// for, on `state`.
     pub(crate) fn errands(
         &self,
-        state: (&Shard, &KvState),
+        state: (&Shard, &Terms, &KvState),
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
@@ -109,8 +167,20 @@ impl Apps {
     }
 
     /// The first moment there is something in [`Apps::errands`].
-    pub(crate) fn errand(&self, kv: &KvState, committee: &Committee) -> Option<Deadline> {
-        errands::next(kv, (&self.answers, committee))
+    pub(crate) fn errand(
+        &self,
+        state: (&Shard, &Terms, &KvState),
+        committee: &Committee,
+    ) -> Option<Deadline> {
+        errands::next(state, (&self.answers, committee))
+    }
+
+    /// As [`letters::letters`].
+    pub(crate) fn letters(
+        (shard, terms, kv): (&Shard, &Terms, &KvState),
+        sitting: (NodeId, &Committee),
+    ) -> Vec<Letter> {
+        letters::letters(kv, (shard, terms), sitting)
     }
 
     /// The requests to the web `member` of `committee` is to send for
@@ -157,8 +227,8 @@ impl Apps {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`] and [`Answers::cut`] do, one after
-    /// the other.
+    /// Writes them as [`Bodies::cut`], [`Answers::cut`] and
+    /// [`Letters::cut`] do, one after the other.
     ///
     /// # Errors
     ///
@@ -166,6 +236,7 @@ impl Apps {
     pub(crate) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         let mut pieces = self.bodies.cut(out)?;
         pieces.extend(self.answers.cut(out)?);
+        pieces.extend(self.letters.cut(out)?);
         Ok(pieces)
     }
 
@@ -173,7 +244,8 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`] and [`Answers::decode`].
+    /// As [`Bodies::decode`], [`Answers::decode`] and
+    /// [`Letters::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -181,6 +253,7 @@ impl Apps {
         Ok(Self {
             bodies: Bodies::decode(reader, chunks)?,
             answers: Answers::decode(reader, chunks)?,
+            letters: Letters::decode(reader, chunks)?,
             burned: Burned::new(),
             posts: Posts::new(),
         })

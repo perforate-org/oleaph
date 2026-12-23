@@ -26,6 +26,7 @@ mod list;
 mod members;
 mod pick;
 mod scores;
+pub(crate) mod scout;
 mod session;
 
 use std::collections::BTreeSet;
@@ -43,8 +44,7 @@ pub use self::scores::{Beat, Mark, Score, Scored, Scores};
 pub use self::session::Session;
 
 use crate::across::Deadline;
-use crate::command::batch::WriteBatch;
-use crate::command::txn::ReadSet;
+use crate::command::txn::{ReadSet, WriteBatch};
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};

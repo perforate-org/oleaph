@@ -29,15 +29,14 @@ use self::charge::Charge;
 use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
-use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::body::Access;
-use crate::command::body::Digest;
+use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Span, Spans};
 use crate::version::Version;
@@ -411,13 +410,13 @@ impl Procedures {
         }
     }
 
-    /// Whether an app awaits an answer, or remembers a message it took, by a
-    /// handler whose first key is in `span`: nothing carries either to
+    /// Whether an app awaits an answer, or remembers at `now` a message it
+    /// took, by a handler whose first key is in `span`: nothing carries either to
     /// another shard.
-    pub(crate) fn is_at_work_in(&self, span: &Span) -> bool {
+    pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
         let mut awaited = self.outbox.values();
         awaited.any(|sent| span.contains(Call::handling(sent).home().as_slice()))
-            || self.received.is_from(span)
+            || self.received.is_from(span, now)
     }
 
     /// The digest of the apps installed, the settings they run by and what

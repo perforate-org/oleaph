@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::bytes::len_u64;
 use crate::error::{Corruption, Error, InvalidFrame, Result};
 use crate::frame::{self, Decoded};
 use crate::lsn::{Lsn, LsnRange};
@@ -13,6 +14,7 @@ use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
+use crate::marks::Marks;
 use crate::seal::{
     Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
 };
@@ -466,6 +468,8 @@ struct Scan {
     next: Lsn,
     /// Bytes up to the end of the last valid record.
     valid_len: usize,
+    /// Where some of the records are.
+    marks: Marks,
     replayed: u64,
     damage: Option<TailDamage>,
 }
@@ -577,7 +581,7 @@ impl Wal {
             next,
             mut active_len,
             report,
-        } = recover(&segments, &mut check, after, &mut replay)?;
+        } = recover(&mut segments, &mut check, after, &mut replay)?;
         if next <= after {
             return Err(Error::Behind { after, end: next });
         }
@@ -689,10 +693,36 @@ impl Wal {
             self.health = Health::Poisoned;
         }
         written?;
+        if let Some(active) = self.segments.last_mut() {
+            active.mark(self.next, self.active_len);
+        }
         self.active_len = self.active_len.saturating_add(len_u64(self.buffer.len()));
         self.next = end;
         self.chain = chain;
         Ok(Some(range))
+    }
+
+    /// Reads the payload of record `lsn`, or `None` when the log does not
+    /// hold it: not written yet, or purged. It takes a read for each
+    /// record between that one and the last some hundred kilobytes before
+    /// it that the log knows the place of.
+    ///
+    /// The record's checksum is checked. Its seal, if it has one, is not:
+    /// that takes the records before it, which [`Wal::open`] checks.
+    ///
+    /// # Errors
+    ///
+    /// When the segment cannot be read, or [`Error::Corrupt`] when it was
+    /// damaged since the record was written.
+    pub fn read(&self, lsn: Lsn) -> Result<Option<Vec<u8>>> {
+        if lsn >= self.next {
+            return Ok(None);
+        }
+        let later = self
+            .segments
+            .partition_point(|segment| segment.first() <= lsn);
+        let holds = later.checked_sub(1).and_then(|at| self.segments.get(at));
+        holds.map(|segment| segment.read(lsn)).transpose()
     }
 
     /// Takes every segment whose records are all at or before `lsn` out of
@@ -889,7 +919,7 @@ struct Recovered {
 /// Reads `segments` in order, checking that each one continues the one
 /// before it, and replays the records after `after`.
 fn recover<F, E>(
-    segments: &[Segment],
+    segments: &mut [Segment],
     check: &mut Check,
     after: Lsn,
     replay: &mut F,
@@ -907,7 +937,7 @@ where
         },
     };
     let count = segments.len();
-    for (index, segment) in segments.iter().enumerate() {
+    for (index, segment) in segments.iter_mut().enumerate() {
         let next = recovered.next;
         if index == 0 && segment.first() > next {
             return Err(Error::Gap {
@@ -916,8 +946,7 @@ where
             });
         }
         if index > 0 && segment.first() != next {
-            return Err(corrupt(
-                segment,
+            return Err(segment.corrupt(
                 0,
                 Corruption::LsnMismatch {
                     expected: next,
@@ -948,6 +977,7 @@ where
         });
         recovered.next = scan.next;
         recovered.active_len = len_u64(scan.valid_len);
+        segment.index(scan.marks);
     }
     Ok(recovered)
 }
@@ -964,6 +994,7 @@ impl Reading<'_> {
             return Ok(Scan {
                 next: self.segment.first(),
                 valid_len: 0,
+                marks: Marks::default(),
                 replayed: 0,
                 damage: Some(TailDamage::Header),
             });
@@ -982,6 +1013,7 @@ impl Reading<'_> {
         let mut scan = Scan {
             next: header.first(),
             valid_len: header.format().header_len(),
+            marks: Marks::default(),
             replayed: 0,
             damage: None,
         };
@@ -997,6 +1029,7 @@ impl Reading<'_> {
                 Step::Closed(records) => {
                     let replayed = replay_all(&mut deliver, records)?;
                     scan.replayed = scan.replayed.saturating_add(replayed);
+                    scan.marks.note(scan.next, len_u64(scan.valid_len));
                     scan.next = batch.next;
                     scan.valid_len = batch.len;
                 }
@@ -1120,19 +1153,6 @@ impl Reading<'_> {
     }
 
     fn corrupt(&self, offset: usize, reason: Corruption) -> Error {
-        corrupt(self.segment, offset, reason)
+        self.segment.corrupt(len_u64(offset), reason)
     }
-}
-
-fn corrupt(segment: &Segment, offset: usize, reason: Corruption) -> Error {
-    Error::Corrupt {
-        path: segment.path().to_path_buf(),
-        offset: len_u64(offset),
-        reason,
-    }
-}
-
-/// A byte count as `u64`; lossless on every supported target.
-fn len_u64(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
 }

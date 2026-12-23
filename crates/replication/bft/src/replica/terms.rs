@@ -41,8 +41,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Deadline, NamespaceId, Span};
 
 use super::feeds::{Feed, Feeds};
-use super::rules::{Asker, Passing};
-use crate::committee::{Conveyance, Domain, Signatures, Vouchers};
+use crate::committee::{Conveyance, Domain, Passing, Signatures, Vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
@@ -187,15 +186,6 @@ impl Terms {
     #[must_use]
     pub fn controls(&self, sender: Principal) -> bool {
         self.controllers.contains(&sender)
-    }
-
-    /// `sender`, by what it may ask of the shard.
-    pub(crate) fn asker(&self, sender: Principal) -> Asker {
-        if self.controls(sender) {
-            Asker::Controller(sender)
-        } else {
-            Asker::Writer(sender)
-        }
     }
 
     /// How many amendments made them: the serial the next one names.
@@ -713,20 +703,23 @@ impl AmendmentCertificate {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{Shard, ShardId, Split};
+    use oleaph_shard::{Shard, ShardId, ShardState, Split};
     use std::collections::BTreeSet;
 
     use oleaph_crypto::Principal;
-    use oleaph_storage::{Deadline, End, NamespaceId, Span};
+    use oleaph_storage::{Deadline, End, NamespaceId, Span, Version};
     use proptest::prelude::*;
 
     use super::{
         Amendment, AmendmentCertificate, Following, Granted, Peers, Proving, Setting, Taking, Terms,
     };
     use crate::committee::{Conveyance, Domain, Vouchers};
-    use crate::fixture::{DOMAIN, committee, key, vouchers};
+    use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
+    use crate::order::Order;
     use crate::rejection::Rejection;
+    use crate::replica::Annals;
     use crate::replica::feeds::{Feed, Feeds};
+    use crate::replica::ledger::{Ledger, Settled};
 
     /// `amendment`, signed by `signers` in `domain`.
     fn signed(amendment: &Amendment, domain: Domain, signers: &[u64]) -> AmendmentCertificate {
@@ -1046,6 +1039,79 @@ mod tests {
         assert_eq!(decode(&[0; 8]), Err(DecodeError::Truncated), "short");
         let unknown = [&[0; 8][..], &[9]].concat();
         assert_eq!(decode(&unknown), Err(DecodeError::Tag(9)), "a setting");
+    }
+
+    /// `setting`, amending the terms of `serial`, signed by `signers`.
+    fn amendment(serial: u64, setting: Setting, signers: &[u64]) -> Vec<u8> {
+        signed(&Amendment::new(serial, setting), DOMAIN, signers)
+            .order()
+            .unwrap()
+            .encode()
+    }
+
+    #[test]
+    fn an_amendment_changes_the_terms_once_and_in_turn() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let before = ledger.attested();
+        let first = amendment(0, Setting::Prove, &[1, 2, 3]);
+        let block = Tick::untimed(vec![first.clone()]);
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![Settled::Amended(1)],
+            "amended"
+        );
+        assert_eq!(ledger.terms().serial(), 1, "the next serial");
+        assert_eq!(
+            ledger.terms().taking(NamespaceId::DEFAULT),
+            Taking::Proven(&Peers::none()),
+            "proving"
+        );
+        assert_eq!(ledger.kv().version(), Version::new(0), "no version taken");
+        assert_ne!(ledger.attested(), before, "the attested root covers them");
+        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
+        let again = Tick::untimed(vec![first]);
+        assert_eq!(
+            ledger.apply(&again, &vouchers()),
+            vec![Settled::Refused(Rejection::OutOfTurn(1))],
+            "not twice"
+        );
+    }
+
+    #[test]
+    fn an_amendment_needs_a_quorum_of_the_committee() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let short = amendment(0, Setting::Prove, &[1, 2]);
+        let stranger = amendment(0, Setting::Prove, &[1, 2, 5]);
+        let whole = amendment(0, Setting::Prove, &[1, 2, 3]);
+        let longer = Order::Amend([&whole[1..], &[0]].concat()).encode();
+        let garbled = Order::Amend(vec![1, 2]).encode();
+        let commands = vec![short, stranger, longer, garbled];
+        let block = Tick::untimed(commands);
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![
+                Settled::Refused(Rejection::Short { have: 2, need: 3 }),
+                Settled::Refused(Rejection::Stranger(NodeId::new(5))),
+                Settled::Garbled,
+                Settled::Garbled,
+            ],
+            "refused"
+        );
+        assert_eq!(ledger.terms(), &Terms::first(), "unchanged");
+    }
+
+    #[test]
+    fn terms_survive_a_restart() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
+        let first = Tick::untimed(vec![mix]);
+        let _first = ledger.apply(&first, &vouchers());
+        let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+        let mut fresh = Ledger::new(ShardState::default());
+        let encoded = ledger.encoded();
+        let _taken = fresh.leap(snapshot.milestone(), &encoded).unwrap();
+        assert_eq!(fresh.terms(), ledger.terms(), "the same terms");
+        assert_eq!(fresh.attested(), ledger.attested(), "the same root");
     }
 
     proptest! {

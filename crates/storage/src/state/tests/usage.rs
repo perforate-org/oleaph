@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use super::super::holding::spaces_held;
 use super::{KvState, Sure as _, roundtrip};
 use crate::command::Command;
-use crate::command::batch::WriteBatch;
+use crate::command::txn::WriteBatch;
 use crate::state::medium::Memory;
 use crate::version::Version;
 

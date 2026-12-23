@@ -8,9 +8,8 @@ use super::asked::{Asked, Published};
 use super::holding::{Holding, Overlay};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
-use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::outcall::Outcall;
-use crate::command::txn::KeyRange;
+use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Answer, Failure};
 
 /// Keys with their values, in key order.

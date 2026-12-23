@@ -4,8 +4,8 @@
 use oleaph_crypto::Principal;
 use oleaph_shard::Applied;
 use oleaph_storage::{
-    Abort, Call, Caller, Command, Deadline, Delivery, Fuel, Install, Interpreted, MessageId,
-    Outcome, Version,
+    Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Fuel, Install,
+    Interpreted, MessageId, NamespaceId, Outcome, Primary, Scout, Span, TxnId, Version,
 };
 
 use super::super::fixture::{installed, shop};
@@ -61,7 +61,7 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
     let body = b"asks".to_vec();
     let by_digest = Call::procedure(
-        oleaph_storage::Digest::component(&body),
+        Digest::component(&body),
         b"p".to_vec(),
         Vec::new(),
         Vec::new(),
@@ -98,6 +98,48 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
+}
+
+/// The first phase of `call` on the ledger, its only shard, which it runs on
+/// having read nothing.
+fn ahead(call: Call) -> Command {
+    let made = (NamespaceId::DEFAULT, call);
+    let ran = (Digest::component(b"asks"), Deadline::new(1));
+    let shards = vec![(Span::FULL.into(), Version::new(1))];
+    let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
+    let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
+    let txn = (TxnId::new(7), primary, Deadline::new(1_000));
+    Command::Ahead(Box::new(Ahead::new(txn, claim, 0).unwrap()))
+}
+
+#[test]
+fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
+    let other = Principal::from_bytes(b"other").unwrap();
+    for (caller, taken) in [
+        (Caller::Principal(me()), true),
+        (Caller::Anonymous, true),
+        (Caller::Principal(other), false),
+        (Caller::Shard, false),
+    ] {
+        let command = ahead(burning(1).by(caller));
+        let ended = settled(&mut installed(), 1, vec![command]).remove(0);
+        let prepared = matches!(ended, Settled::Applied(Applied::Data(Outcome::Prepared(_))));
+        assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
+        assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken);
+    }
+}
+
+#[test]
+fn a_call_across_shards_burns_its_height_s_fuel() {
+    let mut ledger = installed();
+    let commands = vec![
+        ahead(burning(HEIGHT_FUEL)),
+        Command::Call(burning(0)),
+        ahead(burning(0)),
+    ];
+    let ended = settled(&mut ledger, 1, commands);
+    let crowded = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Crowded)));
+    assert_eq!(ended.get(1..), Some([crowded.clone(), crowded].as_slice()));
 }
 
 #[test]

@@ -41,7 +41,7 @@ impl LoggedState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::batch::WriteBatch;
+    use crate::command::txn::WriteBatch;
 
     #[test]
     fn records_apply_at_the_versions_they_name() {

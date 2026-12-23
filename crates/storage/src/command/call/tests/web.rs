@@ -6,8 +6,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::{apply, interpreting};
 use crate::command::Command;
-use crate::command::body::Access;
-use crate::command::body::Digest;
+use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
 use crate::command::install::{AppName, Install};
 use crate::command::outcall::inbound::Incoming;

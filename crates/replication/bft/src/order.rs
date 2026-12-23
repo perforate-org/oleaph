@@ -69,6 +69,11 @@ pub enum Order {
     /// member signed. The ledger hands the app what enough members say
     /// alike.
     Answer(Vec<u8>, Endorsement),
+    /// The bytes of a proof from another shard that an app there sent a
+    /// message for keys of this one, or of what a message an app here sent
+    /// came to there, which anyone may bring. The ledger takes it once it
+    /// checks against that shard's committee.
+    Carry(Vec<u8>),
 }
 
 const COMMAND: u8 = 0;
@@ -81,6 +86,7 @@ const RESHAPE: u8 = 6;
 const IMPORT: u8 = 7;
 const BATCH: u8 = 10;
 const ANSWER: u8 = 11;
+const CARRY: u8 = 12;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -103,6 +109,7 @@ impl Order {
             Self::Import(ingress, grounds) => grounded(IMPORT, ingress, grounds),
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
+            Self::Carry(carried) => [&[CARRY], carried.as_slice()].concat(),
             Self::Endorse(change, endorsement) => {
                 let mut out = vec![ENDORSE];
                 // Writing to a vector does not fail, and a committee
@@ -158,6 +165,7 @@ impl Order {
             }
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
+            CARRY => Ok(Self::Carry(bytes.get(1..).unwrap_or_default().to_vec())),
             ENDORSE => {
                 let change = Change::decode(&mut reader)?;
                 let endorsement = Endorsement::decode(&mut reader)?;
@@ -895,10 +903,12 @@ mod orders {
             "trailing"
         );
         assert_eq!(
-            Order::decode(&[12, 1]),
-            Err(DecodeError::Tag(12)),
+            Order::decode(&[13, 1]),
+            Err(DecodeError::Tag(13)),
             "unknown"
         );
+        let carry = Order::Carry(b"proof".to_vec());
+        assert_eq!(Order::decode(&carry.encode()), Ok(carry), "carry");
         assert!(Order::decode(&[]).is_err(), "empty");
         let certificate = change_to(1, &[1, 2, 3]);
         let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());

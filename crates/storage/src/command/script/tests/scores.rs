@@ -1,9 +1,9 @@
 //! Members of a sorted set, as scripts score them.
 
 use super::{Living, ops, run_at, until};
-use crate::command::batch::KvOp;
 use crate::command::script::Score;
 use crate::command::script::{Beat, Mark, Op, Scores, Script, When};
+use crate::command::txn::KvOp;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 

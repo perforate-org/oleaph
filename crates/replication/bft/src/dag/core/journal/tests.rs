@@ -8,7 +8,8 @@ use super::{Journal, Kept};
 use crate::checkpoint::Height;
 use crate::dag::Base;
 use crate::dag::{
-    Batch, Block, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step, Subdag,
+    Batch, Block, BlockId, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step,
+    Subdag,
 };
 use crate::fixture::{change_to, key, vouchers};
 use crate::view::Epoch;
@@ -204,6 +205,15 @@ fn run(
     bases
 }
 
+/// Checks that `journal` reads each of `held` back, and no other block.
+fn read_back(journal: &Journal, held: &[Block]) {
+    for block in held {
+        let read = journal.block(block.header().id()).unwrap();
+        assert_eq!(read.as_ref(), Some(block), "as it was written");
+    }
+    assert_eq!(journal.block(BlockId::new([7; 32])).unwrap(), None);
+}
+
 #[test]
 fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,11 +236,13 @@ fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
         assert!(last.get() > least, "{last:?}");
         // The records of two floors, and of the rounds since.
         assert!(files() < 60, "{}", files());
+        read_back(&journal, &held);
         drop(journal);
         // What it kept is the last base and the blocks it starts again
         // with: none of the rounds two floors under the base's.
         let again;
         (journal, again) = Journal::open(dir.path(), options.clone()).unwrap();
+        read_back(&journal, &held);
         let base = again.base().unwrap().clone();
         assert_eq!(base.height(), top);
         let from = base.slot().round().get();

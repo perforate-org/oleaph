@@ -13,8 +13,8 @@ use oleaph_graph::Partitions;
 use oleaph_meta::Registry;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Unsettled,
-    Version, WriteBatch,
+    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Scout, Span, Unreadable,
+    Unsettled, Version, WriteBatch,
 };
 use proptest::prelude::*;
 use std::sync::Mutex;
@@ -23,8 +23,8 @@ use super::AsOf;
 #[cfg(feature = "bft")]
 use super::STATUSED;
 use super::{
-    Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, Status,
-    answer,
+    Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
+    Rehearsed, Reply, Request, Status, answer,
 };
 use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{DIGESTED, MAX_DIGESTS};
@@ -34,7 +34,7 @@ use super::{Moved, Moving};
 /// A replica of the keys before `m`, or of every key, led by node 1 or
 /// not.
 #[derive(Debug)]
-struct Fake {
+pub(crate) struct Fake {
     state: Mutex<ShardState>,
     route: Route,
     shard: Shard,
@@ -44,7 +44,7 @@ struct Fake {
 
 /// No transactions: a client builds its own.
 #[derive(Debug)]
-struct None_;
+pub(crate) struct None_;
 
 impl Transaction for None_ {
     fn get(&mut self, _key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
@@ -83,7 +83,7 @@ impl Fake {
         Self::of(Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)), route)
     }
 
-    fn of(shard: Shard, route: Route) -> Self {
+    pub(crate) fn of(shard: Shard, route: Route) -> Self {
         Self {
             state: Mutex::new(ShardState::new(shard.clone(), KvState::default())),
             route,
@@ -93,12 +93,12 @@ impl Fake {
     }
 
     /// Has the commands from now on apply at `millis`.
-    fn tick(&self, millis: u64) {
+    pub(crate) fn tick(&self, millis: u64) {
         *self.clock.lock().unwrap() = oleaph_storage::Deadline::new(millis);
     }
 
     /// Applies `command` as the next version.
-    fn apply(&self, command: Command) -> Outcome {
+    pub(crate) fn apply(&self, command: Command) -> Outcome {
         let mut state = self.state.lock().unwrap();
         let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
         let now = *self.clock.lock().unwrap();
@@ -629,6 +629,11 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(any::<u8>(), 0..6)
 }
 
+fn deliver() -> impl Strategy<Value = Call> {
+    (any::<[u8; 20]>(), bytes())
+        .prop_map(|(id, proof)| Call::Deliver(oleaph_storage::MessageId::new(id), proof))
+}
+
 fn txn() -> impl Strategy<Value = Call> {
     let progress = prop_oneof![
         Just(Progress::Prepared),
@@ -647,6 +652,56 @@ fn query() -> impl Strategy<Value = Call> {
     })
 }
 
+fn scout() -> impl Strategy<Value = Scout> {
+    proptest::collection::btree_map("[a-f]", proptest::option::of(bytes()), 0..4).prop_map(
+        |values| {
+            let mut read = Scout::default();
+            for (key, value) in values {
+                read.read(key.into_bytes(), value);
+            }
+            read.scanned(
+                &Span::new("m", End::Unbounded).unwrap(),
+                vec![(b"n".to_vec(), b"1".to_vec())],
+            );
+            read
+        },
+    )
+}
+
+fn rehearse() -> impl Strategy<Value = Call> {
+    (any::<(u64, u64)>(), any::<String>(), scout()).prop_map(|((at, now), arg, read)| {
+        let call = crate::fixture::call("get", &[&arg]);
+        let when = (Version::new(at), oleaph_storage::Deadline::new(now));
+        Call::Rehearse(Box::new(Rehearse::new(when, call, read).unwrap()))
+    })
+}
+
+fn rehearsed() -> impl Strategy<Value = Reply> {
+    let ran = (
+        bytes(),
+        scout(),
+        proptest::collection::vec(bytes(), 0..3),
+        any::<bool>(),
+    )
+        .prop_map(|(told, read, written, failed)| {
+            let digest = oleaph_storage::Digest::component(&told);
+            let reply = if failed {
+                oleaph_storage::Interpreted::Failed(told)
+            } else {
+                oleaph_storage::Interpreted::Replied(told)
+            };
+            Rehearsed::Ran(Rehearsal::new(digest, reply, read, written))
+        });
+    prop_oneof![
+        ran,
+        bytes().prop_map(|key| Rehearsed::Lacks(oleaph_storage::Missing::Key(key))),
+        Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
+            left().keys().iter().next().unwrap()
+        ))),
+    ]
+    .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -656,6 +711,7 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        deliver(),
         txn(),
     ];
     prop_oneof![
@@ -718,6 +774,7 @@ fn call() -> impl Strategy<Value = Call> {
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Reshaped),
         query(),
+        rehearse(),
         Just(Call::Face(crate::fixture::shop())),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
@@ -851,6 +908,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         }),
         any::<[u8; 32]>().prop_map(|hash| Reply::Held(ChunkName::from_bytes(hash))),
         proptest::option::of(chunk()).prop_map(Reply::Chunk),
+        rehearsed(),
     ]
 }
 
@@ -1124,6 +1182,11 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
         ),
         "proves nothing"
     );
+    let message = oleaph_storage::MessageId::new([1; 20]);
+    assert!(matches!(
+        ask(&replica, Call::Deliver(message, Vec::new())),
+        Reply::Failed(_)
+    ));
 }
 
 #[test]
@@ -1233,7 +1296,7 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
 }
 
 /// The version `replica` applied last.
-fn applied(replica: &Fake) -> Version {
+pub(crate) fn applied(replica: &Fake) -> Version {
     replica.state.lock().unwrap().kv().version()
 }
 
@@ -1424,7 +1487,7 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
 }
 
 /// `replica`, with the app installed, whose body is `body`.
-fn with_app(replica: Fake, body: &[u8]) -> Fake {
+pub(crate) fn with_app(replica: Fake, body: &[u8]) -> Fake {
     let install = oleaph_storage::Install::App {
         app: crate::fixture::shop(),
         body: body.to_vec(),
@@ -1434,7 +1497,7 @@ fn with_app(replica: Fake, body: &[u8]) -> Fake {
 }
 
 /// The moment it is by a replica's clock as it answers a query.
-const NOW: u64 = 1_000_000;
+pub(crate) const NOW: u64 = 1_000_000;
 
 /// What a query of the app's procedure `name` with `args` comes to on
 /// `replica` as of `at`, told that it is `now`.

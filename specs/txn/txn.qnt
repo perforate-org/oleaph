@@ -15,7 +15,7 @@
 /// as they did (`Script::watching`, checked by `KvState::run`: Redis
 /// `WATCH` and `EXEC`), the
 /// grounds a BFT shard needs before it decides a part
-/// (`crates/replication/bft/src/replica/grounds.rs`), and values with deadlines
+/// (`crates/replication/bft/src/replica/rules/grounds.rs`), and values with deadlines
 /// (`crates/storage/src/lifetime.rs`, `crates/storage/src/state/clock.rs`).
 ///
 /// The model is at the level of the protocol:

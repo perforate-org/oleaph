@@ -19,3 +19,8 @@ pub(crate) fn u32_at(buf: &[u8], at: usize) -> Option<u32> {
 pub(crate) fn u64_at(buf: &[u8], at: usize) -> Option<u64> {
     array_at(buf, at).map(u64::from_le_bytes)
 }
+
+/// A byte count as `u64`; lossless on every supported target.
+pub(crate) fn len_u64(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}

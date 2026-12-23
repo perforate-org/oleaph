@@ -397,7 +397,12 @@ async fn proves() {
     );
 
     let abort = Decide::new(id, primary, deadline, Decision::Abort);
-    let aborted = ask(&client, &nodes, 2, Call::Propose(Command::Decide(abort))).await;
+    let decide = |proofs| Call::Grounded(Box::new(Command::Decide(abort.clone())), proofs);
+    let garbled = ask(&client, &nodes, 2, decide(vec![b"junk".to_vec()])).await;
+    assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+    // The member signs it, for a client that does not: an abort at the
+    // primary stands on no grounds.
+    let aborted = ask(&client, &nodes, 2, decide(Vec::new())).await;
     assert!(
         matches!(aborted, Reply::Applied(Outcome::Aborted(_))),
         "{aborted:?}"

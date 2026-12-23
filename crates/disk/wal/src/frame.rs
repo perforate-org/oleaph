@@ -55,6 +55,15 @@ pub(crate) fn encode(lsn: Lsn, payload: &[u8], seal: &[u8], out: &mut Vec<u8>) -
     Ok(())
 }
 
+/// Which record the frame that starts with `header` is, and how many
+/// bytes follow the header in it: `None` for [`END`], or when no frame
+/// is that long.
+pub(crate) fn peek(header: &[u8; HEADER_LEN]) -> Option<(Lsn, usize)> {
+    let len = usize::try_from(bytes::u32_at(header, 0)?).ok()?;
+    let lsn = Lsn::new(bytes::u64_at(header, 8)?);
+    (len <= MAX_FRAME_PAYLOAD_LEN).then_some((lsn, len))
+}
+
 /// Reads the frame at the start of `buf`.
 pub(crate) fn decode(buf: &[u8]) -> Decoded<'_> {
     if buf.is_empty() || buf.starts_with(&END) {
@@ -101,6 +110,20 @@ mod tests {
         let mut out = Vec::new();
         encode(Lsn::new(lsn), payload, &[], &mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn a_header_says_which_record_it_is_and_how_long() {
+        let frame = framed(7, b"abc");
+        let peeked = super::peek(frame.first_chunk().unwrap());
+        assert_eq!(peeked, Some((Lsn::new(7), 3)));
+        assert_eq!(super::peek(&super::END), None, "no frame");
+        let mut longest = [0; HEADER_LEN];
+        let most = super::MAX_FRAME_PAYLOAD_LEN;
+        longest[..4].copy_from_slice(&u32::try_from(most).unwrap().to_le_bytes());
+        assert_eq!(super::peek(&longest), Some((Lsn::ZERO, most)));
+        longest[..4].copy_from_slice(&u32::try_from(most + 1).unwrap().to_le_bytes());
+        assert_eq!(super::peek(&longest), None, "too long");
     }
 
     #[test]

@@ -2,11 +2,12 @@
 //! keeps for it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
-    Message, Parcel, Reach, Round, Slot, Step, Subdag, Wait, Waits,
+    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits,
 };
 use oleaph_bft::{ChangeCertificate, Epoch, Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -186,13 +187,21 @@ impl Seat {
         let apart = Message::parcel(&self.core, block);
         let mut shown = Vec::new();
         for peer in &self.audience {
-            let Some(blocks) = self.reach.show(&self.core, *peer, name) else {
+            let reply = self.reach.show(&self.core, *peer, name);
+            let Some(blocks) = reply.and_then(|reply| self.filled(reply)) else {
                 continue;
             };
             shown.extend(apart.iter().cloned().map(|apart| (*peer, apart)));
             shown.push((*peer, blocks));
         }
         shown
+    }
+
+    /// The message `reply` makes: the member holds all its blocks whole.
+    fn filled(&self, reply: Reply) -> Option<Message> {
+        let elsewhere = |_| Ok::<_, Infallible>(None);
+        let Ok(message) = reply.message(&self.core, elsewhere);
+        message
     }
 
     /// The parcel of `named`, where it holds it.
@@ -209,7 +218,8 @@ impl Seat {
 
     /// What it answers `from`, which sent it `asked`.
     pub(super) fn answers(&mut self, from: NodeId, asked: &Message) -> Option<Message> {
-        self.reach.answers(&self.core, from, asked)
+        let reply = self.reach.answers(&self.core, from, asked)?;
+        self.filled(reply)
     }
 
     /// Where the member that sent it `asked` starts again, if that one
@@ -346,7 +356,7 @@ impl Seat {
     /// Notes that `from` sent it `block`: that member holds what the
     /// block reaches.
     pub(super) fn heard(&mut self, from: NodeId, block: &Block, due: u64) {
-        self.reach.heard(&self.core, from, block);
+        self.reach.heard(&self.core, from, block.vertex());
         self.waits.heard(block.header().round(), Time::new(due));
     }
 

@@ -46,10 +46,11 @@ impl Received {
     /// None taken.
     pub(crate) const EMPTY: Self = Self(BTreeMap::new());
 
-    /// Whether a call that took one, as it remembers, has its first key in
-    /// `span`.
-    pub(crate) fn is_from(&self, span: &Span) -> bool {
-        self.0.values().any(|taken| span.contains(&taken.home))
+    /// Whether a call that took one, as it remembers at `now`, has its
+    /// first key in `span`.
+    pub(crate) fn is_from(&self, span: &Span, now: Deadline) -> bool {
+        let mut kept = self.0.values();
+        kept.any(|taken| !remembered(taken.until).has_passed(now) && span.contains(&taken.home))
     }
 
     /// Whether to run the call that makes `delivery` at `now`: `None`

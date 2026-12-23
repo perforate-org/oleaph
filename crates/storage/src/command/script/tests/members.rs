@@ -2,8 +2,8 @@
 
 use super::{Living, ops, put, put_for, run_at, until};
 use crate::across::Deadline;
-use crate::command::batch::KvOp;
 use crate::command::script::{Act, Bounds, Ends, Members, Op, Renew, Script, When};
+use crate::command::txn::KvOp;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span, Spans};

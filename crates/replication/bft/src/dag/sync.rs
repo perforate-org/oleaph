@@ -39,7 +39,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::core::{Core, Step};
-use super::{Block, Carried, Parcel};
+use super::{Block, Carried, Parcel, Vertex};
 use super::{BlockId, Round};
 use crate::Time;
 use crate::checkpoint::{Height, Manifest, Part};
@@ -355,6 +355,48 @@ pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
         .collect()
 }
 
+/// What a member sends of what it holds, before it is looked up: of old
+/// blocks a member's consensus holds not all ([`Core::bare`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reply {
+    /// The blocks of these names, at least one, in this order.
+    Blocks(Vec<BlockId>),
+    /// A parcel.
+    Parcel(Parcel),
+}
+
+impl Reply {
+    /// The blocks `names`, if any.
+    fn blocks(names: Vec<BlockId>) -> Option<Self> {
+        (!names.is_empty()).then_some(Self::Blocks(names))
+    }
+
+    /// The message it makes, with the blocks as `core` holds them, or
+    /// else as `written` has them: without those neither has, and `None`
+    /// if that is all of them.
+    ///
+    /// # Errors
+    ///
+    /// As `written`.
+    pub fn message<E>(
+        self,
+        core: &Core,
+        written: impl Fn(BlockId) -> Result<Option<Block>, E>,
+    ) -> Result<Option<Message>, E> {
+        let names = match self {
+            Self::Parcel(parcel) => return Ok(Some(Message::Parcel(parcel))),
+            Self::Blocks(names) => names,
+        };
+        let mut blocks = Vec::with_capacity(names.len());
+        for name in names {
+            let held = core.block(name).cloned();
+            blocks.extend(held.map_or_else(|| written(name), |block| Ok(Some(block)))?);
+        }
+        Ok((!blocks.is_empty()).then_some(Message::Blocks(blocks)))
+    }
+}
+
 /// What `core`'s member answers one that sent it `asked`: the blocks
 /// asked for that it holds, if any, or the parcel.
 ///
@@ -362,9 +404,9 @@ pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
 /// blocks is sent depends on what it was shown ([`Reach::told`]). The
 /// parts of a state its node holds, not the consensus.
 #[must_use]
-pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
-    let blocks: Vec<Block> = match asked {
-        Message::Need(named) => return core.parcel(*named).cloned().map(Message::Parcel),
+pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
+    let names: Vec<BlockId> = match asked {
+        Message::Need(named) => return core.parcel(*named).cloned().map(Reply::Parcel),
         Message::Blocks(_)
         | Message::Holds(_)
         | Message::Parcel(_)
@@ -377,13 +419,19 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
         | Message::Awaits => Vec::new(),
         Message::Want(names) => names
             .iter()
-            .filter_map(|name| core.block(*name))
-            .cloned()
+            .filter(|name| core.vertex(**name).is_some())
+            .copied()
             .collect(),
-        Message::Round(author, round) => core.made(*author, *round).cloned().collect(),
-        Message::All(round) => core.of(*round).take(BURST).cloned().collect(),
+        Message::Round(author, round) => {
+            let made = core.made(*author, *round);
+            made.map(|(name, _)| name).collect()
+        }
+        Message::All(round) => {
+            let made = core.of(*round).take(BURST);
+            made.map(|(name, _)| name).collect()
+        }
     };
-    (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+    Reply::blocks(names)
 }
 
 /// The blocks a member asked each of the others for since its last beat.
@@ -519,7 +567,7 @@ struct Said {
 impl Reach {
     /// Notes that `peer` sent `block`: it holds the block and all that
     /// the block reaches, as far as `core` holds them.
-    pub fn heard(&mut self, core: &Core, peer: NodeId, block: &Block) {
+    pub fn heard(&mut self, core: &Core, peer: NodeId, block: &Vertex) {
         let header = block.header();
         let held = self.peers.entry(peer).or_default();
         raise(held, header.author(), header.round());
@@ -543,7 +591,7 @@ impl Reach {
     /// What `core`'s member answers `peer`, which sent it `asked`: what
     /// it missed, to one that says how far it holds blocks
     /// ([`Reach::told`]), and else the blocks asked for ([`answer`]).
-    pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Message> {
+    pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Reply> {
         if let Message::Holds(held) = asked {
             return self.told(core, peer, held);
         }
@@ -564,7 +612,7 @@ impl Reach {
     /// last said, unless it was sent a burst then: they come in their
     /// order, and the rest is on its way. One that `peer` lacks for
     /// longer is lost, whoever made it.
-    pub fn told(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Message> {
+    pub fn told(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Reply> {
         let from = |author: NodeId| held.get(&author).copied().unwrap_or(Round::FIRST);
         let mine = core.holds();
         let lowest = mine.keys().copied().map(from).min()?;
@@ -580,14 +628,14 @@ impl Reach {
         // What it says stands for what its blocks showed: after a
         // loss of power it holds less than it sent.
         let _before = self.peers.insert(peer, held.clone());
-        let lacking: Vec<&Block> = core
+        let lacking: Vec<(BlockId, &Vertex)> = core
             .since(lowest)
-            .filter(|block| block.header().round().gt(&from(block.header().author())))
-            .filter(|block| {
+            .filter(|(_, block)| block.header().round().gt(&from(block.header().author())))
+            .filter(|(_, block)| {
                 let reached = before.mine.get(&block.header().author());
                 reached.is_some_and(|reached| block.header().round().le(reached))
             })
-            .filter(|block| !coming(block.header().author()))
+            .filter(|(_, block)| !coming(block.header().author()))
             .collect();
         // One that holds no more than when it was last sent a burst may
         // lack a share whose sender is down, and one that lacks no more
@@ -599,21 +647,15 @@ impl Reach {
         } else {
             share
         };
-        let blocks: Vec<Block> = lacking
-            .into_iter()
-            .skip(skip)
-            .take(BURST)
-            .cloned()
-            .collect();
         let shown = self.shown.entry(peer).or_default();
-        for block in &blocks {
+        let mut names = Vec::new();
+        for (name, block) in lacking.into_iter().skip(skip).take(BURST) {
             raise(shown, block.header().author(), block.header().round());
+            names.push(name);
         }
-        if blocks.is_empty() {
-            return None;
-        }
+        let reply = Reply::blocks(names)?;
         let _last = self.sent.insert(peer, held.clone());
-        Some(Message::Blocks(blocks))
+        Some(reply)
     }
 
     /// The message that shows `peer` the block `name` of `core`, its
@@ -628,27 +670,29 @@ impl Reach {
     /// asks for what it lacks. When the blocks are more than a burst, the
     /// message carries the earliest of them: the rest comes with the
     /// next.
-    pub fn show(&mut self, core: &Core, peer: NodeId, name: BlockId) -> Option<Message> {
+    pub fn show(&mut self, core: &Core, peer: NodeId, name: BlockId) -> Option<Reply> {
         let node = core.node();
         let mut news = Vec::new();
-        let mut next = core.block(name);
-        while let Some(block) = next {
+        let held = |id| Some((id, core.vertex(id)?));
+        let mut next = held(name);
+        while let Some((id, block)) = next {
             if self.reaches(peer, node, block.header().round()) {
                 break;
             }
-            news.push(block);
+            news.push((id, block.header().round()));
             next = block
                 .cited()
                 .iter()
-                .filter_map(|cited| core.block(cited.id()))
-                .find(|cited| cited.header().author().eq(&node));
+                .filter_map(|cited| held(cited.id()))
+                .find(|(_, cited)| cited.header().author().eq(&node));
         }
-        let blocks: Vec<Block> = news.into_iter().rev().take(BURST).cloned().collect();
         let sent = self.shown.entry(peer).or_default();
-        for block in &blocks {
-            raise(sent, node, block.header().round());
+        let mut names = Vec::new();
+        for (id, round) in news.into_iter().rev().take(BURST) {
+            raise(sent, node, round);
+            names.push(id);
         }
-        (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+        Reply::blocks(names)
     }
 
     /// What the block `name` reaches, itself too, as far as `core` holds
@@ -656,12 +700,12 @@ impl Reach {
     fn reached(&mut self, core: &Core, name: BlockId) -> Held {
         // The blocks it reaches that were not asked about yet, each
         // once, the earliest first: a block refers to earlier ones.
-        let mut fresh: BTreeMap<(Round, BlockId), &Block> = BTreeMap::new();
+        let mut fresh: BTreeMap<(Round, BlockId), &Vertex> = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut open = vec![name];
         while let Some(next) = open.pop() {
             let new = core
-                .block(next)
+                .vertex(next)
                 .filter(|_| !self.reached.contains_key(&next))
                 .filter(|_| seen.insert(next));
             if let Some(block) = new {
