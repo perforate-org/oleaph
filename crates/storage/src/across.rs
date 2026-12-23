@@ -96,6 +96,13 @@ impl Deadline {
         now > self
     }
 
+    /// Whether a client that says it is this moment may be believed at
+    /// `clock`: the two are at most a minute apart.
+    #[must_use]
+    pub const fn is_near(self, clock: Self) -> bool {
+        self.0.abs_diff(clock.0) <= DRIFT
+    }
+
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.0.to_le_bytes());
     }
@@ -104,6 +111,10 @@ impl Deadline {
         Ok(Self(reader.read()?))
     }
 }
+
+/// How far, in milliseconds, a client's clock may be from a shard's for the
+/// shard to run a call at the moment the client says: a minute.
+const DRIFT: u64 = 60_000;
 
 impl fmt::Display for Deadline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,5 +221,23 @@ impl Primary {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let namespace = NamespaceId::new(reader.read()?);
         Ok(Self::new(namespace, reader.bytes()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DRIFT, Deadline};
+
+    #[test]
+    fn a_shard_believes_a_clock_a_minute_from_its_own() {
+        let clock = Deadline::new(1_000_000);
+        for (told, near) in [
+            (1_000_000 - DRIFT, true),
+            (1_000_000 + DRIFT, true),
+            (1_000_000 - DRIFT - 1, false),
+            (1_000_000 + DRIFT + 1, false),
+        ] {
+            assert_eq!(Deadline::new(told).is_near(clock), near, "{told}");
+        }
     }
 }

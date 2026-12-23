@@ -282,6 +282,15 @@ impl Outcall {
         }
     }
 
+    /// The message it sends to another app, if it sends one.
+    #[must_use]
+    pub const fn message(&self) -> Option<&Message> {
+        match &self.to {
+            Recipient::App(message) => Some(message),
+            Recipient::Web(_) | Recipient::Later(_) => None,
+        }
+    }
+
     /// The moment it is due at, if it is a timer: no answer to it applies
     /// before the shard's clock reaches it.
     #[must_use]
@@ -331,11 +340,7 @@ impl Outcall {
             }
         }
         put_bytes(out, &self.handler).map_err(Error::too_large)?;
-        let count = u32::try_from(self.prefixes.len()).map_err(|_| Error::BatchTooLarge)?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for prefix in &self.prefixes {
-            put_bytes(out, prefix).map_err(Error::too_large)?;
-        }
+        put_each(out, &self.prefixes)?;
         put_bytes(out, &self.context).map_err(Error::too_large)
     }
 
@@ -348,10 +353,7 @@ impl Outcall {
             other => return Err(DecodeError::Tag(other)),
         };
         let handler = reader.bytes()?.into();
-        let mut prefixes = Vec::new();
-        for _ in 0..reader.read::<u32>()? {
-            prefixes.push(reader.bytes()?.to_vec());
-        }
+        let prefixes = read_each(reader)?;
         let context = reader.bytes()?.to_vec();
         Ok(Self {
             to,
@@ -360,6 +362,20 @@ impl Outcall {
             context,
         })
     }
+}
+
+/// Appends `count u32 | bytes*`, each length prefixed.
+fn put_each(out: &mut Vec<u8>, list: &[Vec<u8>]) -> Result<()> {
+    let count = u32::try_from(list.len()).map_err(|_| Error::BatchTooLarge)?;
+    out.extend_from_slice(&count.to_le_bytes());
+    list.iter()
+        .try_for_each(|bytes| put_bytes(out, bytes).map_err(Error::too_large))
+}
+
+/// Reads what [`put_each`] wrote off the front of `reader`.
+fn read_each(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    (0..count).map(|_| Ok(reader.bytes()?.to_vec())).collect()
 }
 
 /// Which outcall: the version of the call that asked for it, and its place
@@ -381,10 +397,11 @@ impl OutcallId {
         Self { at, index }
     }
 
-    /// The version of the call that asked for it.
+    /// The version of the call that asked for it, and which of the
+    /// outcalls of that call it is, from 0.
     #[must_use]
-    pub const fn asked_at(self) -> Version {
-        self.at
+    pub const fn parts(self) -> (Version, u32) {
+        (self.at, self.index)
     }
 
     /// Appends `at u64 | index u32`.

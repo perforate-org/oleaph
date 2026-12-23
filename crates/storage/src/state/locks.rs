@@ -8,15 +8,14 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, TxnId};
-use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::hand::Passage;
 use crate::command::two_phase::{Decided, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
+use crate::command::txn::{KvOp, ReadSet, WriteBatch};
 use crate::outcome::{Abort, Outcome};
 use crate::span::{Span, Spans};
 
 use super::standing::{Stage, Standing};
-use crate::command::txn::ReadSet;
 use crate::version::Version;
 
 /// The transactions across shards a state took part in.
@@ -294,11 +293,6 @@ impl Locks {
         self.prepared.get(&id).map(|held| &held.prepare)
     }
 
-    /// Whether `id` is prepared and not decided yet.
-    pub(super) fn is_prepared(&self, id: TxnId) -> bool {
-        self.prepared(id).is_some()
-    }
-
     /// Whether every prepared part is in `held`.
     pub(super) fn fits(&self, held: &Spans) -> bool {
         self.pending().all(|prepared| prepared.part().fits(held))
@@ -307,6 +301,11 @@ impl Locks {
     /// Whether any transaction is prepared and not decided yet.
     pub(super) fn is_locked(&self) -> bool {
         !self.prepared.is_empty()
+    }
+
+    /// Whether `id` is prepared and not decided yet.
+    pub(super) fn is_prepared(&self, id: TxnId) -> bool {
+        self.prepared(id).is_some()
     }
 
     /// The moment `id`'s part was prepared at, if it is prepared and not

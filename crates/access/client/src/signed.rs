@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
-    Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Settled, SignedBatch,
-    SignedIngress, Time,
+    Certified, Claim, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order,
+    Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
+use crate::proved;
 use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
@@ -269,13 +270,11 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             .collect(),
         ),
         Call::Certified(call) => certified(replica, &call).await,
-        Call::Txn(..) => certified(replica, &call).await,
+        Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
-        Call::Grounded(..) => {
-            Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
-        }
+        Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         // A client moves the shard's clock on itself, with a write it signs.
         Call::GraphAsOf(asked) => asked.answer(replica).await,
         other @ (Call::Begin
@@ -291,6 +290,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Procedures
         | Call::Query(_)
         | Call::Face(_)
+        | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)
         | Call::Await { .. }
@@ -300,6 +300,24 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Propose(_)
         | Call::Accept { .. }
         | Call::Witness { .. }) => answer(replica, other).await,
+    }
+}
+
+/// Has `replica` write `command`, a decision with `proofs` as its grounds,
+/// for a client that signs nothing, as it proposes any command for one.
+/// The committee checks the proofs, whoever signs.
+async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u8>]) -> Reply {
+    let proofs: Option<Vec<_>> = proofs.iter().map(|bytes| proved::decode(bytes)).collect();
+    let Some(grounds) = proofs.and_then(Grounds::new) else {
+        return Reply::Failed("the grounds are garbled".to_owned());
+    };
+    let bytes = match command.encode() {
+        Ok(encoded) => encoded.payload().to_vec(),
+        Err(error) => return Reply::Failed(error.to_string()),
+    };
+    match replica.issue_grounded(bytes, &grounds).await {
+        Ok(done) => settled(told(done)).unwrap_or(Reply::Status(Status::Pending)),
+        Err(error) => Reply::Failed(error.to_string()),
     }
 }
 
@@ -351,26 +369,25 @@ fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
 ///
 /// It proves a [`Call::Txn`] once its committee vouches for a state that
 /// shows the transaction as far as the call asks: until then it waits, as
-/// long as the caller lets it ([`patience`]).
+/// long as the caller lets it ([`patience`]). So it does with what the
+/// message of a [`Call::Deliver`] came to, which it has the shard take
+/// first, unless it did before.
 async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
     };
     let certified = if let Call::Txn(id, progress) = call {
-        loop {
-            // The wait begins before the look, so that it misses no move.
-            let moved = replica.moves();
-            let certified = replica.certify(&claim);
-            let shows = certified.as_ref().is_some_and(|shown| {
-                let standing = shown.claimed_txn(*id);
-                progress.is_reached_at(standing.map(|standing| standing.stage()))
-            });
-            if shows {
-                break certified;
-            }
-            if moved.await.is_err() {
-                break None;
-            }
+        let shows = |shown: &Certified| {
+            let standing = shown.claimed_txn(*id);
+            progress.is_reached_at(standing.map(|standing| standing.stage()))
+        };
+        once(replica, &claim, shows).await
+    } else if let Call::Deliver(id, proof) = call {
+        let shows = |shown: &Certified| shown.claims_taken(*id);
+        match replica.certify(&claim).filter(shows) {
+            Some(taken) => Some(taken),
+            None if replica.carry(proof.clone()).await.is_err() => None,
+            None => once(replica, &claim, shows).await,
         }
     } else {
         replica.certify(&claim)
@@ -382,6 +399,23 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Some(Reply::Certified(bytes))
         })
         .unwrap_or(Reply::Uncertified)
+}
+
+/// The proof of `claim` once `replica`'s committee vouches for a state it
+/// `shows` what is asked of: `None` once the replica stopped.
+async fn once<H: Host>(
+    replica: &Replica<H>,
+    claim: &Claim,
+    shows: impl Fn(&Certified) -> bool,
+) -> Option<Certified> {
+    loop {
+        // The wait begins before the look, so that it misses no move.
+        let moved = replica.moves();
+        let certified = replica.certify(claim).filter(&shows);
+        if certified.is_some() || moved.await.is_err() {
+            return certified;
+        }
+    }
 }
 
 /// How long at most a member keeps the caller of `call` waiting for its
@@ -399,7 +433,7 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
     } else {
         call
     };
-    matches!(asked, Call::Txn(..)).then_some((WATCH, Reply::Uncertified))
+    matches!(asked, Call::Txn(..) | Call::Deliver(..)).then_some((WATCH, Reply::Uncertified))
 }
 
 /// The call that waits for what each of `asks`, each a [`Call::Status`],

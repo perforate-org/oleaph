@@ -18,8 +18,8 @@ use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::Sure as _;
 use oleaph_storage::{
-    Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, OutcallId, Outcalled,
-    Outcome, Request, Span, Version,
+    Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, MessageId, OutcallId,
+    Outcalled, Outcome, Request, Span, Version,
 };
 use parking_lot::Mutex;
 
@@ -34,8 +34,9 @@ use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Amendment, AmendmentCertificate, Certified, Claim, LIFETIME, Ledger, Listed, Lookup, Parted,
-    Posted, Receipt, Settled, Terms, Turn, Unlisted, given, statement,
+    Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, LIFETIME,
+    Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn, Unlisted, given,
+    statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -519,6 +520,57 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.requests()
     }
 
+    /// The messages the shard's apps sent to keys of other shards, for
+    /// this member to carry there with [`Replica::sent`], and when.
+    #[must_use]
+    pub fn letters(&self) -> Vec<Letter> {
+        self.inner.lock().member.letters()
+    }
+
+    /// The proof on which the shard of its keys takes the message sent as
+    /// `id` ([`Replica::carry`]), once this shard's committee vouches that an app
+    /// here sent it.
+    #[must_use]
+    pub fn sent(&self, id: OutcallId) -> Option<Vec<u8>> {
+        let certified = self.certify(&Claim::Sent(id))?;
+        let shows = certified.claims_sent(id);
+        let carried = shows.then_some(Carried::Sent(id, certified))?;
+        carried.encode().ok()
+    }
+
+    /// Hands the app of the shard that sent message `id` the reply that
+    /// `certified`, from the shard that took it, shows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::carry`].
+    pub async fn hand(&self, id: MessageId, certified: Certified) -> Result<()> {
+        let carried = Carried::Taken(id, certified).encode();
+        let carried = carried.map_err(|error| Error::Failed(error.to_string().into()))?;
+        self.carry(carried).await
+    }
+
+    /// Gives the shard `carried`, a proof from another as
+    /// [`Order::Carry`] holds it, and waits until a height holds it.
+    ///
+    /// # Errors
+    ///
+    /// When it proves nothing the shard would take now, before any height
+    /// holds it or once one does, or as [`Replica::offer`].
+    pub async fn carry(&self, carried: Vec<u8>) -> Result<()> {
+        let refused = |why: Disallowed| Error::Failed(why.to_string().into());
+        // Anyone may bring a proof: what is none goes in no block.
+        self.inner.lock().member.takes(&carried).map_err(refused)?;
+        let settled = self.submit(&Order::Carry(carried)).await?;
+        if settled == Settled::Carried {
+            Ok(())
+        } else if let Settled::Disallowed(why) = settled {
+            Err(refused(why))
+        } else {
+            Err(Error::Failed("no height took the proof".into()))
+        }
+    }
+
     /// The places the shard's apps may call.
     #[must_use]
     pub fn destinations(&self) -> Destinations {
@@ -787,13 +839,29 @@ impl<H: Host> Replica<H> {
     ///
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
+        self.offer(self.sign(command)).await
+    }
+
+    /// Issues `command`, a decision on a transaction across shards, with
+    /// the `grounds` it needs, as [`Replica::issue`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`], and when a proof is too long to carry.
+    pub async fn issue_grounded(&self, command: Vec<u8>, grounds: &Grounds) -> Result<Settled> {
+        let order = grounds.order(self.sign(command));
+        self.submit(&order.map_err(|error| Error::Failed(error.to_string().into()))?)
+            .await
+    }
+
+    /// `command` as an ingress of this node's caller.
+    fn sign(&self, command: Vec<u8>) -> SignedIngress {
         let expiry = self.host.now().after(LIFETIME);
         let caller = self.host.caller();
         let sender = Principal::of(&caller.verifying_key());
         let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
         let shard = self.inner.lock().member.shard();
-        self.offer(SignedIngress::sign(caller, &shard, ingress))
-            .await
+        SignedIngress::sign(caller, &shard, ingress)
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and

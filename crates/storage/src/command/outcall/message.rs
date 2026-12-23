@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::Handing;
+use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
@@ -55,21 +55,17 @@ impl Message {
         }
     }
 
-    /// Its call's parts: the app, the procedure, the prefixes it declares
-    /// and the arguments.
-    pub(crate) fn parts(&self) -> Handing {
-        (
+    /// How it is delivered, once a shard keeps it in its outbox, and its
+    /// call's parts: the app, the procedure, the prefixes it declares and
+    /// the arguments.
+    pub(crate) fn delivering(&self) -> Option<(Delivery, Handing)> {
+        let parts = (
             self.app.clone(),
             self.procedure.to_vec(),
             self.prefixes.clone(),
             self.args.clone(),
-        )
-    }
-
-    /// How it is delivered, once a shard keeps it in its outbox.
-    #[must_use]
-    pub const fn delivery(&self) -> Option<Delivery> {
-        self.delivery
+        );
+        Some((self.delivery?, parts))
     }
 
     /// It stamped as the call that sent it applies: by the call whose
@@ -95,36 +91,31 @@ impl Message {
     /// Appends `app | procedure | count u32 | prefix* | count u32 | arg*`,
     /// then `0`, or `1 | delivery` once stamped, each procedure, prefix
     /// and arg length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When a part is longer than its prefix counts.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.app.encode(out)?;
         put_bytes(out, &self.procedure).map_err(Error::too_large)?;
-        for list in [&self.prefixes, &self.args] {
-            let count = u32::try_from(list.len()).map_err(|_| Error::BatchTooLarge)?;
-            out.extend_from_slice(&count.to_le_bytes());
-            for bytes in list {
-                put_bytes(out, bytes).map_err(Error::too_large)?;
-            }
-        }
+        put_each(out, &self.prefixes)?;
+        put_each(out, &self.args)?;
         Delivery::put(self.delivery, out);
         Ok(())
     }
 
     /// Reads what [`Message::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no message.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let app = AppName::decode(reader)?;
-        let procedure = reader.bytes()?.into();
-        let mut lists = [Vec::new(), Vec::new()];
-        for list in &mut lists {
-            for _ in 0..reader.read::<u32>()? {
-                list.push(reader.bytes()?.to_vec());
-            }
-        }
-        let [prefixes, args] = lists;
         Ok(Self {
             app,
-            procedure,
-            prefixes,
-            args,
+            procedure: reader.bytes()?.into(),
+            prefixes: read_each(reader)?,
+            args: read_each(reader)?,
             delivery: Delivery::read(reader)?,
         })
     }
@@ -142,7 +133,8 @@ impl MessageId {
     }
 
     /// Its bytes.
-    pub(crate) const fn bytes(&self) -> &[u8; 20] {
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; 20] {
         &self.0
     }
 }
@@ -174,12 +166,14 @@ impl Delivery {
     }
 
     /// The message it delivers: no other message has this id.
-    pub(crate) const fn id(self) -> MessageId {
+    #[must_use]
+    pub const fn id(self) -> MessageId {
         self.id
     }
 
     /// The moment after which the message is no longer delivered.
-    pub(crate) const fn until(self) -> Deadline {
+    #[must_use]
+    pub const fn until(self) -> Deadline {
         self.until
     }
 

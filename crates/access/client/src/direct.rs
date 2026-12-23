@@ -35,7 +35,7 @@ use self::fast::Sent;
 pub use self::snapshot::{Snapshot, Step};
 pub use self::watched::Watched;
 use crate::across::resolve::resolve_expired;
-use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
+use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
     Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search,
@@ -1084,10 +1084,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Byzantine fault tolerant namespace, whose shards run only the apps
     /// they installed, or when the
     /// keys a call by digest, or one that delivers a message, may touch
-    /// lie on more than one shard, [`Error::Scattered`] when those of a
-    /// call on a Byzantine fault tolerant namespace do. A call of an app whose keys do runs
-    /// ahead in a transaction across them
-    /// ([`Across::run_in`]), as many times as writes to what it read come
+    /// lie on more than one shard. A call of an app whose keys do runs
+    /// ahead in a transaction across them: here ([`Across::run_in`]), or, on
+    /// a Byzantine fault tolerant namespace, at the members of one of them,
+    /// each shard then running it again itself; as many times as writes to what it read come
     /// first: [`Error::Contended`] when they always do; and as
     /// [`Direct::write`].
     pub async fn run_call(
@@ -1155,7 +1155,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 misrouted(Error::of(reply))?
             };
             if spans(call, &key, &error) {
-                return Err(Error::Scattered);
+                return self.run_across(namespace, call).await;
             }
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1190,11 +1190,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        // No committee takes this client's word that the app wrote what a
-        // transaction carries.
-        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
-            return Err(Error::Scattered);
-        }
         // A message is taken once by the shard that runs it, which a
         // transaction across shards does not do.
         let Some(app) = call.app_name().filter(|_| call.delivery().is_none()) else {
@@ -1202,28 +1197,28 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "the keys the call may touch lie on more than one shard".to_owned(),
             ));
         };
-        let (digest, fuel) = self
-            .shards
-            .installed(namespace, app)
-            .ok_or(Error::Refused(Abort::Uninstalled))?;
-        let kept = oleaph_storage::Kept::installed(oleaph_storage::module(digest), fuel, digest);
+        let kept = || {
+            let installed = self.shards.installed(namespace, app);
+            let (digest, fuel) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
+            let body = oleaph_storage::module(digest);
+            Ok(oleaph_storage::Kept::installed(body, fuel, digest))
+        };
         let mut pauses = pauses();
         loop {
-            let mut txn = Coordinator::new(self.shards).begin(namespace);
-            let reply = txn
-                .run_in(namespace, call, &kept)
-                .await?
-                .map_err(Error::Refused)?;
-            match txn.commit().await {
-                Transacted::Committed(_) => return Ok(reply),
-                Transacted::Aborted => {}
-                Transacted::Rejected => {
+            let ran = ahead::run(Coordinator::new(self.shards), namespace, call, kept).await;
+            let error = match ran {
+                Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
+                Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
+                Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
                     return Err(Error::Failed("the transaction is too large".to_owned()));
                 }
-                Transacted::Unknown => return Err(Error::Uncertain),
-            }
+                Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
+                Ok(Ok((_, Ending::Refused(abort)))) => outrun(abort)?,
+                Ok(Err(abort)) => return Err(Error::Refused(abort)),
+                Err(error) => misrouted(error)?,
+            };
             let Some(pause) = pauses.next() else {
-                return Err(Error::Contended);
+                return Err(error);
             };
             self.shards.pause(pause).await;
         }
@@ -1611,6 +1606,24 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
         Ok(error)
     } else {
         Err(error)
+    }
+}
+
+/// What `abort`, for which a shard refused its part of a call across
+/// shards, means once no try is left, if running the call again may pass
+/// it: something else changed what it read, or was in its way.
+fn outrun(abort: Abort) -> Result<Error, Error> {
+    match abort {
+        Abort::Conflict { .. }
+        | Abort::Unreadable(_)
+        | Abort::Unfounded(_)
+        | Abort::Reinstalled
+        | Abort::Locked { .. }
+        | Abort::Held { .. }
+        | Abort::RolledBack(_)
+        | Abort::Fenced(_) => Ok(Error::Contended),
+        Abort::Crowded => Ok(Error::Refused(abort)),
+        Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
     }
 }
 

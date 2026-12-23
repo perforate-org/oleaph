@@ -6,19 +6,18 @@ use oleaph_crypto::Principal;
 use super::{apply, called, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
-use crate::command::batch::WriteBatch;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Caller, Install, Writers};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
 use crate::command::script::{Lives, Op, Script, When};
-use crate::command::txn::{ReadSet, Transaction};
+use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::state::{KvState, Memory};
 use crate::version::Version;
 
-fn shop() -> AppName {
+pub(super) fn shop() -> AppName {
     "shop".parse().unwrap()
 }
 
@@ -37,20 +36,20 @@ fn in_shop(name: &[u8]) -> Vec<u8> {
     [b"app/shop/".as_slice(), &group::key(name, b"")].concat()
 }
 
-fn install(state: &mut KvState, version: u64, install: Install) -> Outcome {
+pub(super) fn install(state: &mut KvState, version: u64, install: Install) -> Outcome {
     state
         .apply(Version::new(version), Command::Install(install))
         .unwrap_or_else(|never| match never {})
 }
 
-fn version(body: &str) -> Install {
+pub(super) fn version(body: &str) -> Install {
     Install::App {
         app: shop(),
         body: body.as_bytes().to_vec(),
     }
 }
 
-fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
+pub(super) fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
     state
         .apply(Version::new(version), command)
         .unwrap_or_else(|never| match never {})
@@ -430,7 +429,12 @@ fn an_app_reaches_keys_outside_its_space_only_as_granted() {
 
 /// Prepares writes of `writes` at `version`, as a call of `by` wrote
 /// them if it names one.
-fn prepare(state: &mut KvState, version: u64, writes: WriteBatch, by: Option<Digest>) -> Outcome {
+pub(super) fn prepare(
+    state: &mut KvState,
+    version: u64,
+    writes: WriteBatch,
+    by: Option<Digest>,
+) -> Outcome {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::two_phase::{Part, Prepare};
     use crate::span::NamespaceId;

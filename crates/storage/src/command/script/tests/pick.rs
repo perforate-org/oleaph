@@ -44,12 +44,12 @@ fn holding(names: &[&str]) -> Living {
     batch
         .into_ops()
         .filter_map(|op| match op {
-            crate::command::batch::KvOp::Put {
+            crate::command::txn::KvOp::Put {
                 key,
                 value,
                 lifetime,
             } => Some((key, (value, lifetime))),
-            crate::command::batch::KvOp::Delete { .. } => None,
+            crate::command::txn::KvOp::Delete { .. } => None,
         })
         .collect()
 }
@@ -63,18 +63,18 @@ fn names(answer: &Answer) -> Vec<Vec<u8>> {
     }
 }
 
-fn left(held: &Living, ran: &crate::command::batch::WriteBatch) -> Living {
+fn left(held: &Living, ran: &crate::command::txn::WriteBatch) -> Living {
     let mut held = held.clone();
     for op in ran.clone().into_ops() {
         match op {
-            crate::command::batch::KvOp::Put {
+            crate::command::txn::KvOp::Put {
                 key,
                 value,
                 lifetime,
             } => {
                 let _old = held.insert(key, (value, lifetime));
             }
-            crate::command::batch::KvOp::Delete { key } => {
+            crate::command::txn::KvOp::Delete { key } => {
                 let _old = held.remove(&key);
             }
         }

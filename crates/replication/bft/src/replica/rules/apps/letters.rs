@@ -1,0 +1,421 @@
+//! Messages between apps whose keys lie on different shards.
+//!
+//! No shard takes a node's word for what another one did, so what crosses
+//! is proofs, each certified by the committee of the shard it speaks for:
+//!
+//! 1. The shard whose app sent a message keeps it in its outbox, with a
+//!    leaf of its own in the attested state. A proof of that leaf is what
+//!    the shard of the keys the message is for takes it on.
+//! 2. That shard runs the call the message makes, once, and keeps what it
+//!    came to, with a leaf of its own too, until an hour after the message
+//!    may be delivered no longer. A proof of that leaf is what the first
+//!    shard takes the reply on, and hands it to the app.
+//!
+//! Anyone may carry the proofs, as often as they like: the members of the
+//! first shard's committee take turns, so that one that does not is
+//! covered by the others. A message brought again changes nothing, as what
+//! it came to stands. Once that is forgotten, the shard's record of the
+//! messages it took still tells a message that comes too late from one it
+//! took ([`Unanswered::Unknown`]), so none runs twice
+//! (`specs/letters/letters.qnt`).
+//!
+//! What a message came to stays with the shard that took it. So a span of
+//! keys changes hands only once the shard forgot every message for a key
+//! there, and takes none for it while it does: the shard it goes to would
+//! run one again.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_consensus::NodeId;
+use oleaph_shard::{Applied, Shard};
+use oleaph_storage::{
+    Abort, Call, Deadline, Delivery, KvState, MessageId, OutcallId, Outcalled, Outcome, Replied,
+    Span, Unanswered,
+};
+
+use super::{Turn, answers};
+use crate::committee::Committee;
+use crate::replica::certified::Certified;
+use crate::replica::pieces::{Handed, Piece};
+use crate::replica::rules::Disallowed;
+use crate::replica::rules::grounds;
+use crate::replica::terms::{Taking, Terms};
+use crate::wire::{put_count, read_count};
+
+/// How long after a message may be delivered no longer the shard keeps what
+/// it came to, in milliseconds: an hour.
+const KEEPS: u64 = 3_600_000;
+
+/// A proof from one shard that another takes something of an app on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Carried {
+    /// That an app of the shard sent this message.
+    Sent(OutcallId, Certified),
+    /// What this message, sent to an app of the shard, came to.
+    Taken(MessageId, Certified),
+}
+
+/// The tag of [`Carried::Sent`].
+const SENT: u8 = 0;
+/// The tag of [`Carried::Taken`].
+const TAKEN: u8 = 1;
+
+impl Carried {
+    /// Its bytes: `0 | id` or `1 | id [20]`, then the proof.
+    ///
+    /// # Errors
+    ///
+    /// When a part of the proof is too long for its prefix.
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let certified = match self {
+            Self::Sent(id, certified) => {
+                out.push(SENT);
+                let (at, index) = id.parts();
+                out.extend_from_slice(&at.get().to_le_bytes());
+                out.extend_from_slice(&index.to_le_bytes());
+                certified
+            }
+            Self::Taken(id, certified) => {
+                out.push(TAKEN);
+                out.extend_from_slice(id.bytes());
+                certified
+            }
+        };
+        certified.encode(&mut out)?;
+        Ok(out)
+    }
+
+    /// Reads what [`Carried::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are nothing it writes.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let carried = match reader.read::<u8>()? {
+            SENT => {
+                let at = oleaph_storage::Version::new(reader.read()?);
+                let id = OutcallId::new(at, reader.read()?);
+                Self::Sent(id, Certified::decode(&mut reader)?)
+            }
+            TAKEN => {
+                let id = MessageId::new(reader.read()?);
+                Self::Taken(id, Certified::decode(&mut reader)?)
+            }
+            other => return Err(DecodeError::Tag(other)),
+        };
+        reader.finish()?;
+        Ok(carried)
+    }
+}
+
+/// A message an app sent to keys of another shard, for a member to carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Letter {
+    id: OutcallId,
+    message: MessageId,
+    home: Vec<u8>,
+    turn: Turn,
+}
+
+impl Letter {
+    /// The outcall it is.
+    #[must_use]
+    pub const fn id(&self) -> OutcallId {
+        self.id
+    }
+
+    /// The message it is.
+    #[must_use]
+    pub const fn message(&self) -> MessageId {
+        self.message
+    }
+
+    /// The first key it is for: where to carry it.
+    #[must_use]
+    pub fn home(&self) -> &[u8] {
+        &self.home
+    }
+
+    /// When the member is to carry it.
+    #[must_use]
+    pub const fn turn(&self) -> Turn {
+        self.turn
+    }
+}
+
+/// Whether `call`, which a message makes, is for another shard than `here`,
+/// which proofs may bring it to, on `terms`.
+pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
+    let proven = matches!(terms.taking(here.namespace()), Taking::Proven(_));
+    proven && !here.keys().contains(&call.home())
+}
+
+/// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
+/// other shards, for `member` of `committee` to carry.
+pub(super) fn letters(
+    kv: &KvState,
+    on: (&Shard, &Terms),
+    (member, committee): (NodeId, &Committee),
+) -> Vec<Letter> {
+    let sent = kv.outbox().filter_map(|(id, sent)| {
+        let call = Call::delivered(sent.outcall().message()?)?;
+        let turn = match answers::place(id, member, committee)? {
+            0 => Turn::Now,
+            _ => Turn::Later,
+        };
+        is_away(&call, on).then_some(Letter {
+            id,
+            message: call.delivery()?.id(),
+            home: call.home(),
+            turn,
+        })
+    });
+    sent.collect()
+}
+
+/// What a proof brought a shard.
+#[derive(Debug)]
+pub(crate) enum Brought {
+    /// A message, which makes this call.
+    Message(Incoming, Box<Call>),
+    /// A message for more keys than the shard's own, which no shard runs.
+    Stray(Incoming),
+    /// A message it had before.
+    Known,
+    /// The reply to a message, for the app that sent it.
+    Reply(Outcalled),
+}
+
+/// A message from another shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Incoming {
+    /// The outcall it was sent as.
+    sent: OutcallId,
+    delivery: Delivery,
+    /// The first key it is for.
+    home: Vec<u8>,
+}
+
+impl Incoming {
+    /// Which message it is.
+    pub(crate) const fn message(&self) -> MessageId {
+        self.delivery.id()
+    }
+}
+
+/// What a message from another shard came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Came {
+    until: Deadline,
+    /// The first key the message was for.
+    home: Vec<u8>,
+    to: Outcalled,
+    handed: Handed,
+}
+
+impl Came {
+    /// The content of its leaf, and its chunk in a checkpoint.
+    fn content(&self) -> Vec<u8> {
+        let mut content = Vec::new();
+        // A reply that did not encode could not have been given.
+        let _encoded = self.to.encode(&mut content);
+        content
+    }
+}
+
+/// What the messages from other shards came to on this one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Letters(BTreeMap<MessageId, Came>);
+
+impl Letters {
+    /// None.
+    pub(super) const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Forgets what the messages came to that is kept no longer at `now`,
+    /// and tells which.
+    pub(super) fn advance(&mut self, now: Deadline) -> Vec<MessageId> {
+        let passed = |came: &Came| came.until.has_passed(now);
+        let forgotten = self.0.iter().filter(|(_, came)| passed(came));
+        let forgotten: Vec<MessageId> = forgotten.map(|(id, _)| *id).collect();
+        self.0.retain(|_, came| !passed(came));
+        forgotten
+    }
+
+    /// What `carried` brings `here`, whose keys are `kv`, on `terms`.
+    ///
+    /// # Errors
+    ///
+    /// Why it brings nothing.
+    pub(super) fn read(
+        &self,
+        carried: &Carried,
+        (here, terms, kv): (&Shard, &Terms, &KvState),
+    ) -> Result<Brought, Disallowed> {
+        let (Carried::Sent(_, certified) | Carried::Taken(_, certified)) = carried;
+        let unproved = || Disallowed::new("no peer's committee certified it");
+        let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+            return Err(unproved());
+        };
+        let vouched = grounds::open(peers, certified).ok_or_else(unproved)?;
+        let from = vouched.state().map_err(|_| unproved())?.shard();
+        if from.namespace() != here.namespace() {
+            return Err(Disallowed::new("it is from another namespace"));
+        }
+        match carried {
+            Carried::Sent(id, _) => {
+                let sent = vouched.sent(*id).ok().flatten();
+                let sent = sent.and_then(|call| Some((call.delivery()?, call)));
+                let (delivery, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
+                let incoming = Incoming {
+                    sent: *id,
+                    delivery,
+                    home: call.home(),
+                };
+                if self.0.contains_key(&incoming.message()) {
+                    Ok(Brought::Known)
+                } else if !here.keys().contains(&incoming.home) {
+                    Err(Disallowed::new("it is for another shard"))
+                } else if kv.shuts(&incoming.home).is_some() {
+                    Err(Disallowed::new("its keys are changing hands"))
+                } else if call.fits(here.keys()) {
+                    Ok(Brought::Message(incoming, Box::new(call)))
+                } else {
+                    Ok(Brought::Stray(incoming))
+                }
+            }
+            Carried::Taken(id, _) => {
+                let came = vouched.taken(*id).ok().flatten();
+                let came = came.ok_or_else(|| Disallowed::new("no reply"))?;
+                let awaits = kv.outbox().any(|(sent, asked)| {
+                    let call = asked.outcall().message().and_then(Call::delivered);
+                    let delivery = call.and_then(|call| call.delivery());
+                    sent == came.id() && delivery.is_some_and(|delivery| delivery.id() == *id)
+                });
+                if awaits {
+                    Ok(Brought::Reply(came))
+                } else {
+                    Err(Disallowed::new("no app awaits the reply"))
+                }
+            }
+        }
+    }
+
+    /// Whether it keeps what a message for a key of `span` came to, which
+    /// nothing carries to another shard: that one would run it again.
+    pub(super) fn is_for(&self, span: &Span) -> bool {
+        self.0.values().any(|came| span.contains(&came.home))
+    }
+
+    /// Keeps what `incoming` came to at `now`: `applied`, or refused without it. Whether it came to
+    /// anything: one that met a prepared transaction's keys is to be
+    /// brought again.
+    pub(super) fn keep(
+        &mut self,
+        incoming: Incoming,
+        applied: Option<Applied>,
+        now: Deadline,
+    ) -> bool {
+        let Some(reply) = applied.map_or(Some(Err(Unanswered::Refused)), replied) else {
+            return false;
+        };
+        let message = incoming.message();
+        let from = incoming.delivery.until().max(now).millis();
+        let came = Came {
+            until: Deadline::new(from.saturating_add(KEEPS)),
+            home: incoming.home,
+            to: Outcalled::replied(incoming.sent, reply),
+            handed: Handed::default(),
+        };
+        let _none = self.0.insert(message, came);
+        true
+    }
+
+    /// The content of the leaf of what message `id` came to.
+    pub(super) fn content(&self, id: MessageId) -> Option<Vec<u8>> {
+        self.0.get(&id).map(Came::content)
+    }
+
+    /// The content of each leaf, with its message.
+    pub(super) fn contents(&self) -> impl Iterator<Item = (MessageId, Vec<u8>)> + '_ {
+        self.0.iter().map(|(id, came)| (*id, came.content()))
+    }
+
+    /// Writes `count u32 | (id [20] | until u64 | home)*`, each home length
+    /// prefixed. What each came to goes apart, a chunk each.
+    ///
+    /// # Errors
+    ///
+    /// When there are more than a `u32` counts, or a home is that long.
+    pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
+        put_count(out, self.0.len())?;
+        for (id, came) in &self.0 {
+            out.extend_from_slice(id.bytes());
+            out.extend_from_slice(&came.until.millis().to_le_bytes());
+            put_bytes(out, &came.home)?;
+        }
+        let pieces = self.0.values_mut().map(|came| {
+            let mut handed = came.handed;
+            let piece = handed.cut(|| came.content());
+            came.handed = handed;
+            piece
+        });
+        Ok(pieces.collect())
+    }
+
+    /// Reads what [`Letters::cut`] wrote off `reader`, taking what each
+    /// came to from `chunks` in turn.
+    ///
+    /// # Errors
+    ///
+    /// When a chunk is missing, or they are not as [`Letters::cut`] puts
+    /// them.
+    pub(super) fn decode<'c>(
+        reader: &mut Reader<'_>,
+        chunks: &mut impl Iterator<Item = &'c [u8]>,
+    ) -> Result<Self, DecodeError> {
+        let mut letters = Self::new();
+        for _ in 0..read_count(reader)? {
+            let id = MessageId::new(reader.read()?);
+            let until = Deadline::new(reader.read()?);
+            let home = reader.bytes()?.to_vec();
+            let last = letters.0.last_key_value();
+            if last.is_some_and(|(last, _)| *last >= id) {
+                return Err(DecodeError::Invalid);
+            }
+            let mut chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
+            let to = Outcalled::decode(&mut chunk)?;
+            chunk.finish()?;
+            let came = Came {
+                until,
+                home,
+                to,
+                handed: Handed::default(),
+            };
+            let _none = letters.0.insert(id, came);
+        }
+        Ok(letters)
+    }
+}
+
+/// What a delivery that `applied` so tells its sender, or `None` when it
+/// is to be made again: only a prepared transaction's keys give way with
+/// time on the shard's own word.
+pub(super) fn replied(applied: Applied) -> Option<Replied> {
+    match applied {
+        Applied::Data(Outcome::Called { reply, .. }) => Some(Ok(reply)),
+        Applied::Data(Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })) => None,
+        Applied::Data(Outcome::Aborted(abort)) => Some(Err(
+            Unanswered::of_delivery(&abort).unwrap_or(Unanswered::Refused)
+        )),
+        Applied::Data(_) | Applied::Split(_) | Applied::Misrouted(_) | Applied::Locked | _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

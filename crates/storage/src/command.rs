@@ -1,7 +1,7 @@
 //! Commands, and how they are encoded as log records: one module for each
 //! kind of command.
 
-pub(crate) mod batch;
+pub(crate) mod ahead;
 pub(crate) mod body;
 pub(crate) mod call;
 pub(crate) mod hand;
@@ -16,14 +16,14 @@ pub(crate) mod txn;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
 
-use crate::command::batch::WriteBatch;
+use crate::command::ahead::Ahead;
 use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
-use crate::command::txn::Transaction;
+use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::span::{NamespaceId, Reach, Spans};
@@ -42,6 +42,9 @@ pub enum Command {
     Txn(Transaction),
     /// The first phase of a transaction across shards, on this shard.
     Prepare(Prepare),
+    /// The first phase of a call of an app across shards, on this shard,
+    /// which finds its part itself.
+    Ahead(Box<Ahead>),
     /// The second phase of a transaction across shards, on this shard.
     Decide(Decide),
     /// A step of forgetting the decisions on transactions across shards.
@@ -126,6 +129,7 @@ const KIND_OUTCALLED: u8 = 9;
 const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
 const KIND_HAND: u8 = 12;
+const KIND_AHEAD: u8 = 13;
 
 impl Command {
     /// Whether proposing the command again, when it is not known whether
@@ -136,6 +140,7 @@ impl Command {
     pub const fn is_repeatable(&self) -> bool {
         match self {
             Self::Prepare(_)
+            | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
             | Self::Outcalled(_)
@@ -161,6 +166,7 @@ impl Command {
             Self::Kv(batch) => batch.fits(held),
             Self::Txn(transaction) => transaction.fits(held),
             Self::Prepare(prepare) => prepare.fits(namespace, held),
+            Self::Ahead(ahead) => ahead.fits(namespace, held),
             Self::Script(script) => script.fits(held),
             Self::Call(call) => call.fits(held),
             // An answer runs on the shard that awaits it, which holds the
@@ -189,6 +195,7 @@ impl Command {
             Self::Call(call) => call.reach(),
             Self::Txn(_)
             | Self::Prepare(_)
+            | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
             | Self::Install(_)
@@ -205,7 +212,8 @@ impl Command {
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
     /// [`Outcalled`], kind 10 a graph [`Change`], kind 11, with no body, a
-    /// [`Command::Tick`] and kind 12 a step of a handover, a [`Hand`].
+    /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`], and
+    /// kind 13 an [`Ahead`].
     ///
     /// # Errors
     ///
@@ -247,6 +255,10 @@ impl Command {
             Self::Prepare(prepare) => {
                 payload.push(KIND_PREPARE);
                 prepare.encode(&mut payload)?;
+            }
+            Self::Ahead(ahead) => {
+                payload.push(KIND_AHEAD);
+                ahead.encode(&mut payload)?;
             }
             Self::Decide(decide) => {
                 payload.push(KIND_DECIDE);
@@ -320,6 +332,7 @@ impl Command {
             KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
             KIND_TICK => Self::Tick,
+            KIND_AHEAD => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
             KIND_HAND => Self::Hand(Hand::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -354,10 +367,9 @@ mod tests {
 
     use super::{Command, Encoded};
     use crate::across::{Deadline, Primary, TxnId};
-    use crate::command::batch::{KvOp, WriteBatch};
     use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
-    use crate::command::txn::{KeyRange, ReadSet, Transaction};
+    use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;

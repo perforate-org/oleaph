@@ -17,7 +17,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_crypto::{Algorithm, ResistantKey, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::{Handover, Shard, ShardId};
-use oleaph_storage::{Deadline, Span, TxnId, Way};
+use oleaph_storage::{Command, Deadline, Hand, Passage, Span, TxnId, Way};
 
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -779,6 +779,59 @@ impl Conveyance {
             taker,
             until,
         })
+    }
+}
+
+/// What a shard may hand over to another now, or take: the conveyance the
+/// registry it follows holds open, if any.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Passing<'held> {
+    conveyance: &'held Conveyance,
+    way: Way,
+}
+
+impl<'held> Passing<'held> {
+    /// As `conveyance` says of `here`, as it is, at the moment `now`.
+    pub(crate) fn of(conveyance: &'held Conveyance, here: &Shard, now: Deadline) -> Option<Self> {
+        if conveyance.until().has_passed(now) {
+            return None;
+        }
+        let way = conveyance.way(here)?;
+        Some(Self { conveyance, way })
+    }
+
+    /// Whether `command`, which moves keys between shards, is a step of it:
+    /// of its transaction, over its span, going its way, and with no
+    /// deadline past the conveyance's.
+    pub(crate) fn lets(self, command: &Command) -> bool {
+        let passes = |way: Way, passage: &Passage| {
+            let (id, span, until) = (passage.id(), passage.span(), passage.deadline());
+            way == self.way && self.conveyance.is_made_by(id, span, until)
+        };
+        match command {
+            Command::Hand(Hand::Open(passage)) => passes(Way::Take, passage),
+            Command::Hand(Hand::Still(passage)) => passes(Way::Give, passage),
+            // Its span and deadline are the passage's it was opened with.
+            Command::Hand(Hand::Stage(id, _)) => {
+                self.way == Way::Take && *id == self.conveyance.id()
+            }
+            Command::Prepare(prepare) => prepare.part().hands().is_some_and(|handing| {
+                let (id, until) = (prepare.id(), prepare.deadline());
+                handing.way() == self.way && self.conveyance.is_made_by(id, handing.span(), until)
+            }),
+            Command::Kv(_)
+            | Command::Txn(_)
+            | Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Script(_)
+            | Command::Call(_)
+            | Command::Install(_)
+            | Command::Outcalled(_)
+            | Command::Graph(_)
+            | Command::Hand(_)
+            | Command::Tick
+            | _ => false,
+        }
     }
 }
 

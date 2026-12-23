@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use proptest::prelude::*;
 
 use super::{Living, run_at};
-use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::list::{GAP, MIDDLE};
 use crate::command::script::{Edit, Members, Op, Script, Side, When};
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 

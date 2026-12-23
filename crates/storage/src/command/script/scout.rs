@@ -1,0 +1,613 @@
+//! What a call that runs away from its shards runs on: the keys it read
+//! from them so far.
+//!
+//! Where the call reaches a key not read yet, it stops and says which, so
+//! that whoever runs it reads the key from its shard and runs the call
+//! again. The call is deterministic, so each run reads what the one before
+//! read, and one more key or span: it comes to an end within as many runs
+//! as it reads keys and spans.
+
+use std::collections::BTreeMap;
+use std::ops::Bound;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use crate::command::script::Holding;
+use crate::command::txn::{KeyRange, ReadSet};
+use crate::error::{Error, Result};
+use crate::lifetime::Lifetime;
+use crate::span::{End, Span, Spans};
+
+/// What a call stopped at: a key or a span it reached before it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a call reads a key or a span; whoever runs it reads both"
+)]
+pub enum Missing {
+    /// The value of a key.
+    Key(Vec<u8>),
+    /// The keys of a span.
+    Span(Span),
+}
+
+/// A key and the value it holds.
+type Entry = (Vec<u8>, Vec<u8>);
+
+/// The keys of a whole span that hold a value, in order, with it.
+type Entries = Vec<Entry>;
+
+/// What was read for a call: the values of keys, and every key of whole
+/// spans.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scout {
+    /// Keys in no span below, each with its value, or nothing.
+    values: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Spans by their first keys, each with its end: no two of them meet.
+    spans: BTreeMap<Vec<u8>, (End, Entries)>,
+}
+
+impl Scout {
+    /// Notes that `key` holds `value`, or nothing.
+    pub fn read(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) {
+        if self.spanning(&key).is_none() {
+            let _before = self.values.insert(key, value);
+        }
+    }
+
+    /// Notes that `entries`, in order, are every key of `span` that holds a
+    /// value.
+    pub fn scanned(&mut self, span: &Span, entries: Entries) {
+        let mut from = span.start().to_vec();
+        let mut to = span.end().clone();
+        let mut held: BTreeMap<Vec<u8>, Vec<u8>> = entries.into_iter().collect();
+        // One span takes the place of all it meets.
+        let met: Vec<Vec<u8>> = self
+            .spans
+            .iter()
+            .filter(|(start, (end, _))| reaches(&to, start) && reaches(end, &from))
+            .map(|(start, _)| start.clone())
+            .collect();
+        for start in met {
+            if let Some((end, before)) = self.spans.remove(&start) {
+                held.extend(before);
+                from = from.min(start);
+                to = later(to, end);
+            }
+        }
+        self.values
+            .retain(|key, _| *key < from || !to.is_after(key));
+        let _none = self.spans.insert(from, (to, held.into_iter().collect()));
+    }
+
+    /// The end and the entries of the span read whole that holds `key`.
+    fn spanning(&self, key: &[u8]) -> Option<&(End, Entries)> {
+        let (_start, held) = self
+            .spans
+            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
+            .next_back()?;
+        held.0.is_after(key).then_some(held)
+    }
+
+    /// The first keys of `asked` in no span read whole, up to the next one.
+    fn gap(&self, asked: &Span) -> Option<Span> {
+        let start = match self.spanning(asked.start()) {
+            Some((End::Before(end), _)) => end.as_slice(),
+            Some((End::Unbounded, _)) => return None,
+            None => asked.start(),
+        };
+        let next = self
+            .spans
+            .range::<[u8], _>((Bound::Excluded(start), Bound::Unbounded))
+            .next();
+        let end = match (next, asked.end()) {
+            (Some((next, _)), End::Before(end)) => End::Before(next.min(end).clone()),
+            (Some((next, _)), End::Unbounded) => End::Before(next.clone()),
+            (None, end) => end.clone(),
+        };
+        Span::new(start, end)
+    }
+
+    /// The entries between `start` and `end`, unless some of them were not
+    /// read.
+    fn entries(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<&[Entry], Missing> {
+        // An empty or reversed range holds no keys.
+        let Some(asked) = Span::between(start, end) else {
+            return Ok(&[]);
+        };
+        if let Some(gap) = self.gap(&asked) {
+            return Err(Missing::Span(gap));
+        }
+        let held = self.spanning(asked.start());
+        Ok(held.map_or(&[], |(_, entries)| between(entries, &asked)))
+    }
+
+    /// What of it lies in `held`.
+    pub(crate) fn within(&self, held: &Spans) -> Self {
+        let values = self.values.iter().filter(|(key, _)| held.contains(key));
+        let mut spans = BTreeMap::new();
+        for (read, entries) in self.spans() {
+            for both in Spans::from(&read).within(held).iter() {
+                let lie = between(entries, &both).to_vec();
+                let _new = spans.insert(both.start().to_vec(), (both.end().clone(), lie));
+            }
+        }
+        Self {
+            values: values
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            spans,
+        }
+    }
+
+    /// Whether every key and span it read lies in `held`.
+    pub(crate) fn lies_in(&self, held: &Spans) -> bool {
+        let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
+        self.values.keys().all(|key| held.contains(key))
+            && self.spans().all(|(read, _)| whole(&read))
+    }
+
+    /// The keys it read one by one, each with what it holds.
+    pub(crate) fn values(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
+        self.values
+            .iter()
+            .map(|(key, value)| (key.as_slice(), value.as_deref()))
+    }
+
+    /// The spans it read whole, each with what its keys hold, in order.
+    pub(crate) fn spans(&self) -> impl Iterator<Item = (Span, &[Entry])> {
+        self.spans.iter().filter_map(|(start, (end, entries))| {
+            let span = Span::new(start.clone(), end.clone())?;
+            Some((span, entries.as_slice()))
+        })
+    }
+
+    /// What a transaction that read it read.
+    pub(crate) fn reads(&self) -> ReadSet {
+        let ranges = self
+            .spans()
+            .map(|(span, _)| KeyRange::new(Bound::Included(span.start()), span.end().bound()));
+        ReadSet::new(self.values.keys().cloned().collect(), ranges.collect())
+    }
+
+    /// Appends `count u32 | (key | 0, or 1 | value)* | count u32 | (span |
+    /// count u32 | (key | value)*)*`, the keys in order, each key and value
+    /// length prefixed and each span as [`Span::encode`] writes it.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large to encode.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        put_len(out, self.values.len())?;
+        for (key, value) in &self.values {
+            put_bytes(out, key).map_err(Error::too_large)?;
+            match value {
+                None => out.push(NOTHING),
+                Some(value) => {
+                    out.push(HOLDS);
+                    put_bytes(out, value).map_err(Error::too_large)?;
+                }
+            }
+        }
+        put_len(out, self.spans.len())?;
+        for (span, entries) in self.spans() {
+            span.encode(out).map_err(Error::too_large)?;
+            put_len(out, entries.len())?;
+            for (key, value) in entries {
+                put_bytes(out, key).map_err(Error::too_large)?;
+                put_bytes(out, value).map_err(Error::too_large)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Scout::encode`] wrote, and nothing it does not write:
+    /// one scout has one encoding.
+    ///
+    /// # Errors
+    ///
+    /// When it is anything else.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut scout = Self::default();
+        for _ in 0..reader.read::<u32>()? {
+            let key = reader.bytes()?.to_vec();
+            let value = match reader.read::<u8>()? {
+                NOTHING => None,
+                HOLDS => Some(reader.bytes()?.to_vec()),
+                other => return Err(DecodeError::Tag(other)),
+            };
+            if scout
+                .values
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= key)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = scout.values.insert(key, value);
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let span = Span::decode(reader)?;
+            let entries = entries_of(&span, reader)?;
+            let past = scout.spans.last_key_value();
+            let meets = past.is_some_and(|(_, (end, _))| reaches(end, span.start()));
+            let doubles = scout
+                .values
+                .range::<[u8], _>((Bound::Included(span.start()), Bound::Unbounded))
+                .next()
+                .is_some_and(|(key, _)| span.contains(key));
+            if meets || doubles {
+                return Err(DecodeError::Invalid);
+            }
+            let held = (span.end().clone(), entries);
+            let _new = scout.spans.insert(span.start().to_vec(), held);
+        }
+        Ok(scout)
+    }
+}
+
+/// The tag of a key that held nothing.
+const NOTHING: u8 = 0;
+/// The tag of a key that held a value.
+const HOLDS: u8 = 1;
+
+/// Appends `len` as a `u32`.
+pub(crate) fn put_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
+    let len = u32::try_from(len).map_err(|_| Error::BatchTooLarge)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    Ok(())
+}
+
+/// Reads the entries of `span`, in order.
+fn entries_of(span: &Span, reader: &mut Reader<'_>) -> Result<Entries, DecodeError> {
+    let mut entries = Entries::new();
+    for _ in 0..reader.read::<u32>()? {
+        let key = reader.bytes()?.to_vec();
+        if !span.contains(&key) || entries.last().is_some_and(|(last, _)| *last >= key) {
+            return Err(DecodeError::Invalid);
+        }
+        entries.push((key, reader.bytes()?.to_vec()));
+    }
+    Ok(entries)
+}
+
+/// Those of `entries`, which are in order, whose keys lie in `span`.
+fn between<'read>(entries: &'read [Entry], span: &Span) -> &'read [Entry] {
+    let first = entries.partition_point(|(key, _)| key.as_slice() < span.start());
+    let past = entries.partition_point(|(key, _)| span.end().is_after(key));
+    entries.get(first..past).unwrap_or_default()
+}
+
+/// Whether a span that ends at `end` holds or touches one that starts at
+/// `start`, no earlier than it does.
+fn reaches(end: &End, start: &[u8]) -> bool {
+    match end {
+        End::Before(end) => end.as_slice() >= start,
+        End::Unbounded => true,
+    }
+}
+
+/// The later of two ends.
+fn later(one: End, other: End) -> End {
+    match (one, other) {
+        (End::Before(one), End::Before(other)) => End::Before(one.max(other)),
+        (End::Unbounded, _) | (_, End::Unbounded) => End::Unbounded,
+    }
+}
+
+/// The keys that were read; a read of any other stops the call.
+impl Holding for Scout {
+    type Error = Missing;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Missing> {
+        let value = if let Some(value) = self.values.get(key) {
+            value.as_ref()
+        } else if let Some((_, entries)) = self.spanning(key) {
+            let found = entries.binary_search_by(|(held, _)| held.as_slice().cmp(key));
+            let entry = found.ok().and_then(|at| entries.get(at));
+            entry.map(|(_, value)| value)
+        } else {
+            return Err(Missing::Key(key.to_vec()));
+        };
+        Ok(value.map(|value| (value.clone(), Lifetime::Lasting)))
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, Missing> {
+        let entries = self.entries(start, end)?;
+        Ok(entries.iter().map(|(key, _)| key.clone()).collect())
+    }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Missing> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        let entry = self.entries(start, end)?.get(index);
+        Ok(entry.map(|(key, _)| key.clone()))
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Missing> {
+        let count = self.entries(start, end)?.len();
+        Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    use oleaph_codec::{DecodeError, Reader};
+    use proptest::prelude::*;
+
+    use super::{Missing, Scout};
+    use crate::command::script::Holding as _;
+    use crate::lifetime::Lifetime;
+    use crate::span::{End, Span, Spans};
+
+    fn span(start: &str, end: Option<&str>) -> Span {
+        let end = end.map_or(End::Unbounded, |end| End::Before(end.into()));
+        Span::new(start, end).unwrap()
+    }
+
+    fn held(spans: impl IntoIterator<Item = Span>) -> Spans {
+        let mut held = Spans::default();
+        spans.into_iter().for_each(|span| held.insert(&span));
+        held
+    }
+
+    fn entries(keys: &[&str]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        keys.iter()
+            .map(|key| ((*key).into(), b"1".to_vec()))
+            .collect()
+    }
+
+    fn decoded(bytes: &[u8]) -> Result<Scout, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let scout = Scout::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(scout)
+    }
+
+    #[test]
+    fn a_key_not_read_stops_the_call_and_one_read_answers() {
+        let mut scout = Scout::default();
+        assert_eq!(scout.held(b"k"), Err(Missing::Key(b"k".to_vec())));
+        scout.read(b"k".to_vec(), Some(b"v".to_vec()));
+        scout.read(b"none".to_vec(), None);
+        assert_eq!(
+            scout.held(b"k"),
+            Ok(Some((b"v".to_vec(), Lifetime::Lasting)))
+        );
+        assert_eq!(scout.held(b"none"), Ok(None), "read as holding nothing");
+    }
+
+    #[test]
+    fn a_span_read_whole_answers_its_keys_and_the_ranges_within_it() {
+        let mut scout = Scout::default();
+        assert_eq!(
+            scout.keys_between(Included(b"b"), Excluded(b"d")),
+            Err(Missing::Span(span("b", Some("d"))))
+        );
+        scout.scanned(&span("b", Some("e")), entries(&["b", "c"]));
+        scout.read(b"d".to_vec(), None);
+        assert_eq!(scout.values().count(), 0, "the span holds it");
+        assert_eq!(
+            scout.held(b"c"),
+            Ok(Some((b"1".to_vec(), Lifetime::Lasting)))
+        );
+        assert_eq!(scout.held(b"c\x00"), Ok(None), "holding nothing");
+        assert_eq!(
+            scout.keys_between(Excluded(b"b"), Included(b"d")),
+            Ok(vec![b"c".to_vec()])
+        );
+        let whole = (Included(b"b".as_slice()), Excluded(b"e".as_slice()));
+        assert_eq!(
+            scout.keys_between(whole.0, whole.1),
+            Ok(vec![b"b".to_vec(), b"c".to_vec()])
+        );
+        assert_eq!(scout.count_between(whole.0, whole.1), Ok(2));
+        assert_eq!(
+            scout.nth_between(whole.0, whole.1, 1),
+            Ok(Some(b"c".to_vec()))
+        );
+        assert_eq!(scout.nth_between(whole.0, whole.1, 2), Ok(None));
+        assert_eq!(
+            scout.keys_between(Included(b"b"), Included(b"e")),
+            Err(Missing::Span(span("e", Some("e\x00")))),
+            "one key past it"
+        );
+        assert_eq!(
+            scout.keys_between(Included(b"a"), Excluded(b"c")),
+            Err(Missing::Span(span("a", Some("b")))),
+            "from before it"
+        );
+        assert_eq!(
+            scout.keys_between(Included(b"c"), Unbounded),
+            Err(Missing::Span(span("e", None))),
+            "to no end"
+        );
+        assert_eq!(scout.held(b"e"), Err(Missing::Key(b"e".to_vec())));
+        assert_eq!(
+            scout.keys_between(Included(b"d"), Excluded(b"c")),
+            Ok(Vec::new()),
+            "a reversed range"
+        );
+    }
+
+    #[test]
+    fn a_span_to_no_end_answers_every_range_from_its_start() {
+        let mut scout = Scout::default();
+        scout.scanned(&span("", None), entries(&["x"]));
+        assert_eq!(
+            scout.keys_between(Unbounded, Unbounded),
+            Ok(vec![b"x".to_vec()])
+        );
+        assert_eq!(
+            scout.keys_between(Included(b"y"), Unbounded),
+            Ok(Vec::new())
+        );
+        assert_eq!(scout.held(b"a"), Ok(None));
+    }
+
+    #[test]
+    fn spans_that_meet_become_one_and_take_in_the_keys_read_there() {
+        let mut scout = Scout::default();
+        for key in ["a", "b", "d", "h"] {
+            scout.read(key.into(), None);
+        }
+        scout.scanned(&span("b", Some("d")), entries(&["c"]));
+        scout.scanned(&span("f", Some("h")), entries(&["g"]));
+        assert_eq!(scout.spans().count(), 2, "apart");
+        // From the end of one to within the other.
+        scout.scanned(&span("d", Some("g")), entries(&["e"]));
+        let spans: Vec<_> = scout
+            .spans()
+            .map(|(span, held)| (span, held.to_vec()))
+            .collect();
+        assert_eq!(spans, [(span("b", Some("h")), entries(&["c", "e", "g"]))]);
+        let alone: Vec<&[u8]> = scout.values().map(|(key, _)| key).collect();
+        assert_eq!(alone, [b"a", b"h"], "outside it");
+    }
+
+    #[test]
+    fn what_lies_in_a_span_is_cut_to_it() {
+        let mut scout = Scout::default();
+        scout.read(b"a".to_vec(), None);
+        scout.scanned(&span("c", Some("p")), entries(&["d", "m"]));
+        let left = scout.within(&held([span("", Some("m"))]));
+        assert_eq!(left.values().count(), 1);
+        let spans: Vec<_> = left
+            .spans()
+            .map(|(span, held)| (span, held.to_vec()))
+            .collect();
+        assert_eq!(spans, [(span("c", Some("m")), entries(&["d"]))]);
+        let right = scout.within(&held([span("m", None)]));
+        let mut expected = Scout::default();
+        expected.scanned(&span("m", Some("p")), entries(&["m"]));
+        assert_eq!(right, expected);
+        assert_eq!(scout.within(&held([span("q", None)])), Scout::default());
+    }
+
+    #[test]
+    fn what_lies_in_several_spans_is_cut_to_each() {
+        let mut scout = Scout::default();
+        for key in ["a", "x", "z"] {
+            scout.read(key.into(), None);
+        }
+        scout.scanned(&span("c", Some("p")), entries(&["d", "f", "m"]));
+        let ends = scout.within(&held([span("", Some("e")), span("k", Some("y"))]));
+        let mut expected = Scout::default();
+        expected.read(b"a".to_vec(), None);
+        expected.read(b"x".to_vec(), None);
+        expected.scanned(&span("c", Some("e")), entries(&["d"]));
+        expected.scanned(&span("k", Some("p")), entries(&["m"]));
+        assert_eq!(ends, expected);
+    }
+
+    #[test]
+    fn it_lies_in_keys_that_hold_all_it_read() {
+        let mut scout = Scout::default();
+        scout.read(b"a".to_vec(), None);
+        scout.scanned(&span("c", Some("p")), entries(&["d"]));
+        let lies = |spans: &[Span]| scout.lies_in(&held(spans.iter().cloned()));
+        assert!(lies(&[span("a", Some("b")), span("c", Some("p"))]));
+        assert!(lies(&[span("a", Some("e")), span("e", None)]), "that touch");
+        assert!(!lies(&[span("b", None)]), "but for a key");
+        assert!(!lies(&[span("a", Some("e")), span("f", None)]), "a gap");
+    }
+
+    #[test]
+    fn only_the_one_encoding_of_a_scout_decodes() {
+        let key = |key: &str| {
+            let mut out = 1_u32.to_le_bytes().to_vec();
+            out.extend_from_slice(key.as_bytes());
+            out
+        };
+        let count = |count: u32| count.to_le_bytes().to_vec();
+        let spanned = |start: &str, end: &str, held: &[&str]| {
+            let mut out = Vec::new();
+            span(start, Some(end)).encode(&mut out).unwrap();
+            out.extend(count(u32::try_from(held.len()).unwrap()));
+            for name in held {
+                out.extend([key(name), key("1")].concat());
+            }
+            out
+        };
+        let none = || count(0);
+        let twice = [count(2), key("a"), vec![0], key("a"), vec![0], none()];
+        assert_eq!(decoded(&twice.concat()), Err(DecodeError::Invalid));
+        let tagged = [count(1), key("a"), vec![2], none()];
+        assert_eq!(decoded(&tagged.concat()), Err(DecodeError::Tag(2)));
+        let within = [
+            count(1),
+            key("b"),
+            vec![0],
+            count(1),
+            spanned("a", "c", &[]),
+        ];
+        assert_eq!(decoded(&within.concat()), Err(DecodeError::Invalid));
+        let beside = [
+            count(1),
+            key("c"),
+            vec![0],
+            count(1),
+            spanned("a", "c", &[]),
+        ];
+        assert!(decoded(&beside.concat()).is_ok());
+        let one = |held: &[&str]| decoded(&[none(), count(1), spanned("a", "c", held)].concat());
+        assert!(one(&["a", "b"]).is_ok());
+        assert_eq!(one(&["b", "b"]), Err(DecodeError::Invalid), "twice");
+        assert_eq!(one(&["c"]), Err(DecodeError::Invalid), "outside");
+        let two = |start: &str| {
+            let spans = [spanned("a", "c", &[]), spanned(start, "f", &[])].concat();
+            decoded(&[none(), count(2), spans].concat())
+        };
+        assert!(two("d").is_ok());
+        assert_eq!(two("c"), Err(DecodeError::Invalid), "they touch");
+    }
+
+    fn key() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(b'a'..b'e', 0..3)
+    }
+
+    proptest! {
+        /// Whatever is read, in whatever order, answers as the keys
+        /// themselves do, and round-trips.
+        #[test]
+        fn a_scout_answers_as_the_keys_do(
+            held in prop::collection::btree_map(key(), prop::collection::vec(any::<u8>(), 0..3), 0..8),
+            reads in prop::collection::vec((key(), prop::option::of(key())), 0..8),
+        ) {
+            let mut scout = Scout::default();
+            let mut truth: std::collections::BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = held
+                .iter()
+                .map(|(key, value)| (key.clone(), (value.clone(), Lifetime::Lasting)))
+                .collect();
+            for (start, end) in &reads {
+                if let Some(end) = end {
+                    let (from, to) = (Included(start.as_slice()), Excluded(end.as_slice()));
+                    while let Err(Missing::Span(asked)) = scout.keys_between(from, to) {
+                        let within = held.iter().filter(|(key, _)| asked.contains(key));
+                        let entries = within.map(|(key, value)| (key.clone(), value.clone()));
+                        scout.scanned(&asked, entries.collect());
+                    }
+                    prop_assert_eq!(scout.keys_between(from, to).unwrap(), truth.keys_between(from, to).unwrap());
+                } else {
+                    if let Err(Missing::Key(asked)) = scout.held(start) {
+                        let value = held.get(&asked).cloned();
+                        scout.read(asked, value);
+                    }
+                    prop_assert_eq!(scout.held(start).unwrap(), truth.held(start).unwrap());
+                }
+            }
+            let mut out = Vec::new();
+            scout.encode(&mut out).unwrap();
+            prop_assert_eq!(decoded(&out), Ok(scout));
+        }
+    }
+}

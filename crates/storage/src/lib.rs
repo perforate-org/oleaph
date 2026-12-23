@@ -52,7 +52,7 @@ mod state;
 mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
-pub use command::batch::{KvOp, WriteBatch};
+pub use command::ahead::{Ahead, Claim};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target, Unadmitted,
@@ -77,15 +77,16 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
+pub use command::script::scout::{Missing, Scout};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,
 };
 pub use command::two_phase::{
-    Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
+    Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
     OutlineDigest, Part, PartDigest, Prepare, Way,
 };
-pub use command::txn::{ReadOnly, Transaction};
+pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};
 pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};

@@ -47,8 +47,8 @@ use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Claim as Shown, Depot, Ledger, Listed, Lookup, Posted, Proof, Settled, Terms, Turn, Unlisted,
-    start,
+    Claim as Shown, Depot, Disallowed, Ledger, Letter, Listed, Lookup, Posted, Proof, Settled,
+    Terms, Turn, Unlisted, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -353,6 +353,16 @@ impl Member {
     /// asked for at.
     pub(super) fn errand(&self) -> Option<Deadline> {
         self.ledger.errand(self.vouchers.committee())
+    }
+
+    /// The messages of the shard's apps it is to carry to other shards.
+    pub(super) fn letters(&self) -> Vec<Letter> {
+        self.ledger.letters(self.node(), self.vouchers.committee())
+    }
+
+    /// Whether the shard would take `carried` now, a proof from another.
+    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+        self.ledger.takes(carried)
     }
 
     /// The requests to the web it is to send for the shard's apps.

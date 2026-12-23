@@ -18,7 +18,7 @@ use self::commit::GroupCommit;
 use self::core::Core;
 use self::lock::DirLock;
 use crate::command::Command;
-use crate::command::batch::WriteBatch;
+use crate::command::txn::WriteBatch;
 use crate::draft::{Draft, Finished, KeyValue};
 use crate::error::Result;
 use crate::state::{KvState, Sure as _};

@@ -4,9 +4,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use crate::command::batch::WriteBatch;
 use crate::command::two_phase::Part;
-use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
+use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::span::{NamespaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
@@ -283,8 +282,8 @@ mod tests {
     use super::{Draft, Finished};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::Command;
-    use crate::command::batch::WriteBatch;
     use crate::command::two_phase::Prepare;
+    use crate::command::txn::WriteBatch;
     use crate::outcome::{Abort, Outcome};
     use crate::span::NamespaceId;
     use crate::state::KvState;

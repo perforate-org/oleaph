@@ -366,8 +366,8 @@ fn curbs_decode_once_each_in_order_and_never_free() {
 
 #[test]
 fn an_app_writes_no_entry_that_charges_another() {
-    use crate::command::batch::WriteBatch;
     use crate::command::kept::charge::Charge;
+    use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();
     let mut procedures = Procedures::EMPTY;

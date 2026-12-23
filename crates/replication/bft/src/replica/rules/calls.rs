@@ -5,7 +5,7 @@
 //! and its reply is in its receipt, for the members to tell alike.
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Caller, Command, Install};
+use oleaph_storage::{Ahead, Call, Caller, Command, Install};
 
 use super::Disallowed;
 
@@ -40,7 +40,7 @@ impl Burned {
     /// Whether `command` has to wait for another height: it is a call, and
     /// those before it burned all this one may.
     pub(super) const fn holds_back(self, command: &Command) -> bool {
-        matches!(command, Command::Call(_)) && self.0 >= HEIGHT_FUEL
+        matches!(command, Command::Call(_) | Command::Ahead(_)) && self.0 >= HEIGHT_FUEL
     }
 }
 
@@ -66,12 +66,31 @@ pub(super) fn call(call: Call, sender: Principal) -> Result<Command, Disallowed>
         "a call runs an app the shard has installed"
     } else if call.delivery().is_some() {
         "a writer may not deliver a message"
-    } else if ![Caller::Anonymous, Caller::Principal(sender)].contains(&call.caller()) {
-        "a call is made by its sender or by no one"
+    } else if !is_made_by(&call, sender) {
+        ANOTHER_S
     } else {
         return Ok(Command::Call(call));
     };
     Err(Disallowed::new(refused))
+}
+
+/// The first phase of a call across shards, if `sender` may ask it of the
+/// shard: a call it may ask of one shard alone, as [`call`] says. What it
+/// writes the shard finds itself.
+pub(super) fn ahead(ahead: Box<Ahead>, sender: Principal) -> Result<Command, Disallowed> {
+    if is_made_by(ahead.call(), sender) {
+        Ok(Command::Ahead(ahead))
+    } else {
+        Err(Disallowed::new(ANOTHER_S))
+    }
+}
+
+/// Why a call that names another caller than its sender is refused.
+const ANOTHER_S: &str = "a call is made by its sender or by no one";
+
+/// Whether `call` names `sender` as its caller, or no one.
+fn is_made_by(call: &Call, sender: Principal) -> bool {
+    [Caller::Anonymous, Caller::Principal(sender)].contains(&call.caller())
 }
 
 #[cfg(test)]

@@ -14,22 +14,23 @@
 //! a firing that applies before the shard's clock does is tried again.
 //!
 //! A BFT shard has no leader its members would take the word of. Its
-//! members fire its timers and deliver its messages themselves, and
-//! several send each request.
+//! members fire its timers and deliver its messages themselves, several
+//! send each request, and one after another carries a message for keys of
+//! another shard there, and the reply back, each with its shard's proof.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::Turn;
+use oleaph_bft::{Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
-use oleaph_net::{Quic, Replica, Store, Wall};
+use oleaph_net::{BftReplica, Quic, Replica, Store, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled, Recipient,
-    Replied, Unanswered,
+    Replied, Request, Unanswered,
 };
 use tokio::time::Interval;
 
@@ -100,21 +101,28 @@ impl Sending {
     }
 
     /// Starts sending each request the apps of the BFT shards of
-    /// `committees` await an answer to, if it is this node's turn to and
-    /// it is not sending it yet.
+    /// `committees` await an answer to, and carrying each message they
+    /// sent to another shard, if it is this node's turn to and it is not
+    /// at it yet.
     pub fn share(&mut self, committees: &Committees) {
         let now = Deadline::of(SystemTime::now());
-        let asked = committees.iter().flat_map(|(shard, replica)| {
+        let work = committees.iter().flat_map(|(shard, replica)| {
             let requests = replica.requests().into_iter();
-            requests.map(move |(id, request, turn)| (*shard, replica, id, request, turn))
+            let requests = requests.map(|(id, request, turn)| (id, turn, Asked::Web(request)));
+            let letters = replica.letters().into_iter();
+            let letters = letters.map(|letter| (letter.id(), letter.turn(), Asked::App(letter)));
+            requests
+                .chain(letters)
+                .map(move |(id, turn, asked)| (*shard, replica, id, turn, asked))
         });
         let mut awaited = BTreeSet::new();
-        for (shard, replica, id, request, turn) in asked {
+        for (shard, replica, id, turn, asked) in work {
             let _new = awaited.insert((shard, id));
             let has = (&mut self.late, &self.flying);
             if begins(has, (shard, id), turn, now) {
-                let fetching = shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
-                self.flying.land_after((shard, id), fetching);
+                let with = (self.sender.clone(), Arc::clone(&self.client));
+                let sending = asked.go(with, Arc::clone(replica), id);
+                self.flying.land_after((shard, id), sending);
             }
         }
         self.late.clear_but(&awaited);
@@ -159,6 +167,30 @@ impl Sending {
             }
             flying.land(landing);
         }));
+    }
+}
+
+/// What a member of a BFT shard's committee does for one of its apps.
+enum Asked {
+    /// Sends a request to the web.
+    Web(Request),
+    /// Carries a message to another shard.
+    App(Letter),
+}
+
+impl Asked {
+    /// Sends it, asked for as `id` by an app of `replica`'s shard, and
+    /// brings the shard what came back.
+    async fn go(
+        self,
+        (sender, client): (Sender, Arc<Client<Quic, Wall>>),
+        replica: Arc<BftReplica>,
+        id: OutcallId,
+    ) {
+        match self {
+            Self::Web(request) => shared::fetch(sender, replica, id, request).await,
+            Self::App(letter) => shared::carry(&client, &replica, &letter).await,
+        }
     }
 }
 

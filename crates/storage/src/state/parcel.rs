@@ -127,7 +127,7 @@ mod tests {
 
     use super::{Export, Parcel};
     use crate::command::Command;
-    use crate::command::batch::WriteBatch;
+    use crate::command::txn::WriteBatch;
     use crate::span::{End, Span};
     use crate::state::{Cut, KvState};
     use crate::version::{Retention, Unreadable, Version};

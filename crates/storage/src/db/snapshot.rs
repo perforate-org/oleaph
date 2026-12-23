@@ -130,7 +130,7 @@ mod tests {
 
     use super::Snapshots;
     use crate::command::Command;
-    use crate::command::batch::WriteBatch;
+    use crate::command::txn::WriteBatch;
     use crate::db::logged::LoggedState;
     use crate::error::{Error, SnapshotDamage};
     use oleaph_wal::Lsn;

@@ -1,5 +1,6 @@
 //! A state's keys as a script that applies to it runs on them, and how
-//! scripts apply: those of operations, and those of another language.
+//! scripts apply: those of operations, and those of another language, on
+//! one shard or across several.
 
 use std::borrow::Cow;
 use std::ops::Bound;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::command::Command;
-use crate::command::batch::WriteBatch;
+use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
@@ -17,6 +18,7 @@ use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Holding, Script};
+use crate::command::txn::WriteBatch;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
@@ -126,10 +128,12 @@ impl<M> KvStateOn<M> {
         let writes = match command {
             Command::Kv(batch) => batch,
             Command::Txn(transaction) => transaction.writes(),
-            // A part a call of an app wrote is checked as the app's.
+            // A part a call of an app wrote is checked as the app's, as is
+            // one the shard finds a call writes.
             Command::Prepare(prepare) if prepare.part().writer().is_some() => return false,
             Command::Prepare(prepare) => prepare.transaction().writes(),
-            Command::Decide(_)
+            Command::Ahead(_)
+            | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
             | Command::Call(_)
@@ -311,6 +315,42 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = self.call(version, &Call::answering(outcalled, sent.clone()), noted)?;
         if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
             self.procedures.unanswered(outcalled.id(), sent);
+        }
+        Ok(outcome)
+    }
+
+    /// Runs the call of `ahead` on what its coordinator says it read, at
+    /// `version`, and prepares this shard's part of what it wrote, as
+    /// [`Prepare`](crate::Prepare) would, if the shard's keys hold what the
+    /// coordinator says of them.
+    pub(super) fn run_ahead(
+        &mut self,
+        version: Version,
+        ahead: Ahead,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let id = ahead.id();
+        if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
+            return Ok(outcome);
+        }
+        let app = ahead.call().app_name().cloned();
+        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let burned = founded.burned();
+        noted(Noted::Burned(burned));
+        let (prepare, read) = match founded.into_part() {
+            Ok(part) => part,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        // A write since it read comes first: that is no lie.
+        if let Err(abort) = self.check(version, prepare.transaction())? {
+            return Ok(Outcome::Aborted(abort));
+        }
+        if !self.bears_out(&read)? {
+            return Ok(Outcome::Aborted(Abort::Unfounded(id)));
+        }
+        let outcome = self.prepare(version, prepare)?;
+        if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
+            self.procedures.burned(&app, burned);
         }
         Ok(outcome)
     }

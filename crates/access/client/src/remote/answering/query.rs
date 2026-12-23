@@ -19,10 +19,6 @@ use super::held;
 use crate::remote::route::utf8;
 use crate::remote::{FACED, QUERY, Reply, failed};
 
-/// How far the moment a client names may be from a member's clock, in
-/// milliseconds: as far as the clocks of honest machines are.
-const DRIFT: u64 = 60_000;
-
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
 
@@ -73,12 +69,8 @@ impl Query {
     /// The answer of `replica`: what the call comes to on its state as of
     /// the version, as a call it applied would have, unless the client's
     /// moment is far from `clock`, the replica's.
-    pub(in crate::remote) async fn answer(
-        &self,
-        replica: &impl Replicated,
-        clock: Deadline,
-    ) -> Reply {
-        if !is_near(self.now, clock) {
+    pub(crate) async fn answer(&self, replica: &impl Replicated, clock: Deadline) -> Reply {
+        if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
         held(
@@ -125,12 +117,6 @@ impl Query {
             None => None,
         }))
     }
-}
-
-/// Whether `told`, the moment a client says it is, may be, by a member's
-/// `clock`.
-const fn is_near(told: Deadline, clock: Deadline) -> bool {
-    told.millis().abs_diff(clock.millis()) <= DRIFT
 }
 
 /// The answer of `replica` to how `app`, as it installed it, meets the
@@ -183,21 +169,8 @@ pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Face, Deco
 mod tests {
     use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Version};
 
-    use super::{DRIFT, Query, is_near};
+    use super::Query;
     use crate::fixture::call;
-
-    #[test]
-    fn a_member_believes_a_clock_a_minute_from_its_own() {
-        let clock = Deadline::new(1_000_000);
-        for (told, near) in [
-            (1_000_000 - DRIFT, true),
-            (1_000_000 + DRIFT, true),
-            (1_000_000 - DRIFT - 1, false),
-            (1_000_000 + DRIFT + 1, false),
-        ] {
-            assert_eq!(is_near(Deadline::new(told), clock), near, "{told}");
-        }
-    }
 
     #[test]
     fn a_query_is_an_app_s_call_that_reads_for_no_one() {

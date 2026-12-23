@@ -20,7 +20,6 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::batch::{KvOp, WriteBatch};
 use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::inbound::Incoming;
@@ -29,7 +28,7 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::library::Library;
 use super::script::{Holding, Session};
-use super::txn::{KeyRange, ReadSet};
+use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
@@ -268,8 +267,7 @@ impl Call {
     /// with its arguments.
     #[must_use]
     pub fn delivered(message: &Message) -> Option<Self> {
-        let delivery = message.delivery()?;
-        let (app, procedure, prefixes, args) = message.parts();
+        let (delivery, (app, procedure, prefixes, args)) = message.delivering()?;
         Some(
             Self::app(app, procedure, prefixes, args)
                 .delivering(delivery)
