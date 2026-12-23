@@ -14,8 +14,8 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
-    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Spans, Stage, Stamp, Standing,
-    Transaction, TxnId, Version, WriteBatch,
+    NamespaceId, Noted, Outcome, Outline, Prepare, Primary, Span, Spans, Stage, Stamp, Standing,
+    Transaction, TxnId, Version, Versions, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -715,13 +715,22 @@ fn a_shard_shows_where_each_transaction_stands() {
             Deadline::new(0),
             decide(7, Decision::Commit(START)),
             |change| {
-                noted.push(format!("{change:?}"));
+                noted.push(match change {
+                    Noted::Key(key, holds) => {
+                        format!("Key({key:?}) of {:?}", holds.map(Versions::count))
+                    }
+                    other => format!("{other:?}"),
+                });
             },
         )
         .sure();
     assert_eq!(
         noted,
-        ["Txn(TxnId(7))", "Moment(Version(4))", "Key([98])"],
+        [
+            "Txn(TxnId(7))",
+            "Moment(Version(4))",
+            "Key([98]) of Some(2)"
+        ],
         "the decision and its write"
     );
     let committed = Stage::Decided {
