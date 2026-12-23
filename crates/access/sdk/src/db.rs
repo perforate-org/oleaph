@@ -2,7 +2,7 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards};
+use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards, Watched};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Span;
 
@@ -253,6 +253,40 @@ impl<'shards, S: Shards> Db<'shards, S> {
             })
             .await?;
         Ok(decided?)
+    }
+
+    /// The value `key` of `map` holds, and the key watched as it was read,
+    /// for [`Db::run_while`] to write while that value stands: what
+    /// [`Db::change`] does, for a caller that decides in its own time, as
+    /// one that asks another service first. One round trip on a crash
+    /// fault tolerant namespace, two on another.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub async fn look<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+    ) -> Result<(Option<V>, Watched), Error> {
+        let (held, watched) = self.direct.look(map.namespace(), &map.key(key)).await?;
+        Ok((held.map(V::from_bytes).transpose()?, watched))
+    }
+
+    /// [`Db::run`], but only while `watched` stands: while no key it
+    /// watches was written since it was looked at ([`Db::look`]). One
+    /// round trip.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::run`], and one that [`oleaph_client::Error::is_outdated`]
+    /// when `watched` does not stand, to look again after.
+    pub async fn run_while(self, guarded: Guarded, watched: Watched) -> Result<(), Error> {
+        let Some((namespace, script)) = guarded.into_parts()? else {
+            return Ok(());
+        };
+        let _answers = self.direct.run_watching(namespace, script, watched).await?;
+        Ok(())
     }
 }
 

@@ -6,11 +6,9 @@ import { test } from "node:test";
 
 import { Call, Failed } from "../src/call.ts";
 import { Card } from "../src/cards.ts";
-import * as keys from "../src/key.ts";
-import { Map, type Range } from "../src/map.ts";
+import { Map, keys, values, type Range } from "@oleaph/data";
 import { procedures } from "../src/procedures.ts";
 import { answer, fired, reply } from "../src/replies.ts";
-import * as values from "../src/value.ts";
 
 const utf8 = new TextEncoder();
 const users = () => Map.named("users", keys.u32, values.text);

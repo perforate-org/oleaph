@@ -450,7 +450,7 @@ impl Procedures for Guest {
                 let refused = [
                     graph.set_property(gone, LEVEL, 1).err(),
                     graph.set_property(player, Property::<u8>::new(LEVEL.id()), 1).err(),
-                    graph.set_property(player, Property::<[u8; 17]>::new(9), [0; 17]).err(),
+                    graph.set_property(player, Property::<()>::new(9), ()).err(),
                     graph.add_node_label(player, NodeLabel::new(u16::MAX)).err(),
                     graph.property(player, Property::<f32>::new(LEVEL.id())).err(),
                     graph.edge_value(player, player, RATED).err(),

@@ -175,10 +175,12 @@ async fn contents(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
     assert!(refused(&set, Failure::Mistyped), "another type");
     let read = graph.property(carol, signed).await;
     assert!(refused(&read, Failure::Mistyped), "nor read as one");
-    let wide = graph
-        .set_property(carol, Property::new(5), [0_u8; 17])
-        .await;
-    assert!(matches!(wide, Err(Error::Unkept(_))), "too wide: {wide:?}");
+    let hash: Property<[u8; 32]> = Property::new(5);
+    graph.set_property(carol, hash, [7; 32]).await.unwrap();
+    let kept = graph.property(carol, hash).await.unwrap();
+    assert_eq!(kept, Some([7; 32]), "of 32 bytes");
+    let none = graph.set_property(carol, Property::new(6), ()).await;
+    assert!(matches!(none, Err(Error::Unkept(_))), "no bytes: {none:?}");
 }
 
 /// Edges that carry values, within a shard and between the two.
