@@ -472,6 +472,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::read::Neighbors;
     use crate::value::tests::carried;
 
     fn ends(from: u16, to: u16) -> Ends {
@@ -543,6 +544,32 @@ mod tests {
         let [leaving, entering] = whole.halves();
         assert_eq!((vgps(leaving), vgps(entering)), (vec![7], vec![3]));
         assert_eq!(vgps(EdgeIntent::unlink(ends(5, 5))), [5], "once");
+    }
+
+    #[test]
+    fn an_edge_changes_what_is_read_at_the_ends_held() {
+        let whole = EdgeIntent::link(ends(1, 2));
+        let [leaving, entering] = whole.halves();
+        let (from, to) = (whole.ends().from(), whole.ends().to());
+        let along = |vertex, direction| {
+            GraphRead::Neighbors(Neighbors::new(vertex, EdgeLabel::new(2), direction))
+        };
+        let reads = [
+            along(from, Direction::Outgoing),
+            along(to, Direction::Outgoing),
+            along(from, Direction::Incoming),
+            along(to, Direction::Incoming),
+            GraphRead::Incident(from, 9),
+            GraphRead::Incident(to, 9),
+            GraphRead::Between(whole.ends()),
+        ];
+        let changed = |intent: EdgeIntent| reads.map(|read| intent.changes(&read));
+        let leaves = [true, false, false, false, true, false, true];
+        let enters = [false, false, false, true, false, true, false];
+        assert_eq!(changed(leaving), leaves);
+        assert_eq!(changed(entering), enters);
+        let either = [true, false, false, true, true, true, true];
+        assert_eq!(changed(whole), either);
     }
 
     #[test]

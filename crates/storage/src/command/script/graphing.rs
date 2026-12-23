@@ -142,3 +142,20 @@ impl<'held> Bounded<'held> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+
+    use super::*;
+
+    #[test]
+    fn where_no_graph_is_no_part_of_one_is_taken() {
+        let vertex = |node| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let ends = Ends::new(vertex(0), EdgeLabel::new(2), vertex(1));
+        assert_eq!(Graphless.takes(&EdgeIntents::NONE), Ok(()));
+        let part = EdgeIntents::from(EdgeIntent::link(ends));
+        assert_eq!(Graphless.takes(&part), Err(Abort::Ungraphed));
+    }
+}

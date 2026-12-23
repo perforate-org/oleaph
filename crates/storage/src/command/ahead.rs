@@ -72,14 +72,13 @@ struct Afar<'near> {
 }
 
 impl Afar<'_> {
-    /// Takes in what `read` finds near, or stops the call there.
-    fn fetch(&mut self, read: GraphRead) -> Result<(), Abort> {
+    /// What `read` finds near, or why the call stops there.
+    fn look(&mut self, read: GraphRead) -> Result<Finding, Abort> {
         let found = (self.near)(&read);
         if found == Err(Abort::Ungraphed) {
             let _first = self.lacks.get_or_insert(read);
         }
-        self.gathered.note(read, found?);
-        Ok(())
+        found
     }
 }
 
@@ -88,7 +87,10 @@ impl Graphing for Afar<'_> {
         loop {
             match self.apart.read(&self.gathered, read) {
                 Ok(finding) => return Ok(finding),
-                Err(lacks) => self.fetch(lacks)?,
+                Err(lacks) => {
+                    let found = self.look(lacks)?;
+                    self.gathered.note(lacks, found);
+                }
             }
         }
     }
@@ -97,7 +99,10 @@ impl Graphing for Afar<'_> {
         loop {
             match self.apart.make(&self.gathered, &change) {
                 Ok(answer) => return Ok(answer),
-                Err(Unmade::Lacks(lacks)) => self.fetch(lacks)?,
+                Err(Unmade::Lacks(lacks)) => {
+                    let found = self.look(lacks)?;
+                    self.gathered.note(lacks, found);
+                }
                 Err(Unmade::Beyond) => return Err(Abort::Ungraphed),
             }
         }
@@ -452,5 +457,47 @@ impl Founded {
     /// of them, or why there is none.
     pub(crate) fn into_part(self) -> std::result::Result<(Prepare, Scout), Abort> {
         self.part
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+
+    use super::*;
+    use crate::group::Slot;
+    use crate::span::{End, Span};
+
+    #[test]
+    fn a_claim_has_parts_for_its_own_shards_alone() {
+        let at = |slot| Slot::new(slot).unwrap().start().to_vec();
+        let held = Span::new(at(1), End::Before(at(2))).unwrap();
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        let parts = |read: &[u16], written: &[u16], linked: &[u16]| {
+            let mut scout = Scout::default();
+            for slot in read {
+                scout.read(at(*slot), None);
+            }
+            let writes = written
+                .iter()
+                .fold(WriteBatch::new(), |batch, slot| batch.put(at(*slot), "1"));
+            let links = linked.iter().map(|vgp| {
+                let vertex = |node| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(node));
+                EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(2), vertex(1)))
+            });
+            let claim = Claim::new(
+                (NamespaceId::DEFAULT, call.clone()),
+                (Digest::component(b"shop"), Deadline::new(0)),
+                scout,
+                vec![(Spans::from(held.clone()), Version::ZERO)],
+            );
+            let parts = claim.unwrap().parts(&writes, &links.collect());
+            parts.unwrap().map(|parts| parts.len())
+        };
+        assert_eq!(parts(&[1], &[1], &[1]), Some(1), "all its own");
+        assert_eq!(parts(&[2], &[1], &[1]), None, "a key read of none");
+        assert_eq!(parts(&[1], &[2], &[1]), None, "one written of none");
+        assert_eq!(parts(&[1], &[1], &[2]), None, "an edge of none");
     }
 }
