@@ -2,7 +2,6 @@
 //! signature on it.
 
 use std::hash::{BuildHasher as _, RandomState};
-use std::io::{self, Write};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -270,10 +269,6 @@ impl IngressId {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
-    }
-
-    pub(crate) fn encode(self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.0)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
