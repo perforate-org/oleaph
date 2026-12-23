@@ -29,7 +29,10 @@ use crate::seal::{self, Digest, Sealing};
 const BASE_LEN: usize = 16;
 const ANCHOR_LEN: usize = 32;
 /// Size of the longest header in bytes.
-const LONGEST: usize = BASE_LEN + ANCHOR_LEN;
+const LONGEST: usize = Format::Signed {
+    anchor: Digest::GENESIS,
+}
+.header_len();
 
 const MAGIC: [u8; 4] = *b"OLWL";
 const VERSION: u16 = 1;
