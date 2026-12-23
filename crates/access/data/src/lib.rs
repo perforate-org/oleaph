@@ -6,6 +6,10 @@
 //! values are encoded as [`Value`] says, integers in decimal as Redis
 //! keeps them.
 //!
+//! [`Beside`] names what is kept about each node of a graph next to the
+//! node, on the shard that holds it, and a [`Record`] is what a node has
+//! under its properties.
+//!
 //! The layout is the same wherever a map is read: through a client
 //! (`oleaph-sdk`) or inside a Wasm procedure (`oleaph-procedure`), so a
 //! procedure sees what a client wrote. This crate depends on nothing of
@@ -20,14 +24,18 @@
 //! assert_eq!(scores.read_key(&key), Ok(("alice".to_owned(), 1)));
 //! ```
 
+mod beside;
 mod error;
 mod key;
 mod map;
 mod node;
+mod record;
 mod value;
 
-pub use error::Malformed;
+pub use beside::Beside;
+pub use error::{Malformed, TooLarge};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};
 pub use node::NodeId;
+pub use record::{PropertyId, Record};
 pub use value::{Counter, Value};

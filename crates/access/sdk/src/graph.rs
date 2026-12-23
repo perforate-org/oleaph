@@ -8,8 +8,8 @@ use oleaph_client::{Direct, Shards, Step};
 use oleaph_data::NodeId;
 use oleaph_graph::{
     Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
-    Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf, PropertyValue,
-    Refusal, Removed, ValueType, Vgp,
+    Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf, PropertyType,
+    PropertyValue, Refusal, Removed, Vgp,
 };
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
@@ -166,9 +166,9 @@ impl<'shards, S: Shards> Graph<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Unkept`] when `V` is no bytes wide or more than 16, and as
-    /// [`Graph::add_edge`]: [`Error::Refused`] too when the label's edges
-    /// carry values of another type.
+    /// [`Error::Unkept`] unless `V` is 1 to 16 bytes wide, or 20, 24, 28 or
+    /// 32, and as [`Graph::add_edge`]: [`Error::Refused`] too when the
+    /// label's edges carry values of another type.
     pub async fn add_edge_with_value<V: Value>(
         self,
         a: NodeId,
@@ -251,7 +251,7 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         let remove = Change::RemoveProperty {
             vertex: vertex(node),
             property: any(property),
-            of: ValueType::of::<V>()?,
+            of: PropertyType::of::<V>()?,
         };
         let applied = self.change(remove).await?;
         let Applied::Valued(was) = applied else {

@@ -258,7 +258,7 @@ impl GraphMut<'_> {
     ///
     /// When the database refuses it: notably [`Refusal::Mistyped`] when the
     /// label's edges carry values of another type, and [`Refusal::Unkept`]
-    /// when a `V` is no bytes wide or more than 16.
+    /// unless a `V` is 1 to 16 bytes wide, or 20, 24, 28 or 32.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a value is given as lara-graph takes it"
