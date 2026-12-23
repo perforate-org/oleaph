@@ -40,6 +40,7 @@ use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::bunch::{Bunch, Cut};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::tree::reading::Reading;
+use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Witness};
 use crate::merkle::{Digest, Leaves, empty, fork};
 
@@ -297,6 +298,24 @@ impl Tree {
             changed: 0,
             bed: None,
         }
+    }
+
+    /// The subtree whose keys run from `first` to `last`, those it holds
+    /// there, cut into smaller ones, side by side in the order of their
+    /// keys: a subtree is cut at the branch at its top as long as `cut`,
+    /// given its smallest and its largest key, says so. A bunch or a plot
+    /// stays whole.
+    ///
+    /// `None` when it holds no subtree of just those keys, or one inside of
+    /// a plot.
+    #[must_use]
+    pub fn twigs(
+        &self,
+        (first, last): (&[u8], &[u8]),
+        cut: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Option<Vec<Twig>> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None)
+            .twigs((first, last), cut)
     }
 
     /// The tree cut down to what shows every key it holds in `range` and

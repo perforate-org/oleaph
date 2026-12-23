@@ -27,6 +27,15 @@ pub struct Twig {
 }
 
 impl Twig {
+    /// The subtree from the key `first` to `last` whose hash is `hash`.
+    pub(super) fn new((first, last): (&[u8], &[u8]), hash: Digest) -> Self {
+        Self {
+            first: first.to_vec(),
+            last: last.to_vec(),
+            hash,
+        }
+    }
+
     /// The subtree over `leaves`, each a key with its content, in the order
     /// of their keys: `None` when there are none, or they are out of order.
     #[must_use]
@@ -146,11 +155,7 @@ impl Twig {
 
 impl From<&Stand<'_>> for Twig {
     fn from(stand: &Stand<'_>) -> Self {
-        Self {
-            first: stand.first().to_vec(),
-            last: stand.last().to_vec(),
-            hash: stand.hash(),
-        }
+        Self::new((stand.first(), stand.last()), stand.hash())
     }
 }
 
@@ -312,6 +317,32 @@ mod tests {
                 prop_assert_eq!(part, std::slice::from_ref(twig));
                 prop_assert!(left.is_done(), "to the twig itself");
             }
+        }
+
+        /// A tree cuts itself into its subtrees, and finds each again.
+        #[test]
+        fn a_tree_is_cut_into_twigs(leaves in leaves(), most in 1usize..20) {
+            let mut tree = Tree::new();
+            for (key, content) in &leaves {
+                let _new = tree.insert(key, Digest::of(content));
+            }
+            let held = |first: &[u8], last: &[u8]| {
+                let keys = leaves.iter().map(|(key, _)| key.as_slice());
+                keys.filter(|key| (first..=last).contains(key)).count()
+            };
+            let whole = Twig::over(&leaves).unwrap();
+            let ends = (whole.first(), whole.last());
+            prop_assert_eq!(tree.twigs(ends, |_, _| false), Some(vec![whole.clone()]));
+            let twigs = tree.twigs(ends, |first, last| held(first, last) > most).unwrap();
+            let hash = Twig::unfold(&twigs).map_or_else(|| whole.hash(), |(hash, _)| hash);
+            prop_assert_eq!(hash, whole.hash());
+            // A bunch stays whole.
+            prop_assert!(twigs.iter().all(|twig| held(&twig.first, &twig.last) <= most.max(8)));
+            for twig in singles(&leaves).iter().chain(&twigs) {
+                let again = tree.twigs((twig.first(), twig.last()), |_, _| false);
+                prop_assert_eq!(again, Some(vec![twig.clone()]));
+            }
+            prop_assert_eq!(tree.twigs((&[9], &[9]), |_, _| false), None);
         }
 
         /// A way into a part goes on inside it.
