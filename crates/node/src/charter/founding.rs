@@ -100,10 +100,13 @@ fn whole(charter: &Charter) -> Shard {
 /// The ledger of the shard of `charter` before its first height, from
 /// `founding`, the state it starts from if that is another's
 /// ([`state`]).
-#[must_use]
-pub fn ledger(charter: &Charter, founding: Option<Parted>) -> Ledger {
+///
+/// # Errors
+///
+/// When a key of that state cannot be read.
+pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger> {
     let ledger = match (founding, charter.restored()) {
-        (Some(founding), _) => Ledger::born(founding),
+        (Some(founding), _) => Ledger::born(founding)?,
         (None, Some(_)) => Ledger::awaiting(charter.shard()),
         (None, None) => {
             let state = ShardState::new(whole(charter), KvState::default());
@@ -114,13 +117,13 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> Ledger {
         .writers(charter.writers().clone())
         .trust(charter.trust().clone());
     let ledger = named(ledger, charter.namespace().map(|(_, name)| name));
-    match charter.keeps() {
+    Ok(match charter.keeps() {
         Keeps::Registry => {
             let registry = Registry::new(charter.shard(), charter.first());
             ledger.ruled(Arc::new(registry))
         }
         Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
-    }
+    })
 }
 
 /// `ledger`, of the namespace called `name` if the charter names one, which
@@ -165,12 +168,12 @@ mod tests {
         };
         let old = Charter::parse(&format!("shard 40\n{}", member(1, "alice"))).unwrap();
         assert_eq!(state(&old, &path).unwrap(), None, "from nothing");
-        let parted = ledger(&old, None).again().unwrap();
+        let parted = ledger(&old, None).unwrap().again().unwrap().unwrap();
         let (hash, kept) = keep(&parted, dir.path()).unwrap();
 
         let new = on(41, hash);
         let founding = state(&new, &path).unwrap().unwrap();
-        let ledger = ledger(&new, Some(founding));
+        let ledger = ledger(&new, Some(founding)).unwrap();
         assert_eq!(
             ledger.shard(),
             &Shard::whole(NamespaceId::new(8), ShardId::new(41))

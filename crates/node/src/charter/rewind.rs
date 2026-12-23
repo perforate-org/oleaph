@@ -8,6 +8,8 @@
 //! the new charter, so that members who start from different states never
 //! make one shard.
 
+use std::io;
+
 use oleaph_charter::{Charter, Keeps};
 use oleaph_shard::ShardId;
 
@@ -48,13 +50,14 @@ pub fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     if charter.keeps() == Keeps::Registry {
         return Err(Unwound::Registry(shard).into());
     }
-    let ledger = founding::ledger(&charter, founding::state(&charter, path)?);
+    let ledger = founding::ledger(&charter, founding::state(&charter, path)?)?;
     let vouchers = founding::vouchers(&charter);
     let archive = rewinding.from().open()?;
     let chronicle = Chronicle::of(archive, shard, vouchers.domain());
     let then = chronicle.rewind(&ledger, vouchers, at.time());
     let then = then.map_err(Unwound::from)?;
-    let parted = then.again().ok_or(Unwound::Split(shard))?;
+    let parted = then.again().map_err(io::Error::from)?;
+    let parted = parted.ok_or(Unwound::Split(shard))?;
     let (hash, to) = founding::keep(&parted, rewinding.to())?;
     Ok(format!(
         "# {shard} as it was at {at}, for a charter beside {}\nrestored {hash}",

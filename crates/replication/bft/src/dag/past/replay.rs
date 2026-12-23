@@ -7,7 +7,7 @@ use oleaph_storage::Version;
 use super::{Lineage, Passed};
 use crate::attest::Certificate;
 use crate::checkpoint::{Framed, Height, Milestone};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
 
@@ -48,6 +48,9 @@ pub enum Unfounded {
     /// longer holds all of it: a change in between might not show.
     #[error("no certificate is close enough before height {0}")]
     Loose(u64),
+    /// The ledger that plays it failed, whatever the record holds.
+    #[error(transparent)]
+    Failed(#[from] Fault),
 }
 
 /// A ledger played again from a record of the heights it applied.
@@ -99,7 +102,8 @@ impl Replay {
     /// # Errors
     ///
     /// When it is another height, or nothing shows who decided its epoch.
-    /// The ledger is then as it was.
+    /// The ledger is then as it was. Or when the ledger fails, which is then
+    /// of no use.
     pub fn pass(&mut self, passed: &Passed) -> Result<(), Unfounded> {
         let after = self.ledger.height();
         if after.next() != Some(passed.height) {
@@ -111,7 +115,7 @@ impl Replay {
         let vouchers = self.lineage.of(passed.epoch)?;
         let commands = passed.commands.iter().map(Vec::as_slice);
         self.ledger
-            .repass(passed.time, commands, passed.kept, vouchers);
+            .repass(passed.time, commands, passed.kept, vouchers)?;
         self.epoch = Some(passed.epoch);
         Ok(())
     }
@@ -135,7 +139,7 @@ impl Replay {
         }
         let epoch = self.epoch.ok_or_else(|| Unfounded::Loose(height.get()))?;
         self.lineage.vouched(epoch, certificate)?;
-        self.ledger.name();
+        self.ledger.name()?;
         if self.ledger.attested() != certified.root() {
             return Err(Unfounded::Other(height.get()));
         }

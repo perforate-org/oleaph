@@ -121,7 +121,7 @@ impl<'secret> Seat<'secret> {
         let config = Config::new(self.node, key, founding::vouchers(&charter), Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
-        let ledger = founding::ledger(&charter, self.founding).keeping_in(keys_in);
+        let ledger = founding::ledger(&charter, self.founding)?.keeping_in(keys_in);
         let member = trailing(open_member(dir, config, ledger, pace)?, self.trail);
         let wiring = Wiring::new(quic, shard, kin.caller.clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))

@@ -1,7 +1,6 @@
 //! The shard state the decided blocks make.
 
 use oleaph_storage::Sure as _;
-use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 use std::path::Path;
@@ -753,16 +752,21 @@ impl Ledger {
     /// checkpoint fell there. The ledger cuts none itself, as it does not
     /// know where the committee's consensus starts again, which the state
     /// says. What the shard's apps publish there was published before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
     pub(crate) fn repass<'a>(
         &mut self,
         time: Time,
         commands: impl IntoIterator<Item = &'a [u8]>,
         kept: Option<Milestone>,
         vouchers: &Vouchers,
-    ) {
-        let _settled = self.pass(time, commands, vouchers);
+    ) -> Result<(), Fault> {
+        let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
         self.keeping = kept;
+        Ok(())
     }
 
     /// The attested root of the state it holds: what its committee's
@@ -782,8 +786,11 @@ impl Ledger {
 
     /// What another shard starts from when it goes on from here, on terms of
     /// its own. `None` when it holds only some keys of its namespace.
-    #[must_use]
-    pub fn again(&self) -> Option<Parted> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read or kept.
+    pub fn again(&self) -> Result<Option<Parted>, Fault> {
         Parted::again(&self.state, &self.apps)
     }
 
@@ -1065,7 +1072,7 @@ impl Ledger {
             Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
             Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
-            Ok(Order::Tick) => return Settled::Ticked,
+            Ok(Order::Tick) => return Ok(Settled::Ticked),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)

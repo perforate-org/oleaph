@@ -124,7 +124,7 @@ impl Alone {
 /// The ledger of the shard before its first height.
 fn founded(charter: &Charter) -> Ledger {
     let interval = Interval::new(NonZeroU64::new(4).unwrap());
-    founding::ledger(charter, None).every(interval)
+    founding::ledger(charter, None).unwrap().every(interval)
 }
 
 /// `after` past `time`, as a node's clock says it.
