@@ -39,6 +39,7 @@ mod tree;
 mod witness;
 
 use std::fmt;
+use std::io;
 use std::sync::LazyLock;
 
 pub use dense::{Branches, Dense};
@@ -59,18 +60,51 @@ impl Digest {
     /// The hash of `content`, as a leaf's digest.
     #[must_use]
     pub fn of(content: &[u8]) -> Self {
-        Self(
-            *hasher(&CONTENT_HASHER)
-                .update(content)
-                .finalize()
-                .as_bytes(),
-        )
+        let mut written = Content::new();
+        let _hasher = written.0.update(content);
+        written.digest()
     }
 
     /// The 32 bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+}
+
+/// A leaf's content as it is written, hashed and not kept: the digest is
+/// [`Digest::of`] all that was written.
+#[derive(Debug, Clone)]
+pub struct Content(blake3::Hasher);
+
+impl Content {
+    /// Nothing written yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(hasher(&CONTENT_HASHER))
+    }
+
+    /// The digest of what was written.
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        Digest(*self.0.finalize().as_bytes())
+    }
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl io::Write for Content {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _hasher = self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -157,7 +191,9 @@ fn fork(at: bits::Position, left: Digest, right: Digest) -> Digest {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTENT, Digest, FORK, LEAF, bits, fork, leaf};
+    use std::io::Write as _;
+
+    use super::{CONTENT, Content, Digest, FORK, LEAF, bits, fork, leaf};
 
     /// The hash of `parts` in the key derived from `context`, as BLAKE3
     /// defines it.
@@ -167,6 +203,16 @@ mod tests {
             let _hasher = hasher.update(part);
         }
         *hasher.finalize().as_bytes()
+    }
+
+    #[test]
+    fn content_written_in_parts_has_the_digest_of_the_whole() {
+        let mut content = Content::new();
+        content.write_all(b"con").unwrap();
+        content.write_all(b"tent").unwrap();
+        content.flush().unwrap();
+        assert_eq!(content.digest(), Digest::of(b"content"));
+        assert_eq!(Content::default().digest(), Digest::of(b""));
     }
 
     #[test]
