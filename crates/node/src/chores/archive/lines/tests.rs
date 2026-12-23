@@ -1,0 +1,298 @@
+//! Records of a shard whose committee is one member, on this machine.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use oleaph_bft::dag::{Cadence, Config, Member, Unfounded};
+use oleaph_bft::{Change, ChangeCertificate, Epoch, Height, Interval, Ledger, Time};
+use oleaph_charter::Charter;
+use oleaph_consensus::{NodeId, Replicated as _};
+use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_net::{BftReplica, Endpoint, Quic, Tidings, Wiring};
+use oleaph_raft::{Archive, Broken};
+use oleaph_shard::ShardId;
+use oleaph_storage::{Command, WriteBatch};
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+
+use super::{Lines, ticked};
+use crate::charter::Committees;
+use crate::charter::chronicle::{Chronicle, Untold};
+use crate::charter::founding;
+
+const SHARD: ShardId = ShardId::new(40);
+const KEPT: Duration = Duration::from_secs(7 * 86_400);
+const MIB: usize = 1 << 20;
+
+/// A shard of one member, which keeps a state every four heights, and the
+/// archive it is recorded in.
+struct Alone {
+    dir: TempDir,
+    replica: Arc<BftReplica>,
+    committees: Committees,
+    charter: Charter,
+    _quic: Quic,
+}
+
+impl Alone {
+    /// Starts a member that holds up to `trail` bytes of heights.
+    fn start(trail: usize) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = NodeSecret::from_seed([1; 32]);
+        let endpoint =
+            Endpoint::bind("127.0.0.1:0".parse().unwrap(), &secret, BTreeMap::new()).unwrap();
+        let transport = secret.public_key(KeyPurpose::Transport);
+        let consensus = secret.public_key(KeyPurpose::Consensus);
+        let at = endpoint.local_addr().unwrap();
+        let line = format!("member 1 {at} {transport} {consensus} alice");
+        let charter = Charter::parse(&format!("shard 40\n{line}")).unwrap();
+
+        let key = secret.signing_key(KeyPurpose::Consensus);
+        let vouchers = founding::vouchers(&charter);
+        let config = Config::new(NodeId::new(1), key, vouchers, Epoch::FIRST)
+            .led_by_all()
+            .paced(Cadence::default());
+        let pace = charter.pace();
+        let options = oleaph_wal::Options::default();
+        let home = dir.path().join("bft");
+        let member = Member::open(home, options, config, founded(&charter), pace.rank())
+            .unwrap()
+            .trailing(u64::try_from(trail).unwrap());
+        let (births, _none) = mpsc::unbounded_channel();
+        let quic = endpoint.transport();
+        let caller = secret.signing_key(KeyPurpose::Caller);
+        let wiring = Wiring::new(quic.clone(), SHARD, caller, Tidings::new(births)).unwrap();
+        let replica = wiring.start(member, charter.first().peers().clone(), pace);
+        Self {
+            dir,
+            committees: Committees::from([(SHARD, Arc::clone(&replica))]),
+            replica,
+            charter,
+            _quic: quic,
+        }
+    }
+
+    fn archive(&self) -> Archive {
+        Archive::new(self.dir.path().join("archive"))
+    }
+
+    fn lines(&self) -> Lines {
+        Lines::new(self.archive(), KEPT)
+    }
+
+    /// The record of the shard, which there is by now.
+    fn chronicle(&self) -> Chronicle {
+        Chronicle::all(&self.archive()).unwrap().remove(0)
+    }
+
+    /// Writes `value` to the key `a`: when the shard applied it.
+    async fn put(&self, value: Vec<u8>) -> Time {
+        let batch = WriteBatch::new().put("a", value);
+        let _outcome = self.replica.propose(Command::Kv(batch)).await.unwrap();
+        self.replica.now()
+    }
+
+    /// Makes heights until the member kept a state of after `last`, and a
+    /// certificate shows it.
+    async fn keep(&self, last: Height) -> Height {
+        loop {
+            ticked(vec![Arc::clone(&self.replica)]).await;
+            let picture = self.replica.picture();
+            let height = picture.map(|picture| picture.state().height());
+            if let Some(height) = height.filter(|height| *height > last) {
+                ticked(vec![Arc::clone(&self.replica)]).await;
+                ticked(vec![Arc::clone(&self.replica)]).await;
+                return height;
+            }
+        }
+    }
+
+    /// What `a` held at `to`, as `chronicle` says.
+    fn then(&self, chronicle: &Chronicle, to: Time) -> Result<Option<Vec<u8>>, Untold> {
+        let vouchers = founding::vouchers(&self.charter);
+        let ledger = chronicle.rewind(&founded(&self.charter), vouchers, to)?;
+        let value = ledger.kv().get(b"a");
+        let value = value.map_err(|error| Broken::Io(io::Error::other(error)))?;
+        Ok(value.map(Cow::into_owned))
+    }
+}
+
+/// The ledger of the shard before its first height.
+fn founded(charter: &Charter) -> Ledger {
+    let interval = Interval::new(NonZeroU64::new(4).unwrap());
+    founding::ledger(charter, None).every(interval)
+}
+
+/// `after` past `time`, as a node's clock says it.
+fn clock(time: Time, after: Duration) -> SystemTime {
+    let since = Duration::from_nanos(time.get()).saturating_add(after);
+    UNIX_EPOCH.checked_add(since).unwrap()
+}
+
+/// The heights of the states `chronicle` holds.
+fn states(chronicle: &Chronicle) -> Vec<Height> {
+    let states = chronicle.states().unwrap();
+    states.iter().map(|kept| kept.height()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_gives_a_shard_back_as_it_was() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let first = alone.put(b"1".to_vec()).await;
+    let state = alone.keep(Height::ZERO).await;
+    let second = alone.put(b"2".to_vec()).await;
+    let now = clock(second, Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    assert_eq!(states(&chronicle), [state]);
+    assert_eq!(chronicle.pages().unwrap().len(), 1, "they fit in one");
+    assert_eq!(alone.then(&chronicle, first).unwrap().unwrap(), b"1");
+
+    // A state is taken again a day after the last, not before.
+    let kept = chronicle.states().unwrap()[0].time();
+    let next = alone.keep(alone.replica.height()).await;
+    let day = Duration::from_secs(86_400);
+    lines.record(&alone.committees, clock(kept, day)).unwrap();
+    assert_eq!(states(&chronicle), [state], "the last one serves");
+    let later = clock(kept, day + Duration::from_nanos(1));
+    lines.record(&alone.committees, later).unwrap();
+    assert_eq!(states(&chronicle), [state, next]);
+    assert_eq!(alone.then(&chronicle, first).unwrap().unwrap(), b"1");
+    assert_eq!(alone.then(&chronicle, second).unwrap().unwrap(), b"2");
+    let end = alone.then(&chronicle, alone.replica.now().after(day));
+    let short = matches!(end, Err(Untold::Unfounded(Unfounded::Short(_))));
+    assert!(short, "nothing shows a moment to come: {end:?}");
+
+    // Once its first heights go, it begins with the state after them.
+    let since = chronicle.states().unwrap()[1].time();
+    let _trimmed = chronicle.trim(since, later).unwrap();
+    let covered = chronicle.covered().unwrap().unwrap();
+    assert_eq!(covered.since(), Some(since));
+    assert_eq!(alone.then(&chronicle, since).unwrap().unwrap(), b"2");
+    let early = alone.then(&chronicle, first);
+    assert!(matches!(early, Err(Untold::Late(SHARD))), "{early:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_another_shard_kept_is_none_to_start_from() {
+    let (alone, other) = (Alone::start(64 * MIB), Alone::start(64 * MIB));
+    let _one = alone.put(b"1".to_vec()).await;
+    let _state = alone.keep(Height::ZERO).await;
+    let _forged = other.put(b"forged".to_vec()).await;
+    let _kept = other.keep(Height::ZERO).await;
+    let last = alone.put(b"2".to_vec()).await;
+    let _shown = alone.keep(alone.replica.height()).await;
+    let mut lines = alone.lines();
+    let now = clock(last, Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+
+    let chronicle = alone.chronicle();
+    let picture = other.replica.picture().unwrap();
+    let nothing = BTreeSet::new();
+    let forged = chronicle.keep(&picture, &nothing, |hash| picture.chunk(hash));
+    let forged = forged.unwrap().unwrap();
+    let to = alone.replica.now();
+    assert!(forged.time() <= to, "it would serve");
+    let _more = alone.keep(alone.replica.height()).await;
+    lines.record(&alone.committees, now).unwrap();
+    assert_eq!(alone.then(&chronicle, to).unwrap().unwrap(), b"2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_is_due_once_there_is_as_much_to_play() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let _small = alone.put(b"1".to_vec()).await;
+    let state = alone.keep(Height::ZERO).await;
+    let now = clock(alone.replica.now(), Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let line = lines.each.get_mut(&SHARD).unwrap();
+    let chunks = line.state.as_ref().unwrap().chunks.len().max(1);
+    line.logged = u64::try_from(chunks * MIB).unwrap();
+    assert!(!line.is_due(now), "as long to read as to play");
+    line.logged += 1;
+    assert!(line.is_due(now));
+    line.logged = 0;
+
+    // Two files of heights, in one round.
+    let pages = alone.chronicle().pages().unwrap().len();
+    for byte in 0..6 {
+        let _large = alone.put(vec![byte; MIB]).await;
+    }
+    let next = alone.keep(state).await;
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    assert_eq!(chronicle.pages().unwrap().len(), pages + 2);
+    assert_eq!(states(&chronicle), [state, next]);
+    let after = lines.each[&SHARD].logged;
+    assert_eq!(after, 0, "that state is to play from");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_lost_heights_goes_on_from_a_state() {
+    let alone = Alone::start(2 * MIB);
+    let mut lines = alone.lines();
+    let _small = alone.put(b"1".to_vec()).await;
+    let state = alone.keep(Height::ZERO).await;
+    let now = clock(alone.replica.now(), Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    for byte in 0..6 {
+        let _large = alone.put(vec![byte; MIB]).await;
+    }
+    let next = alone.keep(state).await;
+    lines.record(&alone.committees, now).unwrap();
+    let last = alone.put(b"2".to_vec()).await;
+    let _shown = alone.keep(next).await;
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    // The first one it kept past those lost may have lost some after it too.
+    let kept = states(&chronicle);
+    assert_eq!(kept.first(), Some(&state));
+    assert!(kept.last() >= Some(&next), "{kept:?}");
+    assert_eq!(alone.then(&chronicle, last).unwrap().unwrap(), b"2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_tells_who_decided_each_epoch() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let _first = alone.put(b"1".to_vec()).await;
+    let first = alone.charter.first();
+    let vouchers = founding::vouchers(&alone.charter);
+    let committee = vouchers.committee().clone();
+    let change = Change::new(Epoch::new(1), committee, first.peers().clone()).unwrap();
+    let endorsed = alone.replica.endorse(&change).unwrap();
+    let certificate = ChangeCertificate::new(change, vec![endorsed]);
+    let epoch = alone.replica.change(certificate).await.unwrap();
+    let last = alone.put(b"2".to_vec()).await;
+    let _shown = alone.keep(alone.replica.height()).await;
+    let now = clock(last, Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    assert_eq!(chronicle.epochs().unwrap(), [epoch]);
+    assert_eq!(alone.then(&chronicle, last).unwrap().unwrap(), b"2");
+
+    // One that starts again goes on after it.
+    let _more = alone.put(b"3".to_vec()).await;
+    let mut again = alone.lines();
+    again.record(&alone.committees, now).unwrap();
+    assert_eq!(chronicle.epochs().unwrap(), [epoch]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shard_rests_while_it_applies_nothing() {
+    let alone = Alone::start(MIB);
+    let mut lines = alone.lines();
+    let count = |of: &mut Lines| of.resting(&alone.committees).len();
+    assert_eq!(count(&mut lines), 1, "as far as anyone knows");
+    assert_eq!(count(&mut lines), 1);
+    let _one = alone.put(b"1".to_vec()).await;
+    assert_eq!(count(&mut lines), 0, "it applied something");
+    let _two = alone.put(b"2".to_vec()).await;
+    assert_eq!(count(&mut lines.afresh()), 0, "it remembers");
+}

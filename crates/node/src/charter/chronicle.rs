@@ -541,6 +541,26 @@ mod tests {
     }
 
     #[test]
+    fn a_chronicle_without_its_first_heights_begins_with_a_state() {
+        for (shown, since) in [(9, None), (10, Some(10)), (11, Some(10))] {
+            let root = tempfile::tempdir().unwrap();
+            let chronicle = chronicle(&Archive::new(root.path().to_owned()));
+            let _kept = keep(&chronicle, 10, b"a").unwrap();
+            let span = Span {
+                after: Height::new(4),
+                last: Height::new(12),
+                shown: Time::new(shown),
+            };
+            let (vault, folder) = (chronicle.archive.vault(), chronicle.folder("page"));
+            vault.put(&folder, &span.to_string(), b"").unwrap();
+            let covered = chronicle.covered().unwrap();
+            let first = covered.and_then(Covered::since);
+            assert_eq!(first, since.map(Time::new), "shown up to {shown}");
+            assert_eq!(covered.is_some(), since.is_some());
+        }
+    }
+
+    #[test]
     fn a_trim_leaves_what_the_moments_kept_need() {
         let root = tempfile::tempdir().unwrap();
         let chronicle = chronicle(&Archive::new(root.path().to_owned()));
@@ -567,8 +587,13 @@ mod tests {
         let pages = chronicle.pages().unwrap();
         let pages: Vec<u64> = pages.iter().map(|page| page.last().get()).collect();
         assert_eq!(pages, [25, 30]);
-        // Once the files are as old, whenever this runs.
-        let later = now + Duration::from_secs(1 << 40);
+        // Once the files are a day old, whenever this runs.
+        let dated = chronicle.archive.vault().dated(&chronicle.folder("chunk"));
+        let put = |(name, put)| (name == ChunkHash::of(b"a").to_string()).then_some(put);
+        let put = dated.unwrap().into_iter().find_map(put).unwrap();
+        let day = put.checked_add(Duration::from_secs(86_400)).unwrap();
+        assert_eq!(chronicle.trim(Time::new(29), day).unwrap().chunks, 0);
+        let later = day.checked_add(Duration::from_secs(1)).unwrap();
         let chunks = chronicle.trim(Time::new(29), later).unwrap();
         assert_eq!((chunks.bases, chunks.chunks), (0, 1), "one nobody names");
         for kept in chronicle.states().unwrap() {

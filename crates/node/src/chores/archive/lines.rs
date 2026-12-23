@@ -254,3 +254,6 @@ pub async fn ticked(resting: Vec<Arc<BftReplica>>) {
     }
     let _done = ticks.join_all().await;
 }
+
+#[cfg(test)]
+mod tests;
