@@ -54,6 +54,6 @@ pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Handover, Shard, Split};
 pub use sketch::{Look, Sketch};
 pub use state::{
-    Admission, Applied, Mark, Opened, Reading, ShardCheckpoint, ShardState, ShardStateOn, Taken,
-    Unheld, Unopened, Unsplit,
+    Admission, Applied, FieldedShard, Mark, Opened, Reading, ShardCheckpoint, ShardState,
+    ShardStateOn, Taken, Unheld, Unopened, Unsplit,
 };

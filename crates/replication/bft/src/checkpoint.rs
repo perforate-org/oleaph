@@ -25,7 +25,7 @@ use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_shard::ShardState;
+use oleaph_shard::FieldedShard;
 
 use crate::attest::Certificate;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
@@ -336,7 +336,7 @@ pub(crate) struct Framed<'a> {
 
 /// The chunks of `state`, from its head, as
 /// [`ShardState::chunks_after`] cuts them, each cut as it is taken.
-pub(crate) fn cut(state: &ShardState) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
+pub(crate) fn cut(state: &FieldedShard) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
     state
         .chunks_after(None)
         .map(|chunk| chunk.map(|(bytes, _)| bytes))
@@ -425,7 +425,7 @@ impl Manifest {
     ///
     /// When a key or value is too long for its length prefix, which a
     /// state that took it in never holds.
-    pub fn of(state: &ShardState) -> io::Result<Self> {
+    pub fn of(state: &FieldedShard) -> io::Result<Self> {
         cut(state)
             .map(|chunk| chunk.map(|bytes| ChunkHash::of(&bytes)))
             .collect::<io::Result<_>>()
@@ -517,7 +517,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
-    use oleaph_shard::ShardState;
+    use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
     use super::{Framed, Height, Interval, Manifest, Succession};
@@ -664,14 +664,14 @@ mod tests {
 
     #[test]
     fn the_root_names_the_state() {
-        let empty = Manifest::of(&ShardState::default()).unwrap();
+        let empty = Manifest::of(&FieldedShard::default()).unwrap();
         assert_eq!(
             empty,
-            Manifest::of(&ShardState::default()).unwrap(),
+            Manifest::of(&FieldedShard::default()).unwrap(),
             "fixed"
         );
         assert_eq!(empty.chunks().len(), 1, "the head alone");
-        let mut state = ShardState::default();
+        let mut state = FieldedShard::default();
         let _applied = state.apply(
             Version::new(1),
             oleaph_storage::Command::Kv(WriteBatch::new().put("a", "1")),

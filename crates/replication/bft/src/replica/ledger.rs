@@ -1,6 +1,6 @@
 //! The shard state the decided blocks make.
 
-use oleaph_storage::Sure;
+use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
@@ -10,10 +10,12 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Trust};
 
-use oleaph_shard::{Applied, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit};
+use oleaph_shard::{
+    Applied, FieldedShard, Mark, Reading, Shard, ShardId, ShardState, Split, Unsplit,
+};
 use oleaph_storage::{
-    Command, Deadline, Decision, KvState, Memory, NamespaceId, Noted, OutcallId, Outcome,
-    PartDigest, Request, TxnId, Version,
+    Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted, OutcallId,
+    Outcome, PartDigest, Request, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -21,6 +23,7 @@ use oleaph_storage::{End, Span};
 
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
+use super::fault::{Fault, Faulty as _, Undone};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::{Piece, Recut};
@@ -173,7 +176,7 @@ pub enum Admit {
 /// [`Milestone`], which the ledgers after it say it kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
-    state: ShardState,
+    state: FieldedShard,
     /// What became of the ingress that applied lately.
     receipts: Receipts,
     /// The imports open into the shard, and what they staged.
@@ -243,8 +246,14 @@ impl Ledger {
     /// every [`Interval::DEFAULT`] blocks.
     #[must_use]
     pub fn new(state: ShardState) -> Self {
+        let tree = StateTree::of(&state, (&Receipts::new(), &Imports::default()), []).sure();
+        Self::over(state.into_medium(), tree)
+    }
+
+    /// The state `state`, over which `tree` is, as [`Ledger::new`] says.
+    fn over(state: FieldedShard, tree: StateTree) -> Self {
         Self {
-            tree: StateTree::of(&state, (&Receipts::new(), &Imports::default()), []),
+            tree,
             state,
             receipts: Receipts::new(),
             imports: Imports::default(),
@@ -268,16 +277,19 @@ impl Ledger {
     /// A ledger of the new shard `parted` names, before any block is
     /// decided, holding the keys a split handed on, on the terms it
     /// starts with. The rest is as for [`Ledger::new`].
-    #[must_use]
-    pub fn born(parted: Parted) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        Self {
-            tree: StateTree::of(&state, nothing, apps.all_came_to()),
+        let tree = StateTree::of(&state, nothing, apps.all_came_to())?;
+        Ok(Self {
             origin: Origin::Parted,
             apps,
-            ..Self::new(state).on(terms)
-        }
+            ..Self::over(state, tree).on(terms)
+        })
     }
 
     /// A ledger of `shard`, which a split made while the replica took the
@@ -383,13 +395,14 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// When the kept state does not decode.
+    /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, height: Height, encoded: &[u8]) -> io::Result<Self> {
         let ((state, receipts, imports, apps, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
         let held = Snapshot::framed(height, encoded).map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::of(&state, (&receipts, &imports), apps.all_came_to()),
+            tree: StateTree::of(&state, (&receipts, &imports), apps.all_came_to())
+                .map_err(Fault::from)?,
             state,
             receipts,
             imports,
@@ -412,33 +425,42 @@ impl Ledger {
         vouchers: &Vouchers,
     ) -> Vec<Settled> {
         self.advance(decided.time(), decided.commands(), vouchers)
+            .unwrap()
     }
 
     /// Applies `commands`, those of the height decided after the last one
     /// applied, at the ledger's time there, `time`, by the committee and
     /// in the domain of `vouchers`, and returns what became of each:
     /// what a height is to the ledger, whichever consensus decided it.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read or kept: the ledger is then of no use.
     pub fn advance<'a>(
         &mut self,
         time: Time,
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
-    ) -> Vec<Settled> {
-        let settled = self.pass(time, commands, vouchers);
-        self.name();
-        settled
+    ) -> Result<Vec<Settled>, Fault> {
+        let settled = self.pass(time, commands, vouchers)?;
+        self.name()?;
+        Ok(settled)
     }
 
     /// As [`Ledger::advance`], but leaves the state without a name: its
     /// attested root and its proofs are of the state it last named, until
     /// [`Ledger::name`]. What several heights change of the tree is
     /// brought up to date once for them all.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
     pub(crate) fn pass<'a>(
         &mut self,
         time: Time,
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
-    ) -> Vec<Settled> {
+    ) -> Result<Vec<Settled>, Fault> {
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -453,45 +475,51 @@ impl Ledger {
             .advance(self.receipts.now(), held, |id| dropped.push(id));
         // What the primary held ready past its deadline, it aborts.
         for abort in aborts {
-            let _aborted: Option<Applied> = self.write(Command::Decide(abort));
+            let _aborted: Option<Applied> = self.write(Command::Decide(abort))?;
         }
         for id in dropped {
             self.touched.import(id);
         }
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
-        self.run_errands(vouchers.committee());
+        self.run_errands(vouchers.committee())?;
         let settled = commands
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
-            .collect();
-        self.run_errands(vouchers.committee());
-        settled
+            .collect::<Result<_, _>>()?;
+        self.run_errands(vouchers.committee())?;
+        Ok(settled)
     }
 
     /// Names the state at the height it reached: brings the tree up to
     /// date with it, and keeps that tree to prove reads against.
-    pub(crate) fn name(&mut self) {
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    pub(crate) fn name(&mut self) -> Result<(), Fault> {
         self.tree.update(
             mem::take(&mut self.touched),
             &self.state,
             (&self.receipts, &self.imports),
-        );
+        )?;
         self.tree.seal(self.height, self.summary());
+        Ok(())
     }
 
     /// Does what the shard's apps asked for, as far as `committee` can
     /// now.
-    fn run_errands(&mut self, committee: &Committee) {
+    fn run_errands(&mut self, committee: &Committee) -> Result<(), Fault> {
         let now = moment(self.receipts.now());
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(|command| {
             if self.apps.rests() {
-                return Err(Spent);
+                return Err(Spent.into());
             }
-            self.write(command).ok_or(Spent)
-        });
+            let applied = self.write(command).map_err(Undone::Fault)?;
+            applied.ok_or_else(|| Spent.into())
+        })
     }
 
     /// What the shard's apps published at the height it applied last, in
@@ -507,7 +535,7 @@ impl Ledger {
     }
 
     /// The shard, its terms and its keys: what its apps ask on.
-    const fn standing(&self) -> (&Shard, &Terms, &KvState) {
+    const fn standing(&self) -> (&Shard, &Terms, &FieldedState) {
         (self.state.shard(), &self.terms, self.state.kv())
     }
 
@@ -629,9 +657,10 @@ impl Ledger {
         }
         let ((shard, receipts, imports, apps, terms, _annals), kept) =
             decode(encoded).map_err(undecodable)?;
+        let held = (&receipts, &imports);
+        self.tree = StateTree::of(&shard, held, apps.all_came_to()).map_err(Fault::from)?;
         self.kept = kept;
         self.keeping = Some(named.milestone());
-        self.tree = StateTree::of(&shard, (&receipts, &imports), apps.all_came_to());
         self.state = shard;
         self.receipts = receipts;
         self.imports = imports;
@@ -666,7 +695,7 @@ impl Ledger {
 
     /// The state it holds, its keys and its graph.
     #[cfg(test)]
-    pub(crate) const fn state(&self) -> &ShardState {
+    pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
     }
 
@@ -675,22 +704,25 @@ impl Ledger {
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
         let held = (&self.receipts, &self.imports);
-        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
+        let tree = StateTree::of(&self.state, held, self.apps.all_came_to());
+        tree.unwrap().attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if no import were open.
     #[cfg(test)]
     pub(crate) fn afresh_without_imports(&self) -> Digest {
         let held = (&self.receipts, &Imports::default());
-        StateTree::of(&self.state, held, self.apps.all_came_to()).attested(&self.summary())
+        let tree = StateTree::of(&self.state, held, self.apps.all_came_to());
+        tree.unwrap().attested(&self.summary())
     }
 
     /// As [`Ledger::afresh`], as if the shard held no graph.
     #[cfg(test)]
     pub(crate) fn afresh_without_graph(&self) -> Digest {
-        let bare = ShardState::new(self.state.shard().clone(), self.state.kv().clone());
+        let bare = FieldedShard::new(self.state.shard().clone(), self.state.kv().clone());
         let held = (&self.receipts, &self.imports);
-        StateTree::of(&bare, held, self.apps.all_came_to()).attested(&self.summary())
+        let tree = StateTree::of(&bare, held, self.apps.all_came_to());
+        tree.unwrap().attested(&self.summary())
     }
 
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
@@ -722,17 +754,23 @@ impl Ledger {
 
     /// A proof of what the shard holds in `span`, against
     /// [`Ledger::attested`].
-    #[must_use]
-    pub fn prove_keys(&self, span: &Span) -> Proof {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove_keys(&self, span: &Span) -> Result<Proof, Fault> {
         self.prove_keys_at(span, self.state.kv().version())
     }
 
     /// A proof of what the shard held in `span` at version `at`, against
     /// [`Ledger::attested`].
-    #[must_use]
-    pub fn prove_keys_at(&self, span: &Span, at: Version) -> Proof {
-        self.tree
-            .prove_keys(self.summary(), self.state.kv(), span, at)
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove_keys_at(&self, span: &Span, at: Version) -> Result<Proof, Fault> {
+        let kv = self.state.kv();
+        Ok(self.tree.prove_keys(self.summary(), kv, span, at)?)
     }
 
     /// A proof of what became of ingress `id`, which expires at
@@ -753,11 +791,14 @@ impl Ledger {
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
     /// its version come with any proof: one of the shard's first key is
     /// as small as any.
-    #[must_use]
-    pub fn prove(&self, claim: &Claim) -> Proof {
-        match claim {
-            Claim::Keys(span) => self.prove_keys(span),
-            Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove(&self, claim: &Claim) -> Result<Proof, Fault> {
+        Ok(match claim {
+            Claim::Keys(span) => self.prove_keys(span)?,
+            Claim::KeysAt(span, at) => self.prove_keys_at(span, *at)?,
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry),
             Claim::Txn(id) => self.prove_txn(*id),
             Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id),
@@ -769,8 +810,8 @@ impl Ledger {
             Claim::Graph(read) => self
                 .tree
                 .prove_graph(self.summary(), self.state.graph(), read),
-            Claim::State => self.prove_keys(&self.first_key()),
-        }
+            Claim::State => self.prove_keys(&self.first_key())?,
+        })
     }
 
     /// The first key its shard holds, alone.
@@ -783,18 +824,22 @@ impl Ledger {
     /// of the last few it applied: unless `claim` is of a receipt or the
     /// graph, the ledger no longer keeps that state, or the transaction or
     /// the message came further since.
-    #[must_use]
-    pub fn prove_back(&self, height: Height, claim: &Claim) -> Option<Proof> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove_back(&self, height: Height, claim: &Claim) -> Result<Option<Proof>, Fault> {
         if height == self.height {
-            return Some(self.prove(claim));
+            return self.prove(claim).map(Some);
         }
         let kv = self.state.kv();
-        match claim {
-            Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None),
-            Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at)),
-            Claim::State => self
-                .tree
-                .prove_keys_back(height, kv, &self.first_key(), None),
+        Ok(match claim {
+            Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None)?,
+            Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at))?,
+            Claim::State => {
+                let first = self.first_key();
+                self.tree.prove_keys_back(height, kv, &first, None)?
+            }
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id),
             Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id),
             Claim::Taken(id) => {
@@ -802,7 +847,7 @@ impl Ledger {
                 self.tree.prove_taken_back(height, came)
             }
             Claim::Receipt(..) | Claim::Graph(_) => None,
-        }
+        })
     }
 
     /// How many blocks it applied.
@@ -856,7 +901,7 @@ impl Ledger {
     /// Takes what `listed` proves the registry the terms follow lists for
     /// the shard, splitting the shard as it records, and returns the
     /// registry's version and the shards the splits made.
-    fn list(&mut self, listed: &Listed) -> Result<(u64, Vec<Parted>), Unlisted> {
+    fn list(&mut self, listed: &Listed) -> Result<(u64, Vec<Parted>), Undone<Unlisted>> {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
         let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
         let Self {
@@ -875,7 +920,7 @@ impl Ledger {
         // and leaves.
         let version = listing.follow(terms, |split, born| {
             if !imports.is_empty() {
-                return Err(Unlisted::Importing);
+                return Err(Unlisted::Importing.into());
             }
             part(state, (touched, recut), split).map(|made| {
                 parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
@@ -887,7 +932,11 @@ impl Ledger {
     /// What becomes of `command`, in a block made at `time` by the
     /// committee of `vouchers`. A change it takes as made: only the core
     /// knows whether the committee made it.
-    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Settled {
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`], as for all that applies a command.
+    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Settled, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
         let (signed, grounds) = match Order::decode(order) {
@@ -895,43 +944,40 @@ impl Ledger {
             Ok(Order::Grounded(signed, grounds)) => (signed, grounded(&grounds)),
             Ok(Order::Import(signed, grounds)) => {
                 return self.admit(signed, time).map_or_else(
-                    |settled| *settled,
+                    |settled| Ok(*settled),
                     |ingress| self.import(&ingress, &grounded(&grounds)),
                 );
             }
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
-            Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Settled::Endorsed,
-            Ok(Order::Answer(answer, by)) => return self.answered(&answer, &by, vouchers),
+            Ok(Order::Change(change)) => return Ok(Settled::Change(change.epoch())),
+            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
+            Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
                     .and_then(|certificate| reader.finish().map(|()| certificate))
                 else {
-                    return Settled::Garbled;
+                    return Ok(Settled::Garbled);
                 };
-                return self
-                    .terms
-                    .amend(&certificate, vouchers)
-                    .map_or_else(Settled::Refused, Settled::Amended);
+                let amended = self.terms.amend(&certificate, vouchers);
+                return Ok(amended.map_or_else(Settled::Refused, Settled::Amended));
             }
             Ok(Order::List(bytes)) => {
                 let Ok(listed) = Listed::decode(&bytes) else {
-                    return Settled::Garbled;
+                    return Ok(Settled::Garbled);
                 };
-                return self
-                    .list(&listed)
-                    .map_or_else(Settled::Unlisted, |(version, parted)| {
-                        Settled::Listed(version, parted)
-                    });
+                let taken = Undone::apart(self.list(&listed))?;
+                return Ok(taken.map_or_else(Settled::Unlisted, |(version, parted)| {
+                    Settled::Listed(version, parted)
+                }));
             }
-            Err(_) => return Settled::Garbled,
+            Err(_) => return Ok(Settled::Garbled),
         };
         self.admit(signed, time)
             .and_then(|ingress| self.written(ingress))
             .map_or_else(
-                |settled| *settled,
+                |settled| Ok(*settled),
                 |ingress| self.command(ingress, &grounds),
             )
     }
@@ -939,24 +985,20 @@ impl Ledger {
     /// What becomes of each ingress of `batch`, in a block made at `time`,
     /// as of a command each: its signature is checked once for them all,
     /// and a forgery forges them all.
-    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Settled {
+    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Settled, Fault> {
         let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
             Ok(ingresses) => ingresses,
-            Err(forgery) => return Settled::Forged(forgery),
+            Err(forgery) => return Ok(Settled::Forged(forgery)),
         };
-        Settled::Batch(
-            ingresses
-                .into_iter()
-                .map(|ingress| {
-                    self.fresh(ingress)
-                        .and_then(|ingress| self.written(ingress))
-                        .map_or_else(
-                            |settled| *settled,
-                            |ingress| self.command(ingress, &Grounds::default()),
-                        )
-                })
-                .collect(),
-        )
+        let settled = ingresses.into_iter().map(|ingress| {
+            self.fresh(ingress)
+                .and_then(|ingress| self.written(ingress))
+                .map_or_else(
+                    |settled| Ok(*settled),
+                    |ingress| self.command(ingress, &Grounds::default()),
+                )
+        });
+        settled.collect::<Result<_, _>>().map(Settled::Batch)
     }
 
     /// The ingress `signed` carries, if it speaks for its sender, comes in
@@ -1024,7 +1066,7 @@ impl Ledger {
     }
 
     /// What becomes of the command `ingress` carries, with `grounds`.
-    fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
+    fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Result<Settled, Fault> {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let seen = (self.state.kv(), self.passing(), self.credence());
@@ -1032,36 +1074,37 @@ impl Ledger {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, &Receipt::Unapplied);
-                return Settled::Garbled;
+                return Ok(Settled::Garbled);
             }
+            Err(Unread::Fault(fault)) => return Err(fault),
             Err(Unread::Disallowed(disallowed)) => {
                 self.keep(id, expiry, &Receipt::Unapplied);
-                return Settled::Disallowed(disallowed);
+                return Ok(Settled::Disallowed(disallowed));
             }
         };
         if let Err(ungrounded) = self.grounded(&command, grounds) {
-            return Settled::Ungrounded(ungrounded);
+            return Ok(Settled::Ungrounded(ungrounded));
         }
         let installs = matches!(command, Command::Install(_));
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Unapplied);
-                return Settled::Disallowed(disallowed);
+                return Ok(Settled::Disallowed(disallowed));
             }
         };
         let applied = if let Some(abort) = self.apps.holds_back(&whole) {
             Applied::Data(Outcome::Aborted(abort))
-        } else if let Some(applied) = self.write(whole) {
+        } else if let Some(applied) = self.write(whole)? {
             applied
         } else {
-            return Settled::Exhausted;
+            return Ok(Settled::Exhausted);
         };
         if installs {
             self.apps.installed(self.state.kv());
         }
         self.keep(id, expiry, &Receipt::of(&applied));
-        Settled::Applied(applied)
+        Ok(Settled::Applied(applied))
     }
 
     /// What becomes of `answer`, which a member of the committee of
@@ -1081,25 +1124,27 @@ impl Ledger {
 
     /// What becomes of `carried`, a proof from another shard: a message for
     /// an app here, or the reply to one an app here sent.
-    fn carry(&mut self, carried: &[u8]) -> Settled {
+    fn carry(&mut self, carried: &[u8]) -> Result<Settled, Fault> {
         let brought = match self.apps.brought(self.standing(), carried) {
             Ok(brought) => brought,
-            Err(disallowed) => return Settled::Disallowed(disallowed),
+            Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
         if self.apps.rests() {
-            return Settled::Disallowed(Disallowed::new("the height has no fuel left for it"));
+            return Ok(Settled::Disallowed(Disallowed::new(
+                "the height has no fuel left for it",
+            )));
         }
         let now = moment(self.receipts.now());
         let (incoming, applied) = match brought {
-            Brought::Known => return Settled::Carried,
+            Brought::Known => return Ok(Settled::Carried),
             Brought::Reply(reply) => {
-                let told = self.write(Command::Outcalled(reply));
-                return told.map_or(Settled::Exhausted, |_| Settled::Carried);
+                let told = self.write(Command::Outcalled(reply))?;
+                return Ok(told.map_or(Settled::Exhausted, |_| Settled::Carried));
             }
             Brought::Stray(incoming) => (incoming, None),
             Brought::Message(incoming, call) => {
-                let Some(applied) = self.write(Command::Call(*call)) else {
-                    return Settled::Exhausted;
+                let Some(applied) = self.write(Command::Call(*call))? else {
+                    return Ok(Settled::Exhausted);
                 };
                 (incoming, Some(applied))
             }
@@ -1107,9 +1152,10 @@ impl Ledger {
         let message = incoming.message();
         if self.apps.came(incoming, applied, now) {
             self.touched.taken(message, self.apps.came_to(message));
-            Settled::Carried
+            Ok(Settled::Carried)
         } else {
-            Settled::Disallowed(Disallowed::new("a transaction holds its keys"))
+            let held = Disallowed::new("a transaction holds its keys");
+            Ok(Settled::Disallowed(held))
         }
     }
 
@@ -1136,16 +1182,16 @@ impl Ledger {
 
     /// What becomes of the step of an import `ingress` carries, on
     /// `grounds`, as of the ledger's clock.
-    fn import(&mut self, ingress: &Ingress, grounds: &Grounds) -> Settled {
+    fn import(&mut self, ingress: &Ingress, grounds: &Grounds) -> Result<Settled, Fault> {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let Ok(step) = ImportStep::decode(ingress.command()) else {
             self.keep(id, expiry, &Receipt::Unapplied);
-            return Settled::Garbled;
+            return Ok(Settled::Garbled);
         };
         let taken = match self.commands {
             Commands::KeyValue => {
                 let shard = (self.state.shard(), self.state.kv(), &self.terms);
-                self.imports.take(sender, step, shard, self.receipts.now())
+                Undone::apart(self.imports.take(sender, step, shard, self.receipts.now()))?
             }
             Commands::Ruled(_) => Err(Unimported::Ruled),
         };
@@ -1153,30 +1199,30 @@ impl Ledger {
             Ok(Taken::Kept(import)) => {
                 self.touched.import(import);
                 self.keep(id, expiry, &Receipt::Imported);
-                return Settled::Imported(import);
+                return Ok(Settled::Imported(import));
             }
             Ok(Taken::Asked(at)) => {
                 self.keep(id, expiry, &Receipt::Imported);
-                return Settled::Asked(at);
+                return Ok(Settled::Asked(at));
             }
             Ok(Taken::Drafted(import, digest)) => {
                 self.touched.import(import);
                 self.keep(id, expiry, &Receipt::Drafted(digest));
-                return Settled::Drafted(import, digest);
+                return Ok(Settled::Drafted(import, digest));
             }
             Ok(Taken::Write(import, command, then)) => (import, command, then),
             Err(unimported) => {
                 self.keep(id, expiry, &Receipt::Unimported(unimported.clone()));
-                return Settled::Unimported(unimported);
+                return Ok(Settled::Unimported(unimported));
             }
         };
         // As for a command, no receipt: the same step may come again on
         // the grounds it needs.
         if let Err(ungrounded) = self.grounded(&command, grounds) {
-            return Settled::Ungrounded(ungrounded);
+            return Ok(Settled::Ungrounded(ungrounded));
         }
-        let Some(applied) = self.write(*command) else {
-            return Settled::Exhausted;
+        let Some(applied) = self.write(*command)? else {
+            return Ok(Settled::Exhausted);
         };
         let outcome = match &applied {
             Applied::Data(outcome) => Some(outcome),
@@ -1185,13 +1231,19 @@ impl Ledger {
         self.imports.wrote(sender, import, then, outcome);
         self.touched.import(import);
         self.keep(id, expiry, &Receipt::of(&applied));
-        Settled::Applied(applied)
+        Ok(Settled::Applied(applied))
     }
 
     /// Applies `command` at the next version, with the tree kept to
     /// match; `None` when the shard used every version there is.
-    fn write(&mut self, command: Command) -> Option<Applied> {
-        let next = self.state.kv().version().get().checked_add(1)?;
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn write(&mut self, command: Command) -> Result<Option<Applied>, Fault> {
+        let Some(next) = self.state.kv().version().get().checked_add(1) else {
+            return Ok(None);
+        };
         let Self {
             touched,
             recut,
@@ -1215,10 +1267,9 @@ impl Ledger {
                 Noted::Published(app, published) => apps.publish(*height, app, published),
                 // Keys that change hands keep their versions here.
                 Noted::Handed(_) | _ => {}
-            })
-            .sure();
+            })?;
         self.apps.burn(burned);
-        Some(applied)
+        Ok(Some(applied))
     }
 
     /// Keeps the receipt of ingress `id`, and its page's leaf in the
@@ -1236,13 +1287,13 @@ impl Ledger {
 
     /// The shard's data.
     #[must_use]
-    pub const fn kv(&self) -> &KvState {
+    pub const fn kv(&self) -> &FieldedState {
         self.state.kv()
     }
 
     /// What a read sees of the shard's state, its keys and its graph.
     #[must_use]
-    pub fn reading(&self) -> Reading<'_, Memory> {
+    pub fn reading(&self) -> Reading<'_, Fielded> {
         Reading::from(&self.state)
     }
 
@@ -1259,13 +1310,14 @@ impl Ledger {
 /// with the leaves it changes in `touched` and `recut` kept to match, and returns the keys it hands on; a split
 /// made already, or not of this shard, changes nothing.
 fn part(
-    state: &mut ShardState,
+    state: &mut FieldedShard,
     (touched, recut): (&mut Touched, &mut Recut),
     split: &Split,
-) -> Result<Option<ShardState>, Unlisted> {
-    match state.split(split, Memory::default()).sure() {
+) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
+    match state.split(split, Fielded::default()).faulty()? {
         Ok((_halves, right)) => {
-            for (key, _) in right.kv().all_versions().map(Sure::sure) {
+            for record in right.kv().all_versions() {
+                let (key, _) = record.faulty()?;
                 touched.key(&key, None);
                 recut.write(&key);
             }
@@ -1275,7 +1327,7 @@ fn part(
             }
             Ok(Some(right))
         }
-        Err(Unsplit::Locked) => Err(Unlisted::Locked),
+        Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
         Err(Unsplit::Misfit(_) | _) => Ok(None),
     }
 }
@@ -1286,8 +1338,8 @@ fn undecodable(error: DecodeError) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use crate::replica::fault::Faulty as _;
     use oleaph_shard::{Applied, ShardState};
-    use oleaph_storage::Sure as _;
     use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
     use super::super::receipts::{Lookup, Receipt};
@@ -1362,7 +1414,7 @@ mod tests {
         let block = Tick::untimed(values.map(|value| put("a", value)).to_vec());
         let mut ledger = Ledger::new(ShardState::default());
         let _settled = ledger.apply(&block, &vouchers());
-        let versions = ledger.kv().versions(b"a").sure().unwrap();
+        let versions = ledger.kv().versions(b"a").unwrap().unwrap();
         assert_eq!(versions.count(), 6, "more than are hashed as they change");
         assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
     }
@@ -1382,7 +1434,7 @@ mod tests {
             "one version each"
         );
         assert_eq!(
-            ledger.kv().get(b"a").sure().as_deref(),
+            ledger.kv().get(b"a").unwrap().as_deref(),
             Some(b"2".as_slice()),
             "the later write wins"
         );
@@ -1396,13 +1448,16 @@ mod tests {
         let settled = chained.apply(&block, &vouchers());
         let mut other = Ledger::new(ShardState::default());
         let orders = commands.iter().map(Vec::as_slice);
-        assert_eq!(other.advance(block.time(), orders, &vouchers()), settled);
+        assert_eq!(
+            other.advance(block.time(), orders, &vouchers()).unwrap(),
+            settled
+        );
         assert_eq!(other.height(), Height::new(1));
         assert_eq!(other.attested(), chained.attested());
         assert_eq!(other.attested(), other.afresh());
         // The next, with nothing to run, moves the ledger's time alone.
         let later = Time::new(7);
-        assert_eq!(other.advance(later, [], &vouchers()), Vec::new());
+        assert_eq!(other.advance(later, [], &vouchers()).unwrap(), Vec::new());
         assert_eq!((other.height(), other.now()), (Height::new(2), later));
         assert_ne!(other.attested(), chained.attested());
     }
@@ -1420,10 +1475,13 @@ mod tests {
         let mut last = each.clone();
         for (height, commands) in heights.iter().enumerate() {
             let orders = || commands.iter().map(Vec::as_slice);
-            let settled = each.advance(at(height), orders(), &vouchers());
-            assert_eq!(last.pass(at(height), orders(), &vouchers()), settled);
+            let settled = each.advance(at(height), orders(), &vouchers()).unwrap();
+            assert_eq!(
+                last.pass(at(height), orders(), &vouchers()).unwrap(),
+                settled
+            );
         }
-        last.name();
+        last.name().unwrap();
         assert_eq!(last.height(), Height::new(4));
         assert_eq!(last.attested(), each.attested());
         assert_eq!(last.attested(), last.afresh());
@@ -1431,9 +1489,9 @@ mod tests {
         let claim = Claim::Keys(Span::FULL);
         for height in 1..=4 {
             let height = Height::new(height);
-            let proved = each.prove_back(height, &claim);
+            let proved = each.prove_back(height, &claim).unwrap();
             assert!(proved.is_some(), "{height:?}");
-            let named = last.prove_back(height, &claim);
+            let named = last.prove_back(height, &claim).unwrap();
             assert_eq!(named, proved.filter(|_| height == last.height()));
         }
     }
@@ -1495,7 +1553,7 @@ mod tests {
             "each its own"
         );
         assert_eq!(
-            ledger.kv().get(b"b").sure().as_deref(),
+            ledger.kv().get(b"b").unwrap().as_deref(),
             Some(b"1".as_slice()),
             "applied"
         );
@@ -1515,12 +1573,12 @@ mod tests {
     impl crate::replica::Rules for Claims {
         fn read(
             &self,
-            kv: &KvState,
+            kv: &oleaph_storage::FieldedState,
             sender: Principal,
             command: &[u8],
-        ) -> Result<Command, crate::replica::Disallowed> {
-            if kv.get(command).sure().is_some() {
-                return Err(crate::replica::Disallowed::new("already claimed"));
+        ) -> Result<Command, crate::replica::Undone<crate::replica::Disallowed>> {
+            if kv.get(command).faulty()?.is_some() {
+                return Err(crate::replica::Disallowed::new("already claimed").into());
             }
             let owner = sender.as_bytes().to_vec();
             Ok(Command::Kv(WriteBatch::new().put(command.to_vec(), owner)))
@@ -1547,12 +1605,12 @@ mod tests {
         );
         let owner = Principal::of(&caller().verifying_key());
         assert_eq!(
-            ledger.kv().get(b"a").sure().as_deref(),
+            ledger.kv().get(b"a").unwrap().as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );
         assert_eq!(
-            ledger.kv().get(b"b").sure().as_deref(),
+            ledger.kv().get(b"b").unwrap().as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );

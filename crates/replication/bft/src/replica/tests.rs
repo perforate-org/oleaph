@@ -112,8 +112,8 @@ mod handed {
     use oleaph_storage::group::Slot;
     use oleaph_storage::{
         Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState,
-        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, Sure as _,
-        TxnId, Version, Way, WriteBatch,
+        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, TxnId,
+        Version, Way, WriteBatch,
     };
 
     use super::super::feeds::Feeds;
@@ -238,7 +238,7 @@ mod handed {
         fn manifest(&self) -> Manifest {
             let state = self.ledger.state();
             let manifest = Manifest::of((state.kv(), state.graph()), &span());
-            manifest.sure().unwrap()
+            manifest.unwrap().unwrap()
         }
 
         /// The proof of where the handover stands here, as the shard's
@@ -251,7 +251,12 @@ mod handed {
 
         fn value(&self, key: &[u8]) -> Option<Vec<u8>> {
             let holds = self.ledger.shard().keys().contains(key);
-            let value = self.ledger.kv().get(key).sure().map(|value| value.to_vec());
+            let value = self
+                .ledger
+                .kv()
+                .get(key)
+                .unwrap()
+                .map(|value| value.to_vec());
             value.filter(|_| holds)
         }
     }
@@ -288,7 +293,9 @@ mod handed {
             let state = giver.ledger.state();
             let piece = match missing {
                 Missing::Whole(piece) => piece,
-                Missing::Cut(cutting) => cutting.read((state.kv(), state.graph())).sure().unwrap(),
+                Missing::Cut(cutting) => {
+                    cutting.read((state.kv(), state.graph())).unwrap().unwrap()
+                }
             };
             let staged = taker.apply(&Command::Hand(Hand::Stage(conveyance().id(), piece)));
             assert!(matches!(staged, Outcome::Committed(_)), "{staged:?}");
@@ -360,7 +367,7 @@ mod handed {
         assert_eq!(conveyance().handover(&shard(1), &shard(3)), None);
 
         // What is left goes, and the conveyance lets nothing more go.
-        while giver.ledger.kv().moving().is_littered().sure() {
+        while giver.ledger.kv().moving().is_littered().unwrap() {
             let swept = giver.apply(&Command::Hand(Hand::Sweep));
             assert!(matches!(swept, Outcome::Committed(_)), "{swept:?}");
         }

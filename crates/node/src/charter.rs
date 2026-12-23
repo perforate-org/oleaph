@@ -689,7 +689,8 @@ impl Kin {
             .vouchers()
             .cloned()
             .ok_or(NodeError::Unlisted(shard))?;
-        self.run(Ledger::born(parted), &vouchers, dir, peers)
+        let ledger = Ledger::born(parted).map_err(std::io::Error::from)?;
+        self.run(ledger, &vouchers, dir, peers)
     }
 
     /// Starts the node's replica of `shard`, which a split made while

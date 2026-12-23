@@ -13,7 +13,6 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -317,7 +316,7 @@ fn check(seed: u64, run: &Run, flush: Flush) {
     };
     for key in &run.acked {
         assert!(
-            holder(key).kv().get(key).sure().is_some() || may_be_lost(key),
+            holder(key).kv().get(key).unwrap().is_some() || may_be_lost(key),
             "seed {seed}: acknowledged write {} was lost\n{}",
             String::from_utf8_lossy(key),
             run.trace.join("\n")
@@ -325,7 +324,7 @@ fn check(seed: u64, run: &Run, flush: Flush) {
     }
     for (key, _) in shards
         .values()
-        .flat_map(|state| state.kv().iter().map(Sure::sure))
+        .flat_map(|state| state.kv().iter().map(Result::unwrap))
     {
         assert!(
             run.acked.contains(&*key) || run.unknown.contains(&*key),

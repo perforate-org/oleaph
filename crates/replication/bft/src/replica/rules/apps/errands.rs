@@ -8,11 +8,12 @@
 //! for keys of another shard is carried there, and its reply back, with
 //! proofs ([`letters`](super::letters)).
 
+use crate::replica::fault::{Fault, Undone};
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Call, Command, Deadline, KvState, OutcallId, Outcalled, Recipient, Unanswered,
+    Call, Command, Deadline, FieldedState, OutcallId, Outcalled, Recipient, Unanswered,
 };
 
 use super::answers::{self, Answers};
@@ -35,7 +36,7 @@ enum Errand {
 /// the order they were asked for, by what the members of `committee` say in
 /// `answers`.
 pub(super) fn due(
-    (shard, terms, kv): (&Shard, &Terms, &KvState),
+    (shard, terms, kv): (&Shard, &Terms, &FieldedState),
     (answers, committee): (&Answers, &Committee),
     now: Deadline,
 ) -> Errands {
@@ -59,7 +60,7 @@ pub(super) fn due(
 /// `terms`, if it has any, by what the members of `committee` say in
 /// `answers`.
 pub(super) fn next(
-    (shard, terms, kv): (&Shard, &Terms, &KvState),
+    (shard, terms, kv): (&Shard, &Terms, &FieldedState),
     (answers, committee): (&Answers, &Committee),
 ) -> Option<Deadline> {
     let awaited: BTreeSet<OutcallId> = answers::requests(kv).map(|(id, _)| id).collect();
@@ -88,12 +89,20 @@ impl Errands {
     ///
     /// A message delivered whose reply is not handed on is delivered
     /// again, and answered as it was: the shard remembers.
-    pub(crate) fn run(self, mut write: impl FnMut(Command) -> Result<Applied, Spent>) {
-        let _spent = self.0.into_iter().try_for_each(|errand| {
+    ///
+    /// # Errors
+    ///
+    /// When this member failed.
+    pub(crate) fn run(
+        self,
+        mut write: impl FnMut(Command) -> Result<Applied, Undone<Spent>>,
+    ) -> Result<(), Fault> {
+        let ran = self.0.into_iter().try_for_each(|errand| {
             errand.outcalled(&mut write)?.map_or(Ok(()), |outcalled| {
                 write(Command::Outcalled(outcalled)).map(drop)
             })
         });
+        Undone::apart(ran).map(|_spent| ())
     }
 }
 
@@ -106,8 +115,8 @@ impl Errand {
     /// is to run again.
     fn outcalled(
         self,
-        write: &mut impl FnMut(Command) -> Result<Applied, Spent>,
-    ) -> Result<Option<Outcalled>, Spent> {
+        write: &mut impl FnMut(Command) -> Result<Applied, Undone<Spent>>,
+    ) -> Result<Option<Outcalled>, Undone<Spent>> {
         match self {
             Self::Tell(outcalled) => Ok(Some(outcalled)),
             Self::Deliver(id, call) => {

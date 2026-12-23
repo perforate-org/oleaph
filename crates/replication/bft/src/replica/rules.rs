@@ -8,11 +8,12 @@
 //! every replica reads each command alike, against the state as it
 //! stands, into the key-value changes it makes, or refuses it.
 
+use crate::replica::fault::{Fault, Undone};
 use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, Hand, KvState};
+use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, FieldedState, Hand};
 
 pub(crate) use self::credence::Credence;
 use super::terms::Terms;
@@ -45,8 +46,14 @@ pub trait Rules: fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// When the rules do not allow it, for the reason given.
-    fn read(&self, kv: &KvState, sender: Principal, command: &[u8]) -> Result<Command, Disallowed>;
+    /// When the rules do not allow it, for the reason given, or `kv` cannot
+    /// be read.
+    fn read(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>>;
 }
 
 /// Why a shard's rules do not allow a command.
@@ -80,6 +87,17 @@ pub(crate) enum Unread {
     Garbled,
     /// The rules do not allow it.
     Disallowed(Disallowed),
+    /// This member could not read the state the rules read.
+    Fault(Fault),
+}
+
+impl From<Undone<Disallowed>> for Unread {
+    fn from(undone: Undone<Disallowed>) -> Self {
+        match undone {
+            Undone::Refused(why) => Self::Disallowed(why),
+            Undone::Fault(fault) => Self::Fault(fault),
+        }
+    }
 }
 
 /// Who signed a command, by what the shard lets it do.
@@ -114,7 +132,7 @@ impl Commands {
     /// `credence` tells whose word on a call's caller to take.
     pub(crate) fn read(
         &self,
-        (kv, passing, credence): (&KvState, Option<Passing<'_>>, Credence<'_>),
+        (kv, passing, credence): (&FieldedState, Option<Passing<'_>>, Credence<'_>),
         (asker, now): (Asker, Deadline),
         command: Vec<u8>,
     ) -> Result<Command, Unread> {
@@ -138,7 +156,7 @@ impl Commands {
                 }),
             Self::Ruled(rules) => rules
                 .read(kv, asker.principal(), &command)
-                .map_err(Unread::Disallowed),
+                .map_err(Unread::from),
         }
     }
 }
@@ -205,9 +223,9 @@ impl Eq for Commands {}
 mod tests {
     use oleaph_crypto::{Principal, Trust};
     use oleaph_storage::{
-        Collect, Command, Contents, Deadline, Digest, Draft, End, Hand, Handing, Install, KvState,
-        NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span, TxnId,
-        Version, Way, WriteBatch, Writers,
+        Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
+        Install, NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span,
+        TxnId, Version, Way, WriteBatch, Writers,
     };
 
     use super::{Asker, Commands, Credence, DECISIONS_KEPT, Unread};
@@ -230,7 +248,7 @@ mod tests {
         let signed = (Asker::of(sender(), terms), Deadline::new(now));
         match Commands::KeyValue.read(
             (
-                &KvState::default(),
+                &FieldedState::default(),
                 None,
                 Credence::new(&Trust::keys_only(), None),
             ),
@@ -241,6 +259,7 @@ mod tests {
                 assert_eq!(&read, command, "as it is");
                 String::new()
             }
+            Err(Unread::Fault(fault)) => fault.to_string(),
             Err(Unread::Disallowed(why)) => why.to_string(),
             Err(Unread::Garbled) => panic!("garbled"),
         }

@@ -134,6 +134,13 @@ impl Fielded {
         Ok(())
     }
 
+    /// Every key and its versions, in order, or `None` where one cannot be
+    /// read.
+    fn held(&self) -> impl Iterator<Item = Option<(Cow<'_, [u8]>, History<'_>)>> {
+        self.range(Bound::Unbounded, Bound::Unbounded, Version::new(u64::MAX))
+            .map(Result::ok)
+    }
+
     /// Keeps `versions` as those of `key`, or none.
     fn set(
         &mut self,
@@ -144,6 +151,16 @@ impl Fielded {
         self.write(key, newest, |kept| *kept = versions.unwrap_or_default())
     }
 }
+
+/// Whether they hold the same, wherever each keeps it: not if a key cannot
+/// be read.
+impl PartialEq for Fielded {
+    fn eq(&self, other: &Self) -> bool {
+        self.held().eq(other.held())
+    }
+}
+
+impl Eq for Fielded {}
 
 /// Every key in memory, for good.
 impl From<Memory> for Fielded {
@@ -244,10 +261,10 @@ impl Keys for Fielded {
     }
 
     fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
-        Ok(match &self.gathered {
-            None => self.changed.footprint(newest).sure(),
-            Some(kept) => Footprint::new(kept.weight.bytes()),
-        })
+        let Some(kept) = &self.gathered else {
+            return Ok(self.changed.footprint(newest).sure());
+        };
+        Ok(Footprint::new(kept.weight.bytes()))
     }
 
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {

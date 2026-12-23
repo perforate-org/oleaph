@@ -31,8 +31,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, Call, Deadline, Delivery, KvState, MessageId, OutcallId, Outcalled, Outcome, Replied,
-    Span, Unanswered,
+    Abort, Call, Deadline, Delivery, FieldedState, MessageId, OutcallId, Outcalled, Outcome,
+    Replied, Span, Unanswered,
 };
 
 use super::{Turn, answers};
@@ -157,7 +157,7 @@ pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
 /// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
 /// other shards, for `member` of `committee` to carry.
 pub(super) fn letters(
-    kv: &KvState,
+    kv: &FieldedState,
     on: (&Shard, &Terms),
     (member, committee): (NodeId, &Committee),
 ) -> Vec<Letter> {
@@ -255,7 +255,7 @@ impl Letters {
     pub(super) fn read(
         &self,
         carried: &Carried,
-        (here, terms, kv): (&Shard, &Terms, &KvState),
+        (here, terms, kv): (&Shard, &Terms, &FieldedState),
     ) -> Result<Brought, Disallowed> {
         let (Carried::Sent(_, certified) | Carried::Taken(_, certified)) = carried;
         let unproved = || Disallowed::new("no peer's committee certified it");
