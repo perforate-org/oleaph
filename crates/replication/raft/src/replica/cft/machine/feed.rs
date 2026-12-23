@@ -47,7 +47,7 @@ impl Feed {
             return;
         };
         match noted {
-            Noted::Key(key) => drop(changed.keys.insert(key.to_vec())),
+            Noted::Key(key, _) => drop(changed.keys.insert(key.to_vec())),
             Noted::Handed(span) => changed.handed.insert(span),
             Noted::Txn(_) | _ => {}
         }
@@ -100,8 +100,8 @@ mod tests {
         let span = Span::new("b", End::Before(b"d".to_vec())).unwrap();
         let mut feed = Feed::default();
         let _all = taken(&mut feed);
-        feed.noted(Noted::Key(b"c"));
-        feed.noted(Noted::Key(b"a"));
+        feed.noted(Noted::Key(b"c", None));
+        feed.noted(Noted::Key(b"a", None));
         feed.noted(Noted::Handed(&span));
         let followed = feed.take(|handed| {
             assert_eq!(*handed, Spans::from(&span));
@@ -117,11 +117,11 @@ mod tests {
     #[test]
     fn a_follower_takes_everything_first_then_what_changed() {
         let mut feed = Feed::default();
-        feed.noted(Noted::Key(b"before"));
+        feed.noted(Noted::Key(b"before", None));
         assert_eq!(taken(&mut feed), Followed::Everything);
-        feed.noted(Noted::Key(b"b"));
-        feed.noted(Noted::Key(b"a"));
-        feed.noted(Noted::Key(b"b"));
+        feed.noted(Noted::Key(b"b", None));
+        feed.noted(Noted::Key(b"a", None));
+        feed.noted(Noted::Key(b"b", None));
         assert_eq!(
             taken(&mut feed),
             Followed::Keys(vec![b"a".to_vec(), b"b".to_vec()])
@@ -139,12 +139,12 @@ mod tests {
         let mut feed = Feed::default();
         feed.lose();
         assert_eq!(taken(&mut feed), Followed::Everything, "never followed");
-        feed.noted(Noted::Key(b"a"));
+        feed.noted(Noted::Key(b"a", None));
         feed.lose();
-        feed.noted(Noted::Key(b"b"));
+        feed.noted(Noted::Key(b"b", None));
         assert_eq!(taken(&mut feed), Followed::Everything, "lost");
         feed.stop();
-        feed.noted(Noted::Key(b"c"));
+        feed.noted(Noted::Key(b"c", None));
         assert_eq!(taken(&mut feed), Followed::Everything, "stopped");
     }
 }

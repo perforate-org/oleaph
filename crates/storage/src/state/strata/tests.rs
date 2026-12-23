@@ -258,7 +258,7 @@ fn spans_move_a_budget_of_keys_at_a_time() {
     let newest = Version::new(1);
     for key in 0..10_u8 {
         let mut versions = Versions::default();
-        versions.write(newest, Some(vec![key]));
+        versions.write(newest, Some([key].into()));
         memory.keep(&[key], versions);
     }
     let mut strata = Strata::over(pages(dir.path()), memory);

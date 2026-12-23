@@ -41,12 +41,12 @@
 //! that the committee signed.
 
 use oleaph_storage::Sure;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Batch, Digest, Invalid, Sealed, Tree, Witness};
+use oleaph_crypto::merkle::{Batch, Content, Digest, Invalid, Sealed, Tree, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Partitions, Roots as GraphRoots, Unpaged, Vgp};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
@@ -141,41 +141,6 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
         End::Unbounded | _ => Bound::Excluded(vec![RECEIPT]),
     };
     (Bound::Included(key_label(span.start())), end)
-}
-
-/// The content of `page`'s leaf, unless it holds no receipt.
-fn page_content(receipts: &Receipts, page: Page) -> Option<Vec<u8>> {
-    let mut count: u32 = 0;
-    let mut content = vec![0; 4];
-    for (id, expiry, receipt) in receipts.page(page) {
-        count = count.saturating_add(1);
-        content.extend_from_slice(id.as_bytes());
-        content.extend_from_slice(&expiry.get().to_le_bytes());
-        // A receipt that did not encode could not have been decoded or
-        // kept.
-        let _encoded = receipt.encode(&mut content);
-    }
-    let head = content.get_mut(..4)?;
-    head.copy_from_slice(&count.to_le_bytes());
-    (count > 0).then_some(content)
-}
-
-/// The receipt of ingress `id` in `content`, a page's leaf, if it is
-/// there.
-fn on_page(content: &[u8], id: IngressId) -> Result<Option<Receipt>, DecodeError> {
-    let mut reader = Reader::new(content);
-    let count: u32 = reader.read()?;
-    let mut found = None;
-    for _ in 0..count {
-        let listed = IngressId::new(reader.read()?);
-        let _expiry: u64 = reader.read()?;
-        let receipt = Receipt::decode(&mut reader)?;
-        if listed == id {
-            found = Some(receipt);
-        }
-    }
-    reader.finish()?;
-    Ok(found)
 }
 
 /// The content of a moment's leaf.
@@ -395,11 +360,40 @@ impl Outline {
     }
 }
 
+/// What is known of a key's leaf when a change reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// It is of this digest.
+    Digest(Digest),
+    /// The key went.
+    Gone,
+    /// Nothing: it is to be read.
+    Unread,
+}
+
+impl Known {
+    /// The most versions of a key hashed at each change to it. A key
+    /// written often keeps thousands: those are read once, however often
+    /// it changed.
+    const FEW: usize = 4;
+
+    /// The leaf of a key that holds `versions` now.
+    fn of(versions: Option<&Versions>) -> Self {
+        match versions {
+            None => Self::Gone,
+            Some(versions) if versions.count() <= Self::FEW => {
+                Self::Digest(versions_digest(versions))
+            }
+            Some(_) => Self::Unread,
+        }
+    }
+}
+
 /// The leaves a block's changes reach, as it applies: brought up to date
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
-    keys: BTreeSet<Vec<u8>>,
+    keys: BTreeMap<Vec<u8>, Known>,
     pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
     moments: BTreeSet<Version>,
@@ -408,10 +402,12 @@ pub(crate) struct Touched {
 }
 
 impl Touched {
-    /// `key`'s leaf.
-    pub(crate) fn key(&mut self, key: &[u8]) {
-        if !self.keys.contains(key) {
-            let _new = self.keys.insert(key.to_vec());
+    /// `key`'s leaf, which holds `versions` now.
+    pub(crate) fn key(&mut self, key: &[u8], versions: Option<&Versions>) {
+        let now = Known::of(versions);
+        match self.keys.get_mut(key) {
+            Some(known) => *known = now,
+            None => drop(self.keys.insert(key.to_vec(), now)),
         }
     }
 
@@ -442,11 +438,19 @@ impl Touched {
 }
 
 /// Sets `label`'s leaf to the digest of `content`, or takes it out.
-fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
+fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
     let _old = match content {
-        Some(content) => batch.insert(label, Digest::of(&content)),
+        Some(content) => batch.insert(label, Digest::of(content.as_ref())),
         None => batch.remove(label),
     };
+}
+
+/// The digest of the leaf of a key that holds `versions`.
+fn versions_digest(versions: &Versions) -> Digest {
+    let mut content = Content::new();
+    // Versions that do not encode could not have been written.
+    let _encoded = versions.encode(&mut content);
+    content.digest()
 }
 
 /// How many of the last heights a ledger keeps the tree of, to prove
@@ -480,14 +484,10 @@ impl StateTree {
         let mut tree = Tree::new();
         let mut batch = tree.batch();
         for (key, versions) in kv.all_versions().map(Sure::sure) {
-            let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
+            let _new = batch.insert(&key_label(&key), versions_digest(&versions));
         }
-        let pages: BTreeSet<Page> = receipts
-            .iter()
-            .map(|(id, expiry, _)| Page::of(id, expiry))
-            .collect();
-        for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
+        for page in receipts.pages() {
+            set(&mut batch, &page_label(page), receipts.content(page));
         }
         for (id, standing) in kv.standings() {
             let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
@@ -631,15 +631,20 @@ impl StateTree {
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);
         let mut batch = self.tree.batch();
-        for key in keys {
-            let content = kv
-                .versions(&key)
-                .sure()
-                .map(|versions| versions_content(&versions));
-            set(&mut batch, &key_label(&key), content);
+        for (key, known) in keys {
+            let digest = match known {
+                Known::Digest(digest) => Some(digest),
+                Known::Gone => None,
+                Known::Unread => kv.versions(&key).sure().as_deref().map(versions_digest),
+            };
+            let label = key_label(&key);
+            let _old = match digest {
+                Some(digest) => batch.insert(&label, digest),
+                None => batch.remove(&label),
+            };
         }
         for page in pages {
-            set(&mut batch, &page_label(page), page_content(receipts, page));
+            set(&mut batch, &page_label(page), receipts.content(page));
         }
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
@@ -785,7 +790,7 @@ impl StateTree {
     ) -> Proof {
         let page = Page::of(id, expiry);
         let label = page_label(page);
-        let content = |_: &[u8]| page_content(receipts, page);
+        let content = |_: &[u8]| receipts.content(page).map(<[u8]>::to_vec);
         self.prove(
             summary,
             (
@@ -1058,7 +1063,7 @@ impl Proof {
         let label = page_label(Page::of(id, expiry));
         let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
         let found = match leaves.first() {
-            Some((_, content)) => on_page(content, id).map_err(|_| Unproved::Content)?,
+            Some((_, content)) => Receipt::on_page(content, id).map_err(|_| Unproved::Content)?,
             None => None,
         };
         Ok(found.map_or_else(
@@ -1341,7 +1346,7 @@ mod tests {
     use std::ops::Bound;
 
     use super::{
-        Claim, Keys, Proof, RECENT, StateTree, Unproved, moment_label, on_page, page_content,
+        Claim, Keys, Known, Proof, RECENT, StateTree, Unproved, moment_label, versions_digest,
     };
     use crate::checkpoint::Height;
     use crate::fixture::Tick;
@@ -1400,6 +1405,23 @@ mod tests {
                 .map(|key| (key.as_bytes().to_vec(), key.as_bytes().to_vec()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_leaf_is_hashed_as_it_changes_while_its_key_holds_few_versions() {
+        let mut state = KvState::default();
+        for version in 1..=5 {
+            let batch = Command::Kv(WriteBatch::new().put("a", "1"));
+            let _applied = state.apply(Version::new(version), batch).sure();
+            let versions = state.versions(b"a").sure().unwrap();
+            let known = if version < 5 {
+                Known::Digest(versions_digest(&versions))
+            } else {
+                Known::Unread
+            };
+            assert_eq!(Known::of(Some(&versions)), known, "{version} versions");
+        }
+        assert_eq!(Known::of(None), Known::Gone);
     }
 
     #[test]
@@ -1612,48 +1634,15 @@ mod tests {
     }
 
     #[test]
-    fn a_page_s_leaf_lists_each_receipt_on_it() {
-        let id = |last: u8| {
-            let mut bytes = [4; 32];
-            bytes[31] = last;
-            IngressId::new(bytes)
-        };
-        let mut receipts = Receipts::new();
-        let page = receipts.keep(id(1), Time::new(5), Receipt::Unapplied);
-        let _same = receipts.keep(id(2), Time::new(6), Receipt::Forbidden);
-        let content = page_content(&receipts, page).unwrap();
-        assert_eq!(
-            on_page(&content, id(1)),
-            Ok(Some(Receipt::Unapplied)),
-            "one"
-        );
-        assert_eq!(
-            on_page(&content, id(2)),
-            Ok(Some(Receipt::Forbidden)),
-            "the other"
-        );
-        assert_eq!(on_page(&content, id(3)), Ok(None), "not on it");
-        assert!(
-            on_page(&content[..content.len() - 1], id(1)).is_err(),
-            "cut short"
-        );
-        assert!(
-            on_page(&[content.as_slice(), &[0]].concat(), id(1)).is_err(),
-            "too long"
-        );
-        assert_eq!(page_content(&Receipts::new(), page), None, "an empty page");
-    }
-
-    #[test]
     fn pages_of_two_slots_are_two_leaves() {
         let kv = ShardState::default();
         let id = |first: u8| IngressId::new([first; 32]);
         let later = Time::new(u64::try_from(crate::SLOT.as_nanos()).unwrap());
         let mut both = Receipts::new();
-        let _first = both.keep(id(4), Time::new(5), Receipt::Unapplied);
-        let _second = both.keep(id(4), later, Receipt::Forbidden);
+        let _first = both.keep(id(4), Time::new(5), &Receipt::Unapplied);
+        let _second = both.keep(id(4), later, &Receipt::Forbidden);
         let mut one = Receipts::new();
-        let _only = one.keep(id(4), later, Receipt::Forbidden);
+        let _only = one.keep(id(4), later, &Receipt::Forbidden);
         let root = |receipts: &Receipts| {
             StateTree::of(&kv, receipts, &Imports::default())
                 .tree
