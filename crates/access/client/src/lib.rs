@@ -63,6 +63,7 @@ mod fixture {
     use std::ops::Bound;
     use std::sync::Arc;
 
+    use oleaph_graph::{Answer, Applied, Change, GlobalVertexId, GraphRead};
     use oleaph_storage::{
         AppName, Body, Call, Calling, End, Face, Interpret, Interpreted, Language, Library,
         Published, Said, WriteBatch,
@@ -72,7 +73,9 @@ mod fixture {
     /// arguments name, and replies `ok`; `get` replies the value of the key its argument names,
     /// `@` and the moment it is told; `all` replies every value of the app;
     /// `copy` writes the value of the key its first argument names to each
-    /// key the others name, and replies it; `say` publishes, and replies
+    /// key the others name, and replies it; `node` adds a vertex and
+    /// replies it, or fails given an argument; `there` replies whether
+    /// the vertex its argument names is there; `say` publishes, and replies
     /// `ok`.
     struct Shop;
 
@@ -111,6 +114,8 @@ mod fixture {
                     session.write(keys.fold(WriteBatch::new(), put));
                     return Interpreted::Replied(value);
                 }
+                Some(b"node") => return node(call, session),
+                Some(b"there") => return there(call, session),
                 _ => session.publish(Published::new("news", Said::Text("hi".into()))),
             }
             Interpreted::Replied(b"ok".to_vec())
@@ -127,6 +132,31 @@ mod fixture {
                 Face::Procedures
             }
         }
+    }
+
+    /// Adds a vertex and replies it, or fails after all given an argument.
+    fn node(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let place = session.place(&[]).unwrap();
+        let labels = Vec::new();
+        let answer = session.change_graph(Change::PlaceNode { place, labels });
+        let Ok(Answer::Applied(Applied::Added(vertex))) = answer else {
+            panic!("{answer:?}");
+        };
+        let bits = vertex.to_bits().to_string().into_bytes();
+        if call.args().is_empty() {
+            Interpreted::Replied(bits)
+        } else {
+            Interpreted::Failed(bits)
+        }
+    }
+
+    /// Replies whether the vertex its argument names is there.
+    fn there(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let bits = String::from_utf8(call.args().first().unwrap().clone()).unwrap();
+        let vertex = GlobalVertexId::from_bits(bits.parse().unwrap()).unwrap();
+        let found = session.read_graph(&GraphRead::Labels(vertex));
+        let is_there = found.is_ok_and(|found| found.is_ok());
+        Interpreted::Replied(is_there.to_string().into_bytes())
     }
 
     /// The app's name.

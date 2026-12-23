@@ -1,0 +1,124 @@
+//! The graph a call reads and changes beside its keys.
+//!
+//! The keys do not hold the graph: the shard's state holds both, and gives
+//! the call the graph as it runs. What the call changes there applies with
+//! its writes, or not at all.
+
+use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
+
+use super::holding::Unread;
+use crate::command::body::Access;
+use crate::outcome::Abort;
+
+/// The graph of the shard a call runs on, as the call's own changes left it.
+///
+/// Each method stops the call with why it cannot go on, which is not what
+/// the graph itself answers: that the call is told.
+pub trait Graphing {
+    /// Runs `read`: what the graph finds, or why it does not.
+    ///
+    /// # Errors
+    ///
+    /// Why the call cannot go on, [`Abort::Ungraphed`] when the vertex is of
+    /// a partition not held here.
+    fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort>;
+
+    /// Makes `change`: what the graph answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`].
+    fn make(&mut self, change: Change) -> Result<Answer, Abort>;
+
+    /// Where a vertex goes whose edges will lead to or from `near`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`].
+    fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort>;
+
+    /// What was read and changed so far.
+    fn touched(&self) -> &Touched;
+}
+
+/// No graph: a call that reaches for one stops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Graphless;
+
+impl Graphing for Graphless {
+    fn read(&mut self, _read: &GraphRead) -> Result<Finding, Abort> {
+        Err(Abort::Ungraphed)
+    }
+
+    fn make(&mut self, _change: Change) -> Result<Answer, Abort> {
+        Err(Abort::Ungraphed)
+    }
+
+    fn place(&mut self, _near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        Err(Abort::Ungraphed)
+    }
+
+    fn touched(&self) -> &Touched {
+        static NOTHING: Touched = Touched::NONE;
+        &NOTHING
+    }
+}
+
+/// The graph as a session reaches it: as far as the call that runs on the
+/// session may, and no further once something stopped it.
+pub(super) struct Bounded<'held> {
+    graph: &'held mut (dyn Graphing + Send + 'held),
+    /// What the call may do there, if anything.
+    access: Option<Access>,
+    stopped: Option<Abort>,
+}
+
+impl<'held> Bounded<'held> {
+    /// `graph`, reached as `access` says.
+    pub(super) fn new(
+        graph: &'held mut (dyn Graphing + Send + 'held),
+        access: Option<Access>,
+    ) -> Self {
+        Self {
+            graph,
+            access,
+            stopped: None,
+        }
+    }
+
+    /// Runs `read`.
+    pub(super) fn read(&mut self, read: &GraphRead) -> Result<Finding, Unread> {
+        self.reach(Access::Read, |graph| graph.read(read))
+    }
+
+    /// Makes `change`.
+    pub(super) fn make(&mut self, change: Change) -> Result<Answer, Unread> {
+        self.reach(Access::Write, |graph| graph.make(change))
+    }
+
+    /// Where a vertex near `near` goes.
+    pub(super) fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Unread> {
+        self.reach(Access::Write, |graph| graph.place(near))
+    }
+
+    /// Why the call cannot go on, if something stopped it.
+    pub(super) fn into_stopped(self) -> Option<Abort> {
+        self.stopped
+    }
+
+    /// Runs `ask` on the graph, if the call may reach it so.
+    fn reach<T>(
+        &mut self,
+        access: Access,
+        ask: impl FnOnce(&mut (dyn Graphing + Send + 'held)) -> Result<T, Abort>,
+    ) -> Result<T, Unread> {
+        let may = match (self.access, access) {
+            (None, _) | (Some(Access::Read), Access::Write) => Err(Abort::Ungranted),
+            (Some(_), _) => self.stopped.clone().map_or(Ok(()), Err),
+        };
+        may.and_then(|()| ask(&mut *self.graph)).map_err(|abort| {
+            let _first = self.stopped.get_or_insert(abort);
+            Unread::Ungraphed
+        })
+    }
+}

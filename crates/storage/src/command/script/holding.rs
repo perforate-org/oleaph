@@ -9,6 +9,21 @@ use super::Left;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::lifetime::Lifetime;
 
+/// Why a script could not read a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unread {
+    /// The key is not of a name the script declares.
+    #[error("the script touched a key it does not declare")]
+    Undeclared,
+    /// The shard could not read it: the call fails as a whole.
+    #[error("the shard could not read the key")]
+    Failed,
+    /// It reached for a graph it may not, or that is not held where it runs.
+    #[error("the call may not reach the graph")]
+    Ungraphed,
+}
+
 /// A value a key holds, with its lifetime.
 pub(crate) type Held = (Vec<u8>, Lifetime);
 

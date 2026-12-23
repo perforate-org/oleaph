@@ -41,6 +41,7 @@ mod id;
 mod manifest;
 mod map;
 mod shard;
+mod sketch;
 mod state;
 mod weight;
 
@@ -51,6 +52,7 @@ pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Handover, Shard, Split};
+pub use sketch::{Look, Sketch};
 pub use state::{
     Admission, Applied, Mark, Opened, Reading, ShardCheckpoint, ShardState, ShardStateOn, Taken,
     Unheld, Unopened, Unsplit,

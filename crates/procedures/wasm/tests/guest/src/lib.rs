@@ -3,7 +3,7 @@
 
 use std::ops::Bound;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Error, Failed, Fault, Fired, Kind, Map, Message, Method, Procedures, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
 
 struct Guest;
 
@@ -12,6 +12,13 @@ struct Guest;
 fn raw() -> Map<Raw, Vec<u8>> {
     Map::whole()
 }
+
+/// The graph's labels and properties, by what their values are.
+const PLAYER: NodeLabel = NodeLabel::new(0);
+const RETIRED: NodeLabel = NodeLabel::new(1);
+const FRIEND: EdgeLabel = EdgeLabel::new(0);
+const RATED: EdgeLabel<f32> = EdgeLabel::new(1);
+const LEVEL: Property<u32> = Property::new(0);
 
 /// Every key as it is, holding a counter.
 fn counters() -> Map<Raw, i64> {
@@ -45,6 +52,13 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::NotAnInteger) => "not an integer",
         Error::Refused(Refusal::Overflow) => "overflow",
         Error::Refused(Refusal::Misnamed) => "misnamed",
+        Error::Refused(Refusal::Missing) => "missing",
+        Error::Refused(Refusal::Full) => "full",
+        Error::Refused(Refusal::Mistyped) => "mistyped",
+        Error::Refused(Refusal::Unkept) => "unkept",
+        Error::Refused(Refusal::Reserved) => "reserved",
+        Error::Refused(Refusal::Crowded) => "crowded",
+        Error::Refused(Refusal::Declined) => "declined",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -63,6 +77,15 @@ fn replied(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failed> {
 /// The integer the argument at `index` writes in decimal, or `or`.
 fn integer(call: &Call, index: usize, or: i64) -> i64 {
     call.text(index).ok().and_then(|text| text.parse().ok()).unwrap_or(or)
+}
+
+/// The node an argument names, `partition:number`, as nodes print.
+fn node(call: &Call, index: usize) -> Result<NodeId, Failed> {
+    let text = call.text(index)?;
+    let (partition, number) = text.split_once(':').ok_or_else(|| Failed::with("no node"))?;
+    let parsed = partition.parse().ok().zip(number.parse().ok());
+    let (partition, number) = parsed.ok_or_else(|| Failed::with("no node"))?;
+    Ok(NodeId::new(partition, number))
 }
 
 impl Procedures for Guest {
@@ -345,6 +368,95 @@ impl Procedures for Guest {
                 };
                 let mut update = call.update();
                 replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
+            }
+            // Adds two players who are friends and rate each other, at levels
+            // 1 and 2, and reads it all back: the two nodes, then what it
+            // read.
+            "befriend" => {
+                let mut update = call.update();
+                let mut graph = update.graph();
+                replied((|| {
+                    let a = graph.add_node_with_labels(&[PLAYER])?;
+                    let b = graph.add_node_near(&[a], &[PLAYER])?;
+                    graph.add_edge(a, b, FRIEND)?;
+                    graph.add_edge_with_value(a, b, RATED, 4.5)?;
+                    graph.add_edge_with_value(b, a, RATED, 2.0)?;
+                    graph.set_property(a, LEVEL, 1)?;
+                    graph.set_property(b, LEVEL, 2)?;
+                    let read = (
+                        graph.neighbors(a, FRIEND)? == [b],
+                        graph.neighbors_directed(b, FRIEND, Direction::Incoming)? == [a],
+                        graph.contains_edge(b, a, FRIEND)?,
+                        graph.degree(a, RATED, Direction::Outgoing)?,
+                        graph.edge_value(a, b, RATED)?,
+                        graph.edges_directed(a, RATED, Direction::Incoming)? == [(b, 2.0)],
+                        graph.property(b, LEVEL)?,
+                        graph.has_node_label(a, PLAYER)?,
+                    );
+                    Ok(format!("{a} {b} {read:?}").into_bytes())
+                })())
+            }
+            // Undoes to the players the arguments name what `befriend` did,
+            // one thing at a time, and then removes the first.
+            "part" => {
+                let (a, b) = (node(&call, 0)?, node(&call, 1)?);
+                let mut update = call.update();
+                let mut graph = update.graph();
+                replied((|| {
+                    let done = (
+                        graph.remove_edge(a, b, FRIEND)?,
+                        graph.remove_edge(a, b, FRIEND)?,
+                        graph.remove_property(a, LEVEL)?,
+                        graph.property(a, LEVEL)?,
+                        graph.add_node_label(b, RETIRED)?,
+                        graph.add_node_label(b, RETIRED)?,
+                        graph.remove_node_label(b, PLAYER)?,
+                        graph.node_labels(b)? == [RETIRED],
+                    );
+                    graph.remove_node(a)?;
+                    let left = graph.degree(b, RATED, Direction::Incoming)?;
+                    Ok(format!("{done:?} {left}").into_bytes())
+                })())
+            }
+            // The level of the player the first argument names.
+            "level" => {
+                let player = node(&call, 0)?;
+                replied(call.query().graph().property(player, LEVEL).map(|level| format!("{level:?}").into_bytes()))
+            }
+            // How many friends the player the first argument names has, by
+            // their count and by listing them.
+            "friends" => {
+                let player = node(&call, 0)?;
+                let query = call.query();
+                let counted = query.graph().degree(player, FRIEND, Direction::Outgoing)?;
+                let listed = query.graph().neighbors(player, FRIEND);
+                let listed = listed.map_or_else(said, |friends| friends.len().to_string().into_bytes());
+                Ok([counted.to_string().into_bytes(), listed].join(&b' '))
+            }
+            // Adds a player and a key, then fails.
+            "befriend-then-fail" => {
+                let mut update = call.update();
+                update.put(&raw(), &at(b""), &b"lost".to_vec())?;
+                update.graph().add_node()?;
+                Err(Failed::with("failed on purpose"))
+            }
+            // What the graph refuses about the player the first argument
+            // names, one refusal a line.
+            "misuse" => {
+                let player = node(&call, 0)?;
+                let gone = NodeId::new(player.partition(), u32::MAX - 1);
+                let mut update = call.update();
+                let mut graph = update.graph();
+                let refused = [
+                    graph.set_property(gone, LEVEL, 1).err(),
+                    graph.set_property(player, Property::<u8>::new(LEVEL.id()), 1).err(),
+                    graph.set_property(player, Property::<[u8; 17]>::new(9), [0; 17]).err(),
+                    graph.add_node_label(player, NodeLabel::new(u16::MAX)).err(),
+                    graph.property(player, Property::<f32>::new(LEVEL.id())).err(),
+                    graph.edge_value(player, player, RATED).err(),
+                ];
+                let lines = refused.map(|error| error.map_or_else(|| b"fine".to_vec(), said));
+                Ok(lines.join(&b"\n"[..]))
             }
             // Runs until its fuel ends.
             "spin" => loop {

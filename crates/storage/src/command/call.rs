@@ -27,8 +27,9 @@ use super::outcall::message::{Delivery, Message};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
+use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::{Holding, Session};
+use super::script::{Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
@@ -575,15 +576,15 @@ impl Call {
 
     /// Runs the call at `now` on the keys `holding` holds, with the
     /// process's interpreter: what it replied, what it writes, its body
-    /// when it carries it, and the first key of no name it declares that
-    /// it touched, if it did; or why it could not run. A script that
+    /// when it carries it, and why it comes to nothing, if it touched a key
+    /// of no name it declares; or why it could not run. A script that
     /// failed writes only its body.
     ///
     /// A script's body lies among the keys, in [`Call::body_key`]; a Wasm
     /// component's lies beside them, and `kept` holds the body of its
     /// digest the shard keeps there, if it keeps one: what it ran to then
     /// keeps a body the call carries, and writes none. It runs within the
-    /// fuel `kept` holds.
+    /// fuel `kept` holds. It reaches no graph: see [`Call::run_beside`].
     ///
     /// # Errors
     ///
@@ -592,6 +593,26 @@ impl Call {
         &self,
         now: Deadline,
         holding: &mut H,
+        kept: &Kept,
+    ) -> Result<Result<Ran, Abort>, H::Error>
+    where
+        H: Holding + Send,
+        H::Error: Send,
+    {
+        self.run_beside(now, (holding, &mut Graphless), kept)
+    }
+
+    /// Runs the call as [`Call::run`] does, with `graph` beside its keys, as
+    /// far as `kept` says it may reach it. What it changes there is for the
+    /// caller to keep, or not: a call that failed or stopped changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When `holding` fails.
+    pub fn run_beside<H>(
+        &self,
+        now: Deadline,
+        (holding, graph): (&mut H, &mut (dyn Graphing + Send)),
         kept: &Kept,
     ) -> Result<Result<Ran, Abort>, H::Error>
     where
@@ -625,7 +646,8 @@ impl Call {
         };
         let mut declared = Declared::new(self, holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session = Session::new(now, keys);
+        let mut session =
+            Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
         let running = Body::new(digest, &script, kept.fuel());
         let interpreted = match self.callee {
             Callee::Web => match self
@@ -645,7 +667,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut asked) = session.into_parts();
+        let (batch, mut asked, stopped) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -673,10 +695,19 @@ impl Call {
             reply: interpreted,
             writes,
             keeps,
-            strayed: strayed.or(undeclared),
+            stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
             asked,
             burned,
         }))
+    }
+
+    /// What the call does in a graph where it may do `granted`: one that
+    /// must not write only reads.
+    const fn within(&self, granted: Access) -> Access {
+        match self.access {
+            Access::Write => granted,
+            Access::Read => Access::Read,
+        }
     }
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
@@ -817,7 +848,7 @@ pub struct Ran {
     reply: Interpreted,
     writes: WriteBatch,
     keeps: Option<Box<[u8]>>,
-    strayed: Option<Vec<u8>>,
+    stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
 }
@@ -830,11 +861,13 @@ impl Ran {
     }
 
     /// What it replied, what it writes, what else it asked for, nothing
-    /// when it failed, and the first key of no name it declares that it
-    /// touched, if it did: then it may write, ask for and keep nothing.
+    /// when it failed, and why it comes to nothing, if it reached for what
+    /// it may not: a key of no name it declares ([`Abort::Undeclared`]), or
+    /// a graph that is not granted it or not held where it ran. Then it may
+    /// write, ask for and keep nothing.
     #[must_use]
-    pub fn into_parts(self) -> (Interpreted, WriteBatch, Asked, Option<Vec<u8>>) {
-        (self.reply, self.writes, self.asked, self.strayed)
+    pub fn into_parts(self) -> (Interpreted, WriteBatch, Asked, Option<Abort>) {
+        (self.reply, self.writes, self.asked, self.stopped)
     }
 
     /// The Wasm component's body it keeps beside the keys, if it carried
@@ -1031,18 +1064,6 @@ fn replied(visited: Result<Response, Vec<u8>>) -> Interpreted {
 
 /// The session a script runs on.
 pub type Calling<'session, 'held> = Session<'held, dyn Holding<Error = Unread> + Send + 'session>;
-
-/// Why a script could not read a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unread {
-    /// The key is not of a name the script declares.
-    #[error("the script touched a key it does not declare")]
-    Undeclared,
-    /// The shard could not read it: the call fails as a whole.
-    #[error("the shard could not read the key")]
-    Failed,
-}
 
 /// The interpreter of each language of this process, once one is given.
 static LUA: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
@@ -1338,6 +1359,8 @@ pub struct Kept {
     fuel: Fuel,
     /// The digest of the version of the app a call of an app runs.
     digest: Option<Digest>,
+    /// What it may do in the graph, if anything.
+    graph: Option<Access>,
 }
 
 impl Kept {
@@ -1348,6 +1371,16 @@ impl Kept {
             body,
             fuel,
             digest: None,
+            graph: None,
+        }
+    }
+
+    /// The same, for a call that may reach the graph as `access` says.
+    #[must_use]
+    pub(crate) fn reaching(self, access: Option<Access>) -> Self {
+        Self {
+            graph: access,
+            ..self
         }
     }
 
@@ -1361,6 +1394,7 @@ impl Kept {
             body,
             fuel,
             digest: Some(digest),
+            graph: None,
         }
     }
 

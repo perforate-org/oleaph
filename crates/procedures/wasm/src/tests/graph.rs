@@ -1,0 +1,182 @@
+//! Procedures that read and change the graph of the shard they run on.
+
+use lara_graph::{Direction, EdgeLabel};
+use oleaph_graph::{
+    Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, PropertyOf, PropertyValue,
+};
+use oleaph_shard::{Applied, ShardState};
+use oleaph_storage::{Abort, Access, Call, Command, Deadline, Outcome, Sure as _, Version};
+
+use super::{call, called, failed, interpreting};
+
+const FRIEND: EdgeLabel = EdgeLabel::new(0);
+
+/// Applies `command` to `state` at `version`, which is its moment too.
+fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
+    interpreting();
+    let (at, moment) = (Version::new(version), Deadline::new(version));
+    let applied = state.apply_noting(at, moment, command, |_| {}).sure();
+    let Applied::Data(outcome) = applied else {
+        panic!("{applied:?}");
+    };
+    outcome
+}
+
+fn apply(state: &mut ShardState, version: u64, call: Call) -> Outcome {
+    command(state, version, Command::Call(call))
+}
+
+/// The text a call replied with.
+fn text(outcome: &Outcome) -> String {
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    String::from_utf8(reply.clone().into_bytes()).unwrap()
+}
+
+/// The two players `befriend` adds to `state`, as they print, and what it
+/// read of them.
+fn befriend(state: &mut ShardState, version: u64) -> (String, String, String) {
+    let said = text(&apply(state, version, call("befriend", &[], &[])));
+    let mut words = said.splitn(3, ' ').map(str::to_owned);
+    let mut word = || words.next().unwrap();
+    (word(), word(), word())
+}
+
+/// The vertex that prints as `node`.
+fn vertex(node: &str) -> GlobalVertexId {
+    let (partition, number) = node.split_once(':').unwrap();
+    let (partition, number): (u64, u64) = (partition.parse().unwrap(), number.parse().unwrap());
+    GlobalVertexId::from_bits((partition << 32) | number).unwrap()
+}
+
+#[test]
+fn a_procedure_reads_what_it_changed_and_the_shard_keeps_it() {
+    let mut state = ShardState::default();
+    let (a, b, read) = befriend(&mut state, 1);
+    assert_eq!(
+        read,
+        "(true, true, false, 1, Some(4.5), true, Some(2), true)"
+    );
+    let friends = Neighbors::new(vertex(&a), FRIEND, Direction::Outgoing);
+    assert_eq!(
+        state.graph().read(&GraphRead::Neighbors(friends)),
+        Ok(Found::Neighbors(vec![vertex(&b)])),
+        "as a client reads it"
+    );
+    let level = PropertyOf::new(vertex(&b), oleaph_graph::AnyProperty::new(0));
+    assert_eq!(
+        state.graph().read(&oleaph_graph::Ask::read(level)),
+        Ok(Found::Property(PropertyValue::of(&2_u32).ok())),
+        "a value as a client gives it"
+    );
+    assert_eq!(
+        text(&apply(&mut state, 2, call("level", &[], &[&b]))),
+        "Some(2)",
+        "the next call sees it"
+    );
+}
+
+#[test]
+fn a_procedure_takes_back_what_it_changed() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    assert_eq!(
+        text(&apply(&mut state, 2, call("part", &[], &[&a, &b]))),
+        "(true, false, Some(1), None, true, false, true, true) 0"
+    );
+    assert_eq!(
+        apply(&mut state, 3, call("level", &[], &[&a])),
+        called(3, b"refused: missing"),
+        "it is gone"
+    );
+}
+
+#[test]
+fn a_procedure_that_failed_leaves_the_graph_as_it_was() {
+    let mut state = ShardState::default();
+    let _players = befriend(&mut state, 1);
+    let before = state.graph().clone();
+    assert_eq!(
+        apply(&mut state, 2, call("befriend-then-fail", &["k"], &[])),
+        failed(2, b"failed on purpose")
+    );
+    assert_eq!(state.graph(), &before);
+}
+
+#[test]
+fn a_procedure_is_told_why_the_graph_refused() {
+    let mut state = ShardState::default();
+    let (a, _, _) = befriend(&mut state, 1);
+    let told = text(&apply(&mut state, 2, call("misuse", &[], &[&a])));
+    let told: Vec<_> = told.lines().collect();
+    assert_eq!(
+        told,
+        [
+            "refused: missing",
+            "refused: mistyped",
+            "refused: unkept",
+            "refused: reserved",
+            "refused: mistyped",
+            "fine",
+        ]
+    );
+}
+
+#[test]
+fn a_query_reads_the_graph_and_is_refused_every_change() {
+    let mut state = ShardState::default();
+    let (a, _, _) = befriend(&mut state, 1);
+    let before = state.graph().clone();
+    let query = |procedure, args: &[&str]| call(procedure, &[], args).with_access(Access::Read);
+    assert_eq!(
+        text(&apply(&mut state, 2, query("level", &[&a]))),
+        "Some(1)"
+    );
+    assert_eq!(
+        text(&apply(&mut state, 3, query("befriend", &[]))),
+        "refused: read-only"
+    );
+    assert_eq!(state.graph(), &before);
+}
+
+/// A read of a hub gives as many edges as one call reads, and no more: how
+/// many there are it still tells.
+#[test]
+fn a_node_of_too_many_edges_is_crowded() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let ends = Ends::new(vertex(&a), FRIEND, vertex(&b));
+    let mut version = 1;
+    let mut link = |held: &mut ShardState, more: u32| {
+        for _ in 0..more {
+            version += 1;
+            let _linked = command(held, version, Command::Graph(Change::AddEdge(ends)));
+        }
+        version += 1;
+        text(&apply(held, version, call("friends", &[], &[&a])))
+    };
+    assert_eq!(link(&mut state, 15), "16 16");
+    assert_eq!(link(&mut state, 1), "17 refused: crowded");
+}
+
+/// A call that reaches for a node another shard holds comes to nothing.
+#[test]
+fn a_procedure_that_reaches_past_its_shard_stops() {
+    let mut state = ShardState::default();
+    let (a, _, _) = befriend(&mut state, 1);
+    let split = oleaph_shard::Split::new(
+        oleaph_storage::group::Slot::new(0)
+            .unwrap()
+            .start()
+            .to_vec(),
+        oleaph_shard::ShardId::new(2),
+        oleaph_shard::Epoch::ZERO,
+    );
+    let halves = state.split(&split, oleaph_storage::Memory::default());
+    let (_halves, _right) = halves.sure().unwrap();
+    assert_eq!(
+        apply(&mut state, 2, call("level", &[], &[&a])),
+        Outcome::Aborted(Abort::Ungraphed)
+    );
+}

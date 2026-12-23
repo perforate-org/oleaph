@@ -49,6 +49,7 @@ pub use id::{GlobalVertexId, Vgp};
 pub use intent::{EdgeIntent, EdgeIntents, Ends};
 pub use partitions::answer::Answer;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
+pub use partitions::draft::{Draft, Drafted, Touched};
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
 pub use partitions::removal::MOST_EDGES;
