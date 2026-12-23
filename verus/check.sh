@@ -106,6 +106,12 @@ variants=(
   "crates/crypto/src/merkle/dense/climb.rs|a void in place of a hash|s{\(hash, other\)}{(hash, void(level))}"
   "crates/crypto/src/merkle/dense/climb.rs|a void of another level|s{\(hash, void\(level\)\)}{(hash, void(0))}"
   "crates/crypto/src/merkle/dense/climb.rs|two tops|s{known\.len\(\) == 1 \{}{known.len() > 0 \{}"
+  "crates/crypto/src/ic/tree.rs|a value of an empty subtree|s{Self::Empty => Lookup::Absent,}{Self::Empty => Lookup::Found(b\"\"),}"
+  "crates/crypto/src/ic/tree.rs|a value above the end of the path|s#return self\.missing\(label\);#return self.lookup(rest);#"
+  "crates/crypto/src/ic/tree.rs|a value under another label|s{Self::Labeled\(own, subtree\) if same\(own, label\)}{Self::Labeled(own, subtree) if !same(own, label)}"
+  "crates/crypto/src/ic/tree.rs|a subtree one label short|s{let found = subtree\.subtree\(rest\);}{let found = Some(subtree);}"
+  "crates/crypto/src/ic/tree.rs|a label left out of a hash|s{hash_of_labeled\(label, }{hash_of_labeled(b\"\", }"
+  "crates/crypto/src/ic/tree.rs|a fork hashed the wrong way round|s{hash_of_fork\(&left\.digest\(\), &right\.digest\(\)\)}{hash_of_fork(&right.digest(), &left.digest())}"
 )
 
 backup="$(mktemp)"

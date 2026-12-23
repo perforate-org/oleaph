@@ -1044,6 +1044,7 @@ mod tests {
     };
     use crate::key::from_hex;
     use crate::{Algorithm, Principal, SigningKey};
+    use proptest::prelude::*;
 
     /// Trust in keys of any algorithm.
     const ANY: Trust = Trust::keys_only().with(Callers::AnyAlgorithm);
@@ -1197,6 +1198,37 @@ mod tests {
             Chain::decode(&mut oleaph_codec::Reader::new(&[9])),
             Err(oleaph_codec::DecodeError::Tag(9))
         );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_chain_changed_or_cut_anywhere_lets_no_key_speak(
+            at in any::<prop::sample::Index>(),
+            change in 1_u8..,
+        ) {
+            let root = key(Algorithm::MlDsa65, 1);
+            let session = key(Algorithm::MlDsa65, 2);
+            let delegation = Delegation::new(session.verifying_key(), 99);
+            let chain = Chain::new(
+                root.verifying_key(),
+                vec![SignedDelegation::sign(&root, delegation)],
+            );
+            let speaks = |bytes: &[u8]| {
+                let mut reader = oleaph_codec::Reader::new(bytes);
+                Chain::decode(&mut reader).is_ok_and(|decoded| {
+                    reader.finish().is_ok() && decoded.session(50, &ANY).is_ok()
+                })
+            };
+            let mut bytes = Vec::new();
+            chain.encode(&mut bytes).unwrap();
+            prop_assert!(speaks(&bytes), "as it was made");
+            let at = at.index(bytes.len());
+            prop_assert!(!speaks(&bytes[..at]), "cut at {}", at);
+            bytes[at] ^= change;
+            prop_assert!(!speaks(&bytes), "changed at {}", at);
+        }
     }
 
     #[test]

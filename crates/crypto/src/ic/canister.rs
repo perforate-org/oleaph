@@ -211,6 +211,7 @@ fn element(tag: u8, der: &[u8]) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::Principal;
+    use proptest::prelude::*;
     use sha2::{Digest as _, Sha256};
 
     use super::{CanisterKey, MAX_SEED_LEN, element, header};
@@ -304,6 +305,32 @@ pub(crate) mod tests {
             ),
         );
         certificate(&tree, root, None)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_signature_changed_or_cut_anywhere_does_not_verify(
+            at in any::<prop::sample::Index>(),
+            change in 1_u8..,
+        ) {
+            let (root, subnet) = (TestSigner::new(21), TestSigner::new(22));
+            let key = key();
+            let (seed, message) = signatures(key.seed(), PAYLOAD);
+            let tree = sig_tree(&seed, &message, b"");
+            let digest = tree.digest();
+            let canister = key.canister();
+            let delegated = delegation(&root, &subnet, Some(b"application"), &canister);
+            let certified =
+                certificate(&state(&canister, &digest), &subnet, Some((b"s", delegated)));
+            let mut signed = signature(&certified, &tree);
+            prop_assert_eq!(key.verify(PAYLOAD, &signed, &root.root()), Ok(()));
+            let at = at.index(signed.len());
+            prop_assert!(key.verify(PAYLOAD, &signed[..at], &root.root()).is_err(), "cut at {}", at);
+            signed[at] ^= change;
+            prop_assert!(key.verify(PAYLOAD, &signed, &root.root()).is_err(), "changed at {}", at);
+        }
     }
 
     #[test]
