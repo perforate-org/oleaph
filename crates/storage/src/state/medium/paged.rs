@@ -10,7 +10,7 @@ use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
 use oleaph_tree::{Checkpointed, Removed, Stored, Tally, Tree, TreeError};
 
-use super::{Checkpoints, Keeping, Keys, Medium, Record, Swept, split};
+use super::{Checkpoints, History, Keeping, Keys, Medium, Record, Swept, split};
 use crate::state::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
@@ -173,9 +173,9 @@ fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedError> {
 fn versions_in(
     bytes: Option<Vec<u8>>,
     newest: Version,
-) -> Result<Option<Cow<'static, Versions>>, PagedError> {
+) -> Result<Option<History<'static>>, PagedError> {
     bytes
-        .map(|bytes| decode(&bytes, newest).map(Cow::Owned))
+        .map(|bytes| decode(&bytes, newest).map(History::from))
         .transpose()
 }
 
@@ -183,11 +183,7 @@ impl Keys for Paged {
     type Error = PagedError;
     type Range<'a> = PagedRange<'a>;
 
-    fn versions(
-        &self,
-        key: &[u8],
-        newest: Version,
-    ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
+    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
         versions_in(self.tree.get(key)?, newest)
     }
 
@@ -245,11 +241,7 @@ impl Keys for PagedCheckpoint {
     type Error = PagedError;
     type Range<'a> = PagedRange<'a>;
 
-    fn versions(
-        &self,
-        key: &[u8],
-        newest: Version,
-    ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
+    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
         versions_in(self.tree.get(key)?, newest)
     }
 
@@ -316,7 +308,11 @@ impl Medium for Paged {
         due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
     ) -> Result<Option<R>, PagedError> {
-        let Some(versions) = self.versions(key, newest)?.filter(|versions| due(versions)) else {
+        let Some(versions) = self
+            .versions(key, newest)?
+            .map(History::into_versions)
+            .filter(|versions| due(versions))
+        else {
             return Ok(None);
         };
         let mut versions = versions.into_owned();
@@ -396,8 +392,10 @@ impl<'a> Iterator for PagedRange<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let entry = self.entries.as_mut()?.next()?;
-        Some(entry.map_err(PagedError::from).and_then(|(key, bytes)| {
-            Ok((Cow::Owned(key), Cow::Owned(decode(&bytes, self.newest)?)))
-        }))
+        Some(
+            entry.map_err(PagedError::from).and_then(|(key, bytes)| {
+                Ok((Cow::Owned(key), decode(&bytes, self.newest)?.into()))
+            }),
+        )
     }
 }

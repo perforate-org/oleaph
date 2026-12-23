@@ -8,7 +8,7 @@ use oleaph_crypto::merkle::{Batch, Content, Digest, Sealed, Tree};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version, Versions,
+    History, KvState, Message, MessageId, OutcallId, Span, Sure, TxnId, Version, Versions,
 };
 
 use super::{
@@ -43,7 +43,7 @@ impl Known {
         match versions {
             None => Self::Gone,
             Some(versions) if versions.count() <= Self::FEW => {
-                Self::Digest(versions_digest(versions))
+                Self::Digest(versions_digest(&versions.into()))
             }
             Some(_) => Self::Unread,
         }
@@ -124,7 +124,7 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
 }
 
 /// The digest of the leaf of a key that holds `versions`.
-pub(super) fn versions_digest(versions: &Versions) -> Digest {
+pub(super) fn versions_digest(versions: &History<'_>) -> Digest {
     let mut content = Content::new();
     // Versions that do not encode could not have been written.
     let _encoded = versions.encode(&mut content);
@@ -239,7 +239,7 @@ impl StateTree {
         );
         let content = |label: &[u8]| {
             let versions = kv.versions(label.get(1..)?).sure()?;
-            Some(versions_content(versions.as_of(then)?.as_ref()))
+            Some(versions_content(&versions.as_of(then)?))
         };
         let shown = self.show_back(sealed, range, content)?;
         let (from, first, last) = clock_span(kv, at);
@@ -358,7 +358,7 @@ impl StateTree {
             let digest = match known {
                 Known::Digest(digest) => Some(digest),
                 Known::Gone => None,
-                Known::Unread => kv.versions(&key).sure().as_deref().map(versions_digest),
+                Known::Unread => kv.versions(&key).sure().as_ref().map(versions_digest),
             };
             put(&mut batch, &key_label(&key), digest);
         }
@@ -478,7 +478,7 @@ impl StateTree {
         at: Version,
     ) -> Proof {
         let (start, end) = span_labels(span);
-        let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?).sure()?));
+        let content = |label: &[u8]| Some(versions_content(&kv.versions(label.get(1..)?).sure()?));
         let range = (
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),

@@ -1,13 +1,22 @@
 //! Byte strings kept back to back in one buffer.
 
+/// The buffer grows by an eighth more than it needs: two to this.
+const SPARE: u32 = 3;
+
+/// `len` as a row keeps it.
+fn length(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 /// Byte strings in a row, kept back to back in one buffer with where each
 /// ends: a copy costs two allocations however many it holds, and a scan
 /// through them reads memory in order.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Packed {
     bytes: Vec<u8>,
-    /// Where each ends in `bytes`, in order.
-    ends: Vec<usize>,
+    /// Where each ends in `bytes`, in order. The commands that bring them
+    /// are far shorter than `u32::MAX` bytes, and a node holds a few.
+    ends: Vec<u32>,
 }
 
 impl Packed {
@@ -24,17 +33,56 @@ impl Packed {
         self.ends.len()
     }
 
+    /// Where the one at `at` ends in the buffer, if it holds one there.
+    fn end(&self, at: usize) -> Option<usize> {
+        usize::try_from(*self.ends.get(at)?).ok()
+    }
+
     /// Where the one at `at` starts in the buffer.
     fn start(&self, at: usize) -> usize {
         at.checked_sub(1)
-            .and_then(|before| self.ends.get(before).copied())
+            .and_then(|before| self.end(before))
             .unwrap_or(0)
     }
 
     /// The one at `at`, if it holds one there.
     pub(super) fn get(&self, at: usize) -> Option<&[u8]> {
-        let end = *self.ends.get(at)?;
-        self.bytes.get(self.start(at)..end)
+        self.bytes.get(self.start(at)..self.end(at)?)
+    }
+
+    /// Makes room for `more` bytes, and little beside them: many nodes
+    /// hold few bytes each, so what each doubled would add up.
+    fn reserve(&mut self, more: usize) {
+        let needed = self.bytes.len().saturating_add(more);
+        if self.bytes.capacity().cmp(&needed).is_lt() {
+            let spare = self.bytes.len() >> SPARE;
+            self.bytes.reserve_exact(more.saturating_add(spare));
+        }
+    }
+
+    /// Has what lies from `start` to `end` in the buffer be `parts`, one
+    /// after another, and the ends from the one at `at` on follow.
+    fn splice(&mut self, at: usize, (start, end): (usize, usize), parts: &[&[u8]]) {
+        let new: usize = parts.iter().map(|part| part.len()).sum();
+        let old = end.saturating_sub(start);
+        let (len, mut to) = (self.bytes.len(), start);
+        let moved = start.saturating_add(new);
+        let left = len.saturating_add(new).saturating_sub(old);
+        self.reserve(new.saturating_sub(old));
+        self.bytes.resize(len.max(left), 0);
+        self.bytes.copy_within(end..len, moved);
+        self.bytes.truncate(left);
+        for part in parts {
+            let next = to.saturating_add(part.len());
+            if let Some(place) = self.bytes.get_mut(to..next) {
+                place.copy_from_slice(part);
+            }
+            to = next;
+        }
+        let (new, old) = (length(new), length(old));
+        for later in self.ends.get_mut(at..).unwrap_or_default() {
+            *later = later.saturating_add(new).saturating_sub(old);
+        }
     }
 
     /// Them all, in order.
@@ -46,33 +94,34 @@ impl Packed {
         }
     }
 
-    /// Puts `item` at `at`, before those from `at` on, or last if `at` is
-    /// past them.
-    pub(super) fn insert(&mut self, at: usize, item: &[u8]) {
+    /// Puts one made of `parts` at `at`, before those from `at` on, or
+    /// last if `at` is past them.
+    pub(super) fn insert(&mut self, at: usize, parts: &[&[u8]]) {
         let at = at.min(self.len());
         let start = self.start(at);
-        drop(self.bytes.splice(start..start, item.iter().copied()));
-        for end in self.ends.get_mut(at..).unwrap_or_default() {
-            *end = end.saturating_add(item.len());
+        self.ends.insert(at, length(start));
+        self.splice(at, (start, start), parts);
+    }
+
+    /// Has the one at `at`, if it holds one there, be one made of `parts`.
+    pub(super) fn replace(&mut self, at: usize, parts: &[&[u8]]) {
+        if let Some(end) = self.end(at) {
+            self.splice(at, (self.start(at), end), parts);
         }
-        self.ends.insert(at, start.saturating_add(item.len()));
     }
 
     /// Puts `item` last.
     pub(super) fn push(&mut self, item: &[u8]) {
+        self.reserve(item.len());
         self.bytes.extend_from_slice(item);
-        self.ends.push(self.bytes.len());
+        self.ends.push(length(self.bytes.len()));
     }
 
     /// Takes the one at `at` out, if it holds one there.
     pub(super) fn remove(&mut self, at: usize) -> Option<Vec<u8>> {
-        let last = *self.ends.get(at)?;
-        let start = self.start(at);
-        let taken: Vec<u8> = self.bytes.drain(start..last).collect();
-        let _last = self.ends.remove(at);
-        for end in self.ends.get_mut(at..).unwrap_or_default() {
-            *end = end.saturating_sub(taken.len());
-        }
+        let taken = self.get(at)?.to_vec();
+        self.replace(at, &[]);
+        let _end = self.ends.remove(at);
         Some(taken)
     }
 
@@ -85,14 +134,15 @@ impl Packed {
             .ends
             .split_off(at)
             .into_iter()
-            .map(|end| end.saturating_sub(start))
+            .map(|end| end.saturating_sub(length(start)))
             .collect();
         Self { bytes, ends }
     }
 
     /// Puts those of `more` after its own.
     pub(super) fn append(&mut self, more: &Self) {
-        let base = self.bytes.len();
+        let base = length(self.bytes.len());
+        self.reserve(more.bytes.len());
         self.bytes.extend_from_slice(&more.bytes);
         self.ends
             .extend(more.ends.iter().map(|end| end.saturating_add(base)));
@@ -122,7 +172,7 @@ impl<'a> FromIterator<&'a [u8]> for Packed {
 #[derive(Debug, Clone)]
 pub(super) struct Iter<'a> {
     bytes: &'a [u8],
-    ends: std::slice::Iter<'a, usize>,
+    ends: std::slice::Iter<'a, u32>,
     /// Where the next one starts.
     start: usize,
 }
@@ -131,7 +181,7 @@ impl<'a> Iterator for Iter<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        let end = *self.ends.next()?;
+        let end = usize::try_from(*self.ends.next()?).ok()?;
         let item = self.bytes.get(self.start..end)?;
         self.start = end;
         Some(item)
@@ -150,10 +200,21 @@ mod tests {
 
     use super::Packed;
 
+    #[test]
+    fn a_growing_row_takes_little_more_than_its_bytes() {
+        let mut row = Packed::new();
+        for at in 0..64 {
+            row.insert(at, &[&[7; 24]]);
+            let (len, room) = (row.bytes.len(), row.bytes.capacity());
+            assert!(room <= len + (len >> 3), "{room} for {len}");
+        }
+    }
+
     /// A change to a row of byte strings.
     #[derive(Debug, Clone)]
     enum Change {
         Insert(usize, Vec<u8>),
+        Replace(usize, Vec<u8>, Vec<u8>),
         Push(Vec<u8>),
         Remove(usize),
         SplitOff(usize),
@@ -164,6 +225,8 @@ mod tests {
         let item = || proptest::collection::vec(any::<u8>(), 0..6);
         prop_oneof![
             (0..12_usize, item()).prop_map(|(at, item)| Change::Insert(at, item)),
+            (0..12_usize, item(), item())
+                .prop_map(|(at, head, rest)| Change::Replace(at, head, rest)),
             item().prop_map(Change::Push),
             (0..12_usize).prop_map(Change::Remove),
             (0..12_usize).prop_map(Change::SplitOff),
@@ -179,8 +242,14 @@ mod tests {
             for change in changes {
                 match change {
                     Change::Insert(at, item) => {
-                        packed.insert(at, &item);
+                        packed.insert(at, &[&item]);
                         model.insert(at.min(model.len()), item);
+                    }
+                    Change::Replace(at, head, rest) => {
+                        packed.replace(at, &[&head, &rest]);
+                        if let Some(item) = model.get_mut(at) {
+                            *item = [head, rest].concat();
+                        }
                     }
                     Change::Push(item) => {
                         packed.push(&item);

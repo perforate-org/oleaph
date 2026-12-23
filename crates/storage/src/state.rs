@@ -30,8 +30,8 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Freezing, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging, Paged,
-    PagedCheckpoint, PagedError, PagedRange, Record, Sure, Swept, Written,
+    Checkpoints, Freezing, History, Keeping, Keys, Medium, Memory, MemoryRange, Merged, Merging,
+    Paged, PagedCheckpoint, PagedError, PagedRange, Record, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;
@@ -39,7 +39,6 @@ pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
-use self::versions::value_at;
 pub use self::versions::{Footprint, Versions};
 
 mod any;
@@ -949,7 +948,7 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(Err(unreadable.into()));
         }
         let (then, now) = (self.clock.at(read_at), self.clock.now());
-        let written_since = |key: &[u8], history: &Versions| {
+        let written_since = |key: &[u8], history: &History<'_>| {
             let newest = history.newest();
             let lifetime = history
                 .at(read_at)
@@ -1115,7 +1114,7 @@ impl<M: Keys> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails.
-    pub fn versions(&self, key: &[u8]) -> Result<Option<Cow<'_, Versions>>, M::Error> {
+    pub fn versions(&self, key: &[u8]) -> Result<Option<History<'_>>, M::Error> {
         self.keys.versions(key, self.version)
     }
 
@@ -1600,7 +1599,11 @@ fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
 
 /// Writes one key's record as [`KvState::encode`] writes it: the length
 /// prefixed key, then its versions.
-fn put_record(out: &mut (impl Write + ?Sized), key: &[u8], history: &Versions) -> io::Result<()> {
+fn put_record(
+    out: &mut (impl Write + ?Sized),
+    key: &[u8],
+    history: &History<'_>,
+) -> io::Result<()> {
     put_bytes(out, key)?;
     history.encode(out)
 }
@@ -1713,9 +1716,9 @@ impl<'a, M: Keys> View<'a, M> {
 
     /// What a key with `history` holds in this view, as the state stores
     /// it.
-    fn shown(self, history: Cow<'a, Versions>) -> Option<Cow<'a, [u8]>> {
+    fn shown(self, history: History<'a>) -> Option<Cow<'a, [u8]>> {
         let last = self.seen.last_of(&history);
-        value_at(history, last)
+        history.into_value(last)
     }
 
     /// The value of `key` at this version, if it is there at its moment.

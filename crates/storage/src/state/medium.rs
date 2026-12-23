@@ -10,8 +10,9 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
-use self::cow::{CowMap, Keep, Weigh, Weight};
+use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
+pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 use super::{Footprint, Version, Versions};
@@ -19,10 +20,11 @@ use super::{Footprint, Version, Versions};
 mod checkpoints;
 mod cow;
 mod due;
+mod history;
 mod paged;
 
 /// A key and its versions, as a [`Medium`] reads them.
-pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
+pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
 
 /// Where a medium keeps its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,11 +54,7 @@ pub trait Keys: Sync {
     /// # Errors
     ///
     /// When it cannot read them.
-    fn versions(
-        &self,
-        key: &[u8],
-        newest: Version,
-    ) -> Result<Option<Cow<'_, Versions>>, Self::Error>;
+    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Self::Error>;
 
     /// Its keys between `start` and `end`, none of their versions newer
     /// than `newest`. An empty or reversed range yields nothing.
@@ -86,7 +84,7 @@ pub trait Keys: Sync {
         let mut count = 0_u64;
         for record in self.range(start, end, newest) {
             let (_, versions) = record?;
-            if holds(&versions, newest) {
+            if versions.at(newest).is_some() {
                 count = count.saturating_add(1);
             }
         }
@@ -109,7 +107,7 @@ pub trait Keys: Sync {
         let mut left = index;
         for record in self.range(start, Bound::Unbounded, newest) {
             let (key, versions) = record?;
-            if !holds(&versions, newest) {
+            if versions.at(newest).is_none() {
                 continue;
             }
             match left.checked_sub(1) {
@@ -126,20 +124,12 @@ pub trait Keys: Sync {
     }
 
     /// The bytes its keys take with their versions, none newer than
-    /// `newest`, as [`Footprint`] counts them. It walks every key unless
-    /// the medium keeps a tally.
+    /// `newest`, as [`Footprint`] counts them.
     ///
     /// # Errors
     ///
     /// When it cannot read a key.
-    fn footprint(&self, newest: Version) -> Result<Footprint, Self::Error> {
-        let mut footprint = Footprint::ZERO;
-        for record in self.range(Bound::Unbounded, Bound::Unbounded, newest) {
-            let (key, versions) = record?;
-            footprint = footprint.saturating_add(Footprint::of(&key, &versions));
-        }
-        Ok(footprint)
-    }
+    fn footprint(&self, newest: Version) -> Result<Footprint, Self::Error>;
 
     /// The first key with which the keys up to it take at least `bytes`,
     /// more than none, with none of their versions newer than `newest`;
@@ -165,7 +155,7 @@ pub(super) fn reaching_of_all<K: Keys + ?Sized>(
     let mut taken = 0_u64;
     for record in keys.range(Bound::Unbounded, Bound::Unbounded, newest) {
         let (key, history) = record?;
-        taken = taken.saturating_add(Footprint::of(&key, &history).bytes());
+        taken = taken.saturating_add(history.footprint(&key).bytes());
         if taken >= bytes {
             return Ok(Some(key));
         }
@@ -186,21 +176,50 @@ pub(super) fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
     }
 }
 
-/// Whether `versions` hold a value at `newest`.
-fn holds(versions: &Versions, newest: Version) -> bool {
-    versions.at(newest).is_some()
-}
-
 /// A key counts as one if its newest version is a value, and takes the
 /// bytes of its [`Footprint`].
 impl Weigh for Versions {
     fn weight(&self, key: &[u8]) -> Weight {
         Weight::new(
-            u64::from(holds(self, self.newest())),
+            u64::from(self.at(self.newest()).is_some()),
             Footprint::of(key, self).bytes(),
         )
     }
 }
+
+/// The longest value packed beside others: one that long is copied with
+/// up to fifteen others as the leaf they share is.
+const PACKED: usize = 128;
+
+/// The history of a key written once, as far as reads go back, packs to
+/// the version that wrote it, `u64` little-endian, and the value.
+impl Pack for Versions {
+    fn pack(&self) -> Option<Parts<'_>> {
+        let (version, value) = self.lone()?;
+        (value.len() <= PACKED).then(|| (version.get().to_le_bytes(), value))
+    }
+
+    fn unpack((version, value): Parts<'_>) -> Self {
+        Self::once(Version::new(u64::from_le_bytes(version)), value)
+    }
+
+    fn weight_of((_, value): Parts<'_>, key: &[u8]) -> Weight {
+        Weight::new(1, Footprint::of_lone(key, value).bytes())
+    }
+}
+
+impl<'a> From<Lent<'a, Versions>> for History<'a> {
+    fn from(lent: Lent<'a, Versions>) -> Self {
+        match lent {
+            Lent::Packed((version, value)) => {
+                Self::lone(Version::new(u64::from_le_bytes(version)), value)
+            }
+            Lent::Apart(versions) => Self::from(versions),
+        }
+    }
+}
+
+const _: () = assert!(HEAD == size_of::<u64>(), "a version is a head");
 
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
 /// versions of its value it still reads, and changes them.
@@ -345,8 +364,8 @@ impl Keys for Memory {
     type Error = Infallible;
     type Range<'a> = MemoryRange<'a>;
 
-    fn versions(&self, key: &[u8], _: Version) -> Result<Option<Cow<'_, Versions>>, Infallible> {
-        Ok(self.0.get(key).map(Cow::Borrowed))
+    fn versions(&self, key: &[u8], _: Version) -> Result<Option<History<'_>>, Infallible> {
+        Ok(self.0.get(key).map(History::from))
     }
 
     fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
@@ -474,7 +493,7 @@ impl<'a> Iterator for MemoryRange<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let (key, versions) = self.0.next()?;
-        Some(Ok((Cow::Borrowed(key), Cow::Borrowed(versions))))
+        Some(Ok((Cow::Borrowed(key), versions.into())))
     }
 }
 
@@ -498,6 +517,45 @@ impl<T> Sure for Result<T, Infallible> {
         match self {
             Ok(value) => value,
             Err(never) => match never {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PACKED, Pack as _, Versions, Weigh as _};
+    use crate::Version;
+
+    /// The history of a key that wrote each of `values`, one version each.
+    fn history(values: &[Option<usize>]) -> Versions {
+        let entries = (1..).zip(values).map(|(version, value)| {
+            let value = value.map(|len| vec![7; len].into_boxed_slice());
+            (Version::new(version), value)
+        });
+        Versions::holding(entries.collect())
+    }
+
+    #[test]
+    fn a_small_value_written_once_packs_and_reads_back_the_same() {
+        for len in [0, 1, PACKED] {
+            let whole = history(&[Some(len)]);
+            let parts = whole.pack().expect("a small value");
+            assert_eq!(Versions::unpack(parts), whole);
+            assert_eq!(Versions::weight_of(parts, b"key"), whole.weight(b"key"));
+        }
+    }
+
+    #[test]
+    fn a_longer_history_and_a_longer_value_stay_apart() {
+        let apart: [&[Option<usize>]; 5] = [
+            &[],
+            &[None],
+            &[Some(PACKED + 1)],
+            &[Some(1), Some(1)],
+            &[Some(1), None],
+        ];
+        for values in apart {
+            assert_eq!(history(values).pack(), None, "{values:?}");
         }
     }
 }
