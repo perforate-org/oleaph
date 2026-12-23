@@ -372,7 +372,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut archives = tokio::time::interval(archive::EVERY);
     let mut archiving = settings
         .archive()
-        .map(|dir| archive::Archiving::new(Archive::new(dir.to_owned())));
+        .map(|kept| archive::Archiving::new(Archive::new(kept.dir().to_owned()), kept.kept()));
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
@@ -1002,7 +1002,7 @@ fn restored(settings: &Settings, me: &Peer) -> Result<(), NodeError> {
     if matches!(settings.start(), Start::Restore(_) | Start::Rewind(..))
         && let Some(archive) = settings.archive()
         && !Backup::is_planted(dir)?
-        && !Archive::new(archive.to_owned()).is_empty()?
+        && !Archive::new(archive.dir().to_owned()).is_empty()?
     {
         return Err(NodeError::Archived);
     }

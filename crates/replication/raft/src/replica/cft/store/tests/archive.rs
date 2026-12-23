@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use oleaph_cft::{Index, Trailed};
 use oleaph_consensus::Replicated as _;
@@ -16,6 +17,7 @@ use openraft_rt_sim::SimRuntime;
 use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
 use crate::backup::Backup;
 use crate::backup::archive::audit::{Audit, Check, Checkup, Verdict};
+use crate::backup::archive::trim::{Trim, Trimmed};
 use crate::backup::archive::{Archive, Broken};
 use crate::backup::rewind::Unplayable;
 use crate::replica::cft::store::Store;
@@ -138,7 +140,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         let _inbox = posts.0.lock().inboxes.remove(&led);
         stores.remove(gone).shutdown().unwrap();
         for _ in 0..100 {
-            SimRuntime::sleep(std::time::Duration::from_millis(10)).await;
+            SimRuntime::sleep(Duration::from_millis(10)).await;
         }
         at(4_000);
         put(&stores, ShardId::FIRST, "b", "three").await;
@@ -388,6 +390,79 @@ fn a_shard_that_hears_of_another_is_no_sooner_at_any_moment() {
             assert_eq!(now(), shows, "{seen:?}");
         }
         drop(first);
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_archive_keeps_what_the_moments_to_be_kept_need() {
+    SimRuntime::with_seed(17).block_on(async {
+        let day = 24 * 60 * 60 * 1_000;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("archive");
+        let archive = Archive::new(dir.clone());
+        let trim = Trim::of(archive.clone());
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        // Before any file was put, and long after.
+        let soon = SystemTime::UNIX_EPOCH;
+        let later = soon + Duration::from_secs(1 << 34);
+        let nothing = trim.before(Deadline::new(day), later).unwrap();
+        assert_eq!(nothing, Trimmed::default(), "nothing there");
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        for each in 1..=4 {
+            at(each * day);
+            put(&stores, ShardId::FIRST, "k", &each.to_string()).await;
+            assert_eq!(round(&stores, &archive, each * day).await, 2, "{each}");
+            assert_eq!(round(&stores, &archive, each * day + 5_000).await, 0);
+            for shard in [ShardId::META, ShardId::FIRST] {
+                assert!(checks(&archive, shard).len() < 2);
+            }
+        }
+        let held = |millis: u64| {
+            let backup = archive.rewind(Deadline::new(millis)).unwrap();
+            value(&backup, ShardId::FIRST, "k")
+        };
+        let folder = |name: &str| files(&dir.join(name));
+        let (pages, chunks) = (folder("log"), folder("chunk"));
+
+        // Of the second day on: the first day's bases and entries go.
+        let kept = Deadline::new(3 * day - 1);
+        let first = trim.before(kept, soon).unwrap();
+        assert_eq!((first.bases, first.chunks), (2, 0), "chunks may be new");
+        assert!(first.pages > 0);
+        assert_eq!(folder("log"), pages - first.pages);
+        assert_eq!(folder("chunk"), chunks);
+        assert_eq!(folder("check/0000000000000001"), 2, "of the last two");
+        assert_eq!(
+            archive.since(ShardId::FIRST).unwrap(),
+            Some(Deadline::new(2 * day))
+        );
+        let second = trim.before(kept, later).unwrap();
+        assert_eq!((second.bases, second.pages), (0, 0), "gone before");
+        assert!(second.chunks > 0, "the first bases' own");
+        assert_eq!(folder("chunk"), chunks - second.chunks);
+        for (millis, value) in [
+            (2 * day, b"2"),
+            (3 * day - 1, b"2"),
+            (3 * day, b"3"),
+            (4 * day + 1, b"4"),
+        ] {
+            assert_eq!(held(millis).as_deref(), Some(&value[..]));
+        }
+        assert!(matches!(
+            archive.rewind(Deadline::new(2 * day - 1)),
+            Err(Broken::Unplayable(Unplayable::Early))
+        ));
+
+        // The last base stays however old it is.
+        let last = trim.before(Deadline::new(90 * day), later).unwrap();
+        assert_eq!(last.bases, 4);
+        assert_eq!(held(4 * day + 1).as_deref(), Some(&b"4"[..]));
+        assert_eq!(checks(&archive, ShardId::FIRST), []);
         for store in stores {
             store.shutdown().unwrap();
         }

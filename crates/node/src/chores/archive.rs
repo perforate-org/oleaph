@@ -5,15 +5,16 @@
 //! that applied nothing since the last round apply a tick, so that the
 //! archive covers the time that passed, then sends what they applied. Beside
 //! that, it checks the bases of those shards, one at a time, since a check
-//! holds a shard's state in memory once more.
+//! holds a shard's state in memory once more. Every hour, the node that
+//! leads the meta shard removes what the archive need not keep any more.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{Replica, Store};
-use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent};
+use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent, Trim, Trimmed};
 use oleaph_shard::ShardId;
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
@@ -34,6 +35,7 @@ pub struct Archiving {
     seen: BTreeMap<ShardId, Option<u64>>,
     round: Option<JoinHandle<Result<Sent, Broken>>>,
     checks: Checks,
+    trims: Trims,
     health: Health,
 }
 
@@ -45,6 +47,19 @@ struct Checks {
     due: BTreeSet<ShardId>,
     going: Option<(ShardId, JoinHandle<Result<Checkup, Broken>>)>,
 }
+
+/// The trims of the archive, which the node that leads the meta shard
+/// makes, one at a time.
+#[derive(Debug)]
+struct Trims {
+    kept: Duration,
+    /// When the last began.
+    last: Option<SystemTime>,
+    going: Option<JoinHandle<Result<Trimmed, Broken>>>,
+}
+
+/// How often the archive is trimmed.
+const TRIMMED: Duration = Duration::from_secs(60 * 60);
 
 /// How the last round went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +81,16 @@ pub enum Looked {
 }
 
 impl Archiving {
-    /// Rounds that send to `archive`.
+    /// Rounds that send to `archive`, which keeps the moments of the last
+    /// `kept`.
     #[must_use]
-    pub const fn new(archive: Archive) -> Self {
+    pub const fn new(archive: Archive, kept: Duration) -> Self {
         Self {
             archive,
             seen: BTreeMap::new(),
             round: None,
             checks: Checks::new(),
+            trims: Trims::new(kept),
             health: Health::Sending,
         }
     }
@@ -91,6 +108,9 @@ impl Archiving {
         let new = new.filter(|shard| !self.seen.contains_key(shard));
         self.checks.expect(new);
         said.extend(self.checks.next(&self.archive, &replicas).await);
+        if leads(&replicas, ShardId::META) {
+            said.extend(self.trims.next(&self.archive).await);
+        }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
         self.round = Some(tokio::spawn(async move {
@@ -177,12 +197,8 @@ impl Checks {
             Some((shard, going)) => self.heard(shard, going.await),
             None => None,
         };
-        let led = replicas
-            .iter()
-            .filter(|replica| replica.duty() == Duty::Mine)
-            .map(|replica| replica.shard_id());
-        let led: BTreeSet<ShardId> = led.collect();
-        if let Some(shard) = self.due.pop_first().filter(|shard| led.contains(shard)) {
+        let due = self.due.pop_first();
+        if let Some(shard) = due.filter(|shard| leads(replicas, *shard)) {
             let audit = Audit::of(archive.clone());
             let going = tokio::task::spawn_blocking(move || audit.check(shard));
             self.going = Some((shard, going));
@@ -214,6 +230,55 @@ impl Checks {
     }
 }
 
+impl Trims {
+    const fn new(kept: Duration) -> Self {
+        Self {
+            kept,
+            last: None,
+            going: None,
+        }
+    }
+
+    /// Begins a trim, when the last ended and began long enough ago: what
+    /// to say of that one.
+    async fn next(&mut self, archive: &Archive) -> Option<String> {
+        if self
+            .going
+            .as_ref()
+            .is_some_and(|going| !going.is_finished())
+        {
+            return None;
+        }
+        let failed = match self.going.take() {
+            Some(going) => match going.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            },
+            None => None,
+        };
+        let now = SystemTime::now();
+        // A clock set back trims early, which does no harm.
+        let waits = |last| now.duration_since(last).is_ok_and(|since| since < TRIMMED);
+        if !self.last.is_some_and(waits) {
+            self.last = Some(now);
+            let kept = Deadline::of(now.checked_sub(self.kept).unwrap_or(UNIX_EPOCH));
+            let trim = Trim::of(archive.clone());
+            self.going = Some(tokio::task::spawn_blocking(move || trim.before(kept, now)));
+        }
+        failed.map(|error| format!("archive: old files stay: {error}"))
+    }
+}
+
+/// Whether one of `replicas` is of `shard` and leads it.
+fn leads(replicas: &[Arc<Replica>], shard: ShardId) -> bool {
+    let led = replicas
+        .iter()
+        .filter(|replica| replica.duty() == Duty::Mine)
+        .map(|replica| replica.shard_id());
+    led.collect::<BTreeSet<ShardId>>().contains(&shard)
+}
+
 /// Has each of `idle` apply a tick. One that cannot is no leader any more,
 /// or ticks on the next round.
 async fn ticked(idle: Vec<Arc<Replica>>) {
@@ -231,15 +296,16 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::ShardId;
 
-    use super::{Archiving, Checks};
+    use super::{Archiving, Checks, TRIMMED, Trims};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
-        let mut archiving = Archiving::new(Archive::new(PathBuf::new()));
+        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
         let failed = || Ok(Err(Broken::Io(io::Error::other("full"))));
         assert_eq!(
             archiving.heard(Ok(Ok(Sent::default()))),
@@ -291,5 +357,34 @@ mod tests {
             );
             assert_eq!(checks.due.contains(&ShardId::FIRST), again, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn old_files_are_removed_every_hour() {
+        let root = tempfile::tempdir().unwrap();
+        // Of long ago.
+        let base = root.path().join("base").join(format!("{:016x}", 1));
+        std::fs::create_dir_all(&base).unwrap();
+        for clock in 1..=2 {
+            std::fs::write(base.join(format!("{clock:016x}-{clock:016x}")), "").unwrap();
+        }
+        let archive = Archive::new(root.path().to_owned());
+        let mut trims = Trims::new(Duration::from_secs(60));
+        assert_eq!(trims.next(&archive).await, None);
+        let began = trims.last;
+        while trims
+            .going
+            .as_ref()
+            .is_some_and(|going| !going.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "the last");
+        let told = trims.next(&archive).await.unwrap();
+        assert!(told.contains("damaged"), "the last is empty: {told}");
+        assert_eq!((trims.last, trims.going.is_some()), (began, false), "soon");
+        trims.last = began.and_then(|began| began.checked_sub(TRIMMED));
+        assert_eq!(trims.next(&archive).await, None);
+        assert!(trims.going.is_some(), "an hour later");
     }
 }

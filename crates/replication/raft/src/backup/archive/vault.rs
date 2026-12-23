@@ -1,9 +1,10 @@
 //! Where an archive's files are: a directory every node of the cluster
 //! reaches.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use oleaph_wal::disk;
 
@@ -32,9 +33,24 @@ impl Vault {
         })
     }
 
-    /// Whether `name` is in `folder`.
-    pub(super) fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
-        self.path(folder, name).try_exists()
+    /// Has `name` in `folder` count as put now: whether it is there.
+    pub(super) fn renew(&self, folder: &str, name: &str) -> io::Result<bool> {
+        let file = missing(File::open(self.path(folder, name)))?;
+        file.map(|file| file.set_modified(SystemTime::now()))
+            .transpose()
+            .map(|renewed| renewed.is_some())
+    }
+
+    /// When `name` in `folder` was put or renewed last, if it is there.
+    pub(super) fn put_at(&self, folder: &str, name: &str) -> io::Result<Option<SystemTime>> {
+        let about = missing(fs::metadata(self.path(folder, name)))?;
+        about.map(|about| about.modified()).transpose()
+    }
+
+    /// Removes `name` from `folder`, if it is there. A crash may bring it
+    /// back.
+    pub(super) fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+        missing(fs::remove_file(self.path(folder, name))).map(drop)
     }
 
     /// The bytes of `name` in `folder`, if it is there.

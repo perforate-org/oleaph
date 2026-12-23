@@ -32,6 +32,8 @@
 //!   must give: [`Audit::check`](audit::Audit::check) plays them, and compares. So an archive
 //!   that would not restore, or a replica that went astray, shows while the
 //!   cluster still runs.
+//! - **Trims.** Files that no moment to be kept needs are removed
+//!   ([`Trim`](trim::Trim)).
 //! - **What it covers.** Every moment from a shard's first base to its
 //!   mark's `closed`. A shard nobody writes to closes no moment, so its
 //!   leader has it apply a `Tick` before a round.
@@ -60,6 +62,7 @@ use self::vault::Vault;
 
 pub(crate) mod audit;
 mod format;
+pub(crate) mod trim;
 mod vault;
 
 const LOG: &str = "log";
@@ -255,8 +258,7 @@ impl Archive {
     /// The pages that may hold entries applied at `clock` or later, in
     /// order.
     fn pages(&self, clock: Deadline) -> Result<impl Iterator<Item = String> + use<>> {
-        let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
-        let from = Deadline::new(clock.millis().saturating_sub(apart));
+        let from = apart_from(clock);
         let names = self.vault.names(LOG)?.into_iter();
         Ok(names.filter(move |name| moment(name).is_some_and(|sent| sent >= from)))
     }
@@ -398,7 +400,7 @@ impl Round<'_> {
             pile.bytes = pile.bytes.saturating_add(len);
             let digest = blake3::hash(&chunk);
             let name = hex(digest.as_bytes());
-            if !vault.holds(CHUNK, &name)? {
+            if !vault.renew(CHUNK, &name)? {
                 vault.put(CHUNK, &name, &chunk)?;
             }
             pile.chunks.push(digest.into());
@@ -519,6 +521,13 @@ fn same<C: Config>(replica: &Replica<C>, mark: &Mark) -> Result<()> {
         }
         Some(_) | None => Ok(()),
     }
+}
+
+/// The earliest moment a page may be sent at, on another node's clock, that
+/// holds an entry applied at `clock` or later.
+fn apart_from(clock: Deadline) -> Deadline {
+    let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
+    Deadline::new(clock.millis().saturating_sub(apart))
 }
 
 /// The folder of the bases of `shard`.

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::args::Archival;
 use crate::args::installation::Installation;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
@@ -365,14 +366,15 @@ fn a_run_line_parses() {
         &Start::Restore("b".into()),
         "restores a backup"
     );
-    let rewind =
-        "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c";
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
     let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
         panic!("parses");
     };
     let epoch = "1970-01-01T00:00Z".parse().unwrap();
     assert_eq!(rewinding.start(), &Start::Rewind("b".into(), epoch));
-    assert_eq!(rewinding.archive(), Some(Path::new("c")));
+    let archive = rewinding.archive().unwrap();
+    assert_eq!(archive.dir(), Path::new("c"));
+    assert_eq!(archive.kept(), Duration::from_hours(30 * 24));
     assert_eq!(waiting.archive(), None, "keeps none by default");
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
@@ -655,7 +657,17 @@ fn an_archive_is_looked_at_alone() {
         parse(args("archive a")),
         Ok(Invocation::Archive("a".into()))
     );
+    let line = "run --id 4 --dir d --listen [::1]:1 --archive a";
+    let Ok(Invocation::Run(archiving)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    let week = Duration::from_hours(7 * 24);
+    assert_eq!(archiving.archive().map(Archival::kept), Some(week));
     for (bad, error) in [
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive-days 3",
+            UsageError::Without("--archive-days", "--archive"),
+        ),
         ("archive", UsageError::Missing("archive")),
         ("archive a b", UsageError::Option("b".to_owned())),
         (
