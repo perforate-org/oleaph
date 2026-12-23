@@ -45,11 +45,14 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked
       - name: The transport without BFT, as a Raft-only build uses it
         run: cargo clippy -p oleaph-net --all-targets --locked
-      - run: cargo test --workspace --locked
-      - run: cargo doc --workspace --no-deps --locked
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-machete
+          tool: cargo-nextest,cargo-machete
+      # Nextest runs the test binaries side by side, where `cargo test` runs
+      # one after another; it runs no doctests.
+      - run: cargo nextest run --workspace --locked
+      - run: cargo test --workspace --locked --doc
+      - run: cargo doc --workspace --no-deps --locked
       - name: Unused dependencies
         run: cargo machete
 
@@ -244,77 +247,74 @@ jobs:
           QUINT_SAMPLES: 3000
           QUINT_SHARD: ${{ matrix.shard }}
 
+  # The simulations' tests, built once for the jobs below: each built them
+  # itself, four minutes or so in every one of the seven.
+  simulation-build:
+    name: build the simulations
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest archive -p oleaph-sim --release --locked --archive-file "$RUNNER_TEMP/simulations.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulations
+          path: ${{ runner.temp }}/simulations.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   simulation:
-    name: simulation, 500 seeds (${{ matrix.shard }}/4)
-    if: github.event_name != 'merge_group'
+    name: ${{ matrix.name }}
+    needs: simulation-build
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Each job runs the seeds that leave its shard divided by four: one
-    # job ran past twenty minutes, too near its limit.
+    # A job whose shard is k/n runs the seeds that leave k divided by n: all
+    # of them in one job ran out its thirty minutes, or came near.
+    #
+    # The Byzantine simulation runs in jobs of its own: a seed of it takes
+    # seconds, where a crash fault tolerant one takes a fraction. So does the
+    # DAG consensus's, whose members sign every block.
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        include:
+          - { name: "simulation, 500 seeds (0/4)", seeds: 500, shard: 0/4, tests: "-- --skip a_lying_member --skip dag::" }
+          - { name: "simulation, 500 seeds (1/4)", seeds: 500, shard: 1/4, tests: "-- --skip a_lying_member --skip dag::" }
+          - { name: "simulation, 500 seeds (2/4)", seeds: 500, shard: 2/4, tests: "-- --skip a_lying_member --skip dag::" }
+          - { name: "simulation, 500 seeds (3/4)", seeds: 500, shard: 3/4, tests: "-- --skip a_lying_member --skip dag::" }
+          - { name: "DAG simulation, 200 seeds", seeds: 200, shard: 0/1, tests: "-E binary(assembly)" }
+          - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "-E binary(byzantine)" }
+          - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "-E binary(byzantine)" }
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The Byzantine simulation runs in its own job: a seed of it takes
-      # seconds, where a crash fault tolerant one takes a fraction.
-      # So does the DAG consensus's, whose members sign every block.
-      - run: "cargo test -p oleaph-sim --release --locked -- --skip a_lying_member --skip dag::"
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulations
+          path: ${{ runner.temp }}
+      # `cargo-nextest`, not `cargo nextest`, which would install the pinned
+      # toolchain only to start it.
+      - run: cargo-nextest nextest run --archive-file "$RUNNER_TEMP/simulations.tar.zst" --workspace-remap . $TESTS
         env:
-          OLEAPH_SIM_SEEDS: 500
-          OLEAPH_SIM_SHARD: ${{ matrix.shard }}/4
-
-  assembly:
-    name: DAG simulation, 200 seeds
-    if: github.event_name != 'merge_group'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p oleaph-sim --release --locked --test assembly
-        env:
-          OLEAPH_SIM_SEEDS: 200
-
-  byzantine:
-    name: Byzantine simulation, 200 seeds (${{ matrix.shard }}/2)
-    if: github.event_name != 'merge_group'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # Each job runs the seeds that leave its shard divided by two: one job
-    # of all 200 took 23 to 26 minutes on main and ran out its 30 on some
-    # pull requests.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p oleaph-sim --release --locked --test byzantine
-        env:
-          OLEAPH_SIM_SEEDS: 200
-          OLEAPH_SIM_SHARD: ${{ matrix.shard }}/2
+          OLEAPH_SIM_SEEDS: ${{ matrix.seeds }}
+          OLEAPH_SIM_SHARD: ${{ matrix.shard }}
+          TESTS: ${{ matrix.tests }}
 
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
@@ -407,9 +407,8 @@ jobs:
       - kani
       - quint-parts
       - quint
+      - simulation-build
       - simulation
-      - byzantine
-      - assembly
       - changes
       - mutants
       - verus
