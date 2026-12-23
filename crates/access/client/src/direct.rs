@@ -1176,14 +1176,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// body; with [`Abort::Undeclared`] when it touched a key of no name
     /// or prefix it declares; [`Error::Failed`] for a script on a
     /// Byzantine fault tolerant namespace, whose shards run only the apps
-    /// they installed, or when the
-    /// keys a call by digest, or one that delivers a message, may touch
-    /// lie on more than one shard. A call of an app whose keys do runs
-    /// ahead in a transaction across them: here ([`Across::run_in`]), or, on
-    /// a Byzantine fault tolerant namespace, at the members of one of them,
-    /// each shard then running it again itself; as many times as writes to what it read come
-    /// first: [`Error::Contended`] when they always do; and as
-    /// [`Direct::write`].
+    /// they installed, or when the keys a call by digest may touch lie on
+    /// more than one shard. A call of an app whose keys do runs ahead in a
+    /// transaction across them: here ([`Across::run_in`]), or, on a
+    /// Byzantine fault tolerant namespace, at the members of one of them,
+    /// each shard then running it again itself; as many times as writes to
+    /// what it read come first: [`Error::Contended`] when they always do;
+    /// and as [`Direct::write`]. One that delivers a message runs once: the
+    /// shard of its first key answers any later delivery as the first.
     pub async fn run_call(
         self,
         namespace: NamespaceId,
@@ -1290,9 +1290,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        // A message is taken once by the shard that runs it, which a
-        // transaction across shards does not do.
-        let Some(app) = call.app_name().filter(|_| call.delivery().is_none()) else {
+        let Some(app) = call.app_name() else {
             return Err(Error::Failed(
                 "the keys the call may touch lie on more than one shard".to_owned(),
             ));
@@ -1315,11 +1313,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     return Err(Error::Failed("the transaction is too large".to_owned()));
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
+                Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
+                    match self.recall(namespace, call).await? {
+                        Some(reply) => return Ok(reply),
+                        None => Error::Contended,
+                    }
+                }
                 Ok(Ok((_, Ending::Refused(abort)))) => {
                     settling = settling.after(&abort);
                     outrun(abort)?
                 }
-                Ok(Err(abort)) => return Err(Error::Refused(abort)),
+                // What stopped it may be what it did itself, as it was
+                // delivered before.
+                Ok(Err(abort)) => {
+                    let before = self.recall(namespace, call).await?;
+                    return before.ok_or(Error::Refused(abort));
+                }
                 Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
@@ -1327,6 +1336,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// What `call`, across shards, replied when it was delivered before, as
+    /// the shard of its first key tells: `None` when it delivers no
+    /// message, or that shard tells of no such reply.
+    async fn recall(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Option<Interpreted>, Error> {
+        if call.delivery().is_none() {
+            return Ok(None);
+        }
+        let shard = self.locate(namespace, &call.home())?;
+        let asked = Command::Call(call.clone());
+        let told = self.propose(shard, asked, called).await;
+        Ok(told.ok().and_then(Result::ok))
     }
 
     /// Changes `key` of `namespace` as `change` says given its value: the
@@ -1718,7 +1744,7 @@ fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
 /// Whether `abort` says that `call` reached for a part of the graph on
 /// another shard than the one that ran it, and may run across them.
 fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
-    *abort == Abort::Ungraphed && call.app_name().is_some() && call.delivery().is_none()
+    *abort == Abort::Ungraphed && call.app_name().is_some()
 }
 
 /// `finding` as what `A` finds.

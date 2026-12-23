@@ -18,6 +18,7 @@ use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
+use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::txn::WriteBatch;
@@ -184,6 +185,33 @@ impl<M> KvStateOn<M> {
         self.procedures.destinations()
     }
 
+    /// Whether a call may take the message of `delivery` now: `None` when it
+    /// may, or the version and reply of the call that took it before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Received::admit`](crate::command::kept::received::Received::admit)
+    /// says, and [`Abort::Held`] while a part prepared here takes it.
+    pub(super) fn untaken(
+        &mut self,
+        delivery: Delivery,
+    ) -> Result<Option<(Version, Interpreted)>, Abort> {
+        let taken = self.procedures.admit(delivery, self.clock.now())?;
+        self.locks.takes(delivery.id()).map_or(Ok(taken), Err)
+    }
+
+    /// What a call that delivers the message `command` does came to, if the
+    /// shard took it: so the shard of its first key tells even once its
+    /// other keys lie on others.
+    #[must_use]
+    pub fn recalled(&self, command: &Command) -> Option<Outcome> {
+        let Command::Call(call) = command else {
+            return None;
+        };
+        let (at, reply) = self.procedures.recall(call.delivery()?)?;
+        Some(Outcome::Called { at, reply })
+    }
+
     /// Whether replicas index the values here for search.
     #[must_use]
     pub const fn searchable(&self) -> Searchable {
@@ -251,7 +279,7 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match self.procedures.admit(call, self.clock.now()) {
+        match call.delivery().map_or(Ok(None), |of| self.untaken(of)) {
             Ok(None) => {}
             Ok(Some((at, reply))) => return Ok(Outcome::Called { at, reply }),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
