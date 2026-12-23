@@ -131,7 +131,7 @@ module numbers {
     Calls.forall(t => nodes.get(n) == Vertex(t) implies fate.get(t) == "committed"))
 
   /// A number given up is never given again: each below the next was given.
-  val inTurn = nodes.keys() == 0.to(upcoming - 1)
+  val inTurn = nodes.keys() == 0.to(Latest - 1).filter(n => n < upcoming)
 
   val safety = and { asTold, onlyCommitted, inTurn }
 
