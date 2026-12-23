@@ -74,6 +74,13 @@ pub enum NodeError {
     /// The cluster has no namespace of that name.
     #[error("there is no namespace {0}")]
     NoNamespace(oleaph_meta::NamespaceName),
+    /// A program's state would be in a namespace whose nodes do not trust
+    /// one another, while one of them alone runs it.
+    #[error("{0} is a byzantine fault tolerant namespace: a worker needs a CFT one")]
+    Untrusting(oleaph_meta::NamespaceName),
+    /// The worker cannot go on without its operator.
+    #[error("the worker stopped: {0}")]
+    Worker(#[from] lenticel_runner::Stopped),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),

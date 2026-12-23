@@ -1,4 +1,4 @@
-//! `oleaph`: run a replica, make a node key, run a client, or serve Redis clients. See [`oleaph_node::args`].
+//! `oleaph`: run a replica, make a node key, run a client, serve Redis clients, or run a resident program. See [`oleaph_node::args`].
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -45,6 +45,10 @@ async fn main() -> ExitCode {
             .map(Some)
             .map_err(|error| error.to_string()),
         Ok(Invocation::Mcp(joining)) => oleaph_node::client::mcp(&joining)
+            .await
+            .map(|()| None)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Worker(working)) => oleaph_node::client::worker(&working)
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),

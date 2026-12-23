@@ -18,6 +18,8 @@ mod objects;
 mod redis;
 #[path = "console/search.rs"]
 mod search;
+#[path = "console/worker.rs"]
+mod worker;
 
 use redis::talk;
 
@@ -683,6 +685,7 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
+    worker::a_program_lives_as_long_as_its_runner(dir, &peer);
     search::clients_search_across_shards(&mut console, dir, &peer);
     search::an_ai_remembers_and_asks_over_mcp(&mut console, dir, &peer);
     apps::an_ai_calls_a_procedure_over_mcp(&mut console, dir, &peer);
@@ -1717,19 +1720,17 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let node_key = key_of(dir.path());
     let peer = format!("1={addr},{node_key}");
     let client_dir = client_dir.path().to_str().unwrap();
-    let ledger = |args: &[&str]| {
-        let common = [
-            "--dir",
-            client_dir,
-            "--peer",
-            &peer,
-            "--charter",
-            charter,
-            "--namespace",
-            "ledger",
-        ];
-        client(&[common.as_slice(), args].concat())
-    };
+    let common = [
+        "--dir",
+        client_dir,
+        "--peer",
+        &peer,
+        "--charter",
+        charter,
+        "--namespace",
+        "ledger",
+    ];
+    let ledger = |args: &[&str]| client(&[common.as_slice(), args].concat());
     // The node records the namespace in the meta shard once it leads it.
     console.after("record");
     let uncharted = [
@@ -1752,6 +1753,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = chartered"), "{shown}");
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
+    worker::no_worker_in(&common, dir.path());
     assert_eq!(
         console.ask("namespaces", 2),
         "default ns0 cft sync checksummed\nledger ns7 bft sync signed",

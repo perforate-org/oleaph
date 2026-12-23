@@ -224,6 +224,21 @@ $K client --dir client --peer $P1 get apple get melon
 シャード横断トランザクションの決定は、期限から 10 分経つとメタシャードのリーダーが
 1 分ごとに回収して忘れる。コンソールの `collect` で今すぐ回収もできる。
 
+### 常駐プログラムを動かす
+
+`oleaph worker` は、書き換えていない Discord bot(Node.js か Python)を動かし、その状態を CFT の
+名前空間に置く。動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動して
+おくと、1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
+続きから動かす。発言の処理は、途中で落ちても最後まで行われ、返信は二重にならない。
+
+```sh
+$K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
+```
+
+`--dir` の鍵はノードに `--client` で許可しておく。トークンはプログラムには渡らない。
+`SIGTERM` か Ctrl-C で止めると、送信中の返事を記録してからすぐ次の機械に渡す。仕組みと制約は
+[Lenticel](https://github.com/wiyota/lenticel) を参照。
+
 ### Redis クライアントから使う
 
 `oleaph redis` はクライアントとしてクラスタに参加し、1 つの名前空間のキーを Redis の

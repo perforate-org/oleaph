@@ -132,7 +132,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     /// shard applies it: what they answered.
     fn fenced(&self, generation: Generation, ops: Vec<Op>) -> Result<Vec<Answer>, PlotError> {
         let key = self.names.single(Single::Generation);
-        let fence = only_if(key.clone(), generation.get()).ok_or(PlotError::GenerationOverflow)?;
+        let fence = only_if(key, generation.get()).ok_or(PlotError::GenerationOverflow)?;
         let script = ops
             .into_iter()
             .fold(Script::new().then(fence), Script::then);
@@ -142,15 +142,14 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             Err(error) => return Err(failed(&error)),
         };
         Err(match failure {
-            Failure::OutOfBounds(at) if at == key => PlotError::StaleGeneration {
+            // Only the fence has bounds.
+            Failure::OutOfBounds(_) => PlotError::StaleGeneration {
                 attempted: generation,
                 current: self.current()?,
             },
             Failure::NotInteger(_) => PlotError::Arithmetic(DraftArithError::NotAnInteger),
             Failure::Overflow(_) => PlotError::Arithmetic(DraftArithError::Overflow),
-            Failure::OutOfBounds(_) | Failure::Taken(_) | Failure::NotANumber(_) | _ => {
-                failed(&failure)
-            }
+            Failure::Taken(_) | Failure::NotANumber(_) | _ => failed(&failure),
         })
     }
 
