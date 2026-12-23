@@ -10,8 +10,9 @@ use crate::backup::archive::audit::checks;
 use crate::backup::archive::format::Manifest;
 use crate::backup::archive::{Archive, CHUNK, LOG, Result, apart_from, bases, hex, moment, number};
 
-/// How long a chunk no base names is kept: the base a node is sending may
-/// name it once it is whole.
+/// How long a chunk no base names is kept: the base a node is sending names
+/// it once it is whole. What that base shares with the one before it, which
+/// a trim keeps, the node does not put again.
 const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Removes old files of an archive.
@@ -101,13 +102,13 @@ impl Trim {
         Ok(removed)
     }
 
-    /// Removes the chunks not in `named` that no node put or renewed
+    /// Removes the chunks not in `named` that no node put
     /// lately: how many.
     fn chunks(&self, named: &BTreeSet<String>, now: SystemTime) -> Result<usize> {
         let mut removed = 0_usize;
-        for name in self.0.vault.names(CHUNK)? {
-            let old = |put: SystemTime| now.duration_since(put).is_ok_and(|age| age > GRACE);
-            if !named.contains(&name) && self.0.vault.put_at(CHUNK, &name)?.is_some_and(old) {
+        for (name, put) in self.0.vault.dated(CHUNK)? {
+            let old = now.duration_since(put).is_ok_and(|age| age > GRACE);
+            if old && !named.contains(&name) {
                 self.0.vault.remove(CHUNK, &name)?;
                 removed = removed.saturating_add(1);
             }
