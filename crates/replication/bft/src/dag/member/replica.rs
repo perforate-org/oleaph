@@ -26,7 +26,7 @@ use self::desk::Desk;
 use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use super::Track;
-use super::{Done, Member, Told};
+use super::{Done, Member, Settling, Told};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
@@ -173,8 +173,7 @@ impl Inner {
     /// and nobody of the ones that will not run. A waiter that gave up
     /// no longer listens.
     fn tell(&mut self, done: &Done) {
-        let heights = done.settled().iter();
-        for ran in heights.flat_map(|(_, ran)| ran) {
+        for ran in done.settled().iter().flat_map(Settling::ran) {
             for waiter in self.waiting.remove(ran.command()).unwrap_or_default() {
                 waiter.tell(ran.settled());
             }
@@ -1072,8 +1071,7 @@ impl<H: Host> Replica<H> {
             inner.timed = done.timer();
             self.meet(inner);
         }
-        let heights = done.settled().iter();
-        let ran = heights.flat_map(|(_, ran)| ran);
+        let ran = done.settled().iter().flat_map(Settling::ran);
         for parted in ran.flat_map(|each| each.settled().parted()) {
             self.host.part(parted);
         }
@@ -1087,9 +1085,9 @@ impl<H: Host> Replica<H> {
     /// `done` tells of: but for those long past, as a member that catches
     /// up applies them, which are news to no one.
     fn post(&self, namespace: NamespaceId, done: &Done) {
-        for (time, posted) in done.posted() {
-            let is_news = is_news(*time, self.host.now());
-            for each in posted.iter().filter(|_| is_news) {
+        for settling in done.settled() {
+            let is_news = is_news(settling.time(), self.host.now());
+            for each in settling.posted().iter().filter(|_| is_news) {
                 self.host.post(namespace, each);
             }
         }

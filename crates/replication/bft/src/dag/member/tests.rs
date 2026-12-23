@@ -9,7 +9,7 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
-use super::{Done, Handover, Member, Ran, Scores, Told};
+use super::{Done, Handover, Member, Scores, Settling, Told};
 use crate::attest::Attesting;
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
@@ -23,6 +23,8 @@ use crate::rejection::Rejection;
 use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
+
+mod record;
 
 const BEAT: Duration = Duration::from_nanos(8);
 
@@ -45,12 +47,14 @@ struct Table {
     timers: Vec<Option<Round>>,
     /// The highest ledger each member got a certificate of.
     certified: Vec<Option<Height>>,
+    /// The certificates the members got.
+    words: Vec<Certificate>,
     /// The height each member's ledger moved on to with a state it
     /// took from the others.
     leapt: Vec<Option<Height>>,
     /// The epoch each member saw the shard go on to.
     succeeded: Vec<Option<Epoch>>,
-    settled: Vec<Vec<(Height, Vec<Ran>)>>,
+    settled: Vec<Vec<Settling>>,
     clock: u64,
     /// What makes a member's configuration of the plain one.
     shape: fn(Config) -> Config,
@@ -120,6 +124,7 @@ impl Table {
             lost: Vec::new(),
             timers: vec![None; 4],
             certified: vec![None; 4],
+            words: Vec::new(),
             leapt: vec![None; 4],
             succeeded: vec![None; 4],
             settled: vec![Vec::new(); 4],
@@ -167,6 +172,7 @@ impl Table {
             .certified()
             .map(|certificate| certificate.applied().height());
         self.certified[seat] = self.certified[seat].max(certified);
+        self.words.extend(done.certified().cloned());
         self.leapt[seat] = done.leapt().or(self.leapt[seat]);
         self.succeeded[seat] = done.succeeded().or(self.succeeded[seat]);
     }
@@ -254,13 +260,15 @@ impl Table {
 
     /// What became of the commands the member at `seat` ran, in order.
     fn ran(&self, seat: usize) -> Vec<Settled> {
-        let heights = self.settled[seat].iter().map(|(height, _)| height.get());
+        let heights = self.settled[seat]
+            .iter()
+            .map(|settling| settling.height().get());
         assert!(
             heights.eq((1..).take(self.settled[seat].len())),
             "each once"
         );
         let settled = self.settled[seat].iter();
-        let ran = settled.flat_map(|(_, ran)| ran.iter());
+        let ran = settled.flat_map(Settling::ran);
         ran.map(|ran| ran.settled().clone()).collect()
     }
 }
@@ -340,12 +348,12 @@ fn a_member_that_starts_again_applies_what_its_ledger_lacks_and_goes_on() {
         }
         let heights: Vec<u64> = table.settled[2]
             .iter()
-            .map(|(height, _)| height.get())
+            .map(|settling| settling.height().get())
             .collect();
         assert_eq!(heights.first(), before.0.next().map(Height::get).as_ref());
         let last: Vec<Settled> = table.settled[2]
             .iter()
-            .flat_map(|(_, height)| height.iter().map(|one| one.settled().clone()))
+            .flat_map(|settling| settling.ran().iter().map(|one| one.settled().clone()))
             .collect();
         assert_eq!(applied(&last), 1);
     }
@@ -523,7 +531,7 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     // The state at four it kept, and that at two no longer.
     let ran: Vec<u64> = table.settled[2]
         .iter()
-        .map(|(height, _)| height.get())
+        .map(|settling| settling.height().get())
         .collect();
     assert_eq!(ran, [5], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
@@ -602,7 +610,7 @@ fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
     table.carry();
     let ran: Vec<u64> = table.settled[2]
         .iter()
-        .map(|(height, _)| height.get())
+        .map(|settling| settling.height().get())
         .collect();
     assert_eq!(ran, [9], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
@@ -685,7 +693,7 @@ fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
     assert_eq!(table.ledger(3), table.ledger(0));
     let ran: Vec<u64> = table.settled[3]
         .iter()
-        .map(|(height, _)| height.get())
+        .map(|settling| settling.height().get())
         .collect();
     let top = table.ledger(0).0.get();
     let lacked: Vec<u64> = (whole.saturating_add(1)..=top).collect();

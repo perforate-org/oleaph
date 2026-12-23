@@ -36,6 +36,7 @@ use oleaph_shard::{Ceiling, Reading, Shard, Split};
 use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
 use oleaph_wal::Options;
 
+use super::past::Passed;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Config, Core, Event, Given, Handover,
@@ -118,12 +119,59 @@ impl Ran {
     }
 }
 
+/// A height a member's ledger went on to, and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settling {
+    height: Height,
+    time: Time,
+    epoch: Epoch,
+    ran: Vec<Ran>,
+    posted: Vec<Posted>,
+    kept: Option<Milestone>,
+}
+
+impl Settling {
+    /// The height.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// Its time on the ledger's clock.
+    #[must_use]
+    pub const fn time(&self) -> Time {
+        self.time
+    }
+
+    /// Each command that ran there and what became of it, in the order the
+    /// commands ran.
+    #[must_use]
+    pub fn ran(&self) -> &[Ran] {
+        &self.ran
+    }
+
+    /// What the shard's apps published there, for the node to hand to
+    /// those who listen.
+    #[must_use]
+    pub fn posted(&self) -> &[Posted] {
+        &self.posted
+    }
+
+    /// All it takes to apply the height again, for whoever keeps a record
+    /// of the shard.
+    #[must_use]
+    pub fn passed(&self) -> Passed {
+        let commands = self.ran.iter().map(|ran| ran.command.clone());
+        let place = (self.height, self.time, self.epoch);
+        Passed::new(place, commands.collect(), self.kept)
+    }
+}
+
 /// What a member's node is to do about what the member was told.
 #[derive(Debug, Default)]
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
-    settled: Vec<(Height, Vec<Ran>)>,
-    posted: Vec<(Time, Vec<Posted>)>,
+    settled: Vec<Settling>,
     timer: Option<Wait>,
     certified: Option<Certificate>,
     leapt: Option<Height>,
@@ -138,18 +186,10 @@ impl Done {
         &self.sends
     }
 
-    /// The heights the ledger went on to, with each command that ran
-    /// there and what became of it, in the order the commands ran.
+    /// The heights the ledger went on to, in order.
     #[must_use]
-    pub fn settled(&self) -> &[(Height, Vec<Ran>)] {
+    pub fn settled(&self) -> &[Settling] {
         &self.settled
-    }
-
-    /// What the shard's apps published at those heights, for the node to
-    /// hand to those who listen, with the time of each height.
-    #[must_use]
-    pub fn posted(&self) -> &[(Time, Vec<Posted>)] {
-        &self.posted
     }
 
     /// How long to wait for the leaders of a round, when the member
@@ -986,9 +1026,15 @@ impl Member {
             if height <= self.ledger.height() {
                 continue;
             }
-            let (settled, ended) = self.run(subdag, time, &named)?;
-            done.settled.push((height, settled));
-            done.posted.push((time, self.ledger.take_posted()));
+            let (ran, ended) = self.run(subdag, time, &named)?;
+            done.settled.push(Settling {
+                height,
+                time,
+                epoch: self.config.epoch(),
+                ran,
+                posted: self.ledger.take_posted(),
+                kept: self.ledger.keeping(),
+            });
             // The heights the committee commits after the one that ends
             // its epoch are no heights: the next committee goes on.
             if let Some(handover) = ended {

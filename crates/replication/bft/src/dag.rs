@@ -30,6 +30,7 @@ mod core;
 mod decide;
 mod ledger;
 mod member;
+mod past;
 mod quota;
 mod rota;
 mod sync;
@@ -45,7 +46,10 @@ pub use self::core::{
 };
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
-pub use self::member::{Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Told, Track, Txn};
+pub use self::member::{
+    Consent, Done, Host, Member, OWN_TURNS, Ran, Replica, Settling, Told, Track, Txn,
+};
+pub use self::past::{Lineage, Passed, Replay, Unfounded};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;

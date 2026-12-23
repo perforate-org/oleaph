@@ -1,6 +1,6 @@
 //! The shard state the decided blocks make.
 
-use oleaph_storage::Sure as _;
+use oleaph_storage::Sure;
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
@@ -33,6 +33,7 @@ use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
+use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
@@ -133,39 +134,6 @@ impl Settled {
             &[]
         }
     }
-}
-
-/// Who may write to a shard: the principals whose signed ingress apply.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Writers {
-    /// Whoever signs.
-    #[default]
-    Anyone,
-    /// These principals alone.
-    Only(BTreeSet<Principal>),
-}
-
-impl Writers {
-    /// Whether `sender` may write.
-    #[must_use]
-    pub fn admit(&self, sender: Principal) -> Admit {
-        match self {
-            Self::Anyone => Admit::Writer,
-            Self::Only(writers) if writers.contains(&sender) => Admit::Writer,
-            Self::Only(_) => Admit::Forbidden,
-        }
-    }
-}
-
-/// Whether [`Writers`] let a sender write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Admit {
-    /// It may.
-    Writer,
-    /// It may not.
-    Forbidden,
 }
 
 /// A shard's state as of the last decided block: each block's commands
@@ -766,6 +734,33 @@ impl Ledger {
             _ => None,
         });
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
+    }
+
+    /// The state it kept at its height, if a checkpoint fell there.
+    pub(crate) const fn keeping(&self) -> Option<Milestone> {
+        self.keeping
+    }
+
+    /// The state the shard kept last before the ledger's height.
+    pub(crate) const fn kept(&self) -> Milestone {
+        self.kept
+    }
+
+    /// Applies the next height as [`Ledger::pass`] does, when the shard
+    /// applied it before: `kept` is the state the shard kept there, if a
+    /// checkpoint fell there. The ledger cuts none itself, as it does not
+    /// know where the committee's consensus starts again, which the state
+    /// says. What the shard's apps publish there was published before.
+    pub(crate) fn repass<'a>(
+        &mut self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        kept: Option<Milestone>,
+        vouchers: &Vouchers,
+    ) {
+        let _settled = self.pass(time, commands, vouchers);
+        let _posted = self.take_posted();
+        self.keeping = kept;
     }
 
     /// The attested root of the state it holds: what its committee's
