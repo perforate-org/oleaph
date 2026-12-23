@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -44,16 +45,18 @@ struct Layer {
 /// and gives them with the tier of that.
 fn youngest(layers: &mut Vec<Layer>) -> (Vec<Layer>, u32) {
     let (mut from, mut tier) = (layers.len(), 0_u32);
-    loop {
-        let older = layers.get(..from).unwrap_or_default();
-        let alike = older.iter().rev().take_while(|layer| layer.tier <= tier);
-        let alike = alike.count();
-        if alike.saturating_add(1) < FANOUT {
-            return (layers.split_off(from), tier);
-        }
-        from = from.saturating_sub(alike);
+    while let Some(alike) = layers.get(..from).and_then(|older| alike(older, tier)) {
+        from = from.saturating_sub(alike.get());
         tier = tier.saturating_add(1);
     }
+    (layers.split_off(from), tier)
+}
+
+/// How many of the youngest of `layers` are of `tier` or lower, if that is
+/// enough to make them one with the next.
+fn alike(layers: &[Layer], tier: u32) -> Option<NonZeroUsize> {
+    let alike = layers.iter().rev().take_while(|layer| layer.tier <= tier);
+    NonZeroUsize::new(alike.count()).filter(|alike| alike.saturating_add(1).get() >= FANOUT)
 }
 
 /// The layers there are to go by.
