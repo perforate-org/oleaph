@@ -11,6 +11,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/codec/**"
       - "crates/consensus/**"
       - "crates/crypto/**"
       - "crates/storage/**"
@@ -55,5 +56,6 @@ jobs:
           rustup toolchain install --profile minimal "$toolchain"
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: verus
       - run: verus/check.sh

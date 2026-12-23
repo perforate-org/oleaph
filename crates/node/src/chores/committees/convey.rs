@@ -28,8 +28,8 @@ use oleaph_storage::{Command, Deadline, End, Hand, Span, Sure as _, Version};
 
 use super::endorse::{Unendorsed, read};
 use crate::charter::Committees;
-use crate::charter::anchors::Anchors;
 use crate::{client, transacting};
+use oleaph_join::Anchors;
 
 /// A handover of keys that both shards' operators agreed on.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{EdgeIntents, GlobalVertexId, Touched};
+use oleaph_graph::{EdgeIntents, Touched};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
@@ -262,15 +262,6 @@ impl Locks {
             let mut slots = touched.vgps().filter_map(|vgp| Slot::new(vgp.get()));
             slots.find_map(|slot| self.shuts(&slot.start()))
         })
-    }
-
-    /// The first part prepared that is in the way of a change to what
-    /// `vertex` has of its own.
-    pub(super) fn holds_vertex(&self, vertex: GlobalVertexId) -> Option<Abort> {
-        self.prepared
-            .values()
-            .find(|held| held.prepare.part().edges().holds(vertex))
-            .map(Held::in_the_way)
     }
 
     /// What `id` came to, as an outcome, if it was decided.

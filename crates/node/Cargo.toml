@@ -16,18 +16,18 @@ name = "oleaph"
 path = "src/main.rs"
 
 [dependencies]
-getrandom = "0.4.3"
 lenticel-core.workspace = true
 lenticel-runner.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
 oleaph-bft.workspace = true
+oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
-# The `ic-root-key` line reads the Internet Computer's root key.
 oleaph-crypto = { workspace = true, features = ["ic"] }
+oleaph-join.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }

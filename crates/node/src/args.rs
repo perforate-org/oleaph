@@ -23,7 +23,7 @@
 //!
 //! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
 //! else `default`, as one of the controllers its
-//! [charter](crate::charter) names: it signs with its caller key. The
+//! [charter](oleaph_charter) names: it signs with its caller key. The
 //! change is a line of the [console](crate::console)'s without the
 //! namespace, such as `install <app> <file>`, `uninstall <app>` or
 //! `writers apps`. A CFT namespace's are told at the console instead.
@@ -46,14 +46,14 @@
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
 //!
-//! `--charter` names the [charter](crate::charter) of a BFT namespace, or
+//! `--charter` names the [charter](oleaph_charter) of a BFT namespace, or
 //! of the global registry. A client believes a BFT namespace's committee
 //! only as its charter names it and as each committee since handed on, or
 //! as the registry's committee proves it: what a `--peer` says of one is
 //! only that it exists. With the registry's charter, a client also finds
 //! namespaces by their names there: a BFT namespace at its shard's
 //! committee, a CFT one at its operator's region meta. With a charter it
-//! needs no `--peer`. See [`crate::charter::anchors::Anchors`].
+//! needs no `--peer`. See [`oleaph_join::Anchors`].
 //!
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
@@ -71,7 +71,7 @@
 //! operator in the global registry (see [`crate::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
-//! [charter](crate::charter) names. A node that serves clients from
+//! [charter](oleaph_charter) names. A node that serves clients from
 //! inside starts from the same charters; `--charter` gives it those of
 //! BFT namespaces it keeps no replica of.
 //!
@@ -141,6 +141,7 @@ use std::time::Duration;
 use oleaph_crypto::{Callers, KeyPurpose, VerifyingKey, from_hex};
 use oleaph_http::Hosting;
 use oleaph_infer::ModelFile;
+use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
 use oleaph_lenticel::WorkerName;
 use oleaph_meta::NamespaceName;
@@ -191,30 +192,15 @@ pub enum Invocation {
 /// namespace it works in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joining {
-    dir: PathBuf,
-    peers: Vec<(NodeId, Peer)>,
-    charters: Vec<PathBuf>,
+    entry: Entry,
     namespace: NamespaceName,
 }
 
 impl Joining {
-    /// Where the client keeps its secret.
+    /// Who the client is, whom it first asks and whom it believes.
     #[must_use]
-    pub const fn dir(&self) -> &PathBuf {
-        &self.dir
-    }
-
-    /// The nodes it asks first where the shards are.
-    #[must_use]
-    pub fn peers(&self) -> &[(NodeId, Peer)] {
-        &self.peers
-    }
-
-    /// The charters it starts from: of BFT namespaces, or of the global
-    /// registry it finds namespaces in by name.
-    #[must_use]
-    pub fn charters(&self) -> &[PathBuf] {
-        &self.charters
+    pub const fn entry(&self) -> &Entry {
+        &self.entry
     }
 
     /// The namespace it works in, unless told another.
@@ -269,9 +255,11 @@ impl Joins {
             return Err(UsageError::Missing("--peer"));
         }
         Ok(Joining {
-            dir: self.dir.ok_or(UsageError::Missing("--dir"))?,
-            peers: self.peers,
-            charters: self.charters,
+            entry: Entry::new(
+                self.dir.ok_or(UsageError::Missing("--dir"))?,
+                self.peers,
+                self.charters,
+            ),
             namespace: self.namespace.unwrap_or_else(NamespaceName::default_name),
         })
     }
@@ -785,7 +773,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         match arg.as_str() {
-            "--id" => id = Some(read("--id", &value("--id")?, node_id)?),
+            "--id" => id = Some(read("--id", &value("--id")?, |text| text.parse().ok())?),
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
@@ -1051,11 +1039,6 @@ fn read<T>(
     })
 }
 
-/// A node id: a positive integer.
-pub(crate) fn node_id(text: &str) -> Option<NodeId> {
-    text.parse().ok().map(NodeId::new)
-}
-
 pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
     text.parse().ok()
 }
@@ -1082,13 +1065,6 @@ fn bytes(text: &str) -> Option<Ceiling> {
 fn model(text: &str) -> Option<ModelFile> {
     let (digest, path) = text.split_once('=')?;
     Some(ModelFile::new(path, digest.parse().ok()?))
-}
-
-/// `<id>=<addr>,<key>`.
-fn peer(text: &str) -> Option<(NodeId, Peer)> {
-    let (id, rest) = text.split_once('=')?;
-    let (addr_text, key_text) = rest.split_once(',')?;
-    Some((node_id(id)?, Peer::new(addr(addr_text)?, key(key_text)?)))
 }
 
 /// The span `start..end` or `start..` spells.

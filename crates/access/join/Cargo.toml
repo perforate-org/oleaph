@@ -1,0 +1,32 @@
+[package]
+name = "oleaph-join"
+description = "How a client joins an OleaphDB cluster: its secret, the nodes it asks first, and the charters that say whom it believes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+getrandom = "0.4.3"
+oleaph-bft.workspace = true
+oleaph-charter.workspace = true
+oleaph-client = { workspace = true, features = ["bft"] }
+oleaph-consensus.workspace = true
+oleaph-crypto.workspace = true
+oleaph-meta = { workspace = true, features = ["bft"] }
+oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-shard.workspace = true
+oleaph-wal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-storage.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

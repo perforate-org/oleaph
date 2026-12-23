@@ -75,6 +75,13 @@ impl Place {
         Some(Self { otherwise, near })
     }
 
+    /// The one it goes to when none of its neighbors' is worth it, whatever
+    /// these hold.
+    #[must_use]
+    pub fn around(self) -> Self {
+        Self::from(self.otherwise)
+    }
+
     /// Every partition it may choose, each once, ascending.
     pub(crate) fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
         let mut vgps: Vec<Vgp> = self.near.keys().copied().collect();
@@ -87,7 +94,11 @@ impl Place {
     /// The partition the vertex goes to, when each takes `bytes`: the one
     /// worth the most, the first of those worth as much, one with a
     /// neighbor before the one without.
-    pub(crate) fn choose(&self, bytes: impl Fn(Vgp) -> u64) -> Vgp {
+    ///
+    /// # Errors
+    ///
+    /// The first `bytes` gives.
+    pub(crate) fn choose<E>(&self, bytes: impl Fn(Vgp) -> Result<u64, E>) -> Result<Vgp, E> {
         // In neighbors times FULL, so that it is whole.
         let worth = |neighbors: u32, taken: u64| {
             let held = i128::from(neighbors).saturating_mul(i128::from(FULL));
@@ -95,15 +106,15 @@ impl Place {
         };
         let mut best: Option<(i128, Vgp)> = None;
         for (&vgp, &neighbors) in &self.near {
-            let taken = bytes(vgp);
+            let taken = bytes(vgp)?;
             let worth = worth(neighbors, taken);
             if taken < u64::from(FULL) && best.is_none_or(|(most, _)| worth > most) {
                 best = Some((worth, vgp));
             }
         }
-        let otherwise = worth(0, bytes(self.otherwise));
-        best.filter(|(most, _)| *most >= otherwise)
-            .map_or(self.otherwise, |(_, vgp)| vgp)
+        let otherwise = worth(0, bytes(self.otherwise)?);
+        let best = best.filter(|(most, _)| *most >= otherwise);
+        Ok(best.map_or(self.otherwise, |(_, vgp)| vgp))
     }
 
     /// Appends `otherwise u16 | count u16 | (vgp u16 | neighbors u32) *
@@ -139,6 +150,8 @@ impl Place {
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
+
     use super::*;
 
     const FULL_BYTES: u64 = 32 << 20;
@@ -148,9 +161,12 @@ mod tests {
     fn chosen(near: &[u16], bytes: &[(u16, u64)]) -> u16 {
         let place = Place::near(near.iter().copied().map(Vgp::new), Vgp::new(9));
         let bytes: BTreeMap<u16, u64> = bytes.iter().copied().collect();
-        place
-            .choose(|vgp| bytes.get(&vgp.get()).copied().unwrap_or(0))
-            .get()
+        choose(&place, |vgp| bytes.get(&vgp.get()).copied().unwrap_or(0))
+    }
+
+    fn choose(place: &Place, bytes: impl Fn(Vgp) -> u64) -> u16 {
+        let Ok(vgp) = place.choose(|vgp| Ok::<_, Infallible>(bytes(vgp)));
+        vgp.get()
     }
 
     #[test]
@@ -198,7 +214,7 @@ mod tests {
             let near = near.iter().copied().map(Vgp::new);
             let place = Place::among(near, Vgp::new(drawn), |vgp| holds(vgp.get()))?;
             let full = |vgp: Vgp| if vgp.get() < 200 { FULL_BYTES } else { 0 };
-            Some((place.choose(|_| 0).get(), place.choose(full).get()))
+            Some((choose(&place, |_| 0), choose(&place, full)))
         };
         let near = [100, 0x96, 0x96];
         assert_eq!(among(&[], 7, |_| true), None, "it has none");
@@ -212,6 +228,9 @@ mod tests {
             Some((0x96, 0x96)),
             "the shard holds no other"
         );
+        let near = near.map(Vgp::new);
+        let place = Place::among(near, Vgp::new(0x0ff0), |_| true).unwrap();
+        assert_eq!(choose(&place.around(), |_| 0), 0x96 ^ 0x30, "with room");
     }
 
     #[test]

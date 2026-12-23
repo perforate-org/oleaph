@@ -15,7 +15,12 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
-    # So too for a bucket's operations on objects.
+    # Only Node calls what the client for JavaScript shows it, and hands it
+    # the environment an error is thrown in: npm test in crates/access/napi
+    # runs these against a node.
+    "access/napi/src/(bridge|answers).rs",
+    "replace Failure::thrown",
+    # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
     # maps and set its timers; the web guest's job runs them
@@ -98,9 +103,6 @@ exclude_re = [
     # returning 1 is the same function. A second algorithm makes it
     # observable through the round-trip test.
     "replace Algorithm::id -> u8 with 1",
-    # RFC 8554 refuses a leaf past the last before it hashes; without the
-    # check, the root such a leaf leads to differs from the key's anyway.
-    "replace < with <= in Frame::leaf_node",
     # Kani harnesses and the checksum stand-in they use run under `cargo kani`.
     "proofs::",
     # Whether a sync reaches the disk is beyond what a test can see on a

@@ -73,8 +73,9 @@ enum Work {
     Change(Change),
     /// What a part of a transaction across shards, decided now, holds.
     Edges(EdgeIntents),
-    /// The span such a part gives away or takes.
-    Hands(Handing),
+    /// The span such a part gives away or takes, and the parts prepared
+    /// here that add vertices: the decisions that come along may drop one.
+    Hands(Handing, Vec<(TxnId, EdgeIntents)>),
     /// Pages of a partition on its way in.
     Stage(Vec<u8>),
     /// What a call made of the graph as it ran.
@@ -463,7 +464,7 @@ impl<M: Keys> ShardStateOn<M> {
             let part = held.part();
             part.hands().map_or_else(
                 || Work::Edges(part.edges().clone()),
-                |handing| Work::Hands(handing.clone()),
+                |handing| Work::Hands(handing.clone(), self.adding()),
             )
         } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = &command {
             Work::Stage(pages.clone())
@@ -486,7 +487,7 @@ impl<M: Keys> ShardStateOn<M> {
             let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
             (work, outcome)
         };
-        if let (Work::Hands(handing), Outcome::Decided(at)) = (&work, &outcome) {
+        if let (Work::Hands(handing, _), Outcome::Decided(at)) = (&work, &outcome) {
             self.change_hands(at.version(), handing);
         } else if self.expected() != expected {
             // It was dropped, and what was staged with it.
@@ -506,15 +507,26 @@ impl<M: Keys> ShardStateOn<M> {
                 edges.vgps().for_each(touched);
                 Outcome::Decided(at)
             }
+            (Work::Edges(edges), outcome @ Outcome::Aborted(Abort::RolledBack(_))) => {
+                self.give_up(&edges, touched);
+                outcome
+            }
             (Work::Stage(pages), Outcome::Committed(at)) => {
                 // Checked as the command was let through.
                 let staged = self.graph.stage(&pages);
                 staged.into_iter().for_each(touched);
                 Outcome::Committed(at)
             }
-            (Work::Hands(handing), Outcome::Decided(at)) => {
-                partitions_in(handing.span()).for_each(touched);
+            (Work::Hands(handing, adding), Outcome::Decided(at)) => {
+                partitions_in(handing.span()).for_each(&mut touched);
+                self.give_up_dropped(&adding, touched);
                 Outcome::Decided(at)
+            }
+            (Work::Drafted(drafted), outcome @ Outcome::Prepared(_)) => {
+                // The numbers kept for the vertices its part adds.
+                drafted.vgps().for_each(touched);
+                let _unchanged = drafted.adopt_into(&mut self.graph);
+                outcome
             }
             (Work::Drafted(drafted), outcome) => {
                 // One that failed or aborted made nothing of it.
@@ -633,12 +645,21 @@ impl<M: Keys> ShardStateOn<M> {
             .chain(beyond)
             .filter_map(|vgp| Slot::new(vgp.get()))
             .find_map(|slot| self.kv.shuts(&slot.start()));
-        shut.or_else(|| self.kv.blocks_vertex(change.vertex()?))
-            .or_else(|| {
-                let edges = change.intent().map(EdgeIntents::from);
-                let edges = edges.or_else(|| removal.map(EdgeIntents::from))?;
-                self.kv.blocks_edges(&edges)
-            })
+        shut.or_else(|| {
+            let changes = EdgeIntents::of(change);
+            let changes = changes.or_else(|| removal.map(EdgeIntents::from))?;
+            self.kv.blocks_edges(&changes)
+        })
+    }
+
+    /// The parts prepared here that add vertices.
+    fn adding(&self) -> Vec<(TxnId, EdgeIntents)> {
+        let parts = self.kv.pending();
+        let parts = parts.map(|prepare| (prepare.id(), prepare.part().edges()));
+        parts
+            .filter(|(_, edges)| edges.additions().next().is_some())
+            .map(|(id, edges)| (id, edges.clone()))
+            .collect()
     }
 
     /// The changes to edges of the parts prepared here.
@@ -678,6 +699,16 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Carries out `edges`, of a part that committed, at `version`.
     fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+        for vertex in edges.additions() {
+            // Its number was kept as the part was prepared.
+            if let Ok(effect) = self.graph.fill(vertex) {
+                let bare = Change::AddNode {
+                    vgp: vertex.vgp(),
+                    labels: Vec::new(),
+                };
+                self.past.note(version.get(), &bare, &effect);
+            }
+        }
         for removal in edges.removals() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.remove(removal) {
@@ -692,7 +723,33 @@ impl<M: Keys> ShardStateOn<M> {
                 self.past.note_edge(version.get(), edge, &effect);
             }
         }
+        for owned in edges.owned() {
+            // Checked as the part was prepared too.
+            if let Ok(effect) = self.graph.make(owned) {
+                self.past.note(version.get(), owned, &effect);
+            }
+        }
         self.past.forget(self.kv.horizon().get());
+    }
+
+    /// Gives up the numbers kept for the parts of `adding` not prepared here
+    /// any more, telling `touched` where.
+    fn give_up_dropped(&mut self, adding: &[(TxnId, EdgeIntents)], mut touched: impl FnMut(Vgp)) {
+        for (id, edges) in adding {
+            if self.kv.prepared(*id).is_none() {
+                self.give_up(edges, &mut touched);
+            }
+        }
+    }
+
+    /// Gives up the numbers kept for the vertices `edges`, of a part that
+    /// aborted, would have added, telling `touched` where.
+    fn give_up(&mut self, edges: &EdgeIntents, mut touched: impl FnMut(Vgp)) {
+        for vertex in edges.additions() {
+            touched(vertex.vgp());
+            // Only a graph that is damaged lost one.
+            self.graph.give_up(vertex).unwrap_or_default();
+        }
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half

@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The `member` lines name the committee that decides the shard from
-//! epoch `<n>` on, as a [charter](crate::charter)'s do, every member
+//! epoch `<n>` on, as a [charter](oleaph_charter)'s do, every member
 //! afresh: one left out leaves. The epoch is the one after the epoch the
 //! shard decides in now, which `committees` shows.
 //!
@@ -32,7 +32,8 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::ShardId;
 
-use crate::charter::{Form, Problem, Seats, endorsement_line, read_lines, shard_line};
+use super::endorsement_line;
+use oleaph_charter::{Form, Problem, Seats, read_lines, shard_line};
 
 /// A committee change and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +163,7 @@ impl Proposal {
 
 /// The line that adds `endorsement` to a proposal.
 fn line(endorsement: &Endorsement) -> String {
-    crate::charter::endorsement(endorsement.signer(), endorsement.signature())
+    super::endorsement(endorsement.signer(), endorsement.signature())
 }
 
 #[cfg(test)]
@@ -173,7 +174,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::{Proposal, ProposalError, line};
-    use crate::charter::{Form, Problem};
+    use oleaph_charter::{Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])

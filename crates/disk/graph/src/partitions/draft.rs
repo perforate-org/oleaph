@@ -2,10 +2,12 @@
 //! call of a procedure makes of its graph as it runs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use crate::change::Change;
-use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{EdgeIntent, EdgeIntents};
+use crate::change::intents::EdgeIntents;
+use crate::id::Vgp;
+use crate::intent::EdgeIntent;
 use crate::partitions::{Applied, Effect, Error, Partitions};
 use crate::read::GraphRead;
 use crate::read::found::Finding;
@@ -78,6 +80,19 @@ impl<'held> Draft<'held> {
         Ok(applied)
     }
 
+    /// Keeps the numbers of the vertices `part`, of a transaction, adds
+    /// until it is decided. It made no change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Graph`] when a partition's graph has no room.
+    pub fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
+        for vertex in part.additions() {
+            self.drafted.changed.copy_from(self.held, vertex.vgp());
+        }
+        self.drafted.changed.reserve(part)
+    }
+
     /// The partitions `change` would change, those the edges of a vertex it
     /// removes lead to among them.
     #[must_use]
@@ -101,7 +116,8 @@ impl<'held> Draft<'held> {
     /// partitions.
     fn placed(&self, change: Change) -> Change {
         if let Change::PlaceNode { place, labels } = change {
-            let vgp = place.choose(|vgp| self.holding(vgp).grown(vgp));
+            let grown = |vgp| Ok::<_, Infallible>(self.holding(vgp).grown(vgp));
+            let Ok(vgp) = place.choose(grown);
             Change::AddNode { vgp, labels }
         } else {
             change
@@ -144,10 +160,9 @@ impl Drafted {
 pub struct Touched {
     /// What it read, by the reads' bytes.
     read: BTreeMap<Vec<u8>, GraphRead>,
-    /// Those whose own labels and properties it changed.
-    own: BTreeSet<GlobalVertexId>,
-    /// The edges and vertices it added or removed.
-    edges: Vec<EdgeIntents>,
+    /// The edges, and labels and properties of vertices, it changed, and the
+    /// vertices it removed.
+    changes: Vec<EdgeIntents>,
     /// The partitions it changed.
     vgps: BTreeSet<Vgp>,
 }
@@ -156,8 +171,7 @@ impl Touched {
     /// Nothing read or changed.
     pub const NONE: Self = Self {
         read: BTreeMap::new(),
-        own: BTreeSet::new(),
-        edges: Vec::new(),
+        changes: Vec::new(),
         vgps: BTreeSet::new(),
     };
 
@@ -173,8 +187,7 @@ impl Touched {
     #[must_use]
     pub fn contends(&self, part: &EdgeIntents) -> bool {
         self.read.values().any(|read| part.changes(read))
-            || self.own.iter().any(|vertex| part.holds(*vertex))
-            || self.edges.iter().any(|edges| part.contends(edges))
+            || self.changes.iter().any(|changes| part.contends(changes))
     }
 
     /// Every partition it read or changed, ascending.
@@ -191,14 +204,13 @@ impl Touched {
     /// Notes that `change` is to be made in `held`.
     fn note(&mut self, change: &Change, held: &Partitions) {
         self.vgps.extend(change.vgps());
-        self.own.extend(change.vertex());
-        self.edges.extend(change.intent().map(EdgeIntents::from));
+        self.changes.extend(EdgeIntents::of(change));
         if let Change::RemoveNode(vertex) = change {
             // One refused was looked at all the same.
             self.note_read(&GraphRead::Incident(*vertex, u32::MAX));
             if let Ok(removal) = held.removal_of(*vertex) {
                 self.vgps.extend(removal.vgps());
-                self.edges.push(removal.into());
+                self.changes.push(removal.into());
             }
         }
     }
@@ -210,9 +222,10 @@ mod tests {
 
     use super::{Draft, Touched};
     use crate::change::Change;
+    use crate::change::intents::EdgeIntents;
     use crate::change::place::Place;
     use crate::id::{Ends, GlobalVertexId, Vgp};
-    use crate::intent::{EdgeIntent, EdgeIntents};
+    use crate::intent::EdgeIntent;
     use crate::partitions::{Applied, Error, Partitions};
     use crate::read::{GraphRead, Neighbors};
     use crate::removal::Removal;

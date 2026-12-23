@@ -2,9 +2,10 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use lara_graph::low_level::{LowLevel, NodeState};
-use lara_graph::memory::{Memory, PAGE_SIZE};
+use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod answer;
@@ -17,13 +18,15 @@ pub(crate) mod memory;
 pub(crate) mod past;
 pub(crate) mod reads;
 pub(crate) mod removal;
+mod reserved;
 mod room;
 pub(crate) mod seen;
 pub(crate) mod stored;
 
 use crate::change::Change;
+use crate::change::intents::EdgeIntents;
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent, EdgeIntents};
+use crate::intent::{Act, EdgeIntent};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::memory::SharedMemory;
@@ -323,7 +326,8 @@ impl<M: Memory + Default> Partitions<M> {
             Change::RemoveNode(vertex) => return self.remove_whole(*vertex),
             Change::AddNode { vgp, labels } => self.add(*vgp, labels),
             Change::PlaceNode { place, labels } => {
-                self.add(place.choose(|vgp| self.grown(vgp)), labels)
+                let Ok(vgp) = place.choose(|vgp| Ok::<_, Infallible>(self.grown(vgp)));
+                self.add(vgp, labels)
             }
             Change::SetProperty {
                 vertex,
@@ -370,6 +374,137 @@ impl<M: Memory + Default> Partitions<M> {
             self.check_room(&edge, &promised)?;
         }
         self.make(change)
+    }
+
+    /// Whether `part` can be carried out beside `promised`, what the parts of
+    /// transactions not decided yet add here.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot: as [`Self::check_removal`], [`Self::check`] and
+    /// [`Self::check_room`] say, and as [`Self::apply`] does of a change to
+    /// what a vertex has of its own.
+    pub fn check_part<'part>(
+        &self,
+        part: &'part EdgeIntents,
+        promised: impl IntoIterator<Item = &'part EdgeIntent>,
+    ) -> Result<(), Error>
+    where
+        M: Clone,
+    {
+        if part.additions().next().is_none() {
+            return self.check_beside(part, promised);
+        }
+        // The rest may be of the vertices added.
+        self.with_added(part)?.check_beside(part, promised)
+    }
+
+    /// Copies of the partitions `part` changes, with the vertices it adds.
+    fn with_added(&self, part: &EdgeIntents) -> Result<Self, Error>
+    where
+        M: Clone,
+    {
+        let mut copies = Self::default();
+        part.vgps().for_each(|vgp| copies.copy_from(self, vgp));
+        copies.reserve(part)?;
+        for vertex in part.additions() {
+            let _added = copies.fill(vertex)?;
+        }
+        Ok(copies)
+    }
+
+    /// Whether the vertices `part` adds would be numbered as it says, were
+    /// they added now.
+    #[must_use]
+    pub fn numbers(&self, part: &EdgeIntents) -> bool {
+        let mut next: BTreeMap<Vgp, u32> = BTreeMap::new();
+        part.additions().all(|vertex| {
+            let vgp = vertex.vgp();
+            let numbered = || self.graph(vgp).map_or(0, reads::numbered);
+            let next = next.entry(vgp).or_insert_with(numbered);
+            let is_next = vertex.node() == NodeId::new(*next);
+            *next = next.saturating_add(1);
+            is_next
+        })
+    }
+
+    /// Keeps the numbers of the vertices `part` adds, which are the next
+    /// ([`Self::numbers`]).
+    fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
+        part.additions().try_for_each(|vertex| {
+            let vgp = vertex.vgp();
+            self.holding(core::iter::once(vgp), |held| {
+                let kept = reserved::reserve(&mut held.partition(vgp)?.graph);
+                kept.map_err(|source| Error::Graph { vgp, source })
+            })
+        })
+    }
+
+    /// Makes `vertex`, whose number is kept since its part was prepared
+    /// ([`Draft::reserve`](crate::Draft::reserve)), one with nothing of its
+    /// own yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unheld`] and [`Error::Graph`] when no number is kept for it.
+    pub fn fill(&mut self, vertex: GlobalVertexId) -> Result<Effect, Error> {
+        let vgp = vertex.vgp();
+        reserved::fill(&mut self.partition(vgp)?.graph, vertex.node())
+            .map_err(|source| Error::Graph { vgp, source })?;
+        Ok(Applied::Added(vertex).into())
+    }
+
+    /// Gives up the number kept for `vertex`: its part aborted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fill`].
+    pub fn give_up(&mut self, vertex: GlobalVertexId) -> Result<(), Error> {
+        let vgp = vertex.vgp();
+        reserved::give_up(&mut self.partition(vgp)?.graph, vertex.node())
+            .map_err(|source| Error::Graph { vgp, source })
+    }
+
+    /// Whether what `part` does to the vertices there are can be done, as
+    /// [`Self::check_part`] says.
+    fn check_beside<'part>(
+        &self,
+        part: &'part EdgeIntents,
+        promised: impl IntoIterator<Item = &'part EdgeIntent>,
+    ) -> Result<(), Error>
+    where
+        M: Clone,
+    {
+        part.removals()
+            .try_for_each(|removal| self.check_removal(removal))?;
+        let mut beside: Vec<&EdgeIntent> = promised.into_iter().collect();
+        // How many edges like the last one looked at are taken: those alike
+        // come one after another.
+        let mut taken: Option<(Ends, usize)> = None;
+        for edge in part.iter() {
+            let before = taken
+                .filter(|(ends, _)| *ends == edge.ends())
+                .map_or(0, |(_, taken)| taken);
+            self.check_after(edge, before)?;
+            self.check_room(edge, &beside)?;
+            beside.push(edge);
+            taken = Some((edge.ends(), before.saturating_add(1)));
+        }
+        self.check_owned(part)
+    }
+
+    /// Whether each change of `part` to what a vertex has of its own can be
+    /// made, one after another: tried on copies, which share the pages they
+    /// do not write.
+    fn check_owned(&self, part: &EdgeIntents) -> Result<(), Error>
+    where
+        M: Clone,
+    {
+        let mut copies = Self::default();
+        part.owned().try_for_each(|owned| {
+            owned.vgps().for_each(|vgp| copies.copy_from(self, vgp));
+            copies.apply(owned).map(drop)
+        })
     }
 
     /// Removes `vertex`, all of whose edges are here.
@@ -603,8 +738,8 @@ impl<M: Memory> Partitions<M> {
     /// [`Self::node_labels`].
     pub fn read(&self, read: &GraphRead) -> Finding {
         let found = self
-            .graph_of(read.vertex())
-            .map_err(Unread::from)
+            .graph(read.vgp())
+            .ok_or_else(|| Error::Unheld(read.vgp()).into())
             .and_then(|graph| reads::read_in(graph, read, self.ghost(read)));
         found.map_err(|unread| match unread {
             Unread::Refused(error) => error.into(),
@@ -681,36 +816,6 @@ impl<M: Memory> Partitions<M> {
     #[must_use]
     pub fn bears_out(&self, part: &EdgeIntents) -> bool {
         part.is_borne_out(|read| self.read(read))
-    }
-
-    /// Whether `part` can be carried out beside `promised`, what the parts of
-    /// transactions not decided yet add here.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot: as [`Self::check_removal`], [`Self::check`] and
-    /// [`Self::check_room`] say.
-    pub fn check_part<'part>(
-        &self,
-        part: &'part EdgeIntents,
-        promised: impl IntoIterator<Item = &'part EdgeIntent>,
-    ) -> Result<(), Error> {
-        part.removals()
-            .try_for_each(|removal| self.check_removal(removal))?;
-        let mut beside: Vec<&EdgeIntent> = promised.into_iter().collect();
-        // How many edges like the last one looked at are taken: those alike
-        // come one after another.
-        let mut taken: Option<(Ends, usize)> = None;
-        for edge in part.iter() {
-            let before = taken
-                .filter(|(ends, _)| *ends == edge.ends())
-                .map_or(0, |(_, taken)| taken);
-            self.check_after(edge, before)?;
-            self.check_room(edge, &beside)?;
-            beside.push(edge);
-            taken = Some((edge.ends(), before.saturating_add(1)));
-        }
-        Ok(())
     }
 
     /// Checks that the edge `intent` adds has room at both its ends, in
@@ -883,12 +988,7 @@ impl<M: Memory> Partitions<M> {
     /// The bytes `vgp`'s memory grew to, none when it is not held: the same
     /// on every replica, whichever of its pages it keeps.
     fn grown(&self, vgp: Vgp) -> u64 {
-        self.graph(vgp).map_or(0, |graph| {
-            LowLevel::new(graph)
-                .memory()
-                .size()
-                .saturating_mul(PAGE_SIZE)
-        })
+        self.graph(vgp).map_or(0, reads::grown)
     }
 
     fn partition(&mut self, vgp: Vgp) -> Result<&mut Partition<M>, Error> {

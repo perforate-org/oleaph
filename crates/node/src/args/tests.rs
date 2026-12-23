@@ -393,7 +393,10 @@ fn a_client_with_a_charter_needs_no_peer() {
         panic!("parses");
     };
     assert_eq!(
-        (found.joining().peers().len(), found.joining().charters()),
+        (
+            found.joining().entry().peers().len(),
+            found.joining().entry().charters()
+        ),
         (0, [PathBuf::from("r"), PathBuf::from("s")].as_slice()),
         "charters and no peer"
     );
@@ -406,8 +409,8 @@ fn a_client_line_parses() {
     let Ok(Invocation::Client(session)) = parse(args(&line)) else {
         panic!("parses");
     };
-    assert_eq!(session.joining().dir().to_str(), Some("c"), "dir");
-    assert_eq!(session.joining().peers().len(), 1, "peer");
+    assert_eq!(session.joining().entry().dir().to_str(), Some("c"), "dir");
+    assert_eq!(session.joining().entry().peers().len(), 1, "peer");
     let default = NamespaceName::default_name();
     let ops = [
         Op::Get(b"a".to_vec()),
@@ -608,7 +611,7 @@ fn a_redis_line_parses() {
         panic!("parses");
     };
     assert_eq!(gateway.joining().namespace().as_str(), "cache", "namespace");
-    assert_eq!(gateway.joining().peers().len(), 1, "peer");
+    assert_eq!(gateway.joining().entry().peers().len(), 1, "peer");
     assert_eq!(
         gateway.listen(),
         "127.0.0.1:6380".parse().unwrap(),

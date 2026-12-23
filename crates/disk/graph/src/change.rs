@@ -1,6 +1,8 @@
 //! The changes a replica applies to the partitions it holds, and how they
 //! are written in a log.
 
+pub(crate) mod intents;
+pub(crate) mod own;
 pub(crate) mod place;
 
 use lara_graph::NodeLabel;
@@ -136,23 +138,6 @@ impl Change {
                 Some(EdgeIntent::link_with_value(*ends, *value))
             }
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
-        }
-    }
-
-    /// The vertex whose own labels or properties it changes, if it does.
-    #[must_use]
-    pub const fn vertex(&self) -> Option<GlobalVertexId> {
-        match self {
-            Self::SetProperty { vertex, .. }
-            | Self::RemoveProperty { vertex, .. }
-            | Self::AddNodeLabel { vertex, .. }
-            | Self::RemoveNodeLabel { vertex, .. } => Some(*vertex),
-            Self::AddNode { .. }
-            | Self::PlaceNode { .. }
-            | Self::AddEdge(_)
-            | Self::AddEdgeWithValue { .. }
-            | Self::RemoveEdge(_)
-            | Self::RemoveNode(_) => None,
         }
     }
 
@@ -390,20 +375,6 @@ mod tests {
                 label: NodeLabel::new(id),
             }),
         ]
-    }
-
-    #[test]
-    fn a_change_names_the_vertex_whose_own_it_changes() {
-        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
-        let (at, label) = (vertex(1), NodeLabel::new(2));
-        assert_eq!(
-            Change::AddNodeLabel { vertex: at, label }.vertex(),
-            Some(at)
-        );
-        let ends = Ends::new(at, EdgeLabel::new(2), vertex(3));
-        for other in [Change::AddEdge(ends), Change::RemoveNode(at)] {
-            assert_eq!(other.vertex(), None, "its edges alone: {other:?}");
-        }
     }
 
     proptest! {

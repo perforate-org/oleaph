@@ -1,5 +1,5 @@
 //! The layout of keys and values, against the bytes `layout.json` gives:
-//! the JS SDK (`crates/procedures/js`) reads the same file, so both lay
+//! `@oleaph/data` (`crates/access/data/js`) reads the same file, so both lay
 //! out keys and values alike.
 
 #![expect(

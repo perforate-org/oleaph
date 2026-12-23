@@ -4,6 +4,7 @@
 mod ahead;
 mod graph;
 mod installs;
+mod ranges;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -162,6 +163,11 @@ fn begun() -> Reply {
         shard: shard(),
         at: Version::new(4),
     }
+}
+
+/// What the one key read held, at version 4.
+fn held(value: Option<&[u8]>) -> Reply {
+    Reply::Values(Version::new(4), vec![value.map(<[u8]>::to_vec)])
 }
 
 fn conflict() -> Reply {
@@ -632,7 +638,7 @@ fn an_empty_batch_is_refused() {
 
 #[test]
 fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
-    let script = (0..TRIES).flat_map(|_| [begun(), Reply::Value(None), conflict()]);
+    let script = (0..TRIES).flat_map(|_| [held(None), conflict()]);
     let shards = Scripted::new(script);
     let changed = Direct::new(&shards)
         .change(NamespaceId::DEFAULT, b"k", |_| {
@@ -655,9 +661,9 @@ fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
 #[test]
 fn a_change_tries_again_on_the_new_value() {
     let committed = Reply::Applied(Outcome::Committed(Version::new(6)));
-    let script = [begun(), Reply::Value(None), conflict()]
+    let script = [held(None), conflict()]
         .into_iter()
-        .chain([begun(), Reply::Value(Some(b"1".to_vec())), committed]);
+        .chain([held(Some(b"1")), committed]);
     let shards = Scripted::new(script);
     let mut seen = Vec::new();
     let changed = Direct::new(&shards)
@@ -743,6 +749,41 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
         (entries, Some(b"b\0".to_vec())),
         "after b"
     );
+}
+
+#[test]
+fn a_page_of_a_span_ends_with_it() {
+    let span = |end: &[u8]| {
+        let end = oleaph_storage::End::Before(end.to_vec());
+        oleaph_storage::Span::new("a", end).expect("a span")
+    };
+    let page = |within: &oleaph_storage::Span, held: Option<Parcel>| {
+        let shards = Scripted::new([begun(), Reply::Parcel(held)]);
+        let page = Direct::new(&shards)
+            .page_of(NamespaceId::DEFAULT, within)
+            .now_or_never()
+            .expect("ready")
+            .expect("a page");
+        let calls = shards.calls.lock().clone();
+        (page.into_parts(), calls)
+    };
+    let one = || Some(parcel(&[("b", "2")]));
+    let entries = vec![(b"b".to_vec(), b"2".to_vec())];
+    let (whole, calls) = page(&span(b"c"), one());
+    assert_eq!(whole, (entries.clone(), Some(b"b\0".to_vec())), "after b");
+    let asked = Call::Parcel {
+        at: Version::new(4),
+        span: span(b"c"),
+    };
+    assert_eq!(calls, [Call::Begin, asked], "no key past the span is read");
+    let (last, _) = page(&span(b"b\0"), one());
+    assert_eq!(
+        last,
+        (entries, None),
+        "no key is left between b and its end"
+    );
+    let (empty, _) = page(&span(b"c"), None);
+    assert_eq!(empty, (Vec::new(), None), "nothing left of the span");
 }
 
 #[test]
@@ -861,6 +902,54 @@ fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
         .expect("ready");
     assert!(watched.is_ok(), "{watched:?}");
     assert_eq!(*shards.calls.lock(), [Call::Begin], "one call");
+}
+
+fn look(shards: &Scripted) -> Result<(Option<Vec<u8>>, Watched), Error> {
+    Direct::new(shards)
+        .look(NamespaceId::DEFAULT, b"k")
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_look_reads_a_key_and_watches_it_in_one_call() {
+    let shards = Scripted::new([misrouted(), held(Some(b"1"))]);
+    let watched = Watched::new(ShardId::FIRST, Version::new(4), [b"k".to_vec()]);
+    assert_eq!(
+        look(&shards),
+        Ok((Some(b"1".to_vec()), watched)),
+        "at the version read"
+    );
+    let latest = Call::Latest(vec![b"k".to_vec()]);
+    assert_eq!(
+        *shards.calls.lock(),
+        [latest.clone(), latest],
+        "one call, again once it learned the shard anew"
+    );
+    let empty = Scripted::new([Reply::Values(Version::new(4), Vec::new())]);
+    assert!(
+        matches!(look(&empty), Err(Error::Failed(_))),
+        "a value for the key"
+    );
+}
+
+#[test]
+fn a_look_at_a_byzantine_shard_reads_at_the_version_begun() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Value(Some(b"1".to_vec()))])
+    };
+    let watched = Watched::new(ShardId::FIRST, Version::new(4), [b"k".to_vec()]);
+    assert_eq!(
+        look(&shards),
+        Ok((Some(b"1".to_vec()), watched)),
+        "its value"
+    );
+    let get = Call::Get {
+        at: Version::new(4),
+        key: b"k".to_vec(),
+    };
+    assert_eq!(*shards.calls.lock(), [Call::Begin, get], "two calls");
 }
 
 #[test]
@@ -1170,44 +1259,6 @@ fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     assert_eq!(*unsure.finished.lock(), [Ended::GaveUp]);
 }
 
-fn members() -> oleaph_storage::Span {
-    oleaph_storage::Span::new("f:", oleaph_storage::End::Before(b"f;".to_vec())).unwrap()
-}
-
-fn range(shards: &Scripted) -> Result<Vec<oleaph_storage::KeyValue>, Error> {
-    Direct::new(shards)
-        .range(NamespaceId::DEFAULT, &members())
-        .now_or_never()
-        .expect("ready")
-}
-
-#[test]
-fn a_range_on_a_cft_shard_is_one_call() {
-    let entries = vec![(b"f:a".to_vec(), b"1".to_vec())];
-    let shards = Scripted::new([Reply::Entries(entries.clone())]);
-    assert_eq!(range(&shards), Ok(entries));
-    assert_eq!(*shards.calls.lock(), [Call::LatestRange(members())]);
-}
-
-#[test]
-fn a_range_on_a_byzantine_shard_is_read_at_the_version_begun() {
-    let shards = Scripted {
-        assurance: Some(Assurance::Bft),
-        ..Scripted::new([begun(), Reply::Entries(Vec::new())])
-    };
-    assert_eq!(range(&shards), Ok(Vec::new()));
-    assert_eq!(
-        *shards.calls.lock(),
-        [
-            Call::Begin,
-            Call::Scan {
-                at: Version::new(4),
-                span: members(),
-            }
-        ]
-    );
-}
-
 fn board() -> Ranking {
     Ranking::new(
         oleaph_storage::Scores::new("z"),
@@ -1358,21 +1409,6 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
         ..Scripted::new([begun(), Reply::Failed("no".to_owned())])
     };
     assert!(index(&refused).is_err(), "a failed scan fails it");
-}
-
-#[test]
-fn a_range_moves_on_from_a_split_and_stops_at_other_failures() {
-    let shards = Scripted::new([misrouted(), Reply::Entries(Vec::new())]);
-    assert_eq!(range(&shards), Ok(Vec::new()), "again after the split");
-    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
-    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
-    assert!(range(&failing).is_err());
-    assert_eq!(failing.calls.lock().len(), 1, "not tried again");
-    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
-    assert!(
-        matches!(range(&splitting), Err(Error::Misrouted(_))),
-        "gives up"
-    );
 }
 
 /// Shard `id` of the default namespace, from `start` to `end`.

@@ -22,11 +22,9 @@
 
 import { Failed } from "./call.ts";
 import * as db from "./db.ts";
-import * as keys from "./key.ts";
-import { Map } from "./map.ts";
+import { Map, keys, values } from "@oleaph/data";
 import { answering } from "./procedures.ts";
 import { fired } from "./replies.ts";
-import * as values from "./value.ts";
 
 /** What a job is given: the moment its run was due. */
 export type Due = { at: bigint };

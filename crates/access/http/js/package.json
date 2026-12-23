@@ -1,0 +1,27 @@
+{
+  "name": "@oleaph/signer",
+  "version": "0.0.0",
+  "description": "Signs a web page's requests and WebSocket messages to Oleaph Apps as the user who sends them",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/*.browser.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "playwright-core": "1.66.1",
+    "rolldown": "1.5.1",
+    "typescript": "^7"
+  }
+}

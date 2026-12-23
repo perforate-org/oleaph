@@ -1,6 +1,6 @@
 /** A call of one of an app's procedures, and how a procedure fails. */
 
-import type { Value } from "./value.ts";
+import type { Value } from "@oleaph/data";
 
 /** Why a procedure failed: the caller gets `message` as the call's error. */
 export class Failed extends Error {

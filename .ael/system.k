@@ -176,6 +176,21 @@ ael.Component("sdk") {
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
 }
 
+ael.Component("charter") {
+    title = "Charters"
+    statement = "The files that say how a Byzantine fault tolerant shard starts, which the nodes a charter seats and the clients that believe it read alike."
+}
+
+ael.Component("join") {
+    title = "Joining a cluster"
+    statement = "A client's secret, the nodes it asks first and the charters it believes, followed to the committees of today: what the node's commands and the drivers of other languages enter a cluster with, free of what a node is built of."
+}
+
+ael.Component("napi") {
+    title = "Client for JavaScript"
+    statement = "Reads and writes a namespace from Node, over the Rust client: JavaScript lays out keys and values, so only bytes cross between the two, one buffer each way a call."
+}
+
 ael.Component("query") {
     title = "Query layer"
     statement = "Queries over a namespace's graph and keys. A namespace keeps its own catalog, which gives each name of a label or a property one number for good."
@@ -193,7 +208,7 @@ ael.Component("objects") {
 
 ael.Component("data") {
     title = "Typed data layout"
-    statement = "How typed keys and values lie as bytes: one layout for clients and Wasm procedures, depending on nothing of the database."
+    statement = "How typed keys and values lie as bytes: one layout for clients and Wasm procedures, in Rust and in JavaScript (`@oleaph/data`), depending on nothing of the database."
 }
 
 ael.Component("net") {
@@ -300,6 +315,9 @@ impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/gue
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
 impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")] }
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
+impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
+impl.Bind(ref.component("join")) { owns = [impl.glob("crates/access/join/**")] }
+impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }
 impl.Bind(ref.component("data")) { owns = [impl.glob("crates/access/data/**")] }

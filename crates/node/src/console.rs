@@ -139,10 +139,8 @@ use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, Curb, Grants, KvState, Limits, Outcome, Spent, WriteBatch};
 
 use crate::args::installation::Installation;
-use crate::args::{addr, key, node_id};
-use crate::charter::Charter;
+use crate::args::{addr, key};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
-use crate::charter::anchors::Anchors;
 use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
@@ -151,6 +149,8 @@ use crate::chores::index::{self, Indexes};
 use crate::chores::report;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
+use oleaph_charter::Charter;
+use oleaph_join::Anchors;
 
 pub use crate::charter::Committees;
 
@@ -368,10 +368,12 @@ impl Command {
             ["load"] => Self::Load,
             ["status"] => Self::Status,
             ["members"] => Self::Members,
-            ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
-            ["promote", id] => Self::Promote(node_id(id)?),
-            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), node_id(id)?),
-            ["remove", id] => Self::Remove(node_id(id)?),
+            ["add", id, at, public] => {
+                Self::Add(id.parse().ok()?, Peer::new(addr(at)?, key(public)?))
+            }
+            ["promote", id] => Self::Promote(id.parse().ok()?),
+            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), id.parse().ok()?),
+            ["remove", id] => Self::Remove(id.parse().ok()?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),

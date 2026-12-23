@@ -17,6 +17,8 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
+#[cfg(feature = "bft")]
+use super::Unresolved;
 use super::{Client, ROUTE_TRIES, Time};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
@@ -618,6 +620,26 @@ fn a_call_tries_each_replica_and_pauses_before_unnamed_ones() {
     assert!(begin(&client, ShardId::FIRST).is_some(), "answered");
     assert_eq!(client.reach.calls(), [1, 2, 3], "every replica in turn");
     assert_eq!(*client.time.pauses.lock(), 2, "a pause after each miss");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_name_it_does_not_know_is_asked_about_once_more() {
+    let notes = Namespace::new(NamespaceId::new(3), Assurance::Cft);
+    let names = [("notes".parse().unwrap(), notes)];
+    let up = named(&[Shard::first()], &names, &[]);
+    let learned = client(Nodes::new(&[(1, Node::Leads)], up), &[1]);
+    let resolve = |client: &Client<Nodes, Stopped>, name: &str| {
+        let name = name.parse().unwrap();
+        client.resolve(&name).now_or_never().unwrap()
+    };
+    let made_since = resolve(&learned, "notes");
+    assert_eq!(made_since, Ok(NamespaceId::new(3)), "made since it looked");
+    let unnamed = resolve(&learned, "nowhere");
+    assert_eq!(unnamed, Err(Unresolved::Unnamed), "no such name");
+    let down = Nodes::new(&[(1, Node::Down)], registry(&[Shard::first()]));
+    let unanswered = resolve(&client(down, &[1]), "notes");
+    assert_eq!(unanswered, Err(Unresolved::Unanswered), "nobody to ask");
 }
 
 /// Has node 1 do as `first` does and node 2 lead, and makes `command` on
