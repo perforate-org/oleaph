@@ -8,6 +8,7 @@ use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod answer;
+pub(crate) mod apart;
 pub(crate) mod chunks;
 mod contents;
 pub(crate) mod draft;
@@ -21,8 +22,8 @@ pub(crate) mod seen;
 pub(crate) mod stored;
 
 use crate::change::Change;
-use crate::id::{GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent, Ends};
+use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::intent::{Act, EdgeIntent, EdgeIntents};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::memory::SharedMemory;
@@ -655,6 +656,12 @@ impl<M: Memory> Partitions<M> {
     /// Why it cannot: as [`Self::carry_out`] would say, or
     /// [`Error::Absent`] when there is no edge to remove.
     pub fn check(&self, intent: &EdgeIntent) -> Result<(), Error> {
+        self.check_after(intent, 0)
+    }
+
+    /// Checks `intent` as [`Self::check`] does, once `taken` edges like it
+    /// are gone.
+    fn check_after(&self, intent: &EdgeIntent, taken: usize) -> Result<(), Error> {
         for vertex in intent.vertices() {
             let vgp = vertex.vgp();
             // A partition not held yet is one with no vertex.
@@ -663,9 +670,45 @@ impl<M: Memory> Partitions<M> {
                 source: lara_graph::Error::UnknownNode,
             })?;
             partition.takes(vgp, vertex, intent)?;
-            if intent.act() == Act::Unlink && !partition.has(vgp, intent.ends()) {
+            if intent.act() == Act::Unlink && partition.values(vgp, intent.ends()).len() <= taken {
                 return Err(Error::Absent);
             }
+        }
+        Ok(())
+    }
+
+    /// Whether every read `part` tells of finds the same here still.
+    #[must_use]
+    pub fn bears_out(&self, part: &EdgeIntents) -> bool {
+        part.is_borne_out(|read| self.read(read))
+    }
+
+    /// Whether `part` can be carried out beside `promised`, what the parts of
+    /// transactions not decided yet add here.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot: as [`Self::check_removal`], [`Self::check`] and
+    /// [`Self::check_room`] say.
+    pub fn check_part<'part>(
+        &self,
+        part: &'part EdgeIntents,
+        promised: impl IntoIterator<Item = &'part EdgeIntent>,
+    ) -> Result<(), Error> {
+        part.removals()
+            .try_for_each(|removal| self.check_removal(removal))?;
+        let mut beside: Vec<&EdgeIntent> = promised.into_iter().collect();
+        // How many edges like the last one looked at are taken: those alike
+        // come one after another.
+        let mut taken: Option<(Ends, usize)> = None;
+        for edge in part.iter() {
+            let before = taken
+                .filter(|(ends, _)| *ends == edge.ends())
+                .map_or(0, |(_, taken)| taken);
+            self.check_after(edge, before)?;
+            self.check_room(edge, &beside)?;
+            beside.push(edge);
+            taken = Some((edge.ends(), before.saturating_add(1)));
         }
         Ok(())
     }
@@ -947,12 +990,6 @@ impl<M: Memory> Partition<M> {
         let from = self.node(vgp, ends.from())?;
         let to = self.node(vgp, ends.to())?;
         Some(Joined::new(from, ends.label(), to))
-    }
-
-    /// Whether this partition, `vgp`, has an edge `ends`.
-    fn has(&self, vgp: Vgp, ends: Ends) -> bool {
-        self.joined(vgp, ends)
-            .is_some_and(|joined| edges::contains(&self.graph, joined))
     }
 
     /// What each edge `ends` of this partition, `vgp`, carries, the least

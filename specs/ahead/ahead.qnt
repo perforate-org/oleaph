@@ -19,7 +19,8 @@
 ///
 /// - Each shard holds one key, a count. The call moves one from the first
 ///   shard to the second while the first has any, so what it writes on each
-///   depends on both.
+///   depends on both. It stands for whatever a call reads there, keys or
+///   the graph: a claim tells both (`Scout`).
 /// - No coordinator can be trusted: it sends any shard any claim, and tells
 ///   any shard any decision, in any order, and may stop at any time.
 /// - Anyone may add one to a count that no call locks, by a write on its

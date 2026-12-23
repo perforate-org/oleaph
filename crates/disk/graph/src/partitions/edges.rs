@@ -21,12 +21,6 @@ impl Joined {
     }
 }
 
-/// Whether an edge joins them.
-pub(super) fn contains<M: Memory>(graph: &Graph<M>, joined: Joined) -> bool {
-    let Joined { from, label, to } = joined;
-    graph.contains_edge(from, to, label)
-}
-
 /// Checks that an edge of `label` in `graph` may carry `value`, or none:
 /// that those before it carry values of its type, or none either.
 ///

@@ -1,34 +1,38 @@
 //! What a call that runs away from its shards runs on: the keys it read
-//! from them so far.
+//! from them so far, and what its reads of their graph found.
 //!
-//! Where the call reaches a key not read yet, it stops and says which, so
-//! that whoever runs it reads the key from its shard and runs the call
+//! Where the call reaches a key or a vertex not read yet, it stops and says which, so
+//! that whoever runs it reads it from its shard and runs the call
 //! again. The call is deterministic, so each run reads what the one before
-//! read, and one more key or span: it comes to an end within as many runs
-//! as it reads keys and spans.
+//! read, and one more: it comes to an end within as many runs as it makes
+//! reads.
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::{Finding, Gathered, GraphRead};
 
 use crate::command::script::Holding;
 use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
+use crate::group::holds_partition;
 use crate::lifetime::Lifetime;
 use crate::span::{End, Span, Spans};
 
-/// What a call stopped at: a key or a span it reached before it was read.
+/// What a call stopped at: what it reached before it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a call reads a key or a span; whoever runs it reads both"
+    reason = "a call reads a key, a span or the graph; whoever runs it reads each"
 )]
 pub enum Missing {
     /// The value of a key.
     Key(Vec<u8>),
     /// The keys of a span.
     Span(Span),
+    /// What a read of the graph finds.
+    Graph(GraphRead),
 }
 
 /// A key and the value it holds.
@@ -37,14 +41,16 @@ type Entry = (Vec<u8>, Vec<u8>);
 /// The keys of a whole span that hold a value, in order, with it.
 type Entries = Vec<Entry>;
 
-/// What was read for a call: the values of keys, and every key of whole
-/// spans.
+/// What was read for a call: the values of keys, every key of whole spans,
+/// and what reads of the graph found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scout {
     /// Keys in no span below, each with its value, or nothing.
     values: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// Spans by their first keys, each with its end: no two of them meet.
     spans: BTreeMap<Vec<u8>, (End, Entries)>,
+    /// Of the graph, before the call changed anything.
+    gathered: Gathered,
 }
 
 impl Scout {
@@ -78,6 +84,22 @@ impl Scout {
         self.values
             .retain(|key, _| *key < from || !to.is_after(key));
         let _none = self.spans.insert(from, (to, held.into_iter().collect()));
+    }
+
+    /// Notes that `read` of the graph found `finding`.
+    pub fn looked(&mut self, read: GraphRead, finding: Finding) {
+        self.gathered.note(read, finding);
+    }
+
+    /// What was read of the graph, which it no longer holds, for the call to
+    /// run on.
+    pub(in crate::command) fn take_gathered(&mut self) -> Gathered {
+        std::mem::take(&mut self.gathered)
+    }
+
+    /// Has it hold `gathered`, what was read of the graph.
+    pub(in crate::command) fn put_gathered(&mut self, gathered: Gathered) {
+        self.gathered = gathered;
     }
 
     /// The end and the entries of the span read whole that holds `key`.
@@ -137,14 +159,19 @@ impl Scout {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             spans,
+            gathered: self.gathered.within(|vgp| holds_partition(held, vgp)),
         }
     }
 
-    /// Whether every key and span it read lies in `held`.
+    /// Whether everything it read lies in `held`.
     pub(crate) fn lies_in(&self, held: &Spans) -> bool {
         let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
         self.values.keys().all(|key| held.contains(key))
             && self.spans().all(|(read, _)| whole(&read))
+            && self
+                .gathered
+                .reads()
+                .all(|read| holds_partition(held, read.vgp()))
     }
 
     /// The keys it read one by one, each with what it holds.
@@ -162,7 +189,7 @@ impl Scout {
         })
     }
 
-    /// What a transaction that read it read.
+    /// What a transaction that read it read of the keys.
     pub(crate) fn reads(&self) -> ReadSet {
         let ranges = self
             .spans()
@@ -171,8 +198,9 @@ impl Scout {
     }
 
     /// Appends `count u32 | (key | 0, or 1 | value)* | count u32 | (span |
-    /// count u32 | (key | value)*)*`, the keys in order, each key and value
-    /// length prefixed and each span as [`Span::encode`] writes it.
+    /// count u32 | (key | value)*)* | gathered`, the keys in order, each key
+    /// and value length prefixed, each span as [`Span::encode`] writes it and
+    /// what was read of the graph as [`Gathered::encode`] does.
     ///
     /// # Errors
     ///
@@ -198,7 +226,8 @@ impl Scout {
                 put_bytes(out, value).map_err(Error::too_large)?;
             }
         }
-        Ok(())
+        let gathered = self.gathered.encode(out).map_err(std::io::Error::other);
+        gathered.map_err(Error::too_large)
     }
 
     /// Reads what [`Scout::encode`] wrote, and nothing it does not write:
@@ -241,6 +270,7 @@ impl Scout {
             let held = (span.end().clone(), entries);
             let _new = scout.spans.insert(span.start().to_vec(), held);
         }
+        scout.gathered = Gathered::decode(reader)?;
         Ok(scout)
     }
 }
@@ -522,6 +552,33 @@ mod tests {
     }
 
     #[test]
+    fn what_was_read_of_the_graph_goes_with_its_partitions() {
+        use oleaph_graph::{Found, GlobalVertexId, GraphRead, Vgp};
+        let looking = |vgp| {
+            let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
+            GraphRead::Labels(vertex)
+        };
+        let scouting = |vgps: &[u16]| {
+            let mut scout = Scout::default();
+            for vgp in vgps {
+                scout.looked(looking(*vgp), Ok(Found::Labels(Vec::new())));
+            }
+            scout
+        };
+        let both = scouting(&[1, 9000]);
+        let at = crate::group::Slot::new(8192).unwrap().start().to_vec();
+        let left = held([Span::new("", End::Before(at.clone())).unwrap()]);
+        let right = held([Span::new(at, End::Unbounded).unwrap()]);
+        assert_eq!(both.within(&left), scouting(&[1]));
+        assert_eq!(both.within(&right), scouting(&[9000]));
+        assert!(!both.lies_in(&left) && !both.lies_in(&right));
+        assert!(scouting(&[1]).lies_in(&left));
+        let mut out = Vec::new();
+        both.encode(&mut out).unwrap();
+        assert_eq!(decoded(&out), Ok(both));
+    }
+
+    #[test]
     fn only_the_one_encoding_of_a_scout_decodes() {
         let key = |key: &str| {
             let mut out = 1_u32.to_le_bytes().to_vec();
@@ -549,6 +606,7 @@ mod tests {
             vec![0],
             count(1),
             spanned("a", "c", &[]),
+            none(),
         ];
         assert_eq!(decoded(&within.concat()), Err(DecodeError::Invalid));
         let beside = [
@@ -557,15 +615,17 @@ mod tests {
             vec![0],
             count(1),
             spanned("a", "c", &[]),
+            none(),
         ];
         assert!(decoded(&beside.concat()).is_ok());
-        let one = |held: &[&str]| decoded(&[none(), count(1), spanned("a", "c", held)].concat());
+        let one =
+            |held: &[&str]| decoded(&[none(), count(1), spanned("a", "c", held), none()].concat());
         assert!(one(&["a", "b"]).is_ok());
         assert_eq!(one(&["b", "b"]), Err(DecodeError::Invalid), "twice");
         assert_eq!(one(&["c"]), Err(DecodeError::Invalid), "outside");
         let two = |start: &str| {
             let spans = [spanned("a", "c", &[]), spanned(start, "f", &[])].concat();
-            decoded(&[none(), count(2), spans].concat())
+            decoded(&[none(), count(2), spans, none()].concat())
         };
         assert!(two("d").is_ok());
         assert_eq!(two("c"), Err(DecodeError::Invalid), "they touch");

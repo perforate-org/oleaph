@@ -4,7 +4,9 @@
 //! the call the graph as it runs. What the call changes there applies with
 //! its writes, or not at all.
 
-use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
+use oleaph_graph::{
+    Answer, Change, EdgeIntents, Finding, GlobalVertexId, GraphRead, Place, Touched,
+};
 
 use super::holding::Unread;
 use crate::command::body::Access;
@@ -39,6 +41,24 @@ pub trait Graphing {
 
     /// What was read and changed so far.
     fn touched(&self) -> &Touched;
+
+    /// Whether the shard can prepare `part`, its part of a transaction
+    /// across shards: it finds what the transaction read of its graph still,
+    /// and can carry out the changes. No part prepared before is in its way.
+    /// Where no graph is that parts are prepared on, it takes none that is
+    /// of any.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Redrawn`] when a read finds something else now, and
+    /// [`Abort::Graph`] when the graph refuses a change.
+    fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
+        if part.is_empty() {
+            Ok(())
+        } else {
+            Err(Abort::Ungraphed)
+        }
+    }
 }
 
 /// No graph: a call that reaches for one stops.

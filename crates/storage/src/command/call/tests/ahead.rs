@@ -94,6 +94,7 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                 });
                 scout.scanned(&span, entries.collect());
             }
+            Err(Missing::Graph(read)) => panic!("{read:?}: it reads no graph"),
         }
     }
     panic!("a run reads what the one before read");

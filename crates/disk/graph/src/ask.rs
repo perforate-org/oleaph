@@ -3,8 +3,7 @@
 
 use lara_graph::NodeLabel;
 
-use crate::id::GlobalVertexId;
-use crate::intent::Ends;
+use crate::id::{Ends, GlobalVertexId};
 use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};

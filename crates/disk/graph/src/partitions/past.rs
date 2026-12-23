@@ -41,7 +41,7 @@ pub struct Past {
 
 /// What a change did at a vertex.
 #[derive(Debug, Clone, Copy)]
-enum Done {
+pub(super) enum Done {
     /// It added the vertex.
     Vertex,
     /// It added an edge of the vertex.
@@ -241,42 +241,7 @@ impl Past {
         // One gone since has nothing now, and all it had to undo.
         let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };
-        match (read, &mut found) {
-            (GraphRead::Neighbors(of), Found::Neighbors(found)) => {
-                undo(unseen, |side| follows(of, side), found, Side::other);
-            }
-            (GraphRead::Edges(of), Found::Edges(found)) => {
-                undo(
-                    unseen,
-                    |side| follows(of, side),
-                    found,
-                    |side| (side.other(), side.value()),
-                );
-            }
-            (GraphRead::Degree(of), Found::Degree(degree)) => undo_count(unseen, of, degree),
-            (GraphRead::Between(ends), Found::Between(values)) => {
-                let of = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
-                let between = unseen.filter(|done| {
-                    let side = done.added().or_else(|| done.removed());
-                    side.is_some_and(|side| side.other() == ends.to())
-                });
-                undo(between, |side| follows(&of, side), values, Side::value);
-                values.sort_unstable();
-            }
-            (GraphRead::Property(_, property), Found::Property(value)) => {
-                // The first change not seen found what the last one seen
-                // left.
-                let was = { unseen }.find_map(|done| done.was_under(property.id()));
-                *value = was.copied().unwrap_or(*value);
-            }
-            (GraphRead::Labels(_), Found::Labels(labels)) => undo_labels(unseen, labels),
-            (GraphRead::Incident(vertex, most), Found::Incident(edges)) => {
-                let first = |side: &Side| side.is_first(*vertex);
-                undo(unseen, first, edges, |side| side.ends(*vertex));
-                edges.truncate(usize::try_from(*most).unwrap_or(usize::MAX));
-            }
-            _ => {}
-        }
+        undone(read, &mut found, unseen);
         Ok(found)
     }
 
@@ -303,6 +268,51 @@ impl Past {
             });
         }
         Ok(unseen.into_iter())
+    }
+}
+
+/// Undoes in `found`, what `read` finds after the changes `unseen` of its
+/// vertex, oldest first, each of them.
+pub(super) fn undone<'a>(
+    read: &GraphRead,
+    found: &mut Found,
+    unseen: impl DoubleEndedIterator<Item = &'a Done> + Clone,
+) {
+    match (read, found) {
+        (GraphRead::Neighbors(of), Found::Neighbors(found)) => {
+            undo(unseen, |side| follows(of, side), found, Side::other);
+        }
+        (GraphRead::Edges(of), Found::Edges(found)) => {
+            undo(
+                unseen,
+                |side| follows(of, side),
+                found,
+                |side| (side.other(), side.value()),
+            );
+        }
+        (GraphRead::Degree(of), Found::Degree(degree)) => undo_count(unseen, of, degree),
+        (GraphRead::Between(ends), Found::Between(values)) => {
+            let of = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
+            let between = unseen.filter(|done| {
+                let side = done.added().or_else(|| done.removed());
+                side.is_some_and(|side| side.other() == ends.to())
+            });
+            undo(between, |side| follows(&of, side), values, Side::value);
+            values.sort_unstable();
+        }
+        (GraphRead::Property(_, property), Found::Property(value)) => {
+            // The first change not seen found what the last one seen
+            // left.
+            let was = { unseen }.find_map(|done| done.was_under(property.id()));
+            *value = was.copied().unwrap_or(*value);
+        }
+        (GraphRead::Labels(_), Found::Labels(labels)) => undo_labels(unseen, labels),
+        (GraphRead::Incident(vertex, most), Found::Incident(edges)) => {
+            let first = |side: &Side| side.is_first(*vertex);
+            undo(unseen, first, edges, |side| side.ends(*vertex));
+            edges.truncate(usize::try_from(*most).unwrap_or(usize::MAX));
+        }
+        _ => {}
     }
 }
 

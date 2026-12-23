@@ -75,8 +75,13 @@ interface shared {
 /// The namespace grants an app the graph, to read or to read and write: a
 /// call of one that has no such grant and reaches for it writes nothing. A
 /// call sees the changes it made, which apply with its writes, or not at
-/// all. It reaches the nodes of the shard it runs on: one that reaches for
-/// another writes nothing.
+/// all.
+///
+/// One that reaches for a node of another shard than it runs on runs again
+/// across both: there it reads all, adds and removes edges, and removes
+/// nodes. A call across shards that adds a node, or sets a property or a
+/// label, writes nothing, and nor does one that a timer, a message or an
+/// outcall's answer started and that reaches for a node of another shard.
 interface graph {
   /// A node: two zero bytes, its partition as a `u16` and its number there
   /// as a `u32`, from the highest: the key a client's map keeps it under,
