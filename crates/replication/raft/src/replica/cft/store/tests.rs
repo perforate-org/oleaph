@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
+use oleaph_graph::{Change, Partitions, Vgp};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{KvState, WriteBatch};
+use oleaph_storage::{Command, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -348,6 +349,39 @@ fn a_store_founds_a_shard_once() {
         drop(replica);
         for each in stores {
             each.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_backup_holds_the_graph_of_a_shard() {
+    SimRuntime::with_seed(9).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = open(&root, &posts, &[1]);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let first = leader(&stores, ShardId::FIRST).await;
+        let vertex = Change::AddNode {
+            vgp: Vgp::new(3),
+            labels: Vec::new(),
+        };
+        let _added = first.replicate(Command::Graph(vertex)).await.unwrap();
+        let held = first.machine.read(|state| state.graph().clone());
+        assert!(held != Partitions::default(), "the vertex");
+
+        let to = root.path().join("monday");
+        Backup::of(&stores[0]).unwrap().write(&to).unwrap();
+        let read = Backup::read(&to).unwrap();
+        let backed = read
+            .shards()
+            .find(|state| state.shard().id() == ShardId::FIRST);
+        assert!(
+            backed.is_some_and(|state| *state.graph() == held),
+            "the graph as the replica held it"
+        );
+        drop(first);
+        for store in stores {
+            store.shutdown().unwrap();
         }
     });
 }
