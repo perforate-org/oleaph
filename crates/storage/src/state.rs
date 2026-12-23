@@ -538,7 +538,7 @@ impl<M: Keys> KvStateOn<M> {
                 let before = history.due();
                 let held = history.at(history.newest());
                 procedures.wrote(&key, held, value.as_deref());
-                history.write(version, value);
+                history.write(version, value.map(Vec::into_boxed_slice));
                 forgetting.forget(history);
                 due.moved(&key, before, history.due());
                 noted(Noted::Key(&key, Some(history)));
