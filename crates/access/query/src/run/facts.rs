@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
-use lara_graph::{Direction, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_client::{Shards, Snapshot};
 use oleaph_data::{Beside, NodeId, Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
@@ -78,10 +78,12 @@ impl Facts {
 }
 
 /// One way to take an edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum Way {
     Out,
     In,
+    /// In, but for a loop: it is taken the other way already.
+    Back,
 }
 
 impl Way {
@@ -89,7 +91,16 @@ impl Way {
     const fn direction(self) -> Direction {
         match self {
             Self::Out => Direction::Outgoing,
-            Self::In => Direction::Incoming,
+            Self::In | Self::Back => Direction::Incoming,
+        }
+    }
+
+    /// The edge it takes from `vertex` to `other`, of `label`.
+    fn edge(self, vertex: GlobalVertexId, label: EdgeLabel, other: GlobalVertexId) -> Option<Ends> {
+        match self {
+            Self::Out => Some(Ends::new(vertex, label, other)),
+            Self::In => Some(Ends::new(other, label, vertex)),
+            Self::Back => (other != vertex).then(|| Ends::new(other, label, vertex)),
         }
     }
 }
@@ -108,7 +119,7 @@ pub(super) async fn edges<S: Shards>(
     let ways: &[Way] = match along {
         Along::Out => &[Way::Out],
         Along::In => &[Way::In],
-        Along::Either => &[Way::Out, Way::In],
+        Along::Either => &[Way::Out, Way::Back],
         Along::Neither => &[],
     };
     let mut found = Vec::new();
@@ -124,16 +135,10 @@ pub(super) async fn edges<S: Shards>(
                 .map(|(vertex, way)| Neighbors::new(*vertex, *label, way.direction()))
                 .collect();
             for ((vertex, way), others) in sides.into_iter().zip(graph.read(&asks).await?) {
-                // A loop comes both ways, and is taken the one.
-                let is_twice = |other| ways.len() > 1 && way == Way::In && other == vertex;
-                let others = others?.into_iter().filter(|other| !is_twice(*other));
-                found.extend(others.map(|other| {
-                    let (from, to) = match way {
-                        Way::Out => (vertex, other),
-                        Way::In => (other, vertex),
-                    };
-                    (vertex, Ends::new(from, *label, to))
-                }));
+                let others = others?.into_iter();
+                found.extend(
+                    others.filter_map(|other| Some((vertex, way.edge(vertex, *label, other)?))),
+                );
             }
         }
         Taken::Fitting(labels) => {
@@ -144,7 +149,7 @@ pub(super) async fn edges<S: Shards>(
             for (vertex, all) in vertices.iter().zip(graph.read(&asks).await?) {
                 let fits = |ends: &Ends| {
                     let is_taken = |way: &Way| match way {
-                        Way::In => ends.to() == *vertex,
+                        Way::In | Way::Back => ends.to() == *vertex,
                         Way::Out => ends.from() == *vertex,
                     };
                     labels.fit_edge(ends.label()) && ways.iter().any(is_taken)

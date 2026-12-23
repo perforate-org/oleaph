@@ -108,22 +108,21 @@ impl<'q> Terms<'q> {
         aggregate: &Aggregate<'_>,
         scope: &mut Scope,
     ) -> Result<Fold, Refused> {
+        // GQL has no way to write one yet.
+        if aggregate.order.is_some() {
+            return Err(Refused::unsupported("an order within an aggregate"));
+        }
         let mut operand =
             |expr: Option<&ast::Expr>| expr.map(|expr| self.expr(expr, scope)).transpose();
         let value = operand(aggregate.value)?;
         let fraction = operand(aggregate.fraction)?;
         let filter = operand(aggregate.filter)?;
-        let order = match aggregate.order {
-            Some(clause) => self.order(clause, scope)?,
-            None => Vec::new(),
-        };
         Ok(Fold {
             function: aggregate.function,
             value,
             fraction,
             repeats: aggregate.repeats,
             filter,
-            order,
         })
     }
 

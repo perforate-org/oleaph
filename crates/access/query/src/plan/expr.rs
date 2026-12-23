@@ -206,8 +206,6 @@ pub(crate) struct Fold {
     pub repeats: super::Repeats,
     /// The rows that count.
     pub filter: Option<Expr>,
-    /// The order it takes the operands in.
-    pub order: Vec<(Expr, Order)>,
 }
 
 #[cfg(test)]
