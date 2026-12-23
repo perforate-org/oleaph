@@ -4,14 +4,19 @@
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::id::Vgp;
+use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{EdgeIntent, Ends};
 use crate::place::Place;
+use crate::value::{AnyProperty, PropertyValue, ValueType};
 
 const ADD_NODE: u8 = 1;
 const ADD_EDGE: u8 = 2;
 const REMOVE_EDGE: u8 = 3;
 const PLACE_NODE: u8 = 4;
+const SET_PROPERTY: u8 = 5;
+const REMOVE_PROPERTY: u8 = 6;
+const ADD_NODE_LABEL: u8 = 7;
+const REMOVE_NODE_LABEL: u8 = 8;
 
 /// A change to a shard's graph.
 ///
@@ -41,6 +46,39 @@ pub enum Change {
     AddEdge(Ends),
     /// One edge with these ends and label, if there is one.
     RemoveEdge(Ends),
+    /// A vertex's value of a property, in place of any it had. The first
+    /// value kept under a property in a partition gives it its type there.
+    SetProperty {
+        /// The vertex.
+        vertex: GlobalVertexId,
+        /// The property.
+        property: AnyProperty,
+        /// What it has from then on.
+        value: PropertyValue,
+    },
+    /// No value of a property for a vertex from then on.
+    RemoveProperty {
+        /// The vertex.
+        vertex: GlobalVertexId,
+        /// The property.
+        property: AnyProperty,
+        /// The type its value is read as.
+        of: ValueType,
+    },
+    /// A label for a vertex.
+    AddNodeLabel {
+        /// The vertex.
+        vertex: GlobalVertexId,
+        /// The label.
+        label: NodeLabel,
+    },
+    /// One label fewer for a vertex, if it has it.
+    RemoveNodeLabel {
+        /// The vertex.
+        vertex: GlobalVertexId,
+        /// The label.
+        label: NodeLabel,
+    },
 }
 
 impl Change {
@@ -50,6 +88,10 @@ impl Change {
         let place = match self {
             Self::AddNode { vgp, .. } => Some(Place::from(*vgp)),
             Self::PlaceNode { place, .. } => Some(place.clone()),
+            Self::SetProperty { vertex, .. }
+            | Self::RemoveProperty { vertex, .. }
+            | Self::AddNodeLabel { vertex, .. }
+            | Self::RemoveNodeLabel { vertex, .. } => Some(Place::from(vertex.vgp())),
             Self::AddEdge(_) | Self::RemoveEdge(_) => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
@@ -58,11 +100,16 @@ impl Change {
     }
 
     /// What it means to do to an edge, on a shard that holds both ends;
-    /// `None` when it is a vertex it adds.
+    /// `None` when it is a vertex it adds or changes.
     #[must_use]
     pub const fn intent(&self) -> Option<EdgeIntent> {
         match self {
-            Self::AddNode { .. } | Self::PlaceNode { .. } => None,
+            Self::AddNode { .. }
+            | Self::PlaceNode { .. }
+            | Self::SetProperty { .. }
+            | Self::RemoveProperty { .. }
+            | Self::AddNodeLabel { .. }
+            | Self::RemoveNodeLabel { .. } => None,
             Self::AddEdge(ends) => Some(EdgeIntent::link(*ends)),
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
         }
@@ -76,7 +123,13 @@ impl Change {
     /// RemoveEdge: 3 | from u64 | label u16 | to u64
     /// PlaceNode:  4 | otherwise u16 | near u16 | (vgp u16 | neighbors u32) * near
     ///               | count u32 | label u16 * count
+    /// SetProperty:     5 | vertex u64 | property u16 | value
+    /// RemoveProperty:  6 | vertex u64 | property u16 | type
+    /// AddNodeLabel:    7 | vertex u64 | label u16
+    /// RemoveNodeLabel: 8 | vertex u64 | label u16
     /// ```
+    ///
+    /// `value` and `type` are as [`PropertyValue`]'s module writes them.
     ///
     /// # Errors
     ///
@@ -104,6 +157,28 @@ impl Change {
                 out.push(REMOVE_EDGE);
                 ends.encode(out);
             }
+            Self::SetProperty {
+                vertex,
+                property,
+                value,
+            } => {
+                put_at(out, SET_PROPERTY, *vertex, property.id());
+                value.encode(out);
+            }
+            Self::RemoveProperty {
+                vertex,
+                property,
+                of,
+            } => {
+                put_at(out, REMOVE_PROPERTY, *vertex, property.id());
+                of.encode(out);
+            }
+            Self::AddNodeLabel { vertex, label } => {
+                put_at(out, ADD_NODE_LABEL, *vertex, label.id());
+            }
+            Self::RemoveNodeLabel { vertex, label } => {
+                put_at(out, REMOVE_NODE_LABEL, *vertex, label.id());
+            }
         }
         Ok(())
     }
@@ -113,8 +188,9 @@ impl Change {
     /// # Errors
     ///
     /// [`DecodeError::Tag`] for a change this build does not know,
-    /// [`DecodeError::Invalid`] for a vertex with a reserved bit set, and
-    /// [`DecodeError::Truncated`] when the input ends inside the change.
+    /// [`DecodeError::Invalid`] for a vertex with a reserved bit set or a
+    /// value no property keeps, and [`DecodeError::Truncated`] when the
+    /// input ends inside the change.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ADD_NODE => {
@@ -129,9 +205,35 @@ impl Change {
             }
             ADD_EDGE => Ok(Self::AddEdge(Ends::decode(reader)?)),
             REMOVE_EDGE => Ok(Self::RemoveEdge(Ends::decode(reader)?)),
+            SET_PROPERTY => Ok(Self::SetProperty {
+                vertex: GlobalVertexId::decode(reader)?,
+                property: AnyProperty::new(reader.read::<u16>()?),
+                value: PropertyValue::decode(reader)?,
+            }),
+            REMOVE_PROPERTY => Ok(Self::RemoveProperty {
+                vertex: GlobalVertexId::decode(reader)?,
+                property: AnyProperty::new(reader.read::<u16>()?),
+                of: ValueType::decode(reader)?,
+            }),
+            ADD_NODE_LABEL => Ok(Self::AddNodeLabel {
+                vertex: GlobalVertexId::decode(reader)?,
+                label: NodeLabel::new(reader.read::<u16>()?),
+            }),
+            REMOVE_NODE_LABEL => Ok(Self::RemoveNodeLabel {
+                vertex: GlobalVertexId::decode(reader)?,
+                label: NodeLabel::new(reader.read::<u16>()?),
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// Appends the tag of a change to what `vertex` has of its own, the
+/// vertex, and the number of the label or property.
+fn put_at(out: &mut Vec<u8>, tag: u8, vertex: GlobalVertexId, id: u16) {
+    out.push(tag);
+    out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+    out.extend_from_slice(&id.to_le_bytes());
 }
 
 /// How many `labels` there are.
@@ -172,7 +274,7 @@ pub struct TooManyLabels;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::GlobalVertexId;
+    use crate::value::tests::values;
     use lara_graph::EdgeLabel;
     use lara_graph::NodeId;
     use proptest::prelude::*;
@@ -206,6 +308,28 @@ mod tests {
                 }),
             ends().prop_map(Change::AddEdge),
             ends().prop_map(Change::RemoveEdge),
+            (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
+                Change::SetProperty {
+                    vertex,
+                    property: AnyProperty::new(id),
+                    value,
+                }
+            }),
+            (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
+                Change::RemoveProperty {
+                    vertex,
+                    property: AnyProperty::new(id),
+                    of: value.value_type(),
+                }
+            }),
+            (vertices(), any::<u16>()).prop_map(|(vertex, id)| Change::AddNodeLabel {
+                vertex,
+                label: NodeLabel::new(id),
+            }),
+            (vertices(), any::<u16>()).prop_map(|(vertex, id)| Change::RemoveNodeLabel {
+                vertex,
+                label: NodeLabel::new(id),
+            }),
         ]
     }
 

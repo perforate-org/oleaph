@@ -8,6 +8,7 @@ use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
 pub(crate) mod chunks;
+mod contents;
 mod room;
 pub(crate) mod seen;
 
@@ -17,6 +18,7 @@ use crate::intent::{Act, EdgeIntent, Ends};
 use crate::memory::SharedMemory;
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::room::Adding;
+use crate::value::{AnyProperty, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -24,8 +26,8 @@ use crate::partitions::room::Adding;
 pub const GHOST: NodeLabel = NodeLabel::new(u16::MAX);
 
 /// What a ghost stands for: the vertex, as [`GlobalVertexId::to_bits`].
-/// Only ghosts have it.
-const STANDS_FOR: Property<u64> = Property::new(0);
+/// Only ghosts have it: vertices are refused it.
+const STANDS_FOR: Property<u64> = Property::new(u16::MAX);
 
 /// The partitions a shard holds, each its own graph on memory `M`.
 ///
@@ -68,6 +70,23 @@ pub enum Applied {
     Linked,
     /// Whether it removed an edge.
     Unlinked(Removed),
+    /// It gave or took away a vertex's value of a property: the one it had
+    /// before, if any.
+    Valued(Option<PropertyValue>),
+    /// Whether it gave a vertex a label.
+    Labeled(Labeled),
+    /// Whether it took a label away from a vertex.
+    Unlabeled(Removed),
+}
+
+/// Whether a vertex given a label had it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Labeled {
+    /// It did not, and has now.
+    New,
+    /// It had it.
+    Already,
 }
 
 /// Whether a removal found what it removes.
@@ -93,6 +112,9 @@ pub enum Error {
     /// A vertex was given the label ghosts carry.
     #[error("the ghost label is reserved")]
     ReservedLabel,
+    /// The property is the one ghosts have.
+    #[error("the ghosts' property is reserved")]
+    ReservedProperty,
     /// The node is a ghost, not a vertex.
     #[error("{0} is a ghost, not a vertex")]
     Ghost(GlobalVertexId),
@@ -163,8 +185,9 @@ impl<M: Memory + Default> Partitions<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::ReservedLabel`] for a vertex given [`GHOST`],
-    /// [`Error::Ghost`] for an edge at a ghost, and [`Error::Graph`] when a
+    /// [`Error::ReservedLabel`] for a vertex given or taken [`GHOST`],
+    /// [`Error::ReservedProperty`] for the property ghosts have,
+    /// [`Error::Ghost`] for a ghost named as a vertex, and [`Error::Graph`] when a
     /// partition's graph refuses, as for an end that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
         match change {
@@ -174,7 +197,39 @@ impl<M: Memory + Default> Partitions<M> {
             }
             Change::AddEdge(ends) => self.carry_out(&EdgeIntent::link(*ends)),
             Change::RemoveEdge(ends) => self.carry_out(&EdgeIntent::unlink(*ends)),
+            Change::SetProperty {
+                vertex,
+                property,
+                value,
+            } => self.at(*vertex, |graph| {
+                contents::set_property(graph, *vertex, *property, *value)
+            }),
+            Change::RemoveProperty {
+                vertex,
+                property,
+                of,
+            } => self.at(*vertex, |graph| {
+                contents::remove_property(graph, *vertex, *property, *of)
+            }),
+            Change::AddNodeLabel { vertex, label } => self.at(*vertex, |graph| {
+                contents::add_node_label(graph, *vertex, *label)
+            }),
+            Change::RemoveNodeLabel { vertex, label } => self.at(*vertex, |graph| {
+                contents::remove_node_label(graph, *vertex, *label)
+            }),
         }
+    }
+
+    /// Makes `change` in the graph of `vertex`'s partition.
+    fn at(
+        &mut self,
+        vertex: GlobalVertexId,
+        change: impl FnOnce(&mut Graph<M>) -> Result<Applied, Error>,
+    ) -> Result<Applied, Error> {
+        let vgp = vertex.vgp();
+        self.holding(core::iter::once(vgp), |held| {
+            change(&mut held.partition(vgp)?.graph)
+        })
     }
 
     /// Adds a vertex with `labels` to `vgp`.
@@ -304,9 +359,36 @@ impl<M: Memory> Partitions<M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Vec<GlobalVertexId>, Error> {
+        neighbors_in(self.graph_of(vertex)?, vertex, label, direction)
+    }
+
+    /// What `vertex` has under `property`, if anything.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReservedProperty`] for the one ghosts have, and otherwise
+    /// as [`Self::neighbors`].
+    pub fn property(
+        &self,
+        vertex: GlobalVertexId,
+        property: AnyProperty,
+    ) -> Result<Option<PropertyValue>, Error> {
+        contents::property_of(self.graph_of(vertex)?, vertex, property)
+    }
+
+    /// `vertex`'s labels, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::neighbors`].
+    pub fn node_labels(&self, vertex: GlobalVertexId) -> Result<Vec<NodeLabel>, Error> {
+        contents::node_labels(self.graph_of(vertex)?, vertex)
+    }
+
+    /// The graph of `vertex`'s partition.
+    fn graph_of(&self, vertex: GlobalVertexId) -> Result<&Graph<M>, Error> {
         let vgp = vertex.vgp();
-        let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
-        neighbors_in(&partition.graph, vertex, label, direction)
+        self.graph(vgp).ok_or(Error::Unheld(vgp))
     }
 
     fn add_node(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<GlobalVertexId, Error> {

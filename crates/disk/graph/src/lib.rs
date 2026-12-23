@@ -42,6 +42,7 @@ mod past;
 mod place;
 mod roots;
 mod stored;
+mod value;
 
 pub use answer::{Answer, Failure, Refusal};
 pub use change::{Change, TooManyLabels};
@@ -51,8 +52,9 @@ pub use memory::{PAGE, SharedMemory};
 pub use neighbors::Neighbors;
 pub use neighbors::found::{self, Neighboring, TooManyVertices};
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
-pub use partitions::{Applied, Error, GHOST, Partitions, Removed};
+pub use partitions::{Applied, Error, GHOST, Labeled, Partitions, Removed};
 pub use past::Past;
 pub use place::Place;
 pub use roots::{Paged, Roots, Unpaged};
 pub use stored::{REGION_PAGES, Stored, StoredError};
+pub use value::{AnyProperty, PropertyValue, Unkept, ValueType};

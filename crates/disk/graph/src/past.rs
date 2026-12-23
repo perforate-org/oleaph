@@ -13,9 +13,9 @@
 //! from a snapshot knows nothing older than it.
 
 use std::collections::btree_map::{Entry, OccupiedEntry};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use lara_graph::Direction;
+use lara_graph::{Direction, NodeLabel};
 
 use crate::answer::{Failure, Refusal};
 use crate::change::Change;
@@ -23,7 +23,8 @@ use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::EdgeIntent;
 use crate::neighbors::Neighbors;
 use crate::neighbors::found::Neighboring;
-use crate::partitions::{Applied, Partitions, Removed};
+use crate::partitions::{Applied, Labeled, Partitions, Removed};
+use crate::value::{AnyProperty, PropertyValue};
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -46,6 +47,16 @@ enum Done {
     Added(Side),
     /// It removed one.
     Removed(Side),
+    /// It gave or took away the vertex's value of a property.
+    Valued {
+        property: u16,
+        /// What the vertex had before.
+        was: Option<PropertyValue>,
+    },
+    /// It gave the vertex a label it did not have.
+    Labeled(NodeLabel),
+    /// It took away one it had.
+    Unlabeled(NodeLabel),
 }
 
 /// An edge as one of its ends sees it.
@@ -98,8 +109,30 @@ impl Past {
 
     /// Notes that `change` did `applied` at `version`, the newest.
     pub fn note(&mut self, version: u64, change: &Change, applied: Applied) {
-        if let Applied::Added(vertex) = applied {
-            self.push(version, vertex, Done::Vertex);
+        let done = match (change, applied) {
+            (_, Applied::Added(vertex)) => Some((vertex, Done::Vertex)),
+            (
+                Change::SetProperty {
+                    vertex, property, ..
+                }
+                | Change::RemoveProperty {
+                    vertex, property, ..
+                },
+                Applied::Valued(was),
+            ) => {
+                let property = property.id();
+                Some((*vertex, Done::Valued { property, was }))
+            }
+            (Change::AddNodeLabel { vertex, label }, Applied::Labeled(Labeled::New)) => {
+                Some((*vertex, Done::Labeled(*label)))
+            }
+            (Change::RemoveNodeLabel { vertex, label }, Applied::Unlabeled(Removed::Gone)) => {
+                Some((*vertex, Done::Unlabeled(*label)))
+            }
+            _ => None,
+        };
+        if let Some((vertex, done)) = done {
+            self.push(version, vertex, done);
         }
         if let Some(intent) = change.intent() {
             self.note_edge(version, &intent, applied);
@@ -112,7 +145,11 @@ impl Past {
         let done = match applied {
             Applied::Linked => Done::Added,
             Applied::Unlinked(Removed::Gone) => Done::Removed,
-            Applied::Added(_) | Applied::Unlinked(Removed::Absent) => return,
+            Applied::Added(_)
+            | Applied::Unlinked(Removed::Absent)
+            | Applied::Valued(_)
+            | Applied::Labeled(_)
+            | Applied::Unlabeled(_) => return,
         };
         for (vertex, side) in Side::of(intent) {
             self.push(version, vertex, done(side));
@@ -175,21 +212,19 @@ impl Past {
     ) -> Neighboring {
         let mut found = neighbors.read(graph)?;
         let mut unseen: BTreeMap<GlobalVertexId, usize> = BTreeMap::new();
-        let since = self.done.get(&neighbors.vertex()).into_iter().flatten();
-        for (_, done) in since.filter(|(version, _)| !sees(*version)) {
+        for done in self.unseen(neighbors.vertex(), sees)? {
             match done {
-                Done::Vertex => {
-                    return Err(Refusal::Failed {
-                        vgp: neighbors.vgp(),
-                        failure: Failure::Missing,
-                    });
-                }
                 Done::Added(side) if side.is_read_by(neighbors) => {
                     let count = unseen.entry(side.other).or_default();
                     *count = count.saturating_add(1);
                 }
                 Done::Removed(side) if side.is_read_by(neighbors) => found.push(side.other),
-                Done::Added(_) | Done::Removed(_) => {}
+                Done::Vertex
+                | Done::Added(_)
+                | Done::Removed(_)
+                | Done::Valued { .. }
+                | Done::Labeled(_)
+                | Done::Unlabeled(_) => {}
             }
         }
         found.retain(|vertex| {
@@ -199,6 +234,82 @@ impl Past {
             left.map(|(left, count)| *count = left).is_none()
         });
         Ok(found)
+    }
+
+    /// What `vertex` had under `property` in `graph`, as
+    /// [`Self::neighbors`] reads its neighbors.
+    ///
+    /// # Errors
+    ///
+    /// Why the graph read none, as [`Partitions::property`] says; a vertex
+    /// not added yet is [`Failure::Missing`].
+    pub fn property(
+        &self,
+        graph: &Partitions,
+        vertex: GlobalVertexId,
+        property: AnyProperty,
+        sees: impl Fn(u64) -> bool,
+    ) -> Result<Option<PropertyValue>, Refusal> {
+        let now = graph.property(vertex, property)?;
+        // The first change not seen found what the last one seen left.
+        let was = self.unseen(vertex, sees)?.find_map(|done| match done {
+            Done::Valued { property: of, was } if *of == property.id() => Some(*was),
+            Done::Vertex
+            | Done::Added(_)
+            | Done::Removed(_)
+            | Done::Valued { .. }
+            | Done::Labeled(_)
+            | Done::Unlabeled(_) => None,
+        });
+        Ok(was.unwrap_or(now))
+    }
+
+    /// The labels `vertex` had in `graph`, ascending, as
+    /// [`Self::neighbors`] reads its neighbors.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::property`].
+    pub fn node_labels(
+        &self,
+        graph: &Partitions,
+        vertex: GlobalVertexId,
+        sees: impl Fn(u64) -> bool,
+    ) -> Result<Vec<NodeLabel>, Refusal> {
+        let mut labels: BTreeSet<NodeLabel> = graph.node_labels(vertex)?.into_iter().collect();
+        for done in self.unseen(vertex, sees)?.rev() {
+            let _changed: bool = match done {
+                Done::Labeled(label) => labels.remove(label),
+                Done::Unlabeled(label) => labels.insert(*label),
+                Done::Vertex | Done::Added(_) | Done::Removed(_) | Done::Valued { .. } => false,
+            };
+        }
+        Ok(labels.into_iter().collect())
+    }
+
+    /// What was done at `vertex` by the versions `sees` does not hold of,
+    /// oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Missing`] when one of them added it.
+    fn unseen(
+        &self,
+        vertex: GlobalVertexId,
+        sees: impl Fn(u64) -> bool,
+    ) -> Result<impl DoubleEndedIterator<Item = &Done>, Refusal> {
+        let since = self.done.get(&vertex).into_iter().flatten();
+        let mut unseen = since
+            .filter(move |(version, _)| !sees(*version))
+            .map(|(_, done)| done)
+            .peekable();
+        if matches!(unseen.peek(), Some(Done::Vertex)) {
+            return Err(Refusal::Failed {
+                vgp: vertex.vgp(),
+                failure: Failure::Missing,
+            });
+        }
+        Ok(unseen)
     }
 }
 

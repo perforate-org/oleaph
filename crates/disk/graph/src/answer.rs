@@ -2,25 +2,39 @@
 //!
 //! ```text
 //! answer  = 1 added u64(vertex) | 2 linked | 3 unlinked (1 gone | 2 absent)
-//!         | 4 refused refusal
+//!         | 4 refused refusal | 5 valued (1 value | 2 absent)
+//!         | 6 labeled (1 new | 2 already) | 7 unlabeled (1 gone | 2 absent)
 //! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
 //!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
+//!         | 7 reserved-property
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused
 //! ```
+//!
+//! `value` is as [`PropertyValue`]'s module writes it.
 
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
-use crate::partitions::{Applied, Error, Removed};
+use crate::partitions::{Applied, Error, Labeled, Removed};
+use crate::value::PropertyValue;
 
 const ADDED: u8 = 1;
 const LINKED: u8 = 2;
 const UNLINKED: u8 = 3;
 const REFUSED: u8 = 4;
+const VALUED: u8 = 5;
+const LABELED: u8 = 6;
+const UNLABELED: u8 = 7;
 
 const GONE: u8 = 1;
 const ABSENT: u8 = 2;
+
+const NEW: u8 = 1;
+const ALREADY: u8 = 2;
+
+const VALUE: u8 = 1;
+const NO_VALUE: u8 = 2;
 
 const UNHELD: u8 = 1;
 const HELD: u8 = 2;
@@ -28,6 +42,7 @@ const RESERVED_LABEL: u8 = 3;
 const GHOST: u8 = 4;
 const FAILED: u8 = 5;
 const NO_EDGE: u8 = 6;
+const RESERVED_PROPERTY: u8 = 7;
 
 const FULL: u8 = 1;
 const MISSING: u8 = 2;
@@ -58,6 +73,9 @@ pub enum Refusal {
     /// See [`Error::ReservedLabel`].
     #[error("the ghost label is reserved")]
     ReservedLabel,
+    /// See [`Error::ReservedProperty`].
+    #[error("the ghosts' property is reserved")]
+    ReservedProperty,
     /// See [`Error::Ghost`].
     #[error("{0} is a ghost, not a vertex")]
     Ghost(GlobalVertexId),
@@ -120,6 +138,7 @@ impl From<Error> for Refusal {
             Error::Unheld(vgp) => Self::Unheld(vgp),
             Error::Held(vgp) => Self::Held(vgp),
             Error::ReservedLabel => Self::ReservedLabel,
+            Error::ReservedProperty => Self::ReservedProperty,
             Error::Ghost(vertex) => Self::Ghost(vertex),
             Error::Absent => Self::Absent,
             Error::Graph { vgp, source } => Self::Failed {
@@ -165,11 +184,26 @@ impl Answer {
             }
             Self::Applied(Applied::Linked) => out.push(LINKED),
             Self::Applied(Applied::Unlinked(removed)) => {
-                out.push(UNLINKED);
-                out.push(match removed {
-                    Removed::Gone => GONE,
-                    Removed::Absent => ABSENT,
+                out.extend_from_slice(&[UNLINKED, removed.tag()]);
+            }
+            Self::Applied(Applied::Valued(was)) => {
+                out.push(VALUED);
+                if let Some(was) = was {
+                    out.push(VALUE);
+                    was.encode(out);
+                } else {
+                    out.push(NO_VALUE);
+                }
+            }
+            Self::Applied(Applied::Labeled(labeled)) => {
+                out.push(LABELED);
+                out.push(match labeled {
+                    Labeled::New => NEW,
+                    Labeled::Already => ALREADY,
                 });
+            }
+            Self::Applied(Applied::Unlabeled(removed)) => {
+                out.extend_from_slice(&[UNLABELED, removed.tag()]);
             }
             Self::Refused(refusal) => {
                 out.push(REFUSED);
@@ -189,14 +223,40 @@ impl Answer {
         Ok(match reader.read::<u8>()? {
             ADDED => Self::Applied(Applied::Added(GlobalVertexId::decode(reader)?)),
             LINKED => Self::Applied(Applied::Linked),
-            UNLINKED => Self::Applied(Applied::Unlinked(match reader.read::<u8>()? {
-                GONE => Removed::Gone,
-                ABSENT => Removed::Absent,
+            UNLINKED => Self::Applied(Applied::Unlinked(Removed::decode(reader)?)),
+            VALUED => Self::Applied(Applied::Valued(match reader.read::<u8>()? {
+                VALUE => Some(PropertyValue::decode(reader)?),
+                NO_VALUE => None,
                 other => return Err(DecodeError::Tag(other)),
             })),
+            LABELED => Self::Applied(Applied::Labeled(match reader.read::<u8>()? {
+                NEW => Labeled::New,
+                ALREADY => Labeled::Already,
+                other => return Err(DecodeError::Tag(other)),
+            })),
+            UNLABELED => Self::Applied(Applied::Unlabeled(Removed::decode(reader)?)),
             REFUSED => Self::Refused(Refusal::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
+    }
+}
+
+impl Removed {
+    /// The byte it travels as.
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Gone => GONE,
+            Self::Absent => ABSENT,
+        }
+    }
+
+    /// Takes one off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            GONE => Ok(Self::Gone),
+            ABSENT => Ok(Self::Absent),
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 
@@ -207,6 +267,7 @@ impl Refusal {
             Self::Unheld(vgp) => put_vgp(out, UNHELD, vgp),
             Self::Held(vgp) => put_vgp(out, HELD, vgp),
             Self::ReservedLabel => out.push(RESERVED_LABEL),
+            Self::ReservedProperty => out.push(RESERVED_PROPERTY),
             Self::Absent => out.push(NO_EDGE),
             Self::Ghost(vertex) => {
                 out.push(GHOST);
@@ -234,6 +295,7 @@ impl Refusal {
             UNHELD => Self::Unheld(Vgp::new(reader.read::<u16>()?)),
             HELD => Self::Held(Vgp::new(reader.read::<u16>()?)),
             RESERVED_LABEL => Self::ReservedLabel,
+            RESERVED_PROPERTY => Self::ReservedProperty,
             NO_EDGE => Self::Absent,
             GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
             FAILED => Self::Failed {
@@ -259,6 +321,7 @@ fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::tests::values;
     use lara_graph::NodeId;
     use proptest::prelude::*;
 
@@ -282,6 +345,8 @@ mod tests {
             vgps().prop_map(Refusal::Unheld),
             vgps().prop_map(Refusal::Held),
             Just(Refusal::ReservedLabel),
+            Just(Refusal::ReservedProperty),
+            Just(Refusal::Absent),
             vertices().prop_map(Refusal::Ghost),
             (vgps(), failure).prop_map(|(vgp, failure)| Refusal::Failed { vgp, failure }),
         ];
@@ -290,6 +355,11 @@ mod tests {
             Just(Answer::Applied(Applied::Linked)),
             Just(Answer::Applied(Applied::Unlinked(Removed::Gone))),
             Just(Answer::Applied(Applied::Unlinked(Removed::Absent))),
+            proptest::option::of(values()).prop_map(|was| Answer::Applied(Applied::Valued(was))),
+            Just(Answer::Applied(Applied::Labeled(Labeled::New))),
+            Just(Answer::Applied(Applied::Labeled(Labeled::Already))),
+            Just(Answer::Applied(Applied::Unlabeled(Removed::Gone))),
+            Just(Answer::Applied(Applied::Unlabeled(Removed::Absent))),
             refusal.prop_map(Answer::Refused),
         ]
     }

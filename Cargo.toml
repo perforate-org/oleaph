@@ -78,7 +78,7 @@ concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "d
 concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed20f91e52100baf823476af0a262ff2f88bac" }
 # sextant's distance kernels, the same on every target.
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
-lara-graph = { git = "https://github.com/perforate-org/lara", rev = "57f83de849fe3f158a01886c0f1699c47f5af1b1", default-features = false, features = ["std"] }
+lara-graph = { git = "https://github.com/perforate-org/lara", rev = "8922711ec7539490407523003e8a14caf8b0adab", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
