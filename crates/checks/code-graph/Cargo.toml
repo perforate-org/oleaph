@@ -1,0 +1,30 @@
+[package]
+name = "oleaph-code-graph"
+description = "A prototype: the code of a repository as a graph in OleaphDB, asked in GQL what a change may affect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+futures-util.workspace = true
+lara-graph.workspace = true
+oleaph-client.workspace = true
+oleaph-data.workspace = true
+oleaph-graph.workspace = true
+oleaph-node = { path = "../../node" }
+oleaph-query.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

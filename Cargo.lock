@@ -2525,6 +2525,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-code-graph"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "lara-graph",
+ "oleaph-client",
+ "oleaph-data",
+ "oleaph-graph",
+ "oleaph-node",
+ "oleaph-query",
+ "oleaph-shard",
+ "oleaph-storage",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-codec"
 version = "0.0.1"
 dependencies = [
