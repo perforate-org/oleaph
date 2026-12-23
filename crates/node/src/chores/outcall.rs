@@ -255,7 +255,7 @@ async fn deliver(
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
     let ran = Direct::new(client).run_seen(namespace, &call).await;
-    let at = ran.as_ref().ok().and_then(|(_, at)| *at);
+    let at = ran.as_ref().ok().map(|(_, at)| *at);
     Some((replied(ran.map(|(reply, _)| reply))?, at))
 }
 

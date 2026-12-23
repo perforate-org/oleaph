@@ -1198,17 +1198,34 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let (reply, _at) = self.run_seen(namespace, call).await?;
+        let (reply, _at) = self.run_told(namespace, call).await?;
         Ok(reply)
+    }
+
+    /// Runs `call`, which delivers a message, as [`Direct::run_call`] does:
+    /// what it replied, and what the clock of the shard of its first key
+    /// showed then or later.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`], and [`Error::Uncertain`] when that
+    /// shard does not tell: another delivery comes to the same.
+    pub async fn run_seen(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<(Interpreted, Deadline), Error> {
+        let (reply, at) = self.run_told(namespace, call).await?;
+        if let Some(at) = at {
+            return Ok((reply, at));
+        }
+        let told = self.recall(namespace, call).await?;
+        told.ok_or(Error::Uncertain)
     }
 
     /// Runs `call` as [`Direct::run_call`] does: what it replied, and what
     /// the clock of the shard that ran it showed then, when one shard did.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Direct::run_call`].
-    pub async fn run_seen(
+    async fn run_told(
         self,
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
@@ -1225,7 +1242,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         // that comes to nothing.
         let held = self.shards.located(namespace, &key);
         if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
-            return self.run_across(namespace, call).await;
+            return Ok((self.run_across(namespace, call).await?, None));
         }
         // One that only reads takes no place in the shard's blocks.
         if self.shards.assurance(namespace) != Some(Assurance::Cft)
@@ -1345,7 +1362,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
                     match self.recall(namespace, call).await? {
-                        Some(reply) => return Ok(reply),
+                        Some((reply, _at)) => return Ok(reply),
                         None => Error::Contended,
                     }
                 }
@@ -1357,7 +1374,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // delivered before.
                 Ok(Err(abort)) => {
                     let before = self.recall(namespace, call).await?;
-                    return before.ok_or(Error::Refused(abort));
+                    let (reply, _at) = before.ok_or(Error::Refused(abort))?;
+                    return Ok(reply);
                 }
                 Err(error) => {
                     let error = misrouted(error)?;
@@ -1375,19 +1393,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// What `call`, across shards, replied when it was delivered before, as
     /// the shard of its first key tells: `None` when it delivers no
-    /// message, or that shard tells of no such reply.
+    /// message, or that shard tells of no such reply. And what that shard's
+    /// clock shows as it tells.
     async fn recall(
         self,
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Option<Interpreted>, Error> {
+    ) -> Result<Option<(Interpreted, Deadline)>, Error> {
         if call.delivery().is_none() {
             return Ok(None);
         }
         let shard = self.locate(namespace, &call.home())?;
         let asked = Command::Call(call.clone());
         let told = self.propose(shard, asked, called).await;
-        Ok(told.ok().and_then(Result::ok))
+        let told = told.ok().and_then(Result::ok);
+        Ok(told.map(|(reply, at)| (reply, at.moment())))
     }
 
     /// Changes `key` of `namespace` as `change` says given its value: the

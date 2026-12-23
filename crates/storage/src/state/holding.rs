@@ -210,6 +210,7 @@ impl<M> KvStateOn<M> {
             return None;
         };
         let (at, reply) = self.procedures.recall(call.delivery()?)?;
+        let at = Stamp::new(at, self.clock.now());
         Some(Outcome::Called { at, reply })
     }
 
