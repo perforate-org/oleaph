@@ -22,6 +22,7 @@ oleaph-graph.workspace = true
 oleaph-objects.workspace = true
 oleaph-storage.workspace = true
 rand.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 wasmtime.workspace = true
 wasm-encoder = { workspace = true, features = ["component-model", "wasmparser"] }
