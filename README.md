@@ -82,8 +82,9 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
 | `crates/meta` | メタシャード: シャード ID の割り当て、配置の登録簿 `Registry`、配置の報告。合意層には `Replicated` 越しにだけ触れる |
 | `crates/access/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
-| `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
+| `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。グラフの頂点ごとの中身は、頂点と同じシャードに乗る `Beside<V>` と、プロパティを 1 つの値にまとめる `Record`。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
 | `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復) |
+| `crates/access/query` | GQL・SQL の問い合わせ層(`oleaph-query`)の土台: ラベルとプロパティの名前と番号の対応 `Catalog` と、それを名前空間の中の 1 つのキーに置く `Catalogs`。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
