@@ -104,9 +104,10 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
         let mut names = Vec::new();
         let mut pending: Vec<_> = self.sealed.root.into_iter().collect();
         while let Some(place) = pending.pop() {
+            // One before or after them all holds none of them.
             let ends = self.ends(place);
-            if ends.is_none_or(|(first, last)| last < start || end.is_some_and(|end| first >= end))
-            {
+            let ends = ends.filter(|(_, last)| *last >= start);
+            if ends.is_none_or(|(first, _)| end.is_some_and(|end| first >= end)) {
                 continue;
             }
             match place {

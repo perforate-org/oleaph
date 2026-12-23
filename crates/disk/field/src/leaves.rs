@@ -67,13 +67,14 @@ impl Iterator for Leaves {
                 return Some(Ok(leaf));
             }
             let (field, plot) = self.next;
-            let leaves = self.fields.get(field)?.leaves(plot);
-            self.next = match leaves {
-                Some(_) => (field, plot.saturating_add(1)),
-                None => (field.saturating_add(1), 0),
-            };
-            match leaves.transpose() {
-                Ok(leaves) => self.read = leaves.unwrap_or_default().into_iter(),
+            let of = self.fields.get(field)?;
+            if plot >= of.count() {
+                self.next = (field.saturating_add(1), 0);
+                continue;
+            }
+            self.next = (field, plot.saturating_add(1));
+            match of.leaves(plot) {
+                Ok(leaves) => self.read = leaves.into_iter(),
                 Err(error) => return Some(Err(error)),
             }
         }

@@ -207,7 +207,8 @@ impl Field {
             .map(|(key, content)| (key.as_ref(), content.as_ref()))
             .collect();
         let ends = leaves.first().zip(leaves.last());
-        let sorted = leaves.is_sorted_by(|(before, _), (after, _)| before < after);
+        // A key that is there twice makes no subtree.
+        let sorted = leaves.is_sorted_by_key(|(key, _)| *key);
         if !sorted
             || ends.is_some_and(|((first, _), (last, _))| {
                 *first < bounds.start() || bounds.end().is_some_and(|end| *last >= end)
@@ -301,16 +302,19 @@ impl Field {
         &self.bounds
     }
 
+    /// How many plots it has.
+    pub(crate) const fn count(&self) -> usize {
+        self.index.spots.len()
+    }
+
     /// The leaves of its plot `plot`, counted from 0, each a key with what
-    /// it holds, unless it has fewer plots.
-    pub(crate) fn leaves(&self, plot: usize) -> Option<Result<Vec<Leaf>, FieldError>> {
-        let _spot = self.index.spot(plot)?;
-        let place = self.id.place(u32::try_from(plot).ok()?);
-        Some(self.read(place).and_then(|page| {
-            page.leaves()
-                .map(|(key, held)| Ok((key.to_vec(), self.content(held)?.into_owned())))
-                .collect()
-        }))
+    /// it holds.
+    pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
+        let plot = u32::try_from(plot).map_err(io::Error::other)?;
+        let page = self.read(self.id.place(plot))?;
+        page.leaves()
+            .map(|(key, held)| Ok((key.to_vec(), self.content(held)?.into_owned())))
+            .collect()
     }
 
     /// Which plot holds `key`, if any does, counted from 0: the last that
