@@ -690,6 +690,11 @@ mod tests {
             Some(None),
             "no name"
         );
+        assert_eq!(
+            client.resolve(&name("nowhere")).now_or_never(),
+            Some(Err(super::super::Unresolved::Unnamed)),
+            "the registry's word, with no region meta to ask"
+        );
     }
 
     /// A client that found the namespace `ledger`, 5, on shard 90, which

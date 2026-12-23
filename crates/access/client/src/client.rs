@@ -661,7 +661,9 @@ impl<R: Reach, T: Time> Client<R, T> {
             }
         }
         if known.is_none() {
-            if !self.learn().await {
+            // The global registry, if there is one, answered that it does
+            // not name it: a region meta that says nothing adds nothing.
+            if !self.learn().await && self.global.is_none() {
                 return Err(Unresolved::Unanswered);
             }
             known = self.known.lock().namespaces.get(name).copied();
