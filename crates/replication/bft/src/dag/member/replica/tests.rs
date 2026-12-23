@@ -21,12 +21,13 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use super::intake::{Charge, Handed};
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
-use crate::dag::{BlockId, Config, Depth, Member, Message, Parcel, Round};
+use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
 use crate::order::{Order, SignedIngress};
 use crate::rejection::Rejection;
@@ -363,6 +364,59 @@ fn watched(watch: &mut Pin<Box<dyn Future<Output = Lookup> + '_>>) -> Option<Loo
         Poll::Ready(lookup) => Some(lookup),
         Poll::Pending => None,
     }
+}
+
+#[test]
+fn commands_handed_in_during_a_step_travel_in_one_block() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    let handed = |nonce| {
+        let command = Order::Command(put(nonce, "a", &[nonce])).encode();
+        let given = Given::new(command.clone()).unwrap();
+        let (sender, receiver) = oneshot::channel();
+        (Handed::new(command, given, sender), receiver)
+    };
+    let ((first, _), (second, mut waits)) = (handed(1), handed(2));
+    assert_eq!(replica.intake.put(first), Charge::First);
+    assert_eq!(replica.intake.put(second), Charge::After);
+    let before = cluster.sent(1);
+    let mut third = cluster.put(1, put(3, "a", b"3"));
+    assert_eq!(cluster.sent(1), before, "the first is yet to take it in");
+    replica.take_in(&mut replica.inner.lock());
+    let mut most = 0;
+    let next = || cluster.net.flights.lock().pop_front();
+    while let Some((from, to, message)) = next() {
+        if let Message::Blocks(blocks) = &message {
+            let commands = blocks.iter().map(|block| block.batch().commands().len());
+            most = commands.max().unwrap_or_default().max(most);
+        }
+        cluster.replica(to.get()).receive(from, message);
+    }
+    assert_eq!(most, 3, "all in one block");
+    assert!(matches!(waits.try_recv(), Ok(Some(Settled::Applied(_)))));
+    assert!(applied(&mut third));
+    let (fourth, _) = handed(4);
+    assert_eq!(replica.intake.put(fourth), Charge::First, "none was left");
+}
+
+#[test]
+fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
+    let cluster = Cluster::new();
+    let elsewhere: Shape = (
+        |_| {
+            let shard = Shard::whole(NamespaceId::new(9), ShardId::new(9));
+            Ledger::new(ShardState::new(shard, KvState::default()))
+        },
+        |config| config,
+    );
+    let dir = TempDir::new().unwrap();
+    let there = open(&dir, 1, &cluster.net, elsewhere);
+    let order = Order::Command(put(1, "a", b"1")).encode();
+    let good = || there.intake.foresight().order(&order, Time::ZERO);
+    assert_eq!(good(), 0, "for another shard");
+    let here = &cluster.replica(1).inner.lock().member;
+    assert!(there.intake.take(here).is_empty());
+    assert_eq!(good(), 1);
 }
 
 #[test]

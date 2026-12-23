@@ -99,15 +99,20 @@ impl Fake {
 
     /// Applies `command` as the next version.
     pub(crate) fn apply(&self, command: Command) -> Outcome {
-        let mut state = self.state.lock().unwrap();
-        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let now = *self.clock.lock().unwrap();
-        let applied = state.apply_noting(next, now, command, |_| {}).sure();
-        drop(state);
+        let applied = self.applied(command);
         let Applied::Data(outcome) = applied else {
             panic!("not applied: {applied:?}")
         };
         outcome
+    }
+
+    /// What `command` comes to as the next version, whether the shard holds
+    /// its keys or not.
+    fn applied(&self, command: Command) -> Applied {
+        let mut state = self.state.lock().unwrap();
+        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
+        let now = *self.clock.lock().unwrap();
+        state.apply_noting(next, now, command, |_| {}).sure()
     }
 
     fn leads(&self) -> oleaph_consensus::Result<()> {
@@ -163,12 +168,15 @@ impl Replicated for Fake {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
         self.leads()?;
-        if !command.fits(self.shard.namespace(), self.shard.keys()) {
-            return Err(oleaph_consensus::Error::Misrouted {
-                shard: Box::new(self.shard.clone()),
-            });
+        match self.applied(command) {
+            Applied::Data(outcome) => Ok(outcome),
+            Applied::Misrouted(shard) => Err(oleaph_consensus::Error::Misrouted {
+                shard: Box::new(shard),
+            }),
+            applied @ (Applied::Split(_) | Applied::Locked | _) => {
+                panic!("not applied: {applied:?}")
+            }
         }
-        Ok(self.apply(command))
     }
 
     /// Appended in term 1 at index 9 among nodes 1 to 3, if it may

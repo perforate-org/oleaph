@@ -35,6 +35,7 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
+use crate::command::outcall::message::{Delivery, Took};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::command::txn::{KvOp, WriteBatch};
@@ -183,9 +184,8 @@ impl Procedures {
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
-        if let Some(delivery) = call.delivery() {
-            self.received
-                .took(delivery, (call.home(), at), reply.clone());
+        if let Some(took) = call.taking(reply) {
+            self.received.took(took, at);
         }
         Ok(published)
     }
@@ -482,15 +482,26 @@ impl Procedures {
         self.usage.iter()
     }
 
-    /// Whether to run `call` at `now`, if it delivers a message: see
+    /// Whether a call may take the message of `delivery` at `now`: see
     /// [`Received::admit`].
     pub(crate) fn admit(
         &mut self,
-        call: &Call,
+        delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        call.delivery()
-            .map_or(Ok(None), |delivery| self.received.admit(delivery, now))
+        self.received.admit(delivery, now)
+    }
+
+    /// The version and reply of the call that took the message of
+    /// `delivery`, if one did and the shard remembers it.
+    pub(crate) fn recall(&self, delivery: Delivery) -> Option<(Version, Interpreted)> {
+        self.received.recall(delivery)
+    }
+
+    /// Notes that a call across shards, committed at `at`, took a message,
+    /// as `took` says.
+    pub(crate) fn take(&mut self, took: Took, at: Version) {
+        self.received.took(took, at);
     }
 
     /// The body of `digest`, if a call that ran here carried it or this

@@ -81,10 +81,7 @@ impl Consents {
             return None;
         }
         self.urged = Some(order.clone());
-        match Given::new(order).ok()? {
-            Given::Short(command) => Some(Event::Submitted(command)),
-            Given::Long(parcel) => Some(Event::Consigned(parcel)),
-        }
+        Given::new(order).ok().map(Event::given)
     }
 }
 
@@ -226,7 +223,7 @@ mod tests {
             let order = Order::Endorse(change.clone(), endorsement).encode();
             consents.note(&own, &order);
         }
-        assert!(matches!(consents.urge(&own), Some(Event::Submitted(_))));
+        assert!(matches!(consents.urge(&own), Some(Event::Given(_))));
         assert_eq!(consents.urge(&own), None);
     }
 }

@@ -1921,33 +1921,3 @@ fn a_procedure_the_namespace_lacks_is_not_invoked() {
         );
     }
 }
-
-#[test]
-fn a_message_whose_keys_lie_on_two_shards_is_not_run_across_them() {
-    let delivery =
-        oleaph_storage::Delivery::new(oleaph_storage::MessageId::new([1; 20]), Deadline::new(9));
-    let call = oleaph_storage::Call::app(
-        "shop".parse().unwrap(),
-        b"p".to_vec(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .with_shared(vec![b"z".to_vec()])
-    .delivering(delivery);
-    let halves = shard()
-        .split(&Split::new(b"m".to_vec(), ShardId::new(2), shard().epoch()))
-        .expect("splits");
-    let shards = Scripted {
-        installed: Some((
-            oleaph_storage::Digest::component(b"shop 1"),
-            oleaph_storage::Fuel::DEFAULT,
-        )),
-        ..Scripted::new([Reply::Misrouted(halves.left().clone())])
-    };
-    let ran = Direct::new(&shards)
-        .run_call(NamespaceId::DEFAULT, &call)
-        .now_or_never()
-        .expect("ready");
-    assert!(matches!(ran, Err(Error::Failed(_))), "{ran:?}");
-    assert_eq!(shards.calls.lock().len(), 1, "no transaction begun");
-}

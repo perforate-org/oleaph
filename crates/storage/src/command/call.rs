@@ -24,7 +24,7 @@ use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
-use super::outcall::message::{Delivery, Message};
+use super::outcall::message::{Delivery, Message, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
@@ -333,6 +333,14 @@ impl Call {
         self.beyond.as_ref().and_then(|beyond| beyond.delivery)
     }
 
+    /// That it took the message it delivers, if it delivers one, and
+    /// replied `reply`.
+    #[must_use]
+    pub fn taking(&self, reply: &Interpreted) -> Option<Took> {
+        let delivery = self.delivery()?;
+        Some(Took::new(delivery, self.home(), reply.clone()))
+    }
+
     /// The prefixes of the keys outside its app's space it declares.
     #[must_use]
     pub fn shared(&self) -> &[Vec<u8>] {
@@ -468,10 +476,13 @@ impl Call {
 
     /// A key of the shard that runs it: its body's, or for a Wasm
     /// procedure, the first it may touch, or the first of all when it may
-    /// touch none.
+    /// touch none. For an app's HTTP handler it is the first of the app's
+    /// space, whatever keys outside it each shard opens to it.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if self.is_beside() {
+        if let (true, Some(app)) = (self.is_web(), self.app_name()) {
+            app.space()
+        } else if self.is_beside() {
             self.reach
                 .as_ref()
                 .map_or_else(Vec::new, |(first, _past)| first.clone())
