@@ -220,8 +220,9 @@ impl Path {
         let len = u32::try_from(self.0.len()).map_err(io::Error::other)?;
         out.write_all(&len.to_le_bytes())?;
         self.0.chunks(8).try_for_each(|sides| {
-            let byte = sides.iter().rev().fold(0_u8, |byte, side| {
-                byte << 1 | u8::from(*side == Side::Right)
+            let byte = sides.iter().rfold(0_u8, |byte, side| {
+                let bit = u8::from(*side == Side::Right);
+                byte.wrapping_mul(2).wrapping_add(bit)
             });
             out.write_all(&[byte])
         })
@@ -256,6 +257,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Path, Twig};
+    use crate::merkle::bits::Side;
     use crate::merkle::{Digest, Tree};
 
     type Leaf = (Vec<u8>, Vec<u8>);
@@ -295,6 +297,12 @@ mod tests {
         assert_eq!(Twig::root(&[one.clone(), one.clone()]), None, "no tree");
         assert_eq!(Twig::root(&[]), Some(Tree::new().root()), "the empty one");
         assert_eq!(Twig::unfold(&[one.clone(), one]), None, "twice the same");
+    }
+
+    #[test]
+    fn a_way_is_done_once_it_leads_nowhere_further() {
+        assert!(Path::TOP.is_done());
+        assert!(!Path(vec![Side::Left]).is_done());
     }
 
     #[test]

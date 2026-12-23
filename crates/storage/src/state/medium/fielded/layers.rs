@@ -18,12 +18,42 @@ use crate::state::{Version, Versions};
 /// beside the fields, before one layer of all those takes their place.
 const DEPTH: u64 = 2;
 
+/// How many layers of one [tier](Layer::tier) become one of the next, so
+/// that they are few however little changes between two.
+///
+/// A key that changed is written again once for each tier it goes up: with
+/// more layers to a tier there are fewer of those, but more files.
+const FANOUT: usize = 8;
+
+/// The tier of a layer that the others go over: it takes part in none of
+/// theirs, however few there are.
+const BASE: u32 = u32::MAX;
+
 /// What keys held when it was written: a key without contents is gone, or
 /// was. It is made of fields, whose leaves are what each key held.
 #[derive(Debug, Clone)]
 struct Layer {
     fields: Fields,
     keys: u64,
+    /// 0 for one of what changed since the one before, or read back, and
+    /// one more than theirs for one that took the place of others.
+    tier: u32,
+}
+
+/// Takes the youngest of `layers` out that are to become one with the next,
+/// and gives them with the tier of that.
+fn youngest(layers: &mut Vec<Layer>) -> (Vec<Layer>, u32) {
+    let (mut from, mut tier) = (layers.len(), 0_u32);
+    loop {
+        let older = layers.get(..from).unwrap_or_default();
+        let alike = older.iter().rev().take_while(|layer| layer.tier <= tier);
+        let alike = alike.count();
+        if alike.saturating_add(1) < FANOUT {
+            return (layers.split_off(from), tier);
+        }
+        from = from.saturating_sub(alike);
+        tier = tier.saturating_add(1);
+    }
 }
 
 /// The layers there are to go by.
@@ -55,7 +85,11 @@ pub(super) struct Layers {
 impl Layers {
     /// Notes that `key` changed.
     pub(super) fn write(&mut self, key: &[u8]) {
-        if !matches!(self.held, Held::None) && !self.fresh.contains(key) {
+        // With none to go by, the next holds every key anyway.
+        if matches!(self.held, Held::None) {
+            return;
+        }
+        if !self.fresh.contains(key) {
             let _new = self.fresh.insert(key.to_vec());
         }
     }
@@ -91,10 +125,13 @@ impl Layers {
             let keys = layers.iter().map(|layer| layer.keys).sum::<u64>();
             keys.saturating_add(count(fresh.len())) > most
         };
-        let (under, over, taken) = match held {
-            Held::Layers(held) if !whole(&held) => (held, Vec::new(), Taken::Keys(fresh)),
-            Held::Layers(held) => (Vec::new(), held, Taken::All),
-            Held::None | Held::Writing(_) => (Vec::new(), Vec::new(), Taken::All),
+        let (under, (over, tier), taken) = match held {
+            Held::Layers(mut held) if !whole(&held) => {
+                let over = youngest(&mut held);
+                (held, over, Taken::Keys(fresh))
+            }
+            Held::Layers(held) => (Vec::new(), (held, BASE), Taken::All),
+            Held::None | Held::Writing(_) => (Vec::new(), (Vec::new(), BASE), Taken::All),
         };
         Shelving {
             turn: self.turn,
@@ -104,6 +141,7 @@ impl Layers {
             under,
             over,
             taken,
+            tier,
         }
     }
 
@@ -147,6 +185,7 @@ impl Layers {
             layers.push(Layer {
                 fields: layer,
                 keys: *keys,
+                tier: if layers.is_empty() { BASE } else { 0 },
             });
         }
         if fields.is_empty() {
@@ -191,7 +230,8 @@ fn put(changed: &mut CowMap<Versions>, layer: &Fields, newest: Version) -> Resul
 enum Taken {
     /// Every one in memory.
     All,
-    /// These, wherever they are.
+    /// These, wherever they are, and those of the layers it takes the
+    /// place of.
     Keys(BTreeSet<Vec<u8>>),
 }
 
@@ -206,6 +246,7 @@ pub struct Shelving {
     under: Vec<Layer>,
     over: Vec<Layer>,
     taken: Taken,
+    tier: u32,
 }
 
 impl Shelving {
@@ -230,7 +271,13 @@ impl Shelving {
                 let leaves = all.map(|(key, versions)| leaf(key, &versions.whole()));
                 merging.write(leaves.map_while(&mut take))
             }
-            Taken::Keys(fresh) => {
+            Taken::Keys(mut fresh) => {
+                let over = self.over.iter();
+                for leaf in over.flat_map(|layer| layer.fields.leaves(Bound::Unbounded)) {
+                    let (label, _) = leaf?;
+                    let key = key_of(&label).ok_or(FieldError::Order)?;
+                    let _new = fresh.insert(key.to_vec());
+                }
                 let leaves = fresh.iter().map(|key| match self.changed.get(key) {
                     Some(versions) => leaf(key, &versions.whole()),
                     None => Ok((label(key), Some(kept(&self.fields, key)?))),
@@ -242,7 +289,8 @@ impl Shelving {
             return Err(error);
         }
         fields.install(&merged)?;
-        layers.push(Layer { fields, keys });
+        let tier = self.tier;
+        layers.push(Layer { fields, keys, tier });
         let named = Shelf {
             fields: self.fields.ids().collect(),
             weight: self.weight,

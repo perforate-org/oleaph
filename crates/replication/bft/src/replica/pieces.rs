@@ -170,7 +170,7 @@ impl Larder {
             return Ok(None);
         }
         let sizes = leaves.iter().map(|(_, content)| content.len());
-        if leaves.len() > 1 && sizes.sum::<usize>() > LOAD {
+        if leaves.len() > 1 && !(0..=LOAD).contains(&sizes.sum()) {
             let each = leaves.chunks(1).filter_map(Twig::over).collect::<Vec<_>>();
             return Ok(Some(Helping::Twigs(Twig::bundle(&each, FAN))));
         }

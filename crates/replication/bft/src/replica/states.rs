@@ -929,17 +929,17 @@ impl Depot {
 mod tests {
 
     use oleaph_crypto::merkle::{Path as Way, Twig};
-    use oleaph_shard::FieldedShard;
+    use oleaph_shard::{FieldedShard, ShardState};
     use oleaph_storage::{Command, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
-    use super::super::pieces::Helping;
+    use super::super::pieces::{GRAIN, Helping};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{Depot, Height, Keeps, Piece, Snapshot, States, leading, leaves, name, parse};
     use crate::checkpoint::{ChunkHash, Milestone, cut};
-    use crate::replica::Annals;
     use crate::replica::terms::Terms;
+    use crate::replica::{Annals, Ledger};
 
     /// `state`, with no receipts or imports, on the first terms, at
     /// `height`: all of it fresh.
@@ -960,14 +960,18 @@ mod tests {
         Snapshot::of(Height::new(height), pieces, Keeps::new(twigs, shelving)).unwrap()
     }
 
+    /// Writes of `keys` keys of 64 bytes each.
+    fn first(keys: u32) -> WriteBatch {
+        (0..keys).fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [7; 64])
+        })
+    }
+
     /// A state of `keys` keys of 64 bytes each, all written at version 1,
     /// which `depot` is to keep.
     fn state(keys: u32, depot: &std::path::Path) -> FieldedShard {
         let mut state = FieldedShard::default();
-        let batch = (0..keys).fold(WriteBatch::new(), |batch, key| {
-            batch.put(key.to_be_bytes(), [7; 64])
-        });
-        let _applied = state.apply(Version::new(1), Command::Kv(batch));
+        let _applied = state.apply(Version::new(1), Command::Kv(first(keys)));
         state.house(depot).unwrap();
         state
     }
@@ -976,6 +980,24 @@ mod tests {
     fn write(state: &mut FieldedShard, version: u64, value: &str) {
         let batch = WriteBatch::new().put(0_u32.to_be_bytes(), value);
         let _applied = state.apply(Version::new(version), Command::Kv(batch));
+    }
+
+    /// The tree of a large state is cut, so that one behind takes a part.
+    #[test]
+    fn a_large_state_is_kept_with_its_tree_in_parts() {
+        let sizes = |keys: u32| -> Vec<u64> {
+            let mut held = ShardState::default();
+            let _applied = held.apply(Version::new(1), Command::Kv(first(keys)));
+            let mut ledger = Ledger::new(held);
+            let kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+            let twigs = kept.keys.twigs.iter();
+            let sizes = twigs.map(|twig| ledger.state().extent(twig.first(), twig.last()));
+            sizes.collect()
+        };
+        assert_eq!(sizes(100).len(), 1, "a small one is whole");
+        let sizes = sizes(20_000);
+        assert!(sizes.iter().all(|size| *size <= GRAIN), "{sizes:?}");
+        assert!(sizes.len() >= 8 && sizes.len() <= 32, "{sizes:?}");
     }
 
     #[test]

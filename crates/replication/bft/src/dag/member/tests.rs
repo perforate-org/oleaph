@@ -501,6 +501,20 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     assert_eq!(starts, vec![starts[0].clone(); 4]);
 }
 
+#[test]
+fn a_member_lets_the_files_of_states_before_go() {
+    let mut table = Table::of(keeping);
+    for nonce in 1..=30 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    assert_eq!(table.ledger(0).0, Height::new(30));
+    table.members[0].depot.wait();
+    let keys = table.dirs[0].path().join("states").join("keys");
+    let files = std::fs::read_dir(keys).unwrap().count();
+    assert!(files <= 12, "{files} for the last states");
+}
+
 /// Where the consensus starts again at the newest state the member
 /// at `seat` keeps, as the state holds it.
 fn start(table: &mut Table, seat: usize) -> Vec<u8> {

@@ -621,7 +621,7 @@ impl Ledger {
         let state = &self.state;
         let twigs = self
             .tree
-            .keys(|first, last| state.extent(first, last) > GRAIN);
+            .keys(|first, last| !(0..=GRAIN).contains(&state.extent(first, last)));
         Keeps::new(twigs, self.state.shelving())
     }
 

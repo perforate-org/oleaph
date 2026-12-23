@@ -813,6 +813,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_has_ends_of_the_keys_with_a_prefix() {
+        let mut tree = Tree::new();
+        assert_eq!(tree.ends(b""), None, "no key");
+        let tens = (0..10).flat_map(|ten| (0..10).map(move |one| [ten, one]));
+        let keys: Vec<[u8; 2]> = tens.collect();
+        for key in &keys {
+            let _new = tree.insert(key, Digest::of(key));
+        }
+        let ends = |first: usize, last: usize| Some((&keys[first][..], &keys[last][..]));
+        assert_eq!(tree.ends(b""), ends(0, 99), "all");
+        assert_eq!(tree.ends(&[4]), ends(40, 49), "ten of them");
+        assert_eq!(tree.ends(&[4, 2]), ends(42, 42), "one");
+        assert_eq!(tree.ends(&[4, 10]), None, "none");
+    }
+
+    #[test]
     fn deep_trees_need_no_deep_stack() {
         let mut tree = Tree::new();
         let keys: Vec<Vec<u8>> = (0..5_000).map(|len| vec![b'a'; len]).collect();

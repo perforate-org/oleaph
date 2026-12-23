@@ -406,6 +406,8 @@ fn a_refilled_state_holds_the_new_keys_alone() {
     pair.apply(1, put(0..100, 1));
     let gathering = pair.fielded.keys.gathering().unwrap();
     pair.install(gathering);
+    let shelving = pair.fielded.shelving().unwrap();
+    let _shelf = pair.shelve(shelving);
     let mut other = KvState::new(retention(1));
     let _applied = other.apply(Version::new(1), put(50..60, 2)).sure();
     let stale = pair.fielded.keys.gathering();
@@ -413,6 +415,14 @@ fn a_refilled_state_holds_the_new_keys_alone() {
     let medium = &mut pair.fielded.keys;
     crate::state::Medium::refill(medium, other.keys.clone(), Version::new(1)).unwrap();
     assert_same(&pair.fielded, &other);
+    // What was kept of those before does not count.
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_eq!(layers(&shelf), [10]);
+    assert_kept(dir.path(), &shelf, &other);
+
+    let taken = Fielded::from(other.keys.clone());
+    assert_eq!(taken.count(), 10, "a medium made of keys in memory");
 }
 
 /// Keys split into a medium without a directory go into memory, and one
@@ -468,6 +478,75 @@ fn keys_in_memory_are_housed_in_a_directory() {
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
     assert_kept(other.path(), &shelf, &pair.memory);
+}
+
+/// A part of the keys takes about what they hold, in memory and in fields.
+#[test]
+fn a_part_of_a_state_has_an_extent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..1_000, 1));
+    let label = |key: u32| Fielded::label(&key.to_be_bytes());
+    let assert_about = |pair: &Pair| {
+        let extent = pair.fielded.extent(&label(100), &label(599));
+        assert!((500_000..600_000).contains(&extent), "{extent}");
+        let one = pair.fielded.extent(&label(100), &label(100));
+        assert!((1_000..10_000).contains(&one), "{one}");
+    };
+    assert_about(&pair);
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    assert_about(&pair);
+}
+
+/// However little changes between two, layers stay few: eight that nothing
+/// was put together from become one, and eight of those another.
+#[test]
+fn many_small_layers_become_few() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 100);
+    // Nothing is forgotten meanwhile, which would change keys too.
+    pair.apply(1, put(0..1_000, 1));
+    let mut shelve = |version: u64, keys: std::ops::Range<u32>| {
+        pair.apply(version, put(keys, 2));
+        let shelving = pair.fielded.shelving().unwrap();
+        let shelf = pair.shelve(shelving);
+        if version.is_multiple_of(9) {
+            assert_kept(dir.path(), &shelf, &pair.memory);
+        }
+        layers(&shelf)
+    };
+    assert_eq!(shelve(2, 0..1), [1_000], "all there are");
+    let mut seen = Vec::new();
+    for key in 0..64 {
+        seen = shelve(u64::from(key).saturating_add(3), key..key.saturating_add(1));
+        match key {
+            6 => assert_eq!(seen, [1_000, 1, 1, 1, 1, 1, 1, 1]),
+            7 => assert_eq!(seen, [1_000, 8], "eight in one"),
+            8 => assert_eq!(seen, [1_000, 8, 1]),
+            _ => assert!(seen.len() <= 15, "{seen:?}"),
+        }
+    }
+    assert_eq!(seen, [1_000, 64], "eight times eight");
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, 2, "the others went");
+}
+
+/// A state opened again goes on with the layers it was opened with.
+#[test]
+fn an_opened_state_goes_on_from_its_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    let opened = Fielded::open(dir.path(), &shelf, Version::new(1));
+    pair.fielded.keys = opened.unwrap().0;
+    pair.apply(2, put(0..3, 2));
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_eq!(layers(&shelf), [100, 3], "what changed since alone");
+    assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
 /// The leaves of the keys of `state` from label `first` to `last`.
