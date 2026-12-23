@@ -54,7 +54,7 @@ pub use committee::{
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-pub use rejection::Rejection;
+pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Admit, Annals, Certified, Claim, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
     Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,

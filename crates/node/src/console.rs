@@ -136,7 +136,7 @@ use oleaph_raft::Busy;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, Curb, Grants, KvState, Limits, Outcome, Spent, WriteBatch};
+use oleaph_storage::{AppName, Curb, FieldedState, Grants, Limits, Outcome, Spent, WriteBatch};
 
 use crate::args::installation::Installation;
 use crate::args::{addr, key};
@@ -777,7 +777,7 @@ async fn replacements(committees: &Committees, registry: ShardId) -> String {
 /// turns, as the registry in `kv` judges them, each with how it lapsed
 /// and the standby node to seat in its place.
 fn replacing(
-    kv: &KvState,
+    kv: &FieldedState,
     tracks: &BTreeMap<NodeId, Track>,
     committee: &Committee,
 ) -> Result<Vec<String>, Refusal> {
@@ -1436,7 +1436,7 @@ mod tests {
         let kept = oleaph_bft::dag::Track::new(20, 0).unwrap();
         let mut tracks: BTreeMap<NodeId, oleaph_bft::dag::Track> =
             (1..=3).map(|id| (NodeId::new(id), kept)).collect();
-        let kv = oleaph_storage::KvState::default();
+        let kv = oleaph_storage::FieldedState::default();
         assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
         let _stopped = tracks.insert(
             NodeId::new(4),

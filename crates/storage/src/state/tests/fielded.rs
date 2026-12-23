@@ -14,7 +14,7 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::state::medium::{Fielded, Gathering};
-use crate::state::{Entry, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
@@ -29,6 +29,11 @@ fn tree_over(state: &KvState) -> Tree {
     tree
 }
 
+/// No keys, whose fields are to be in `dir`: none without one.
+fn medium(dir: Option<&Path>) -> Fielded {
+    dir.map_or_else(Fielded::default, |dir| Fielded::new(dir).unwrap())
+}
+
 /// A state in fields, the tree over it kept as it changes, and the same
 /// state in memory.
 struct Pair {
@@ -38,9 +43,11 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(dir: &Path, kept: u64) -> Self {
+    /// Both without keys, the one with its fields in `dir`: in memory too
+    /// without one.
+    fn new(dir: Option<&Path>, kept: u64) -> Self {
         Self {
-            fielded: KvStateOn::on(Fielded::new(dir).unwrap(), retention(kept)),
+            fielded: KvStateOn::on(medium(dir), retention(kept)),
             tree: Tree::new(),
             memory: KvState::new(retention(kept)),
         }
@@ -71,7 +78,11 @@ impl Pair {
         labels.sort_unstable();
         labels.dedup();
         let keys = &self.fielded.keys;
-        tend(&mut self.tree, (&labels, keys), keys.fields(), HANDS).unwrap();
+        if let Some(fields) = keys.fields() {
+            tend(&mut self.tree, (&labels, keys), fields, HANDS).unwrap();
+        } else {
+            self.tree = tree_over(&self.memory);
+        }
     }
 
     /// Puts what `gathering` writes in its place.
@@ -79,7 +90,7 @@ impl Pair {
         let gathered = gathering.write().unwrap();
         self.fielded.keys.install(&gathered).unwrap();
         let keys = &self.fielded.keys;
-        let fields = (keys.fields(), keys);
+        let fields = (keys.fields().unwrap(), keys);
         replant(&mut self.tree, gathered.merged(), fields, HANDS).unwrap();
         assert!(self.fielded.keys.install(&gathered).is_err(), "only once");
     }
@@ -109,6 +120,19 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
         memory.latest().count_stored(Unbounded, Unbounded).sure(),
         "how many hold a value"
     );
+    for index in [0, 1, 100] {
+        assert_eq!(
+            fielded
+                .latest()
+                .nth_stored(Unbounded, Unbounded, index)
+                .unwrap(),
+            memory
+                .latest()
+                .nth_stored(Unbounded, Unbounded, index)
+                .sure(),
+            "the key at {index}"
+        );
+    }
     for (key, versions) in memory.all_versions().map(Sure::sure) {
         assert_eq!(fielded.versions(&key).unwrap(), Some(versions), "{key:?}");
     }
@@ -161,9 +185,12 @@ proptest! {
         kept in 1..5_u64,
         steps in proptest::collection::vec((1..3_u64, step(), any::<bool>()), 24),
         at in any::<u8>(),
+        keeping in prop_oneof![3 => Just(Keeping::InPages), 1 => Just(Keeping::InMemory)],
     ) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut pair = Pair::new(dir.path(), kept);
+        let (dir, right_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let within = |dir| (keeping == Keeping::InPages).then_some(dir);
+        let mut pair = Pair::new(within(dir.path()), kept);
+        prop_assert_eq!(pair.fielded.keys.keeping(), keeping);
         let mut version = 0_u64;
         for (gap, step, gathers) in steps {
             version = version.checked_add(gap).unwrap();
@@ -183,12 +210,14 @@ proptest! {
             pair.check();
             assert_same_ends(&pair.fielded, &pair.memory);
         }
-        let right_dir = tempfile::tempdir().unwrap();
-        let into = Fielded::new(right_dir.path()).unwrap();
+        let before = pair.fielded.clone();
+        let into = medium(within(right_dir.path()));
         let right = pair.fielded.split_off(&[at], into).unwrap();
+        let whole = pair.memory.clone();
         let right_memory = pair.memory.split_off(&[at], Memory::default()).sure();
         assert_same(&pair.fielded, &pair.memory);
         assert_same(&right, &right_memory);
+        assert_same(&before, &whole);
     }
 }
 
@@ -206,7 +235,7 @@ fn put(keys: std::ops::Range<u32>, byte: u8) -> Command {
 #[test]
 fn a_large_state_is_gathered_a_field_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
-    let mut pair = Pair::new(dir.path(), 1);
+    let mut pair = Pair::new(Some(dir.path()), 1);
     assert!(pair.fielded.keys.gathering().is_none(), "nothing changed");
     pair.apply(1, put(0..10_000, 1));
     let everything = pair.fielded.keys.changed();
@@ -214,7 +243,7 @@ fn a_large_state_is_gathered_a_field_at_a_time() {
     let gathering = pair.fielded.keys.gathering().unwrap();
     pair.install(gathering);
     assert_eq!(pair.fielded.keys.changed().bytes(), 0, "all in fields");
-    let count = pair.fielded.keys.fields().ids().count();
+    let count = pair.fielded.keys.fields().unwrap().ids().count();
     assert!(count >= 4, "{count} fields");
 
     pair.apply(2, put(0..10, 2));
@@ -233,7 +262,10 @@ fn a_large_state_is_gathered_a_field_at_a_time() {
     let mut right_memory = pair.memory.split_off(&at, Memory::default()).sure();
     assert_same(&pair.fielded, &pair.memory);
     assert_same(&right, &right_memory);
-    let (left_ids, right_ids) = (pair.fielded.keys.fields().ids(), right.keys.fields().ids());
+    let (left_ids, right_ids) = (
+        pair.fielded.keys.fields().unwrap().ids(),
+        right.keys.fields().unwrap().ids(),
+    );
     assert_eq!(
         left_ids.count() + right_ids.count(),
         count + 1,
@@ -252,9 +284,45 @@ fn a_large_state_is_gathered_a_field_at_a_time() {
 
 /// Keys in memory put in place of those there are leave none in fields.
 #[test]
+fn states_are_alike_wherever_they_keep_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 2);
+    pair.apply(1, put(0..50, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    let in_memory = |pair: &Pair| Fielded::from(pair.memory.keys.clone());
+    let before = in_memory(&pair);
+    assert_eq!(before.count(), 50, "a medium made of keys in memory");
+    assert_eq!(pair.fielded.keys, before);
+    pair.apply(2, put(0..1, 2));
+    assert_ne!(pair.fielded.keys, before);
+    assert_eq!(pair.fielded.keys, in_memory(&pair));
+}
+
+/// How many keys there are is known without reading them; how many are in a
+/// range is not.
+#[test]
+fn counting_every_key_reads_no_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..50, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let field = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path());
+        field.unwrap().set_len(0).unwrap();
+    }
+    let (keys, newest) = (&pair.fielded.keys, Version::new(1));
+    assert_eq!(keys.holding(Unbounded, Unbounded, newest).unwrap(), 50);
+    assert!(keys.holding(Included(&[]), Unbounded, newest).is_err());
+}
+
+#[test]
 fn a_refilled_state_holds_the_new_keys_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let mut pair = Pair::new(dir.path(), 1);
+    let mut pair = Pair::new(Some(dir.path()), 1);
     pair.apply(1, put(0..100, 1));
     let gathering = pair.fielded.keys.gathering().unwrap();
     pair.install(gathering);
@@ -265,4 +333,18 @@ fn a_refilled_state_holds_the_new_keys_alone() {
     let medium = &mut pair.fielded.keys;
     crate::state::Medium::refill(medium, other.keys.clone(), Version::new(1)).unwrap();
     assert_same(&pair.fielded, &other);
+}
+
+/// A medium with a directory and one without do not split into one another:
+/// what is in fields has nowhere to go.
+#[test]
+fn keys_in_fields_split_into_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..10, 1));
+    assert!(pair.fielded.split_off(&[0], Fielded::default()).is_err());
+    let mut in_memory = Pair::new(None, 1);
+    in_memory.apply(1, put(0..10, 1));
+    let into = Fielded::new(dir.path()).unwrap();
+    assert!(in_memory.fielded.split_off(&[0], into).is_err());
 }
