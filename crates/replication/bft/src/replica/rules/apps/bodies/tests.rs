@@ -1,13 +1,9 @@
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
-use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Digest, Install, Interpret, Interpreted, Language,
-    Library, Outcome, Readiness, Version, interpret_with,
-};
+use oleaph_storage::{AppName, Command, Digest, Install, Outcome, Version};
 
 use super::{Bodies, LOOSE_FOR, PART};
 use crate::fixture::{caller, tick, vouchers};
@@ -15,6 +11,7 @@ use crate::replica::annals::Annals;
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::listing::Parted;
 use crate::replica::pieces::Piece;
+use crate::replica::rules::fixture::{interpreting, prepared};
 use crate::replica::terms::{Setting, Terms};
 use crate::view::Time;
 
@@ -103,39 +100,16 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
     );
 }
 
-/// Remembers what it is to make ready.
-struct Preparing;
-
-/// The bodies [`Preparing`] was to make ready.
-static PREPARED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-
-impl Interpret for Preparing {
-    fn interpret(&self, _: Body<'_>, _: &Call, _: &mut Calling<'_, '_>) -> Interpreted {
-        Interpreted::Replied(Vec::new())
-    }
-
-    fn register(&self, _code: &[u8]) -> Result<Library, String> {
-        Err("no libraries".to_owned())
-    }
-
-    fn prepare(&self, digest: Digest, body: Arc<[u8]>) -> Readiness {
-        assert!(digest.names_component(&body), "of its digest");
-        PREPARED.lock().unwrap().push(body.to_vec());
-        Readiness::Preparing
-    }
-}
-
 #[test]
 fn a_body_is_made_ready_before_it_is_put_together() {
-    let _given = interpret_with(Language::Wasm, Arc::new(Preparing));
+    interpreting();
     let mut bodies = holding(&[b"to be ", b"ready"]);
     let before = bodies.clone();
     refused(&mut bodies, preparation(&[b"to be ", b"lost"]), "no part");
     let ready = preparation(&[b"to be ", b"ready"]);
     assert_eq!(bodies.read(ready, NOW), Ok(Command::Tick), "no app's yet");
     assert_eq!(bodies, before, "the parts stay");
-    let prepared = PREPARED.lock().unwrap().contains(&b"to be ready".to_vec());
-    assert!(prepared, "begun on");
+    assert!(prepared(b"to be ready"), "begun on");
     assert_eq!(
         bodies.read(assembly(&[b"to be ", b"ready"]), NOW),
         Ok(whole(b"to be ready"))
