@@ -8,7 +8,7 @@
 //! for keys of another shard is carried there, and its reply back, with
 //! proofs ([`letters`](super::letters)).
 
-use crate::replica::fault::{Fault, Undone};
+use crate::rejection::{Fault, Undone};
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Applied, Shard};

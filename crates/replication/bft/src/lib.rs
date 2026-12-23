@@ -54,7 +54,7 @@ pub use committee::{
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-pub use rejection::Rejection;
+pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Admit, Annals, Certified, Claim, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
     Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
@@ -67,7 +67,6 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Letter, Posted, Rules, Turn};
-pub use replica::{Fault, Undone};
 pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one

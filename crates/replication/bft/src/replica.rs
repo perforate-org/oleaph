@@ -9,7 +9,6 @@ pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
-pub use self::fault::{Fault, Undone};
 pub use self::feeds::{Feed, Feeds, Grant};
 pub(crate) use self::imports::moment;
 pub use self::imports::{
@@ -30,7 +29,6 @@ pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, 
 
 mod annals;
 mod certified;
-mod fault;
 mod feeds;
 mod imports;
 mod ledger;
@@ -40,6 +38,3 @@ mod receipts;
 mod rules;
 mod states;
 mod terms;
-
-#[cfg(test)]
-mod tests;

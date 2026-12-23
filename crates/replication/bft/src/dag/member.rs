@@ -30,7 +30,6 @@ use std::iter;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::replica::Fault;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
 use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
@@ -46,7 +45,7 @@ use crate::attest::Attesting;
 use crate::checkpoint::{Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Claim as Shown, Depot, Disallowed, Ledger, Letter, Listed, Lookup, Posted, Proof, Settled,
     Terms, Turn, Unlisted, moment, start,

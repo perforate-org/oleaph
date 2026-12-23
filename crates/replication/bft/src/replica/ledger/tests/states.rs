@@ -8,11 +8,11 @@ mod taken {
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, WriteBatch};
 
-    use super::super::states::{decode, start};
-    use super::super::{Ledger, Outline};
     use crate::checkpoint::{Height, Interval, Milestone};
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
+    use crate::replica::states::{decode, start};
+    use crate::replica::{Ledger, Outline};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -116,13 +116,13 @@ mod handed {
         Version, Way, WriteBatch,
     };
 
-    use super::super::feeds::Feeds;
-    use super::super::terms::{Granted, Peers, Setting, Terms};
-    use super::super::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::checkpoint;
     use crate::committee::{Conveyance, Domain, Vouchers};
     use crate::fixture::{Tick, caller, certificate, committee, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
+    use crate::replica::feeds::Feeds;
+    use crate::replica::terms::{Granted, Peers, Setting, Terms};
+    use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::view::Time;
 
     const SPACE: NamespaceId = NamespaceId::DEFAULT;

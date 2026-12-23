@@ -46,7 +46,7 @@
 //!
 //! `specs/import/import.qnt` models it.
 
-use crate::replica::fault::{Faulty as _, Undone};
+use crate::rejection::{Faulty as _, Undone};
 use oleaph_storage::PagedError;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

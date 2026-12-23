@@ -14,7 +14,6 @@
 //! The terms move on only to a later version of the registry, so a stale
 //! proof never takes back what a newer one made.
 
-use crate::replica::fault::Undone;
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -31,7 +30,7 @@ use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::order::Order;
-use crate::rejection::Rejection;
+use crate::rejection::{Rejection, Undone};
 use crate::wire::{put_count, read_count};
 
 /// Keys of a shard and their values, in key order.

@@ -8,7 +8,7 @@
 //! every replica reads each command alike, against the state as it
 //! stands, into the key-value changes it makes, or refuses it.
 
-use crate::replica::fault::{Fault, Undone};
+use crate::rejection::{Fault, Undone};
 use std::fmt;
 use std::sync::Arc;
 
