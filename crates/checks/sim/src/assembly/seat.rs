@@ -372,15 +372,43 @@ impl Seat {
         patience: u64,
         record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
-        self.core.tick(Time::new(now));
-        // What its node applied since the last event, it says first:
-        // its node holds the state there from then on.
+        // What its node applied since the last event, it says first.
+        let events = self.applied().chain([event]).collect();
+        self.hears(events, now, patience, record)
+    }
+
+    /// Tells the member at `now` what its node applied since the last event,
+    /// if anything: see [`Self::told`].
+    pub(super) fn caught_up(
+        &mut self,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+        let events = self.applied().collect();
+        self.hears(events, now, patience, record)
+    }
+
+    /// What its node has to say of what it applied: it holds the state there
+    /// from then on.
+    fn applied(&mut self) -> impl Iterator<Item = Event> + use<> {
         let due = self.due.take();
         let applied = due.map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
         let saved = due.map(|ledger| Event::Saved(ledger.height()));
+        applied.into_iter().chain(saved)
+    }
+
+    /// Tells the member of `events`, one after another: see [`Self::told`].
+    fn hears(
+        &mut self,
+        mut events: VecDeque<Event>,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+        self.core.tick(Time::new(now));
         let mut made = Vec::new();
         let mut asked = Vec::new();
-        let mut events: VecDeque<Event> = applied.into_iter().chain(saved).chain([event]).collect();
         while let Some(told) = events.pop_front() {
             let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);

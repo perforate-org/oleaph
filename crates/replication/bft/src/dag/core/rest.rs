@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
+use crate::checkpoint::Height;
 use crate::dag::{Applied, BlockHeader, Payload};
 use crate::dag::{BlockId, Depth, Round};
 
@@ -33,6 +34,8 @@ pub(super) struct Drain {
     top: Round,
     /// How many members are a quorum.
     quorum: usize,
+    /// How many members are more than may be faulty.
+    enough: usize,
 }
 
 impl Drain {
@@ -47,6 +50,7 @@ impl Drain {
             loads: BTreeMap::new(),
             top: Round::FIRST,
             quorum: tolerance.quorum(),
+            enough: tolerance.faults().saturating_add(1),
         }
     }
 
@@ -84,6 +88,15 @@ impl Drain {
     /// never will be.
     pub(super) fn unladen(&self) -> bool {
         self.loads.is_empty()
+    }
+
+    /// Whether more members than may be faulty say in their last blocks
+    /// that they applied the ledger at `height`: whoever waited for it knows
+    /// of it.
+    pub(super) fn vouched(&self, height: Height) -> bool {
+        let said = self.said.values();
+        let applied = said.filter(|(_, applied)| applied.height() >= height);
+        applied.count() >= self.enough
     }
 
     /// Whether a member that applied `ledger`, and made its last block
@@ -155,6 +168,18 @@ mod tests {
     /// it applied `latest`.
     fn bare(drain: &mut Drain, author: u64, round: u64, latest: Applied) {
         let _id = note(drain, &header(author, round, latest, Payload::Empty));
+    }
+
+    #[test]
+    fn a_ledger_is_vouched_for_once_one_that_follows_the_rules_applied_it() {
+        let mut drain = drain();
+        assert!(!drain.vouched(Height::new(4)));
+        let _first = note(&mut drain, &header(1, 2, applied(4), Payload::Empty));
+        let _behind = note(&mut drain, &header(2, 2, applied(3), Payload::Empty));
+        assert!(!drain.vouched(Height::new(4)), "one alone may be faulty");
+        let _second = note(&mut drain, &header(3, 2, applied(5), Payload::Empty));
+        assert!(drain.vouched(Height::new(4)));
+        assert!(!drain.vouched(Height::new(5)));
     }
 
     #[test]

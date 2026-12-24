@@ -1,6 +1,7 @@
 use crate::dag::Depth;
 use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
@@ -9,7 +10,8 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
-use super::{Attesting, BLOCKS, Done, Handover, Member, Settling, Told};
+use super::runner::{Due, Naming};
+use super::{Applying, Attesting, BLOCKS, Done, Handover, Member, Nobody, Settling, Told};
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
 use crate::committee::Domain;
@@ -64,6 +66,37 @@ struct Table {
     clock: u64,
     /// What makes a member's configuration of the plain one.
     shape: fn(Config) -> Config,
+    /// When the members apply the heights they commit.
+    when: When,
+}
+
+/// When the members of a table apply the heights they commit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum When {
+    /// As they commit them.
+    #[default]
+    AtOnce,
+    /// Apart from their consensus: only every so many messages, or once no
+    /// message is on its way.
+    Apart,
+}
+
+impl When {
+    /// Both.
+    pub(super) const EACH: [Self; 2] = [Self::AtOnce, Self::Apart];
+
+    /// Whether members apply what they committed once `carried` messages
+    /// reached them.
+    pub(super) const fn applies(self, carried: u32) -> bool {
+        matches!(self, Self::Apart) && carried.is_multiple_of(40)
+    }
+
+    pub(super) fn applying(self) -> Applying {
+        match self {
+            Self::AtOnce => Applying::AtOnce,
+            Self::Apart => Applying::Deferred,
+        }
+    }
 }
 
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
@@ -71,6 +104,11 @@ fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -
     let config = shape(config);
     let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT);
     member.unwrap().trailing(TRAIL)
+}
+
+/// `member`, which applies the heights it commits `when` it says.
+fn seated(member: Member, when: When) -> Member {
+    member.applying(when.applying(), Arc::new(Nobody))
 }
 
 /// The configuration as it is.
@@ -84,8 +122,14 @@ fn unwritten() -> Ledger {
 
 /// What the member at `seat` holds at `key`.
 fn read(table: &Table, seat: usize, key: &str) -> Option<Vec<u8>> {
-    let kv = table.members[seat].ledger().kv();
-    kv.get(key.as_bytes()).unwrap().map(|value| value.to_vec())
+    let read = |ledger: &Ledger| {
+        ledger
+            .kv()
+            .get(key.as_bytes())
+            .unwrap()
+            .map(|value| value.to_vec())
+    };
+    read(&table.members[seat].holding().ledger())
 }
 
 /// The block that `message` shows its member, after those before it.
@@ -116,10 +160,16 @@ impl Table {
     /// The members, each with the ledger `ledger` makes and the
     /// configuration `shape` makes of the plain one.
     fn shaped(ledger: fn() -> Ledger, shape: fn(Config) -> Config) -> Self {
+        Self::when(ledger, shape, When::AtOnce)
+    }
+
+    /// As [`Table::shaped`], with members that apply the heights they
+    /// commit `when` it says.
+    fn when(ledger: fn() -> Ledger, shape: fn(Config) -> Config, when: When) -> Self {
         let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let members = (1..)
             .zip(&dirs)
-            .map(|(node, dir)| open(dir, node, ledger(), shape))
+            .map(|(node, dir)| seated(open(dir, node, ledger(), shape), when))
             .collect();
         let mut table = Self {
             dirs,
@@ -137,6 +187,7 @@ impl Table {
             succeeded: vec![None; 4],
             settled: vec![Vec::new(); 4],
             shape,
+            when,
             clock: 0,
         };
         for seat in 0..4 {
@@ -162,9 +213,7 @@ impl Table {
         self.flights
             .extend(sends.map(|(to, message)| (from, to, message)));
         self.settled[seat].extend(done.settled().iter().cloned());
-        let ledger = self.members[seat].ledger();
-        self.ledgers
-            .push(Applied::new(ledger.height(), ledger.attested()));
+        self.ledgers.push(self.members[seat].applied());
         // A member's blocks say it applied a ledger it did apply.
         let blocks: Vec<Block> = done.sends().iter().filter_map(shown).collect();
         let own = blocks.iter().map(Block::header);
@@ -185,13 +234,39 @@ impl Table {
         self.succeeded[seat] = done.succeeded().or(self.succeeded[seat]);
     }
 
-    /// Carries the messages until none is on its way.
+    /// Carries the messages until none is on its way, and every member
+    /// applied all it committed.
     fn carry(&mut self) {
+        let mut rounds = 0_u32;
+        self.deliver();
+        while self.when == When::Apart && self.apply() {
+            rounds = rounds.saturating_add(1);
+            assert!(rounds < 50, "the members never rest");
+            self.deliver();
+        }
+    }
+
+    /// Has each member that applies apart apply what it committed, and says
+    /// whether that moved a ledger or sent anything.
+    fn apply(&mut self) -> bool {
+        let before: Vec<Height> = self.members.iter().map(Member::height).collect();
+        for seat in 0..self.members.len() {
+            self.tell(seat, Told::Applied);
+        }
+        let after = self.members.iter().map(Member::height);
+        !self.flights.is_empty() || !after.eq(before)
+    }
+
+    /// Carries the messages until none is on its way.
+    fn deliver(&mut self) {
         let mut carried = 0_u32;
         while let Some((from, to, message)) = self.flights.pop_front() {
             carried = carried.saturating_add(1);
             assert!(carried < 1_500, "the members never rest");
             self.hand(from, to, message);
+            if self.when.applies(carried) {
+                let _moved = self.apply();
+            }
         }
     }
 
@@ -212,7 +287,8 @@ impl Table {
     /// hold, with no ledger and no journal.
     fn join(&mut self) {
         let dir = tempfile::tempdir().unwrap();
-        self.members.push(open(&dir, 5, unwritten(), self.shape));
+        let member = open(&dir, 5, unwritten(), self.shape);
+        self.members.push(seated(member, self.when));
         self.dirs.push(dir);
         self.pins.push(Vec::new());
         self.timers.push(None);
@@ -252,7 +328,8 @@ impl Table {
         let spare = tempfile::tempdir().unwrap();
         let spare = open(&spare, node, unwritten(), self.shape);
         let ledger = std::mem::replace(&mut self.members[seat], spare).stop();
-        self.members[seat] = open(&self.dirs[seat], node, kept(ledger), self.shape);
+        let member = open(&self.dirs[seat], node, kept(ledger), self.shape);
+        self.members[seat] = seated(member, self.when);
         self.tell(seat, Told::Start);
     }
 
@@ -262,7 +339,7 @@ impl Table {
 
     /// The height and the root of the ledger of the member at `seat`.
     fn ledger(&self, seat: usize) -> (Height, [u8; 32]) {
-        let ledger = self.members[seat].ledger();
+        let ledger = self.members[seat].holding().ledger();
         (ledger.height(), *ledger.attested().as_bytes())
     }
 
@@ -288,30 +365,32 @@ fn applied(settled: &[Settled]) -> usize {
 
 #[test]
 fn the_members_apply_the_commands_they_are_given_to_the_same_state() {
-    let mut table = Table::new();
-    table.carry();
-    assert_eq!(table.ledger(0).0, Height::ZERO, "nothing to run");
-    table.submit(0, put(1, "a", b"1"));
-    table.submit(0, b"garbage".to_vec());
-    table.submit(1, put(2, "b", b"2"));
-    table.carry();
-    let first = table.ledger(0);
-    assert!(first.0 >= Height::new(1));
-    for seat in 0..4 {
-        assert_eq!(table.ledger(seat), first, "seat {seat}");
-        let ran = table.ran(seat);
-        assert_eq!((ran.len(), applied(&ran)), (3, 2), "{ran:?}");
+    for when in When::EACH {
+        let mut table = Table::when(unwritten, plain, when);
+        table.carry();
+        assert_eq!(table.ledger(0).0, Height::ZERO, "nothing to run");
+        table.submit(0, put(1, "a", b"1"));
+        table.submit(0, b"garbage".to_vec());
+        table.submit(1, put(2, "b", b"2"));
+        table.carry();
+        let first = table.ledger(0);
+        assert!(first.0 >= Height::new(1));
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), first, "seat {seat}");
+            let ran = table.ran(seat);
+            assert_eq!((ran.len(), applied(&ran)), (3, 2), "{ran:?}");
+        }
+        assert_eq!(read(&table, 2, "a"), Some(b"1".to_vec()));
+        // The same order again changes nothing that the first did not.
+        table.submit(2, put(1, "a", b"1"));
+        table.submit(2, put(3, "a", b"3"));
+        table.carry();
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0));
+            assert_eq!(applied(&table.ran(seat)), 3);
+        }
+        assert_eq!(read(&table, 3, "a"), Some(b"3".to_vec()));
     }
-    assert_eq!(read(&table, 2, "a"), Some(b"1".to_vec()));
-    // The same order again changes nothing that the first did not.
-    table.submit(2, put(1, "a", b"1"));
-    table.submit(2, put(3, "a", b"3"));
-    table.carry();
-    for seat in 0..4 {
-        assert_eq!(table.ledger(seat), table.ledger(0));
-        assert_eq!(applied(&table.ran(seat)), 3);
-    }
-    assert_eq!(read(&table, 3, "a"), Some(b"3".to_vec()));
 }
 
 #[test]
@@ -331,39 +410,41 @@ fn commands_too_long_for_a_block_run_as_one() {
 
 #[test]
 fn a_member_that_starts_again_applies_what_its_ledger_lacks_and_goes_on() {
-    for kept in [|_| unwritten(), |ledger| ledger] {
-        let mut table = Table::new();
-        table.submit(0, put(1, "a", b"1"));
-        table.carry();
-        table.submit(3, put(2, "b", b"2"));
-        table.carry();
-        let before = table.ledger(0);
-        let ran = table.ran(2);
-        table.settled[2].clear();
-        table.restart(2, kept);
-        table.carry();
-        assert_eq!(table.ledger(2), before, "what its journal holds");
-        // With no ledger it runs every height again, and none of those
-        // its ledger holds.
-        let again = table.settled[2].clone();
-        assert!(again.is_empty() || table.ran(2) == ran, "{again:?}");
-        table.settled[2].clear();
-        table.submit(2, put(3, "c", b"3"));
-        table.carry();
-        assert!(table.ledger(0).0 > before.0);
-        for seat in 0..4 {
-            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+    for when in When::EACH {
+        for kept in [|_| unwritten(), |ledger| ledger] {
+            let mut table = Table::when(unwritten, plain, when);
+            table.submit(0, put(1, "a", b"1"));
+            table.carry();
+            table.submit(3, put(2, "b", b"2"));
+            table.carry();
+            let before = table.ledger(0);
+            let ran = table.ran(2);
+            table.settled[2].clear();
+            table.restart(2, kept);
+            table.carry();
+            assert_eq!(table.ledger(2), before, "what its journal holds");
+            // With no ledger it runs every height again, and none of those
+            // its ledger holds.
+            let again = table.settled[2].clone();
+            assert!(again.is_empty() || table.ran(2) == ran, "{again:?}");
+            table.settled[2].clear();
+            table.submit(2, put(3, "c", b"3"));
+            table.carry();
+            assert!(table.ledger(0).0 > before.0);
+            for seat in 0..4 {
+                assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            }
+            let heights: Vec<u64> = table.settled[2]
+                .iter()
+                .map(|settling| settling.height().get())
+                .collect();
+            assert_eq!(heights.first(), before.0.next().map(Height::get).as_ref());
+            let last: Vec<Settled> = table.settled[2]
+                .iter()
+                .flat_map(|settling| settling.ran().iter().map(|one| one.settled().clone()))
+                .collect();
+            assert_eq!(applied(&last), 1);
         }
-        let heights: Vec<u64> = table.settled[2]
-            .iter()
-            .map(|settling| settling.height().get())
-            .collect();
-        assert_eq!(heights.first(), before.0.next().map(Height::get).as_ref());
-        let last: Vec<Settled> = table.settled[2]
-            .iter()
-            .flat_map(|settling| settling.ran().iter().map(|one| one.settled().clone()))
-            .collect();
-        assert_eq!(applied(&last), 1);
     }
 }
 
@@ -462,8 +543,8 @@ fn the_members_wait_for_a_leader_no_longer_than_they_are_to() {
 }
 
 /// The heights of the states the member at `seat` keeps, once on disk.
-fn kept(table: &mut Table, seat: usize) -> Vec<u64> {
-    table.members[seat].depot.wait();
+fn kept(table: &Table, seat: usize) -> Vec<u64> {
+    table.members[seat].holding.runner().depot().wait();
     let states = table.dirs[seat].path().join("states");
     let files = std::fs::read_dir(states).unwrap();
     let named = files.map(|file| file.unwrap().file_name().into_string().unwrap());
@@ -497,12 +578,15 @@ fn members_that_keep_their_keys_in_files_go_on_as_the_others() {
             all.carry();
             all.expire(&[0, 1, 2]);
             for member in &mut all.members {
-                member.depot.wait();
+                member.holding.runner().depot().wait();
             }
         }
     };
     write(&mut table, 0, 9);
-    let in_files = |all: &Table, seat: usize| all.members[seat].ledger.kv().fields().is_some();
+    let in_files = |all: &Table, seat: usize| {
+        let ledger = all.members[seat].holding().ledger();
+        ledger.kv().fields().is_some()
+    };
     assert!((0..3).all(|seat| in_files(&table, seat)));
     table.cut.clear();
     for _ in 0..6 {
@@ -543,7 +627,7 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
         .collect();
     assert_eq!(ran, [5], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
-    assert_eq!(kept(&mut table, 2), [4], "it found that at four whole");
+    assert_eq!(kept(&table, 2), [4], "it found that at four whole");
     // Its ledgers say the same of the states kept as the others'.
     for nonce in 6..=7 {
         table.submit(2, put(nonce, &nonce.to_string(), b"1"));
@@ -552,11 +636,11 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     assert_eq!(table.ledger(0).0, Height::new(7));
     for seat in 0..4 {
         assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-        assert_eq!(kept(&mut table, seat), [4, 6], "seat {seat}");
+        assert_eq!(kept(&table, seat), [4, 6], "seat {seat}");
     }
     // The state holds where the consensus starts again at its
     // height, the same for each.
-    let starts: Vec<Vec<u8>> = (0..4).map(|seat| start(&mut table, seat)).collect();
+    let starts: Vec<Vec<u8>> = (0..4).map(|seat| start(&table, seat)).collect();
     let base = Base::decode(&mut Reader::new(&starts[0])).unwrap();
     assert_eq!(base.height(), Height::new(6));
     assert!(base.slot().round() > Round::FIRST);
@@ -571,7 +655,7 @@ fn a_member_lets_the_files_of_states_before_go() {
         table.carry();
     }
     assert_eq!(table.ledger(0).0, Height::new(30));
-    table.members[0].depot.wait();
+    table.members[0].holding.runner().depot().wait();
     let keys = table.dirs[0].path().join("states").join("keys");
     let files = std::fs::read_dir(keys).unwrap().count();
     assert!(files <= 12, "{files} for the last states");
@@ -579,8 +663,9 @@ fn a_member_lets_the_files_of_states_before_go() {
 
 /// Where the consensus starts again at the newest state the member
 /// at `seat` keeps, as the state holds it.
-fn start(table: &mut Table, seat: usize) -> Vec<u8> {
-    table.members[seat].depot.start().unwrap().unwrap()
+fn start(table: &Table, seat: usize) -> Vec<u8> {
+    let mut runner = table.members[seat].holding.runner();
+    runner.depot().start().unwrap().unwrap()
 }
 
 /// A member whose blocks have their floors three rounds under
@@ -611,7 +696,7 @@ fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
     assert_eq!(table.ledger(0).0, Height::new(9));
     // That at six is written: they start again there, and keep no
     // block two floors under the leader block that committed it.
-    assert_eq!(kept(&mut table, 2), [6, 8]);
+    assert_eq!(kept(&table, 2), [6, 8]);
     assert!((0..4).all(|seat| early(&table, seat) == 0));
     table.settled[2].clear();
     table.restart(2, |_| keeping());
@@ -630,7 +715,7 @@ fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
     assert_eq!(table.ledger(0).0, Height::new(13));
     for seat in 0..4 {
         assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-        assert_eq!(kept(&mut table, seat), [10, 12], "seat {seat}");
+        assert_eq!(kept(&table, seat), [10, 12], "seat {seat}");
     }
 }
 
@@ -669,69 +754,71 @@ fn a_member_reads_the_blocks_it_ran_from_its_journal_for_one_that_lacks_them() {
 
 #[test]
 fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
-    let mut table = Table::shaped(keeping, shedding);
-    table.cut = vec![4];
-    for nonce in 1..=9 {
-        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+    for when in When::EACH {
+        let mut table = Table::when(keeping, shedding, when);
+        table.cut = vec![4];
+        for nonce in 1..=9 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        // Commands that come while the others wait for the leader that
+        // is cut off share a height.
+        let before = table.ledger(0).0.get();
+        assert!(before >= 6, "{before}");
+        let whole = kept(&table, 0)[0];
+        assert!(whole >= 4, "{whole}");
+        assert!((0..3).all(|seat| early(&table, seat) == 0));
+        assert_eq!(table.ledger(3).0, Height::ZERO);
+        // A change its committee made that did not end the epoch, one
+        // shows it: the committee names the state to take as before.
+        let unmade = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
+        table.tell(3, Told::Heard(NodeId::new(1), unmade));
+        assert!(table.members[3].ahead.is_some());
+        // What it holds, they let go: they show it the last state they
+        // hold whole, which it takes, and then the blocks since.
+        table.cut.clear();
+        for _ in 0..6 {
+            table.say();
+        }
+        let leapt = Some(Height::new(whole));
+        assert_eq!(table.leapt, [None, None, None, leapt]);
+        assert_eq!(table.succeeded, [None; 4]);
+        assert_eq!(table.ledger(3), table.ledger(0));
+        let ran: Vec<u64> = table.settled[3]
+            .iter()
+            .map(|settling| settling.height().get())
+            .collect();
+        let top = table.ledger(0).0.get();
+        let lacked: Vec<u64> = (whole.saturating_add(1)..=top).collect();
+        assert_eq!(ran, lacked, "what the state lacks");
+        assert_eq!(read(&table, 3, "1"), Some(b"1".to_vec()), "in the state");
+        // It wrote down where it started again, before any state of its
+        // own is written: it starts again there, and takes none anew.
+        table.leapt[3] = None;
+        table.restart(3, |_| keeping());
         table.carry();
-        table.expire(&[0, 1, 2]);
-    }
-    // Commands that come while the others wait for the leader that
-    // is cut off share a height.
-    let before = table.ledger(0).0.get();
-    assert!(before >= 6, "{before}");
-    let whole = kept(&mut table, 0)[0];
-    assert!(whole >= 4, "{whole}");
-    assert!((0..3).all(|seat| early(&table, seat) == 0));
-    assert_eq!(table.ledger(3).0, Height::ZERO);
-    // A change its committee made that did not end the epoch, one
-    // shows it: the committee names the state to take as before.
-    let unmade = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
-    table.tell(3, Told::Heard(NodeId::new(1), unmade));
-    assert!(table.members[3].ahead.is_some());
-    // What it holds, they let go: they show it the last state they
-    // hold whole, which it takes, and then the blocks since.
-    table.cut.clear();
-    for _ in 0..6 {
+        assert!(table.members[3].core.left(Round::FIRST));
+        assert_eq!(table.ledger(3), table.ledger(0));
+        // It goes on as the others do, and starts again as they would.
+        for nonce in 10..=13 {
+            table.submit(3, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        assert!(table.ledger(0).0.get() >= top.saturating_add(4));
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            assert_eq!(kept(&table, seat), kept(&table, 0), "seat {seat}");
+        }
+        table.restart(3, |_| keeping());
+        table.carry();
+        table.submit(0, put(14, "14", b"1"));
+        table.carry();
         table.say();
+        assert_eq!(table.ledger(3), table.ledger(0));
+        assert_eq!(table.leapt[3], None);
+        assert_eq!(read(&table, 3, "14"), Some(b"1".to_vec()));
     }
-    let leapt = Some(Height::new(whole));
-    assert_eq!(table.leapt, [None, None, None, leapt]);
-    assert_eq!(table.succeeded, [None; 4]);
-    assert_eq!(table.ledger(3), table.ledger(0));
-    let ran: Vec<u64> = table.settled[3]
-        .iter()
-        .map(|settling| settling.height().get())
-        .collect();
-    let top = table.ledger(0).0.get();
-    let lacked: Vec<u64> = (whole.saturating_add(1)..=top).collect();
-    assert_eq!(ran, lacked, "what the state lacks");
-    assert_eq!(read(&table, 3, "1"), Some(b"1".to_vec()), "in the state");
-    // It wrote down where it started again, before any state of its
-    // own is written: it starts again there, and takes none anew.
-    table.leapt[3] = None;
-    table.restart(3, |_| keeping());
-    table.carry();
-    assert!(table.members[3].core.left(Round::FIRST));
-    assert_eq!(table.ledger(3), table.ledger(0));
-    // It goes on as the others do, and starts again as they would.
-    for nonce in 10..=13 {
-        table.submit(3, put(nonce, &nonce.to_string(), b"1"));
-        table.carry();
-    }
-    assert!(table.ledger(0).0.get() >= top.saturating_add(4));
-    for seat in 0..4 {
-        assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-        assert_eq!(kept(&mut table, seat), kept(&mut table, 0), "seat {seat}");
-    }
-    table.restart(3, |_| keeping());
-    table.carry();
-    table.submit(0, put(14, "14", b"1"));
-    table.carry();
-    table.say();
-    assert_eq!(table.ledger(3), table.ledger(0));
-    assert_eq!(table.leapt[3], None);
-    assert_eq!(read(&table, 3, "14"), Some(b"1".to_vec()));
 }
 
 #[test]
@@ -742,13 +829,13 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         table.carry();
     }
     let member = &mut table.members[0];
-    let written = member.depot.written().unwrap();
+    let written = member.whole.as_ref().unwrap().height();
     assert_eq!(written, Height::new(6));
     let Some(Message::State(shown)) = member.transfer.shows(written) else {
         panic!("it shows the state it holds whole");
     };
-    let top = Applied::new(member.ledger.height(), member.ledger.attested());
-    let said = member.ledger.outline();
+    let top = member.applied();
+    let said = member.holding().ledger().outline();
     // It shows the state to one that holds no block it keeps, and
     // not to one that holds what it does.
     let states = |sends: &[(NodeId, Message)]| {
@@ -854,6 +941,7 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
         let claim = Claim::Keys(Span::FULL);
         let proves = |height: &u64| {
             let proof = held.members[seat]
+                .holding()
                 .prove(Height::new(*height), &claim)
                 .unwrap();
             proof.is_some()
@@ -873,11 +961,13 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
 
 #[test]
 fn the_members_learn_that_enough_of_them_applied_a_ledger() {
-    let mut table = Table::new();
-    table.submit(0, put(1, "a", b"1"));
-    table.carry();
-    let height = table.ledger(0).0;
-    assert_eq!(table.certified, vec![Some(height); 4]);
+    for when in When::EACH {
+        let mut table = Table::when(unwritten, plain, when);
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        let height = table.ledger(0).0;
+        assert_eq!(table.certified, vec![Some(height); 4]);
+    }
 }
 
 /// The order that changes the committee to `members` from `epoch`
@@ -887,64 +977,78 @@ fn change(epoch: u64, members: &[u64]) -> Vec<u8> {
 }
 
 #[test]
+fn only_a_height_that_names_a_change_may_end_the_epoch() {
+    let due = |commands| Due::new(Time::ZERO, commands, Naming::Unnamed);
+    let plain = put(1, "a", b"1");
+    assert!(!due(Vec::new()).changes());
+    assert!(!due(vec![plain.clone()]).changes());
+    assert!(due(vec![plain, change(1, &[1, 2, 3, 4])]).changes());
+}
+
+#[test]
 fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
-    let mut table = Table::new();
-    table.submit(0, put(1, "a", b"1"));
-    table.carry();
-    // A change to the epoch after the next is none the committee
-    // can make, and of two changes the first ends the epoch.
-    table.submit(1, change(2, &[1, 2, 3, 4]));
-    table.submit(1, change(1, &[1, 2, 3, 4]));
-    table.submit(1, change(1, &[1, 2, 3]));
-    table.carry();
-    let next = Epoch::new(1);
-    let ended = table.ledger(0);
-    for seat in 0..4 {
-        assert_eq!(table.succeeded[seat], Some(next), "seat {seat}");
-        assert_eq!(table.members[seat].retired(), None);
-        assert_eq!(table.ledger(seat), ended, "seat {seat}");
-        let ran = table.ran(seat);
-        let other = Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST);
-        let late = Rejection::Ended(Epoch::FIRST);
-        let changes = [Settled::Refused(other), Settled::Change(next)];
-        assert_eq!(ran[1..3], changes, "seat {seat}");
-        // The second change, if it came with the height that ended
-        // the epoch and not after.
-        assert!(ran[3..].iter().all(|one| *one == Settled::Refused(late)));
-        // The state at the height that ended the epoch is kept,
-        // though no checkpoint falls there. The next committee
-        // made the height after it, with no command.
-        let last = ended.0.get().saturating_sub(1);
-        assert_eq!(kept(&mut table, seat).last(), Some(&last));
-        assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
-    }
-    let member = &table.members[0];
-    let second = change_in(member.vouchers.domain(), 2, &[1, 2, 3]);
-    let after = member.made(&second, None).unwrap();
-    assert_eq!(after.epoch(), Epoch::new(2));
-    assert_eq!(
-        member.made(&second, Some(&after)),
-        Err(Rejection::Ended(next)),
-        "one change ends an epoch"
-    );
-    // The next committee goes on from the ledger where it was.
-    table.submit(3, put(2, "b", b"2"));
-    table.carry();
-    let later = table.ledger(0);
-    assert!(later.0 > ended.0);
-    for seat in 0..4 {
-        assert_eq!(table.ledger(seat), later, "seat {seat}");
-        assert_eq!(read(&table, seat, "b"), Some(b"2".to_vec()));
-    }
-    // A member that starts again sits in the epoch it was in, with
-    // the state it kept where the epoch began and the blocks since.
-    table.restart(0, |_| unwritten());
-    table.carry();
-    assert_eq!(table.members[0].config.epoch(), next);
-    table.submit(0, put(3, "c", b"3"));
-    table.carry();
-    for seat in 0..4 {
-        assert_eq!(read(&table, seat, "c"), Some(b"3".to_vec()), "seat {seat}");
+    for when in When::EACH {
+        let mut table = Table::when(unwritten, plain, when);
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        // A change to the epoch after the next is none the committee
+        // can make, and of two changes the first ends the epoch.
+        table.submit(1, change(2, &[1, 2, 3, 4]));
+        table.submit(1, change(1, &[1, 2, 3, 4]));
+        table.submit(1, change(1, &[1, 2, 3]));
+        table.carry();
+        let next = Epoch::new(1);
+        let ended = table.ledger(0);
+        for seat in 0..4 {
+            assert_eq!(table.succeeded[seat], Some(next), "seat {seat}");
+            assert_eq!(table.members[seat].retired(), None);
+            assert_eq!(table.ledger(seat), ended, "seat {seat}");
+            let ran = table.ran(seat);
+            let other = Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST);
+            let late = Rejection::Ended(Epoch::FIRST);
+            let changes = [Settled::Refused(other), Settled::Change(next)];
+            assert_eq!(ran[1..3], changes, "seat {seat}");
+            // The second change, if it came with the height that ended
+            // the epoch and not after.
+            assert!(ran[3..].iter().all(|one| *one == Settled::Refused(late)));
+            // The state at the height that ended the epoch is kept,
+            // though no checkpoint falls there. The next committee
+            // made the height after it, with no command.
+            let last = ended.0.get().saturating_sub(1);
+            assert_eq!(kept(&table, seat).last(), Some(&last));
+            assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
+        }
+        let member = &table.members[0];
+        let second = change_in(member.vouchers.domain(), 2, &[1, 2, 3]);
+        let runner = member.holding.runner();
+        let after = runner.made(&second, None).unwrap();
+        assert_eq!(after.epoch(), Epoch::new(2));
+        let again = runner.made(&second, Some(&after));
+        drop(runner);
+        assert_eq!(
+            again,
+            Err(Rejection::Ended(next)),
+            "one change ends an epoch"
+        );
+        // The next committee goes on from the ledger where it was.
+        table.submit(3, put(2, "b", b"2"));
+        table.carry();
+        let later = table.ledger(0);
+        assert!(later.0 > ended.0);
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), later, "seat {seat}");
+            assert_eq!(read(&table, seat, "b"), Some(b"2".to_vec()));
+        }
+        // A member that starts again sits in the epoch it was in, with
+        // the state it kept where the epoch began and the blocks since.
+        table.restart(0, |_| unwritten());
+        table.carry();
+        assert_eq!(table.members[0].config.epoch(), next);
+        table.submit(0, put(3, "c", b"3"));
+        table.carry();
+        for seat in 0..4 {
+            assert_eq!(read(&table, seat, "c"), Some(b"3".to_vec()), "seat {seat}");
+        }
     }
 }
 
