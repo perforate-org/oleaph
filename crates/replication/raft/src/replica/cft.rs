@@ -996,7 +996,7 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Has every command from now on stamped past `moment`, as far as its
-    /// log holds a pledge of it ([`pledge`]), and waits until it applied
+    /// log holds a pledge of it, and waits until it applied
     /// those before. A moment a little ahead of its own clock it waits for;
     /// it does nothing for one further ahead.
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
